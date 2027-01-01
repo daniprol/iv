@@ -1,0 +1,62 @@
+namespace workers
+
+/// Lets the workers answer `request` on this thread.
+priv fn reply_to(move request: iv.Request) -> Option<iv.Reply> needs { std.sys.Fs } {
+    let to_workers = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(to_workers)
+    let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(from_workers)
+    let requests: Vec<iv.Request> = [request]
+    submit(mut requests, to_workers)
+    std.sync.Channel.close(to_workers)
+    work(to_workers, from_workers, { => })
+    next_reply(from_workers)
+}
+
+priv fn write_request(path: str, text: str, overwrite: bool) -> iv.Request {
+    .WriteFile { buffer: 1, revision: 7, path: path.clone(), text: edit.Text.from_str(text), overwrite }
+}
+
+test "a file is read" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.txt", "héllo\n")?
+        let assert .Some(.FileRead { buffer, text }) = reply_to(.ReadFile { buffer: 3, path: "/a.txt" })
+        assert buffer == 3 && text.to_str() == "héllo\n"
+    }
+}
+
+test "what can't be read has a reason, and a missing file is a new one" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/binary", [255u8, 0u8])?
+        let assert .Some(.FileMissing { .. }) = reply_to(.ReadFile { buffer: 1, path: "/none" })
+        let assert .Some(.ReadFailed { problem, .. }) = reply_to(.ReadFile { buffer: 1, path: "/binary" })
+        assert problem == "Can't open /binary: it isn't UTF-8 text."
+    }
+}
+
+test "a file is saved, and says which revision" {
+    provide { std.sys.MemFs } {
+        let assert .Some(.FileWritten { revision, .. }) = reply_to(write_request("/a.txt", "new", false))
+        assert revision == 7
+        assert std.sys.Fs.read_text("/a.txt")? == "new"
+    }
+}
+
+test "another file is only replaced if we say so" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.txt", "old")?
+        let assert .Some(.WriteFailed { .. }) = reply_to(write_request("/a.txt", "new", false))
+        assert std.sys.Fs.read_text("/a.txt")? == "old"
+        let assert .Some(.FileWritten { .. }) = reply_to(write_request("/a.txt", "new", true))
+        assert std.sys.Fs.read_text("/a.txt")? == "new"
+    }
+}
+
+test "saving follows a link" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/real.txt", "old")?
+        std.sys.Fs.symlink("/real.txt", "/link.txt")?
+        let assert .Some(.FileWritten { .. }) = reply_to(write_request("/link.txt", "new", true))
+        assert std.sys.Fs.read_text("/real.txt")? == "new"
+    }
+}

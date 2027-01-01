@@ -51,6 +51,8 @@ pub fn Text.line_start(text: Text, line: u64) -> u64 {
 | command | something with a name that keys, `:` and Lua can run | action |
 | event | something that happened, which plugins can react to | hook |
 
+- **What others call is a method,** `editor.open(path)`. Helpers are plain functions, `move_other_windows(mut editor, ..)`, because Blood hides
+  a `priv fn Editor.move_other_windows` even from the other files of its package. In a file that is the only user, both are fine.
 - **The package is the first word of a name.** `edit.Text`, not `edit.EditText`.
 - **A package must not have the name of a variable** that you would like to use. A parameter `editor` hides a package `editor`.
 - Functions that change something are verbs (`insert`, `release`), questions read like questions (`is_empty`, `contains`), and values are nouns
@@ -104,5 +106,13 @@ All of these are from Blood 0.0.30.
 | Keep state in a layer | A `let` in a layer needs a type | `let uses: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)` |
 | Run tasks in the background | `Tasks.Live` is unknown | `std.tasks.PoolTasks`, until we move to a newer Blood |
 | Read bytes of a `str` | No `.as_bytes()` | Pass it to a parameter of type `[u8]`, or use `text.byte(i)` |
+| Call a `priv fn Editor.help` from another file of the same package | `no method .help` | A plain function: `priv fn help(mut editor: Editor)` |
+| Give a part of a text to a function that stores a clone of it, `Key.new(text[a..b])` | `view_escapes` | Let it take `move name: str`, and write `.clone()` at the call |
+| Keep the answer of a stored function: `.Some(read(options))` | `moved_read_param`: Blood thinks that it borrows | `.Some(read(options).clone())` |
+| Move a value in and out with `std.mem.swap` while it holds stored functions | `type_argument … a closure` | Keep the functions out of it. That's why `iv.commands()` is a function and not a field of `Editor` |
+| Use a `linear struct` of ours in a `fork` | `worker_violation` | Give the `fork` the channels themselves |
+| Compare with constants in a `match` | `unsupported_pattern`, if the constant comes from another one | A list and a loop, or `if` |
+| Search in an `if`: `if list.find { x => .. } is .Some(y)` | `syntax_error` | Parentheses: `list.find({ x => .. })` |
+| Save a file that may not exist yet | `std.sys.Fs.write` makes it readable only for its owner | `write_durable` for a new file, `write` for an old one |
 
 Found another one? Add a line.

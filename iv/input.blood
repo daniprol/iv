@@ -1,0 +1,57 @@
+/// What people do with the keyboard, and what happens then.
+namespace iv
+
+/// What a frontend passes on. It says the same in the terminal and on the desktop.
+@derive(Eq, Show)
+pub enum Input {
+    Key { key: vim.Key }
+    /// Text from the clipboard, with `\n` at the end of lines.
+    Paste { text: str }
+}
+
+pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
+    // Keys typed while the file loads are not lost: they are for its text.
+    if editor.buffers[editor.current()].loading {
+        editor.waiting.push(move input)
+        return
+    }
+    editor.message = ""
+    match input {
+        .Key { key } => if !Plugins.on_key(mut editor, key) { press(mut editor, key) }
+        .Paste { text } => paste(mut editor, text)
+    }
+}
+
+/// Handles what came in while a file was loading.
+priv fn handle_waiting(mut editor: Editor) needs { Plugins } {
+    for input in move std.mem.take(mut editor.waiting) { editor.handle(input) }
+}
+
+/// A key goes to the keymaps first, and then to Vim.
+priv fn press(mut editor: Editor, key: vim.Key) {
+    match editor.keymaps.press(editor.vim.mode, key) {
+        .Found { target } => run_target(mut editor, target)
+        .Waiting => {}
+        .Nothing { keys } => for unused in keys { press_in_vim(mut editor, unused) }
+    }
+}
+
+priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
+    let current = editor.current()
+    let edits_before = editor.buffers[current].new_edits.len()
+    let outcome = editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
+    move_other_windows(mut editor, edits_before)
+    match outcome {
+        .Run { command } => editor.run(command)
+        .Done | .Pending | .Unknown => {}
+    }
+}
+
+priv fn paste(mut editor: Editor, text: str) {
+    if editor.vim.mode == .CommandLine {
+        // The command line has one line.
+        editor.vim.command_line.push(text.replace("\n", " "))
+    } else {
+        editor.insert(text)
+    }
+}

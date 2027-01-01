@@ -1,0 +1,67 @@
+namespace view
+
+/// In these tests every character is one cell wide.
+priv fn cells(text: str) -> f64 { std.text.char_count(text).to_f64() }
+
+priv fn rows_of(editor: iv.Editor, width: f64, height: u64) -> Vec<Row> {
+    rows(editor, editor.windows[0], width, height, cells)
+}
+
+/// The rows as plain texts.
+priv fn texts(rows: Vec<Row>) -> Vec<str> {
+    rows.map { row =>
+        let all = ""
+        for span in row.spans { all.push(span.text) }
+        all
+    }
+}
+
+test "only what fits is shown" {
+    let editor = iv.Editor.new("first\nsecond\nthird")
+    assert texts(rows_of(editor, 4.0, 2)) == ["firs", "seco"]
+    editor.windows[0].top_line = 2
+    assert texts(rows_of(editor, 80.0, 5)) == ["third"]
+}
+
+test "tabs reach the next stop, and control characters are visible" {
+    let editor = iv.Editor.new("a\tb\r")
+    editor.options.tabstop = 4
+    let rows = rows_of(editor, 80.0, 1)
+    assert rows[0].spans == [Span { text: "a   b", tone: .Plain }, Span { text: "^M", tone: .Control }]
+}
+
+test "line numbers move the text to the right" {
+    let editor = iv.Editor.new("a\nb\n")
+    editor.options.number = true
+    let rows = rows_of(editor, 80.0, 5)
+    assert texts(rows) == ["  1 a", "  2 b"]
+    assert rows[0].cursors == [Cursor { x: 4.0, is_main: true }]
+}
+
+test "a selection has its own tone, and its cursor is where the head is" {
+    let editor = iv.Editor.new("abcd")
+    editor.windows[0].selections.all[0] = edit.Selection { anchor: 1, head: 3 }
+    let rows = rows_of(editor, 80.0, 1)
+    assert rows[0].spans[1] == Span { text: "bc", tone: .Selected }
+    assert rows[0].cursors == [Cursor { x: 3.0, is_main: true }]
+}
+
+test "the window follows the cursor" {
+    let text = edit.Text.from_str("1\n2\n3\n4\n5\n")
+    let window = iv.Window.new(1)
+    window.selections = edit.Selections.one(8)
+    follow_cursor(mut window, text, 2)
+    assert window.top_line == 3
+    window.selections = edit.Selections.one(2)
+    follow_cursor(mut window, text, 2)
+    assert window.top_line == 1
+}
+
+test "the status line says where we are" {
+    let editor = iv.Editor.new("é\nab")
+    editor.windows[0].selections = edit.Selections.one(4)
+    assert status_line(editor) == " NORMAL  [no name]  2:2"
+    editor.vim.mode = .CommandLine
+    editor.vim.command_line = "w"
+    assert last_line(editor) == ":w"
+}

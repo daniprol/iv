@@ -1,0 +1,57 @@
+/// Insert mode: keys type text, at every cursor.
+namespace vim
+
+priv fn press_in_insert(
+    mut state: State, key: Key, mut buffer: edit.Buffer, mut selections: edit.Selections,
+) -> Outcome {
+    if key.character() is .Some(character) {
+        type_text(character, mut buffer, mut selections)
+        return .Done
+    }
+    if key.ctrl || key.alt { return .Unknown }
+    match key.name {
+        "Escape" => {
+            move_cursors(buffer.text, mut selections, left)
+            state.mode = .Normal
+        }
+        "Enter" => type_text("\n", mut buffer, mut selections)
+        "Tab" => type_text("\t", mut buffer, mut selections)
+        "Backspace" => delete_before(mut buffer, mut selections)
+        "Left" => move_cursors(buffer.text, mut selections, left)
+        "Right" => move_cursors(buffer.text, mut selections, right_while_typing)
+        "Down" => move_cursors(buffer.text, mut selections, down)
+        "Up" => move_cursors(buffer.text, mut selections, up)
+        _ => return .Unknown
+    }
+    .Done
+}
+
+/// Types the same text at every cursor. A paste in insert mode does this too.
+pub fn type_text(added: str, mut buffer: edit.Buffer, mut selections: edit.Selections) {
+    let changes: Vec<edit.Change> = []
+    for selection in selections.all {
+        changes.push(edit.Change { start: selection.head, end: selection.head, added: added.clone() })
+    }
+    change(move changes, mut buffer, mut selections)
+}
+
+/// Deletes the character before every cursor. At the start of a line that is the newline.
+priv fn delete_before(mut buffer: edit.Buffer, mut selections: edit.Selections) {
+    let changes: Vec<edit.Change> = []
+    for selection in selections.all {
+        let start = buffer.text.previous(selection.head)
+        if start < selection.head { changes.push(edit.Change { start, end: selection.head, added: "" }) }
+    }
+    if !changes.is_empty() { change(move changes, mut buffer, mut selections) }
+}
+
+priv fn change(move changes: Vec<edit.Change>, mut buffer: edit.Buffer, mut selections: edit.Selections) {
+    let edit_all = edit.Edit { changes: move changes }
+    selections.follow(edit_all)
+    let _ = buffer.apply(move edit_all)
+}
+
+/// While typing, the cursor can also stand after the last character of a line.
+priv fn right_while_typing(text: edit.Text, position: u64) -> u64 {
+    if position == text.line_end(text.line_at(position)) { position } else { text.next(position) }
+}

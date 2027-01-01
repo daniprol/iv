@@ -1,0 +1,43 @@
+/// Reading and saving files.
+namespace workers
+
+/// Larger files are refused for now.
+priv const MAX_FILE: u64 = 1_000_000_000
+
+priv fn read_file(buffer: u64, path: str) -> iv.Reply needs { std.sys.Fs } {
+    try {
+        // "Regular" also means that it doesn't wait for a pipe or a device that has nothing to say.
+        let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE)?
+        .FileRead { buffer, text: edit.Text.from_str(bytes.to_str()?) }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .FileMissing { buffer }
+        std.sys.IoError { kind, .. } => .ReadFailed { buffer, problem: "Can't open $path: ${kind.message()}." }
+        std.Malformed { .. } => .ReadFailed { buffer, problem: "Can't open $path: it isn't UTF-8 text." }
+    }
+}
+
+priv fn write_file(buffer: u64, revision: u64, path: str, text: edit.Text, overwrite: bool) -> iv.Reply
+    needs { std.sys.Fs } {
+    try {
+        // If the path is a link, we replace the file that it leads to, and not the link.
+        let target = std.sys.Fs.resolve(path)?
+        let exists = std.sys.Fs.exists(target)?
+        if exists && !overwrite {
+            return .WriteFailed { buffer, problem: "$path exists already. Replace it with :w! $path" }
+        }
+        save(target, text.to_str(), exists)?
+        .FileWritten { buffer, revision, path: path.clone() }
+    } catch {
+        std.sys.IoError { kind, .. } => .WriteFailed { buffer, problem: "Can't save $path: ${kind.message()}." }
+    }
+}
+
+/// Both ways write a new file next to the old one and then rename it, so a crash leaves one of the two and
+/// never half a file. `write` also keeps the permissions of the old file.
+priv fn save(path: str, text: str, exists: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if exists {
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    } else {
+        std.sys.Fs.write_durable(path, text, .Stable)?
+    }
+}

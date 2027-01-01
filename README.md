@@ -1,7 +1,49 @@
 # iv
 
-A modal text editor for the terminal and the desktop, inspired by Neovim, written in [Blood](https://github.com/anomalyco/blood) and set up in Lua.
+A modal text editor for the terminal and the desktop, inspired by Neovim. It is written in
+[Blood](https://github.com/anomalyco/blood) and set up in Lua.
+
+iv is at its very beginning. Today it opens a file in the terminal, moves with `h j k l`, inserts with `i`, and knows `:w`, `:q` and `:wq`.
+
+## Try it
+
+You need macOS 15 on Apple silicon or Linux, with Clang 16 or newer. In a clone of this repository:
+
+```sh
+tools/install_blood.sh
+~/.blood/bin/blood run app.main --release -- notes.txt
+```
+
+The first command installs Blood, in the version that iv needs, in the folder `~/.blood`.
+
+Settings are Lua, in `~/.config/iv/init.lua`:
+
+```lua
+iv.opt.number = true
+iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
+```
+
+## Find your way
+
+`app/run.blood` is the main loop, and a good place to start reading. From there:
+
+| Folder | What is in it |
+|:--|:--|
+| `edit` | The text, changes, selections |
+| `vim` | What keys do: modes and motions |
+| `iv` | The editor: buffers, windows, commands, options, keymaps, plugins |
+| `view` | Which rows are visible, and how they look |
+| `script` | Lua |
+| `workers` | Files, on another thread |
+| `term` | The terminal |
+| `app` | The program, which puts them together |
 
 - [docs/rfc.md](docs/rfc.md): how iv is built, and why
 - [docs/plan.md](docs/plan.md): what gets built, in which order
-- [docs/blood-style.md](docs/blood-style.md): how we write Blood
+- [docs/blood-style.md](docs/blood-style.md): how we write Blood, and what surprised us
+
+`tools/check.sh` runs all tests, and `tools/bench.sh` measures the speed. Both need Python 3 and `~/.blood/bin` in your `PATH`.
+
+## Licence
+
+[MIT](LICENSE). The skill in `.claude/skills/blood` is from Blood, and has [its own notice](.claude/skills/blood/LICENSE).

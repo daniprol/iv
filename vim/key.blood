@@ -1,0 +1,104 @@
+/// Keys, and how people write them in settings: `dw`, `<C-w>`, `<Esc>`.
+namespace vim
+
+/// `name` is the character that the key types, such as `a`, `A` or ` `. Keys that type nothing
+/// have a name: `Escape`, `Enter`, `Tab`, `Backspace`, `Delete`, `Insert`, `Left`, `Right`, `Up`,
+/// `Down`, `Home`, `End`, `PageUp`, `PageDown`, and `F1` to `F35`.
+@derive(Eq, Show)
+pub struct Key {
+    pub name: str
+    pub ctrl: bool = false
+    pub alt: bool = false
+    /// Only for keys with a name. For a letter, the name says it: `A`.
+    pub shift: bool = false
+}
+
+pub fn Key.new(move name: str) -> Key { Key { name: move name } }
+
+/// The character that this key types, if it types one.
+pub fn Key.character(key: Key) -> Option<str> {
+    if key.ctrl || key.alt || key.name.is_empty() { return .None }
+    // All names of keys that type nothing are longer than one character.
+    if is_one_character(key.name) { .Some(key.name.clone()) } else { .None }
+}
+
+/// Reads keys as people write them for Vim. What looks like `<this>` but isn't a key stands for its characters.
+pub fn keys(written: str) -> Vec<Key> {
+    let all: Vec<Key> = []
+    let at: u64 = 0
+    while at < written.len() {
+        if written.byte(at) == '<' && key_in_brackets(written, at) is .Some(found) {
+            at = found.end
+            all.push(found.key.clone())
+        } else {
+            let next = at + std.text.decode_char(written, at).len
+            all.push(Key.new(written[at..next].clone()))
+            at = next
+        }
+    }
+    all
+}
+
+priv struct Found { key: Key, end: u64 }
+
+/// The key that starts with the `<` at `start`.
+priv fn key_in_brackets(written: str, start: u64) -> Option<Found> {
+    let end = written.find_from(">", start + 1) catch { NotFound { .. } => return .None }
+    // `<C->>` is Ctrl and `>`, so it ends at the second `>`.
+    if written[start..end].ends_with("-") && written[end + 1..written.len()].starts_with(">") { end += 1 }
+    let key = Key.new("")
+    let rest = written[start + 1..end].clone()
+    while rest.len() > 2 && rest.byte(1) == '-' {
+        match rest.byte(0) {
+            'c' | 'C' => key.ctrl = true
+            'a' | 'A' | 'm' | 'M' => key.alt = true
+            's' | 'S' => key.shift = true
+            _ => return .None
+        }
+        rest = rest[2..rest.len()].clone()
+    }
+    let has_modifier = key.ctrl || key.alt || key.shift
+    if has_modifier && is_one_character(rest) {
+        key.name = move rest
+    } else if name_of(rest) is .Some(name) {
+        key.name = name.clone()
+    } else {
+        return .None
+    }
+    .Some(Found { key: move key, end: end + 1 })
+}
+
+priv fn is_one_character(text: str) -> bool { std.text.decode_char(text, 0).len == text.len() }
+
+/// Our name for a name of Vim's. Vim doesn't care about upper and lower case here.
+priv fn name_of(written: str) -> Option<str> {
+    let name = match std.text.ascii_lower_str(written) {
+        "esc" => "Escape"
+        "cr" | "enter" | "return" => "Enter"
+        "tab" => "Tab"
+        "bs" | "backspace" => "Backspace"
+        "del" | "delete" => "Delete"
+        "insert" => "Insert"
+        "left" => "Left"
+        "right" => "Right"
+        "up" => "Up"
+        "down" => "Down"
+        "home" => "Home"
+        "end" => "End"
+        "pageup" => "PageUp"
+        "pagedown" => "PageDown"
+        "space" => " "
+        "lt" => "<"
+        "bar" => "|"
+        "bslash" => "\\"
+        other => return function_key(other)
+    }
+    .Some(name.clone())
+}
+
+/// `F1` to `F35`.
+priv fn function_key(written: str) -> Option<str> {
+    if !written.starts_with("f") { return .None }
+    let number = std.num.parse_u64(written[1..written.len()]) ?? 0
+    if number >= 1 && number <= 35 { .Some("F$number") } else { .None }
+}

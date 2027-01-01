@@ -1,0 +1,68 @@
+/// Keys that people have given a new meaning.
+namespace iv
+
+pub struct Keymap {
+    pub mode: vim.Mode
+    /// One key or several, such as `<Space>f`.
+    pub keys: Vec<vim.Key>
+    pub target: Target
+    pub description: str = ""
+}
+
+/// What a keymap runs.
+@derive(Eq, Show)
+pub enum Target {
+    /// What you would type after `:`.
+    Command { line: str }
+    /// A function in a script. The package `script` knows it by this number.
+    Script { function: u64 }
+}
+
+pub struct Keymaps {
+    pub all: Vec<Keymap> = []
+    /// The first keys of a keymap with several.
+    pub pending: Vec<vim.Key> = []
+}
+
+priv enum Found {
+    Found { target: Target }
+    /// There are keymaps that go on from here.
+    Waiting
+    /// These keys have no keymap.
+    Nothing { keys: Vec<vim.Key> }
+}
+
+/// Adds a keymap. An older one with the same keys in the same mode goes away.
+pub fn Keymaps.set(mut keymaps: Keymaps, move keymap: Keymap) {
+    keymaps.all.retain { old => old.mode != keymap.mode || old.keys != keymap.keys }
+    keymaps.all.push(move keymap)
+}
+
+pub fn Keymaps.press(mut keymaps: Keymaps, mode: vim.Mode, key: vim.Key) -> Found {
+    keymaps.pending.push(key.clone())
+    let goes_on = false
+    for keymap in keymaps.all {
+        if keymap.mode != mode || !starts_with(keymap.keys, keymaps.pending) { continue }
+        if keymap.keys.len() == keymaps.pending.len() {
+            keymaps.pending.clear()
+            return .Found { target: keymap.target.clone() }
+        }
+        goes_on = true
+    }
+    if goes_on { .Waiting } else { .Nothing { keys: std.mem.take(mut keymaps.pending) } }
+}
+
+priv fn starts_with(keys: Vec<vim.Key>, start: Vec<vim.Key>) -> bool {
+    if keys.len() < start.len() { return false }
+    for i in 0..start.len() {
+        if keys[i] != start[i] { return false }
+    }
+    true
+}
+
+priv fn run_target(mut editor: Editor, target: Target) {
+    match target {
+        .Command { line } => editor.run(line)
+        .Script { function } => editor.script_calls.push(ScriptCall { function, argument: "" })
+    }
+}

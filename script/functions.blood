@@ -1,0 +1,83 @@
+/// The functions behind `iv.*` in Lua.
+///
+/// Each is an ordinary Blood function of iv. This file only takes the arguments from Lua and gives back
+/// the results.
+namespace script
+
+/// What is easier to write in Lua. A table with a metatable makes `iv.opt.number = true` a function call.
+priv const PRELUDE: str = "
+iv.opt = setmetatable({}, { __newindex = iv.set_option, __index = iv.get_option })
+iv.set_option, iv.get_option = nil, nil
+"
+
+priv fn add_functions(mut vm: luna.Vm<World>) {
+    // Runs a command, such as `iv.cmd("write")`.
+    vm.register("iv.cmd") { mut vm => try {
+        let line: str = vm.arg(1)?
+        vm.world.editor.run(line)
+    } }
+
+    // iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
+    vm.register("iv.keymap.set") { mut vm => try {
+        let mode_name: str = vm.arg(1)?
+        let keys: str = vm.arg(2)?
+        let function: luna.Value = vm.arg(3)?
+        let options: Option<KeymapOptions> = vm.arg(4)?
+        if !(function is .Function(_) | .Native(_)) { fail vm.fault("the third argument of iv.keymap.set has to be a function") }
+        let .Some(mode) = mode_named(mode_name) else { fail vm.fault("there is no mode '$mode_name'") }
+        let number = keep(mut vm, function)
+        let description = if options is .Some(given) { given.desc.clone() ?? "" } else { "" }
+        vm.world.editor.keymaps.set(iv.Keymap {
+            mode, keys: vim.keys(keys), target: .Script { function: number }, description
+        })
+    } }
+
+    // Called for `iv.opt.number = true`. The first argument is the table `iv.opt`.
+    vm.register("iv.set_option") { mut vm => try {
+        let name: str = vm.arg(2)?
+        let given: luna.Value = vm.arg(3)?
+        let value: iv.Value = match given {
+            .Bool(on) => .Switch { on }
+            .Number(_) => .Number { number: vm.arg(3)? }
+            .Text(_) => .Text { text: vm.arg(3)? }
+            _ => fail vm.fault("an option can't have this kind of value")
+        }
+        if vm.world.editor.options.set(name, value) is .Some(problem) { fail vm.fault(problem) }
+    } }
+
+    vm.register("iv.get_option") { mut vm => try {
+        let name: str = vm.arg(2)?
+        match vm.world.editor.options.get(name) {
+            .Some(.Switch { on }) => vm.give(on)?
+            .Some(.Number { number }) => vm.give(number)?
+            .Some(.Text { text }) => vm.give(text)?
+            .None => fail vm.fault("There is no option $name.")
+        }
+    } }
+
+    // It is our own script and always the same, so a mistake in it is a mistake in iv.
+    let problem: Option<str> = try { vm.run(PRELUDE, "iv")?; .None } catch { error => .Some(vm.explain(error)) }
+    assert problem is .None
+}
+
+@derive(luna.FromLua)
+priv struct KeymapOptions { desc: Option<str> }
+
+/// Keeps a Lua function for later. Answers its number.
+priv fn keep(mut vm: luna.Vm<World>, function: luna.Value) -> u64 {
+    let pin = vm.pin(function)
+    vm.world.functions.push(pin)
+    vm.world.functions.len() - 1
+}
+
+/// Modes have the letters of Neovim.
+priv fn mode_named(letter: str) -> Option<vim.Mode> {
+    match letter {
+        "n" => .Some(.Normal)
+        "i" => .Some(.Insert)
+        "v" | "x" => .Some(.Visual)
+        "o" => .Some(.OperatorPending)
+        "c" => .Some(.CommandLine)
+        _ => .None
+    }
+}

@@ -1,0 +1,92 @@
+/// Draws the editor in the terminal: the rows of the text, the status line, and the last line.
+namespace term
+
+/// The lines below the text: the status line, and one for messages and for `:`.
+priv const BARS: u64 = 2
+
+pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs {
+    terminal.HostSys, std.os.Libc, std.os.ExitCleanup
+} {
+    let width = screen.runtime.cols.to_u64()
+    let height = std.u64.saturating_sub(screen.runtime.rows.to_u64(), BARS)
+    let buffer = editor.current()
+    view.follow_cursor(mut editor.windows[editor.active], editor.buffers[buffer].text, height)
+    let rows = view.rows(editor, editor.windows[editor.active], width.to_f64(), height, cells)
+
+    screen.runtime.set_cursor_shape(cursor_shape(editor.vim.mode))
+    let _ = screen.runtime.render_with_canvas(
+        screen.host.now(),
+        { mut page =>
+            page.col(width: .Fill, height: .Fill) { mut page =>
+                page.canvas("text")
+                page.text(view.status_line(editor), .{ width: .Fill, reverse: true })
+                // An empty text would have no height, and the lines above would move.
+                page.text("${view.last_line(editor)} ", .{ width: .Fill })
+            }
+        },
+        { _, _, mut grid =>
+            draw_rows(mut grid, rows, width)
+            if editor.vim.mode == .CommandLine {
+                terminal.set_cursor(mut grid, cells(view.last_line(editor)).to_u64(), height + 1, true)
+            }
+        },
+    )
+    // If this fails, the terminal is gone, and `is_open` says so.
+    let _ = screen.runtime.flush(mut screen.host)
+}
+
+priv fn draw_rows(mut grid: terminal.Grid, rows: Vec<view.Row>, width: u64) {
+    for y in 0..rows.len() {
+        let x: u64 = 0
+        for span in rows[y].spans {
+            if x >= width { break }
+            x = terminal.put_str_clipped(mut grid, x, y, width - x, span.text, style_of(span.tone))
+        }
+        for cursor in rows[y].cursors { draw_cursor(mut grid, cursor, y, width) }
+    }
+}
+
+/// A terminal has one cursor. It is the main one; the others are cells with exchanged colours.
+priv fn draw_cursor(mut grid: terminal.Grid, cursor: view.Cursor, y: u64, width: u64) {
+    let x = std.num.min(cursor.x.to_u64(), width - 1)
+    if cursor.is_main {
+        terminal.set_cursor(mut grid, x, y, true)
+    } else {
+        let style = terminal.cell_style(grid, x, y)
+        let text = terminal.cell_text(grid, x, y)
+        let shown = if text.is_empty() { " " } else { text.clone() }
+        let _ = terminal.put_str_clipped(mut grid, x, y, width - x, shown, terminal.Style { attr: terminal.ATTR_REVERSE, ..style })
+    }
+}
+
+/// How many cells a text takes. Chinese characters and most emoji take two.
+priv fn cells(text: str) -> f64 { ui.tokens.str_width_with(text, .Unicode).to_f64() }
+
+priv fn cursor_shape(mode: vim.Mode) -> terminal.CursorShape {
+    match mode {
+        .Insert | .CommandLine => .Bar
+        .Replace | .OperatorPending => .Underline
+        .Normal | .Visual | .VisualLine | .VisualBlock => .Block
+    }
+}
+
+/// Uses the 16 colours that people choose in their terminal, until iv has themes.
+priv fn style_of(tone: view.Tone) -> terminal.Style {
+    match tone {
+        .Plain => plain(.Default)
+        .Keyword => plain(.Ansi { idx: 5 })
+        .Text => plain(.Ansi { idx: 2 })
+        .Comment | .LineNumber => plain(.Ansi { idx: 8 })
+        .Number => plain(.Ansi { idx: 3 })
+        .Type => plain(.Ansi { idx: 6 })
+        .Function => plain(.Ansi { idx: 4 })
+        .Control => plain(.Ansi { idx: 4 })
+        .Added => plain(.Ansi { idx: 2 })
+        .Removed | .Problem => plain(.Ansi { idx: 1 })
+        .Selected => terminal.Style { fg: .Default, bg: .Default, attr: terminal.ATTR_REVERSE }
+    }
+}
+
+priv fn plain(color: terminal.Color) -> terminal.Style {
+    terminal.Style { fg: color, bg: .Default, attr: terminal.ATTR_NONE }
+}

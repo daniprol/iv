@@ -1,0 +1,47 @@
+/// The line between the editor and the threads that work for it: requests go in, replies come out.
+///
+/// The program makes a channel for each, and lets `work` run on another thread. A channel is a queue that
+/// several threads can use. Ours have no limit, so that sending never waits. Few requests are ever open at
+/// the same time.
+namespace workers
+
+/// Passes on everything that the editor asks for, and leaves the list empty.
+pub fn submit(mut requests: Vec<iv.Request>, to_workers: std.sync.Channel<iv.Request>) {
+    for request in move std.mem.take(mut requests) {
+        // No worker keeps a copy of the text yet.
+        if request is .Edited { .. } { continue }
+        // It only fails after the channel is closed, and then nobody waits for a reply any more.
+        let _ = to_workers.try_send(move request)
+    }
+}
+
+/// The next reply, if one is there.
+pub fn next_reply(from_workers: std.sync.Channel<iv.Reply>) -> Option<iv.Reply> { from_workers.try_recv().ok() }
+
+/// Like `next_reply`, but waits for it for up to `milliseconds`. Only for the start, before the first picture.
+pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds: u64) -> Option<iv.Reply> {
+    from_workers.recv_timeout(milliseconds * 1_000_000).ok()
+}
+
+/// Answers requests, one after the other, until the channel is closed and empty. After each reply it calls
+/// `wake`, so that the main loop looks for it.
+pub fn work(to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ())
+    needs { std.sys.Fs } {
+    while true {
+        let request = to_workers.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if answer(request) is .Some(reply) {
+            let _ = from_workers.try_send(reply)
+            wake()
+        }
+    }
+}
+
+priv fn answer(request: iv.Request) -> Option<iv.Reply> needs { std.sys.Fs } {
+    match request {
+        .ReadFile { buffer, path } => .Some(read_file(buffer, path))
+        .WriteFile { buffer, revision, path, text, overwrite } => {
+            .Some(write_file(buffer, revision, path, text, overwrite))
+        }
+        .Edited { .. } => .None
+    }
+}

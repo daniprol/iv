@@ -1,0 +1,58 @@
+/// The Lua machine, as the rest of iv sees it: it runs scripts that change the editor.
+namespace script
+
+/// Everything that scripts can reach. The machine owns it.
+///
+/// Between two scripts, `editor` is an empty one that nobody uses. See `Engine.lend`.
+priv struct World {
+    editor: iv.Editor
+    /// Lua functions that the editor can call later. A `ScriptCall` has the place in this list.
+    functions: Vec<luna.Pin> = []
+}
+
+pub struct Engine { priv vm: luna.Vm<World> }
+
+pub fn Engine.new() -> Engine {
+    let vm = luna.Vm.new(World { editor: iv.Editor.new() })
+    add_functions(mut vm)
+    Engine { vm: move vm }
+}
+
+/// Runs a script, such as `init.lua`. Answers the message for the user if something went wrong.
+pub fn Engine.run(mut engine: Engine, mut editor: iv.Editor, source: str, name: str) -> Option<str> {
+    lend(mut engine, mut editor)
+    let problem: Option<str> = try { engine.vm.run(source, name)?; .None } catch { error => .Some(engine.vm.explain(error)) }
+    lend(mut engine, mut editor)
+    show_output(mut engine, mut editor)
+    problem
+}
+
+/// Runs the Lua functions that keymaps and commands have asked for.
+pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
+    for call in move std.mem.take(mut editor.script_calls) {
+        lend(mut engine, mut editor)
+        let problem = run_call(mut engine, call)
+        lend(mut engine, mut editor)
+        show_output(mut engine, mut editor)
+        if problem is .Some(message) { editor.message = message.clone() }
+    }
+}
+
+priv fn run_call(mut engine: Engine, call: iv.ScriptCall) -> Option<str> {
+    if call.function >= engine.vm.world.functions.len() { return .Some("This Lua function is gone.") }
+    let function = engine.vm.pinned(engine.vm.world.functions[call.function])
+    try {
+        let _: () = engine.vm.call_value(function, call.argument.clone())?
+        .None
+    } catch { error => .Some(engine.vm.explain(error)) }
+}
+
+/// Exchanges the editor with the one in the machine. Scripts change what the machine owns, so the editor
+/// moves in before a script runs, and out again after it. The texts themselves stay where they are.
+priv fn lend(mut engine: Engine, mut editor: iv.Editor) { std.mem.swap(mut engine.vm.world.editor, mut editor) }
+
+/// What a script prints is shown in the last line.
+priv fn show_output(mut engine: Engine, mut editor: iv.Editor) {
+    let output = engine.vm.take_output()
+    if !output.is_empty() { editor.message = output.trim() }
+}
