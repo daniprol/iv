@@ -39,6 +39,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `app` | The program, which puts them together |
 
 - [docs/rfc.md](docs/rfc.md): how iv is built, and why
+- [docs/speed.md](docs/speed.md): how fast iv is, next to Neovim, Helix and Zed
 - [docs/plan.md](docs/plan.md): what gets built, in which order
 - [docs/blood-style.md](docs/blood-style.md): how we write Blood, and what surprised us
 
