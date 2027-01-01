@@ -108,8 +108,10 @@ priv fn list_box(picker: iv.Picker, place: BoxPlace, column_width: f64, measure:
         rows.push(keys_row(picker, width, measure))
     }
     let selected_row: Option<u64> = if picker.results.is_empty() { .None } else { .Some(above + picker.selected - picker.top) }
+    let marked_rows: Vec<u64> = []
+    for i in picker.top..end { if picker.has_marked(picker.results[i]) { marked_rows.push(above + i - picker.top) } }
     BoxPicture {
-        place, title: start_of(picker.title, width, measure), rows, selected_row
+        place, title: start_of(picker.title, width, measure), rows, selected_row, marked_rows
         line_at: if above > 1 { .Some(1) } else { .None }
         clicks: .PickerList { first_row: above, first: picker.top, count: end - std.num.min(picker.top, end) }
     }
@@ -132,7 +134,8 @@ priv fn keys_row(picker: iv.Picker, width: f64, measure: str -> f64) -> Row {
 /// What stands in place of an empty list. Nothing while we are still searching.
 priv fn why_empty(picker: iv.Picker) -> str {
     let wants_words = picker.source is .Text { .. } && picker.query.trim().is_empty()
-    if wants_words { return "Type a word that is in the text." }
+    if wants_words { return "Type a word that is in the text, or / and a pattern." }
+    if !picker.problem.is_empty() { return picker.problem.clone() }
     if picker.progress != .Done { return "" }
     if picker.source is .Searched { .. } { return if picker.query.is_empty() { "Type what you are looking for." } else { "Nothing matches." } }
     if picker.total == 0 { "There is nothing here." } else { "Nothing matches." }
@@ -141,7 +144,8 @@ priv fn why_empty(picker: iv.Picker) -> str {
 /// What somebody has typed, and how much matches.
 priv fn prompt_row(picker: iv.Picker, width: f64, column_width: f64, measure: str -> f64) -> Row {
     let row = Row { line: 0, start: 0, spans: [] }
-    let count = count_text(picker)
+    let marked = if picker.marked.is_empty() { "" } else { "${picker.marked.len()} marked  " }
+    let count = "$marked${count_text(picker)}"
     // Two columns stay free: for the cursor, and between it and the numbers.
     let room = width - measure(count) - 2.0 * column_width
     let has_count = room >= width / 2.0
@@ -178,43 +182,68 @@ priv fn item_lines(
     let text_width = std.num.min(widest, MOST_TEXT_COLUMNS.to_f64() * column_width)
     let list = iv.FloatingBox { name: "picker", lines: [], selected: .Some(0) }
     for item in items {
-        if !item.detail.is_empty() {
+        if picker.source is .Text { .. } {
+            add_found_line(mut list, item, width, measure)
+        } else if !item.detail.is_empty() {
             let missing = std.num.max((text_width - measure(item.text)) / column_width, 0.0).ceil().to_u64()
             let room = width - std.num.max(text_width, measure(item.text)) - 2.0 * column_width
             add_with_detail(mut list, with_short_detail(item, room, measure), missing)
         } else {
-            // The end of a path says the most. Of a line of text, it's the start.
-            let cut = if picker.source is .Files { .. } { start_that_fits(item.text, width, measure) } else { 0 }
+            // The end of a path says the most.
+            let cut = if picker.source is .Files { .. } { start_that_fits(item.text, width, measure) } else { start_near_match(item, width, measure) }
             add_from(mut list, item, cut)
             if picker.source is .Files { .. } { add_folder_tone(mut list) }
-            if item.choice is .GoTo { path, line, .. } { add_place_tone(mut list, item, "$path:${line + 1}:") }
         }
     }
     list
 }
 
-/// Adds the text of an item without its first `cut` bytes.
-priv fn add_from(mut list: iv.FloatingBox, item: iv.PickerItem, cut: u64) {
+/// Adds the text of an item without its first `cut` bytes, and behind something else.
+priv fn add_from(mut list: iv.FloatingBox, item: iv.PickerItem, cut: u64, before: str = "") {
     let line = list.lines.len()
-    let sign = if cut > 0 { "…" } else { "" }
-    list.lines.push("$sign${item.text[cut..item.text.len()]}")
+    let shown_before = if cut > 0 { "$before…" } else { before.clone() }
+    list.lines.push("$shown_before${item.text[cut..item.text.len()]}")
     for part in item.matched {
         if part.end <= cut { continue }
-        let start = std.num.max(part.start, cut) - cut + sign.len()
-        list.highlights.push(iv.Highlight { line, start, end: part.end - cut + sign.len(), tone: .Matched })
+        let start = std.num.max(part.start, cut) - cut + shown_before.len()
+        list.highlights.push(iv.Highlight { line, start, end: part.end - cut + shown_before.len(), tone: .Matched })
     }
+}
+
+/// Adds a line of a file, behind its place: `app/main.blood:12: pub fn main()`. If there isn't enough room, the place loses its
+/// start first, because people look for the text. The place stands out less.
+priv fn add_found_line(mut list: iv.FloatingBox, item: iv.PickerItem, width: f64, measure: str -> f64) {
+    let place = "${item.detail}: "
+    if measure(place) + measure(item.text) > width {
+        // The name of the file stays, unless it is a very long one.
+        let name = measure("…/${place[name_start(place)..place.len()]}")
+        let least = std.num.clamp(name, width / 3.0, width / 2.0)
+        let cut = start_that_fits(place, std.num.max(width - measure(item.text), least), measure)
+        if cut > 0 { place = "…${place[cut..place.len()]}" }
+    }
+    add_from(mut list, item, start_near_match(item, width - measure(place), measure), place)
+    list.highlights.push(iv.Highlight { line: list.lines.len() - 1, start: 0, end: place.len(), tone: .Comment })
+}
+
+/// Where a text has to start so that the first thing that the query has found in it is visible. 0 if it is anyway.
+priv fn start_near_match(item: iv.PickerItem, room: f64, measure: str -> f64) -> u64 {
+    if item.matched.is_empty() || measure(item.text) <= room { return 0 }
+    let match_end = std.num.min(item.matched[0].end, item.text.len())
+    if measure("${item.text[0..match_end]}…") < room { return 0 }
+    // Half of the room is for what stands before it.
+    let start = std.num.min(item.matched[0].start, match_end)
+    while start > 0 {
+        let one_more = std.text.prev_grapheme(item.text, start)
+        if measure("…${item.text[one_more..match_end]}") > room / 2.0 { return start }
+        start = one_more
+    }
+    start
 }
 
 /// Makes the folder of the last line less visible, so that the names of files stand out.
 priv fn add_folder_tone(mut list: iv.FloatingBox) {
     let line = list.lines.len() - 1
     list.highlights.push(iv.Highlight { line, start: 0, end: name_start(list.lines[line]), tone: .Comment })
-}
-
-/// Makes the place at the start of a line that was found less visible, so that its text stands out.
-priv fn add_place_tone(mut list: iv.FloatingBox, item: iv.PickerItem, place: str) {
-    if !item.text.starts_with(place) { return }
-    list.highlights.push(iv.Highlight { line: list.lines.len() - 1, start: 0, end: place.len(), tone: .Comment })
 }
 
 /// The item with a detail that fits, and only those matched parts that are still there.
@@ -244,8 +273,16 @@ priv fn add_with_detail(mut list: iv.FloatingBox, item: iv.PickerItem, missing: 
     list.highlights.push(iv.Highlight { line, start, end: item.text.len() + between.len() + item.detail.len(), tone: .Comment })
 }
 
+/// Where a path has to start so that its end fits behind a `…`, or 0 if all of it fits. Folders stay whole if they can:
+/// `…/picker/keys.blood`.
+priv fn start_that_fits(path: str, width: f64, measure: str -> f64) -> u64 {
+    let start = end_that_fits(path, width, measure)
+    if start == 0 { return 0 }
+    path.find_from("/", start) ?? start
+}
+
 /// Where the longest end of a text starts that fits behind a `…`, or 0 if all of it fits.
-priv fn start_that_fits(text: str, width: f64, measure: str -> f64) -> u64 {
+priv fn end_that_fits(text: str, width: f64, measure: str -> f64) -> u64 {
     if measure(text) <= width { return 0 }
     let start: u64 = 0
     while start < text.len() {

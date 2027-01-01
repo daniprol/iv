@@ -5,7 +5,7 @@ priv fn picker_commands() -> Vec<Command> {
     [
         Command {
             name: "pick", short: "pick", run: pick_command
-            description: "Finds something by a few letters of it: files, text, buffers, commands, or what you had open lately. Without a word, files. After files and text, the name of a folder can follow."
+            description: "Finds something by a few letters of it: files, text, the word at the cursor, buffers, commands, or what you had open lately. Without a word, files. After files and text, the name of a folder can follow. With the word last, opens the last list again where you left it."
         }
     ]
 }
@@ -18,10 +18,43 @@ priv fn pick_command(mut editor: Editor, arguments: Arguments) {
         "" | "files" => editor.open_picker("Files", .Files { folder })
         "text" => editor.open_picker("Text", .Text { folder })
         "buffers" => editor.open_picker("Buffers", .List { items: buffer_items(editor) })
+        "word" => {
+            let query = text_to_find(editor)
+            if editor.vim.mode.is_visual() { press_in_vim(mut editor, vim.Key.new("Escape")) }
+            editor.open_picker("Text", .Text { folder }, query)
+        }
+        "last" => editor.open_last_picker()
         "recent" => open_recent_picker(mut editor, .Recent)
         "commands" => editor.open_picker("Commands and keys", .List { items: command_items(editor) })
-        _ => editor.show_problem("There is no picker $kind. There are files, text, buffers, recent and commands.")
+        _ => editor.show_problem("There is no picker $kind. There are files, text, word, buffers, recent, commands and last.")
     }
+}
+
+/// What is selected, or the word at the cursor or after it, as a query.
+priv fn text_to_find(editor: Editor) -> str {
+    let text = editor.buffers[editor.current()].text
+    let selection = editor.windows[editor.active].selections.all[editor.windows[editor.active].selections.main]
+    let line_end = text.line_end(text.line_at(selection.start()))
+    let (start, end) = (selection.start(), selection.end())
+    if editor.vim.mode.is_visual() {
+        // The picker finds lines, so only the first one of them makes sense.
+        end = std.num.min(text.next(end), line_end)
+    } else {
+        while start < line_end && kind_of_byte(text.byte(start)) == .Space { start = text.next(start) }
+        if start == line_end { return "" }
+        let word = word_at(text, start)
+        start = word.start()
+        end = text.next(word.end())
+    }
+    as_query(text.slice(std.num.min(start, end), end))
+}
+
+/// The query that finds exactly this text. Some signs mean something in a query, and the line is found without them too.
+priv fn as_query(text: str) -> str {
+    let plain = text.trim()
+    while plain.starts_with("/") || plain.starts_with("^") || plain.starts_with("!") || plain.starts_with("'") { plain = plain[1..plain.len()].trim() }
+    while plain.ends_with("$") { plain = plain[0..plain.len() - 1].trim() }
+    plain.replace(" ", "\\ ")
 }
 
 /// What was in a window since iv started, the last one first. The text of the active window isn't there, so Enter

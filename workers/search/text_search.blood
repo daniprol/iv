@@ -24,23 +24,30 @@ priv struct SearchedFile {
 /// The search is over if there are no more files, or if it has found more lines than anybody reads.
 priv fn look_in_next_file(mut search: Search, mut files: FileList) needs { std.sys.Fs } {
     while search.found.searched == files.paths.len() && !files.is_complete { find_more(mut files) }
-    if search.query.trim().is_empty() || search.found.searched == files.paths.len() {
+    if finds_nothing(search.text) || search.found.searched == files.paths.len() {
         search.is_done = true
         return
     }
-    let path = path_of(files, search.found.searched)
-    let shown_path = shown_path(files, search.found.searched)
+    let index = search.found.searched
     search.found.searched += 1
-    if read_searched(path) is .Some(text) {
-        add_matching_lines(search.query, SearchedFile { path, shown_path, text }, mut search.found.items)
+    if !wants_file(search.text, files.paths[index]) { return }
+    let path = path_of(files, index)
+    if text_to_search(path, files) is .Some(text) {
+        add_matching_lines(search.text, SearchedFile { path, shown_path: shown_path(files, index), text }, mut search.found.items)
     }
     search.is_done = search.found.items.len() >= iv.MOST_RESULTS
+}
+
+/// What somebody has typed and not saved yet counts, and not what is in the file.
+priv fn text_to_search(path: str, files: FileList) -> Option<str> needs { std.sys.Fs } {
+    if files.unsaved.find({ open => open.path == path }) is .Some(open) { .Some(open.text.to_str()) } else { read_searched(path) }
 }
 
 priv fn matching_lines(search: Search) -> iv.Reply {
     let items = search.found.items.clone()
     .SearchFound {
         search: search.number, matching: items.len(), items, total: search.found.searched, is_done: search.is_done
+        problem: search.text.problem.clone()
     }
 }
 
@@ -58,54 +65,41 @@ priv fn is_binary(bytes: [u8]) -> bool {
     !has_byte_order_mark(bytes) && std.bytes.find_byte_opt(start, 0) is .Some(_)
 }
 
-priv fn add_matching_lines(query: str, file: SearchedFile, mut items: Vec<iv.PickerItem>) {
-    let matcher = fuzzy.Matcher.new(.Smart)
-    let .Some(word) = word_to_look_for(query) else { return }
-    let searched = fuzzy.AnchorSlot.new(word, fuzzy.fold_of(.Smart, word))
+priv fn add_matching_lines(query: TextQuery, file: SearchedFile, mut items: Vec<iv.PickerItem>) {
     let bytes = std.bytes.of_str(file.text)
     let line: u64 = 0
     let start: u64 = 0
     while start < bytes.len() && items.len() < iv.MOST_RESULTS {
-        // Looking for one word in the whole rest is much faster than looking at each line.
-        let .Some(span) = matcher.anchored_span(searched, bytes[start..bytes.len()], .Exact) else { return }
-        let hit = start + span.start
+        // Looking in the whole rest at once is much faster than looking at each line.
+        let .Some(hit) = next_place(query, bytes, start) else { return }
         while std.bytes.find_byte_opt(bytes[start..hit], '\n') is .Some(newline) {
             line += 1
             start += newline + 1
         }
         let length = std.bytes.find_byte_opt(bytes[start..bytes.len()], '\n') ?? bytes.len() - start
         let content = file.text[start..start + length].clone()
-        if matcher.rank_lines(query, [content.clone()], 1, .Exact).len() > 0 { items.push(line_item(query, file, line, content)) }
+        let parts = matched_in(query, content)
+        if !parts.is_empty() { items.push(line_item(parts, file, line, content)) }
         line += 1
         start += length + 1
     }
 }
 
-/// The longest word that has to be in each line that matches. It is the one that the fewest lines have.
-priv fn word_to_look_for(query: str) -> Option<str> {
-    let longest = ""
-    for term in fuzzy.parse_terms(query, .Exact) {
-        if !term.negate && iv.anchor_of(term.kind) is .Some(_) && term.text.len() > longest.len() { longest = term.text.clone() }
-    }
-    if longest.is_empty() { .None } else { .Some(longest) }
-}
-
-/// What the list shows for a line: `app/main.blood:12: pub fn main()`.
-priv fn line_item(query: str, file: SearchedFile, line: u64, content: str) -> iv.PickerItem {
-    let matched = iv.matched_parts(query, content, .Words)
-    let column = if matched.is_empty() { 0 } else { matched[0].start }
+/// A line for the list. Its place, such as `app/main.blood:12`, is the detail.
+priv fn line_item(matched: Vec<iv.MatchedPart>, file: SearchedFile, line: u64, content: str) -> iv.PickerItem {
+    let column = matched[0].start
     let indent: u64 = 0
     while indent < content.len() && (content.byte(indent) == ' ' || content.byte(indent) == '\t') { indent += 1 }
     // Of a long line, we show the part with the match.
     let start = if column > MAX_LINE / 2 { content.floor_char_boundary(column - MAX_LINE / 2) } else { std.num.min(indent, column) }
     let end = content.floor_char_boundary(std.num.min(start + MAX_LINE, content.len()))
-    let place = "${file.shown_path}:${line + 1}: "
     let shown: Vec<iv.MatchedPart> = []
     for part in matched {
         if part.start < start || part.end > end { continue }
-        shown.push(iv.MatchedPart { start: part.start - start + place.len(), end: part.end - start + place.len() })
+        shown.push(iv.MatchedPart { start: part.start - start, end: part.end - start })
     }
     iv.PickerItem {
-        text: "$place${content[start..end]}", matched: shown, choice: .GoTo { path: file.path.clone(), line, column }
+        text: content[start..end].clone(), detail: "${file.shown_path}:${line + 1}", matched: shown
+        choice: .GoTo { path: file.path.clone(), line, column }
     }
 }

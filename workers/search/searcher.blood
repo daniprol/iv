@@ -21,7 +21,8 @@ priv struct Search {
     number: u64 = 0
     kind: iv.SearchKind = iv.SearchKind.Files
     query: str = ""
-    /// Only for text.
+    /// Both are only for text.
+    text: TextQuery = TextQuery {}
     found: FoundLines = FoundLines {}
     is_done: bool = true
 }
@@ -53,11 +54,18 @@ priv fn search_when_asked(
 
 /// Remembers what somebody wants, and forgets what they wanted before.
 priv fn take_search_request(mut searcher: Searcher, request: iv.Request, folders: Folders) needs { std.sys.Fs } {
-    if request is .Search { search, kind, start, folder, query } {
+    if request is .Search { search, kind, start, folder, query, recent, open, unsaved } {
         if searcher.files.start != start || searcher.files.folder != .Some(folder.clone()) {
-            searcher.files = files_in(start, folder, folders)
+            let before = recent.clone()
+            before.append_move(remembered_files(folders))
+            // The file that is open now is the only one that nobody looks for.
+            before.retain { path => path != open }
+            searcher.files = files_in(start, folder, folders, before)
         }
-        searcher.search = Search { number: search, kind, query: query.clone(), is_done: false }
+        // They only come with the first search of a picker, because nobody types into a text while it is open.
+        for text in unsaved { searcher.files.unsaved.push(iv.UnsavedText { path: text.path.clone(), text: text.text.clone() }) }
+        let text = if kind == .Text { read_query(query) } else { TextQuery {} }
+        searcher.search = Search { number: search, kind, query: query.clone(), text, is_done: false }
     } else if request is .ReadPreview { path, line } {
         searcher.preview = .Some(WantedPreview { path: path.clone(), line })
     } else if request is .StopSearch {
@@ -85,7 +93,7 @@ priv fn search_one_step(mut searcher: Searcher) -> iv.Reply needs { std.sys.Fs, 
 
 /// The files whose paths match.
 priv fn matching_files(search: Search, files: FileList) -> iv.Reply {
-    let ranking = iv.rank(search.query, files.paths, .Letters, iv.MOST_RESULTS)
+    let ranking = iv.rank(search.query, files.paths, .Letters, iv.MOST_RESULTS, files.recent.len())
     let items: Vec<iv.PickerItem> = []
     for i in ranking.best {
         let path = shown_path(files, i)

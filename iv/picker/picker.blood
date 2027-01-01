@@ -22,26 +22,35 @@ pub struct Picker {
     pub results: Vec<PickerItem> = []
     /// The place in `results` of the item that Enter chooses.
     pub selected: u64 = 0
+    /// Items that somebody has marked with Tab, to do something with all of them. They stay when the query changes.
+    pub marked: Vec<PickerItem> = []
     /// The first item that is visible. Whoever draws the list sets this.
     pub top: u64 = 0
     /// How many items match, and how many there are.
     pub matching: u64 = 0
     pub total: u64 = 0
     pub progress: Progress = Progress.Done
+    /// Why nothing matches, if the query isn't right.
+    pub problem: str = ""
     /// More about the selected item, or nothing if there is nothing to see.
     pub preview: Option<Preview> = .None
     /// The item that `preview` is about, or will be when it is there.
     priv previewed: Option<PickerItem> = .None
     /// The number of the newest search. Results with another number are too late.
     priv search: u64 = 0
-    /// Somebody has pressed Enter, or another key that chooses, before there were results. We do it when they are there.
-    priv choosing: Option<str> = .None
+    /// Somebody has pressed Enter, Down or another key for an item before there were results. We do it when they are there, and
+    /// all keys after it wait in `editor.waiting`.
+    priv held: Option<str> = .None
     /// What a plugin or a script has brought until now, for `PickerSource.Brought`.
     priv brought: Vec<PickerItem> = []
     /// What the query looks at, for each of them. Making it for 100,000 items takes longer than the search.
     priv searched: Vec<str> = []
     /// A script has opened it, and not iv or a plugin.
     priv is_of_script: bool = false
+    /// Somebody waits for the answer, so it makes no sense to open this one again later.
+    pub is_question: bool = false
+    /// Somebody has opened this one again, and was here before. Selected as soon as it is found.
+    priv place: Option<PickerItem> = .None
 }
 
 /// Where the items come from.
@@ -102,6 +111,11 @@ pub enum Choice {
     RunAction { action: u64 }
 }
 
+/// Whether it makes sense to choose this together with others.
+priv fn fits_with_others(choice: Choice) -> bool { choice is .Open { .. } | .OpenRecent { .. } | .GoTo { .. } | .ShowBuffer { .. } | .Tell }
+
+pub fn Picker.has_marked(picker: Picker, item: PickerItem) -> bool { picker.marked.any { marked => marked.is_same(item) } }
+
 /// How far the workers are with the search for this query.
 @derive(Copy, Eq, Show)
 pub enum Progress {
@@ -126,11 +140,26 @@ pub fn Editor.open_picker(mut editor: Editor, title: str, move source: PickerSou
 
 priv fn start_picker(mut editor: Editor, move picker: Picker) {
     editor.close_picker()
+    picker.number = editor.next_picker
+    editor.next_picker += 1
+    show_picker(mut editor, move picker)
+}
+
+priv fn show_picker(mut editor: Editor, move picker: Picker) {
     editor.picker = move picker
     editor.picker.is_open = true
-    editor.picker.number = editor.next_picker
-    editor.next_picker += 1
     find_results(mut editor)
+}
+
+/// Opens the last picker again, with its query, at the same item. It looks for everything again. For a plugin or a script it is
+/// the same picker, with the same number.
+pub fn Editor.open_last_picker(mut editor: Editor) {
+    let .Some(last) = editor.last_picker.clone() else {
+        editor.show_problem("There is no last list. Open one first, for example with :pick text.")
+        return
+    }
+    editor.close_picker()
+    show_picker(mut editor, last)
 }
 
 pub fn Editor.close_picker(mut editor: Editor) {
@@ -140,7 +169,12 @@ pub fn Editor.close_picker(mut editor: Editor) {
 }
 
 priv fn forget_picker(mut editor: Editor) {
-    editor.picker = Picker {}
+    let old = std.mem.replace(mut editor.picker, Picker {})
+    if !old.is_question {
+        // Only what we need to start it again. The items may take much memory.
+        let Picker { number, title, source, keys, query, is_of_script, .. } = old.clone()
+        editor.last_picker = .Some(Picker { number, title, source, keys, query, is_of_script, place: old.results.get_cloned(old.selected) })
+    }
     editor.requests.push(.StopSearch)
 }
 
@@ -165,8 +199,9 @@ priv fn find_results(mut editor: Editor) {
         show_brought(mut editor)
         return
     }
+    // The workers keep them until the picker is closed.
+    let unsaved = if editor.picker.source is .Text { .. } && editor.picker.search == 0 { unsaved_texts(editor) } else { [] }
     let search = editor.next_search
-    let start = editor.folder.clone()
     editor.next_search += 1
     editor.picker.search = search
     match editor.picker.source {
@@ -183,19 +218,31 @@ priv fn find_results(mut editor: Editor) {
             show_results(mut editor, found.items, found.matching, index.entries.len())
             editor.picker.progress = .Done
         }
-        .Files { folder } => {
-            editor.picker.progress = .Waiting
-            editor.requests.push(.Search { search, kind: .Files, start, folder: folder.clone(), query })
-        }
-        .Text { folder } => {
-            editor.picker.progress = .Waiting
-            editor.requests.push(.Search { search, kind: .Text, start, folder: folder.clone(), query })
-        }
+        .Files { folder } => ask_workers(mut editor, .Files, folder, [])
+        .Text { folder } => ask_workers(mut editor, .Text, folder, unsaved)
         .Brought { .. } | .Searched { .. } => {
             editor.picker.progress = .Waiting
             tell_user(mut editor, .ItemsWanted { list: search, query })
         }
     }
+}
+
+priv fn ask_workers(mut editor: Editor, kind: SearchKind, folder: str, move unsaved: Vec<UnsavedText>) {
+    editor.picker.progress = .Waiting
+    let query = editor.picker.query.clone()
+    if kind == .Files { query = file_and_line(query).file }
+    editor.requests.push(.Search {
+        search: editor.picker.search, kind, start: editor.folder.clone(), folder: folder.clone(), query
+        recent: editor.recent_files.clone(), open: editor.buffers[editor.current()].path.clone() ?? "", unsaved
+    })
+}
+
+priv fn unsaved_texts(editor: Editor) -> Vec<UnsavedText> {
+    let texts: Vec<UnsavedText> = []
+    for buffer in editor.buffers {
+        if buffer.path is .Some(path) && buffer.is_changed() { texts.push(UnsavedText { path: path.clone(), text: buffer.text.clone() }) }
+    }
+    texts
 }
 
 /// Shows those of the items that match the query.
@@ -227,8 +274,11 @@ pub fn PickerItem.searched(item: PickerItem) -> str {
 }
 
 /// Whether this is the same item, maybe from another search.
-pub fn PickerItem.is_same(item: PickerItem, other: PickerItem) -> bool {
-    item.number == other.number && item.choice == other.choice && item.text == other.text && item.detail == other.detail
+pub fn PickerItem.is_same(item: PickerItem, other: PickerItem) -> bool { item.number == other.number && item.looks_like(other) }
+
+/// Whether this is the same for people. A plugin that brings its items once more may give them other numbers.
+priv fn PickerItem.looks_like(item: PickerItem, other: PickerItem) -> bool {
+    item.choice == other.choice && item.text == other.text && item.detail == other.detail
 }
 
 /// What the workers have found so far.
@@ -236,14 +286,23 @@ priv fn take_results(
     mut editor: Editor, search: u64, move items: Vec<PickerItem>, matching: u64, total: u64, is_done: bool,
 ) needs { Plugins } {
     if !editor.picker.is_open || editor.picker.search != search { return }
+    if editor.picker.source is .Files { .. } { items = at_line_of_query(editor.picker.query, items) }
     show_results(mut editor, items, matching, total)
     editor.picker.progress = if is_done { .Done } else { .Searching }
-    choose_when_found(mut editor)
+    press_held_key(mut editor)
 }
 
 /// Does what somebody wanted before there were results, if they are there now.
-priv fn choose_when_found(mut editor: Editor) needs { Plugins } {
-    let .Some(keys) = editor.picker.choosing.clone() else { return }
+priv fn press_held_key(mut editor: Editor) needs { Plugins } {
+    let .Some(keys) = editor.picker.held.clone() else { return }
+    if goes_in_list(keys) {
+        let is_at_place = editor.picker.place is .None || editor.picker.selected > 0
+        if editor.picker.progress == .Done || editor.picker.progress == .Searching && is_at_place {
+            go_in_list(mut editor, keys)
+            handle_waiting(mut editor)
+        }
+        return
+    }
     let is_first_known = match editor.picker.progress {
         .Waiting => false
         // Until all are there, the best one may be missing. Here they stay in the order in which they are found.
@@ -255,13 +314,14 @@ priv fn choose_when_found(mut editor: Editor) needs { Plugins } {
 
 /// Puts new results in the list. Somebody who has gone down the list stays at the same item, if it is still there.
 priv fn show_results(mut editor: Editor, move items: Vec<PickerItem>, matching: u64, total: u64) {
-    let old: Option<PickerItem> = if editor.picker.selected > 0 { editor.picker.results.get_cloned(editor.picker.selected) } else { .None }
+    let old = if editor.picker.selected > 0 { editor.picker.results.get_cloned(editor.picker.selected) } else { editor.picker.place.clone() }
     editor.picker.results = move items
     editor.picker.matching = matching
     editor.picker.total = total
     editor.picker.selected = 0
     if old is .Some(before) {
-        editor.picker.selected = editor.picker.results.find_index({ item => item.is_same(before) }) ?? 0
+        let results = editor.picker.results
+        editor.picker.selected = results.find_index({ item => item.is_same(before) }) ?? (results.find_index({ item => item.looks_like(before) }) ?? 0)
     }
     show_preview(mut editor)
 }

@@ -72,9 +72,9 @@ The list is there as soon as Git has written the first lines. In a project with 
 | `title` | Stands above the list |
 | `items` | A table of items, or a function that gives them. It gets a function, here `give`, and can call it as often as it likes |
 | `search` | Instead of `items`: a function that finds the items itself. It gets the query and `give`, each time that somebody types. iv shows what it finds in the same order |
-| `choose` | What to do with the chosen item. It gets the item and the query. Without it, iv opens the file of the item |
+| `choose` | What to do with the chosen item. It gets the item and the query, once for each marked item. Without it, iv opens the file of the item |
 | `preview` | A function that answers a text for an item. Or `true`, if the items come from a function and have a `path` or a `preview` |
-| `keys` | More keys, each with a function and a description. The function gets a table of items, because there may be several one day |
+| `keys` | More keys, each with a function and a description. The function gets a table: the selected item, or all that somebody has marked with `Tab` |
 | `query` | What is typed already when the list opens |
 
 An item is a text, or a table. iv looks at these names, and you can add others for yourself:
@@ -185,6 +185,7 @@ priv fn item_of(line: str) -> iv.PickerItem {
 | `on_lines` | A program with `tells_lines: true`, and the event `.JobWrote` |
 
 Each picker ends with one `.Chosen` or one `.Closed`. Answers that come too late do nothing, so you don't have to check.
+With `:pick last`, the same picker can come back. It has the same number, and asks for its items again.
 
 Both examples are in the repository: [commits](../../lua/plugins/commits.lua) and [changed](../../blood/plugins/changed/plugin.blood).
 
