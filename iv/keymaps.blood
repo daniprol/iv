@@ -60,10 +60,21 @@ priv fn first_keymap(keys: str, line: str, description: str) -> Keymap {
 /// The same for Insert mode.
 priv fn typing_keymap(keys: str, line: str, description: str) -> Keymap { Keymap { mode: .Insert, ..first_keymap(keys, line, description) } }
 
+/// Whether these keys run it in this mode. Many keymaps start with the same key, such as `<Space>`. So this looks at the last one first,
+/// which makes iv start faster with many plugins.
+priv fn Keymap.is_for(keymap: Keymap, mode: vim.Mode, keys: Vec<vim.Key>) -> bool {
+    if keymap.mode != mode || keymap.keys.len() != keys.len() { return false }
+    for i in 1..=keys.len() {
+        let place = keys.len() - i
+        if keymap.keys[place] != keys[place] { return false }
+    }
+    true
+}
+
 /// Adds a keymap. An older one with the same keys in the same mode goes away.
 pub fn Keymaps.set(mut keymaps: Keymaps, move keymap: Keymap) {
-    let is_old = keymaps.all.any { old => old.mode == keymap.mode && old.keys == keymap.keys }
-    if is_old { keymaps.all.retain { old => old.mode != keymap.mode || old.keys != keymap.keys } }
+    let is_old = keymaps.all.any { old => old.is_for(keymap.mode, keymap.keys) }
+    if is_old { keymaps.all.retain { old => !old.is_for(keymap.mode, keymap.keys) } }
     keymaps.all.push(move keymap)
     keymaps.changes += 1
 }
@@ -71,14 +82,14 @@ pub fn Keymaps.set(mut keymaps: Keymaps, move keymap: Keymap) {
 /// Removes a keymap. Answers whether there was one.
 pub fn Keymaps.remove(mut keymaps: Keymaps, mode: vim.Mode, keys: Vec<vim.Key>) -> bool {
     let before = keymaps.all.len()
-    keymaps.all.retain { keymap => keymap.mode != mode || keymap.keys != keys }
+    keymaps.all.retain { keymap => !keymap.is_for(mode, keys) }
     keymaps.changes += 1
     keymaps.all.len() < before
 }
 
 /// Adds a keymap that iv or a plugin suggests. The settings have run before, so a keymap of the user stays.
 pub fn Keymaps.set_default(mut keymaps: Keymaps, move keymap: Keymap) {
-    if keymaps.all.find({ old => old.mode == keymap.mode && old.keys == keymap.keys }) is .None { keymaps.set(move keymap) }
+    if keymaps.all.find({ old => old.is_for(keymap.mode, keymap.keys) }) is .None { keymaps.set(move keymap) }
 }
 
 /// If there are keymaps for `gc` and `gcc`, `gc` waits for a moment: see `has_limit`. Only a longer one of the user is worth that. iv's
