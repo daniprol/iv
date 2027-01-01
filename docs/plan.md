@@ -162,7 +162,7 @@ on arm64. `iv update` runs the newest installer, so there is one way to replace 
 
 Later: `iv-window` for Linux comes with O, which also decides about packages for package managers. The website (Q) shows the line, and can offer a shorter address for it.
 
-**Done when** the line installs, updates and deletes iv on a fresh macOS, a Debian from 2021 and Alpine, CI tests that before each release, and a release needs a tag and one click.
+**Done when** the line installs, updates and deletes iv on a fresh macOS, a Debian from 2021 and Alpine, CI tests that before each release, and a release needs one click, by a person.
 
 **Step 1 is done when** we write iv's own code in iv, with settings in Lua, and nobody lost a file.
 

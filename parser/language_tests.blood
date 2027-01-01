@@ -1,0 +1,58 @@
+namespace parser
+
+/// How a text is painted: `keyword:fn function:main`. For the tests of the languages.
+priv fn painted(name: str, text: str) -> str needs { TreeSitter } {
+    let .Some(language) = language(name) else { return "no language" }
+    let .Some(tree) = Tree.read(language.grammar, text) else { return "no tree" }
+    let query = Query.new(language.grammar, language.colours) catch {
+        BadQuery { at, problem } => return "at $at: $problem"
+    }
+    let parts = query.paint(tree, text, 0, text.len()).map { part =>
+        "${query.names[part.name.to_u64()]}:${text[part.start..part.end]}"
+    }
+    query.close()
+    tree.close()
+    std.text.join(parts, " ")
+}
+
+/// What the objects of a language called `wanted` are in a text, such as `function.inner`.
+priv fn objects(name: str, text: str, wanted: str) -> Vec<str> needs { TreeSitter } {
+    let .Some(language) = language(name) else { return ["no language"] }
+    found(language.grammar, language.objects, text, wanted)
+}
+
+/// The first line of everything in a text that can be folded.
+priv fn folds(name: str, text: str) -> Vec<str> needs { TreeSitter } {
+    let .Some(language) = language(name) else { return ["no language"] }
+    found(language.grammar, language.folds, text, "fold").map { fold => fold.split("\n")[0].clone() }
+}
+
+priv fn found(grammar: Grammar, source: str, text: str, wanted: str) -> Vec<str> needs { TreeSitter } {
+    let .Some(tree) = Tree.read(grammar, text) else { return ["no tree"] }
+    let query = Query.new(grammar, source) catch { BadQuery { at, problem } => return ["at $at: $problem"] }
+    let all: Vec<str> = []
+    for capture in query.captures(tree, text, 0, text.len()) {
+        if query.names[capture.name.to_u64()] == wanted { all.push(capture.text(text)) }
+    }
+    query.close()
+    tree.close()
+    all
+}
+
+test "all queries of all languages can be read" {
+    provide { TreeSitter } {
+        for name in LANGUAGES {
+            let .Some(language) = language(name) else { assert false }
+            assert language.name == name
+            for source in [language.colours, language.folds, language.inside, language.objects] {
+                let query = Query.new(language.grammar, source) catch {
+                    BadQuery { at, problem } => {
+                        assert (name.clone(), at, problem) == ("", 0, "")
+                        continue
+                    }
+                }
+                query.close()
+            }
+        }
+    }
+}

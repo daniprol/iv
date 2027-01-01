@@ -25,6 +25,8 @@ if blood map --sig 'script.*' | grep 'pub .*luna\.'; then fail "Nobody outside s
 if git grep --untracked -n 'luna\.' -- 'script/*.blood' ':!script/lua' ':!script/package.blood'; then fail "Only script/lua may use luna."; fi
 if git grep --untracked -n 'std\.Unsafe' -- '*.blood' ':!.claude'; then fail "No std.Unsafe."; fi
 
+tools/fetch_grammars.py --check
+
 echo "== the window"
 # On Linux it needs a library that most computers don't have: docs/help/guides/window.md. The checks above read its code there.
 if [ "$(uname)" = Darwin ]; then blood build app_window.main --release -o target/iv-window; fi
