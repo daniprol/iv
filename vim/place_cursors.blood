@@ -1,0 +1,104 @@
+/// `zq` and `Q` in Visual mode: many cursors at once. `zqw` places one at each word from here on, and in Visual mode only
+/// at those that are selected.
+namespace vim
+
+/// Where `zq` starts to go from one place to the next, and where it has to stop.
+@derive(Copy)
+priv struct Stretch { start: u64, end: u64 }
+
+/// `zq` and a motion. It looks like an operator, but it uses the motion many times.
+priv fn place_cursors(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    let .Motion(motion) = command.word.means else { return .Failed }
+    let without_operator = Command { operator: .None, ..command.clone() }
+    let question = Ask { in_visual: false, ..ask(state, buffer, without_operator) }
+    question.column = column_to_fill(state, buffer.text)
+    let head = cursor(state)
+    let stretches: Vec<Stretch> = if state.mode.is_visual() {
+        selected_stretches(state, buffer.text, motion, question.column)
+    } else {
+        [Stretch { start: head, end: buffer.text.len() + 1 }]
+    }
+    let places: Vec<u64> = []
+    for stretch in stretches { add_places(mut places, buffer.text, stretch, motion, question) }
+    if places.is_empty() { return .Failed }
+    // Those from before stay.
+    if !state.mode.is_visual() && has_many(state.cursors) { places.append_move(waiting_cursors(state)) }
+    put_cursors(mut state, buffer, places, head, true)
+}
+
+/// `Q` in Visual mode: a cursor in each line. Motions move all of them then.
+priv fn place_in_lines(mut state: State, buffer: edit.Buffer) -> Outcome {
+    let head = cursor(state)
+    let places: Vec<u64> = []
+    for i in 0..state.cursors.all.len() {
+        state.current = i
+        let column = column_to_fill(state, buffer.text)
+        let (first, last) = first_and_last_line(buffer.text, selected_area(state, buffer.text))
+        for line in first..=std.num.min(last, first + MOST_CURSORS - 1) { places.push(place_in_column(buffer.text, line, column, state.options, false)) }
+    }
+    put_cursors(mut state, buffer, places, head, false)
+}
+
+/// The column for cursors in many lines. In a block, that is where the cursor is, also after `$`.
+priv fn column_to_fill(state: State, text: edit.Text) -> Column {
+    if state.mode == .VisualBlock { .Cell(cells_at(text, standing_place(text, cursor(state)), state.options.tabstop).0) } else { column_of(state, text) }
+}
+
+/// The one at `head` becomes the main cursor, or else the first one.
+priv fn put_cursors(mut state: State, buffer: edit.Buffer, move places: Vec<u64>, head: u64, others_wait: bool) -> Outcome {
+    if state.mode.is_visual() { leave_visual(mut state, buffer) }
+    let has_all = places.len() < MOST_CURSORS
+    places.truncate(MOST_CURSORS)
+    let inside = standing_place(buffer.text, head)
+    state.cursors = edit.Selections {
+        all: places.map { place => edit.Selection.cursor(place) }
+        main: places.find_index { place => place == inside } ?? 0
+        others_wait
+        one_waits_at_main: true
+    }
+    state.old_cursors = .None
+    if has_all { .Done } else { .Say { message: "Only the first $MOST_CURSORS places got a cursor." } }
+}
+
+/// What is selected. A motion over lines starts in the column of the cursor, and in a block every row counts alone.
+priv fn selected_stretches(state: State, text: edit.Text, motion: Motion, column: Column) -> Vec<Stretch> {
+    let area = selected_area(state, text)
+    if motion.reach == .Lines {
+        let (first, last) = first_and_last_line(text, area)
+        return [Stretch { start: place_in_column(text, first, column, state.options, false), end: text.line_end(last) + 1 }]
+    }
+    if area.shape != .Block { return [Stretch { start: area.start, end: area.end }] }
+    rows_of(text, area, state.options.tabstop).map { row => Stretch { start: row.start, end: row.end } }
+}
+
+/// Goes through a stretch with the motion, as far as it leads forward.
+priv fn add_places(mut places: Vec<u64>, text: edit.Text, stretch: Stretch, motion: Motion, ask: Ask) {
+    let .Some(first) = first_step(text, stretch.start, motion, ask) else { return }
+    let to = motion.to
+    // Like `;` after `t`, which doesn't stop at the same character twice.
+    let again = Ask { repeats_find: true, ..ask.clone() }
+    let place = standing_place(text, first)
+    while place < stretch.end && places.len() < MOST_CURSORS {
+        places.push(place)
+        let .Some(next) = to(text, place, again) else { break }
+        let next_place = standing_place(text, next)
+        if next_place <= place { break }
+        place = next_place
+    }
+}
+
+/// The first place at `start` or after it. That is `start` itself if the motion could have led there, as `w` does to the
+/// first character of a word. So we go back by one character and try.
+priv fn first_step(text: edit.Text, start: u64, motion: Motion, ask: Ask) -> Option<u64> {
+    let to = motion.to
+    let after = to(text, start, ask)
+    if after is .Some(next) && next < start { return .None }
+    if motion.reach == .Lines { return .Some(start) }
+    if start == 0 { return if after is .Some(_) { .Some(0) } else { .None } }
+    if ask.word == "l" && is_line_start(text, start) {
+        // `l` can't come here from the line before.
+        return if ask.times == 1 { .Some(start) } else { to(text, start, Ask { times: ask.times - 1, ..ask.clone() }) }
+    }
+    let before = to(text, text.previous(start), ask)
+    if before is .Some(next) && next >= start { before } else { after }
+}

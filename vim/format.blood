@@ -1,4 +1,4 @@
-/// Breaks long lines: while somebody types with the option `textwidth`, and with `gq`.
+/// Breaks long lines and joins short ones: with `gq` and `gw`, and while somebody types with the option `textwidth`.
 namespace vim
 
 /// Breaks the line of the cursor at work, as often as it is too long.
@@ -6,22 +6,22 @@ priv fn wrap_typed_line(mut state: State, mut buffer: edit.Buffer) {
     loop {
         let line = buffer.text.line_at(cursor(state))
         let content = buffer.text.line(line)
-        let .Some((start, end)) = place_to_break(content, state.options.textwidth, state.options.tabstop) else { return }
+        if cells(content.trim_end(), state.options.tabstop) <= state.options.textwidth { return }
+        let leader = leader_at(buffer.text, line)
+        let .Some((start, end)) = place_to_break(content, leader.text, state.options) else { return }
         let line_start = buffer.text.line_start(line)
         // Only what comes before the cursor can make the line too long.
         if line_start + end > cursor(state) { return }
-        let indent = content[0..indent_length(content)].clone()
-        let added = if state.options.autoindent { "\n$indent" } else { "\n" }
+        let added = "\n${leader_after(leader, content, state.options)}"
         apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: line_start + start, end: line_start + end, added }] })
     }
 }
 
-/// The blanks that should become a new line, so that what is before them fits into `width`. If there are none
-/// so early, the first ones after that. Nothing if the line fits or has no blanks.
-priv fn place_to_break(line: str, width: u64, tabstop: u64) -> Option<(u64, u64)> {
-    if cells(line.trim_end(), tabstop) <= width { return .None }
+/// The blanks that should become a new line, so that what is before them fits. If there are none so early, the first
+/// ones after that. They come after `from`.
+priv fn place_to_break(line: str, from: u64, options: Options) -> Option<(u64, u64)> {
     let found: Option<(u64, u64)> = .None
-    let at = indent_length(line)
+    let at = from
     while at < line.len() {
         if !(line.byte(at) is ' ' | '\t') {
             at += 1
@@ -29,10 +29,98 @@ priv fn place_to_break(line: str, width: u64, tabstop: u64) -> Option<(u64, u64)
         }
         let end = at + indent_length(line[at..line.len()])
         if end == line.len() { break }
-        let fits = cells(line[0..at], tabstop) <= width
+        let fits = cells(line[0..at], options.tabstop) <= options.textwidth
         if fits || found is .None { found = .Some((at, end)) }
         if !fits { break }
         at = end
     }
     found
+}
+
+/// `gq`. The cursor goes to the last line.
+priv fn format(mut state: State, mut buffer: edit.Buffer, area: Area, _command: Command) -> Outcome {
+    let (_, last) = first_and_last_line(buffer.text, area)
+    place_cursor(mut state, buffer.text.line_end(last))
+    format_lines(mut state, mut buffer, area)
+    move_cursor(mut state, buffer, first_not_blank(buffer.text, buffer.text.line_at(cursor(state))))
+    .Done
+}
+
+/// `gw`. The cursor stays at its character.
+priv fn format_in_place(mut state: State, mut buffer: edit.Buffer, area: Area, _command: Command) -> Outcome {
+    format_lines(mut state, mut buffer, area)
+    move_cursor(mut state, buffer, cursor(state))
+    .Done
+}
+
+/// Makes each paragraph as wide as it may be. Empty lines stay as they are, and so do comments without a text.
+priv fn format_lines(mut state: State, mut buffer: edit.Buffer, area: Area) {
+    let (first, last) = first_and_last_line(buffer.text, area)
+    let changes: Vec<edit.Change> = []
+    let paragraph = Paragraph {}
+    let above = leader_at(buffer.text, first)
+    for line in first..=last {
+        let content = buffer.text.line(line)
+        let leader = if line == first { above } else { leader_of(content, above.kind) }
+        let start = buffer.text.line_start(line)
+        if leader.text == content.len() {
+            paragraph = Paragraph {}
+        } else {
+            let goes_on = !paragraph.is_empty && belongs_to(leader, content, above, buffer.text.line(line - 1))
+            if !goes_on { paragraph = start_paragraph(content, leader, start, state.options) }
+            add_words(mut paragraph, content, start, leader.text, state.options, mut changes)
+        }
+        above = leader
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+}
+
+/// The paragraph that `gq` is at, and how far it has come.
+priv struct Paragraph {
+    /// What its lines start with, after the first one.
+    leader: str = ""
+    /// The last line as it will be.
+    line: str = ""
+    /// Where the last word ended, in the old text.
+    end: u64 = 0
+    /// The blanks after that.
+    gap: str = ""
+    /// It has no word yet.
+    is_empty: bool = true
+}
+
+priv fn start_paragraph(line: str, leader: Leader, line_start: u64, options: Options) -> Paragraph {
+    Paragraph { leader: leader_after(leader, line, options), line: line[0..leader.text].clone(), end: line_start + leader.text }
+}
+
+/// Goes through the words of a line, and changes what stands between them.
+priv fn add_words(
+    mut paragraph: Paragraph, content: str, line_start: u64, from: u64, options: Options, mut changes: Vec<edit.Change>,
+) {
+    let width = if options.textwidth == 0 { 79 } else { options.textwidth }
+    let is_first_in_line = true
+    let at = from
+    while at < content.len() {
+        let end = at + std.text.skip_bytes(content[at..content.len()], 0) { byte => byte != ' ' && byte != '\t' }
+        let word = content[at..end]
+        let gap = if is_first_in_line && !paragraph.is_empty { joint(paragraph.gap, word) } else { paragraph.gap.clone() }
+        let longer = "${paragraph.line}$gap$word"
+        let breaks = !paragraph.is_empty && cells(longer, options.tabstop) > width
+        let new = if breaks { "\n${paragraph.leader}" } else { gap }
+        paragraph.line = if breaks { "${paragraph.leader}$word" } else { longer }
+        if breaks || is_first_in_line && !paragraph.is_empty {
+            changes.push(edit.Change { start: paragraph.end, end: line_start + at, added: new })
+        }
+        let next = end + indent_length(content[end..content.len()])
+        paragraph.gap = content[end..next].clone()
+        paragraph.end = line_start + end
+        paragraph.is_empty = false
+        is_first_in_line = false
+        at = next
+    }
+}
+
+/// What comes between two lines when they become one. Blanks at the end of the first one are enough.
+priv fn joint(blanks: str, rest: str) -> str {
+    if !blanks.is_empty() { blanks.clone() } else if rest.starts_with(")") { "" } else { " " }
 }
