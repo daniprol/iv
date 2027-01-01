@@ -65,10 +65,10 @@ programs, and the compiler checks that.
 |:--|:--|:--|:--|
 | `edit` | Text, changes, selections, marks, undo | | nothing |
 | `vim` | Modes, motions, operators, registers, `:` commands | `edit` | nothing |
-| `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim` | nothing |
+| `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim`, Blood's `fuzzy` | nothing |
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
-| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv` | files, programs, clock |
+| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv`, Blood's `walk` and `fuzzy` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
 | `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |

@@ -128,6 +128,9 @@ All of these are from Blood 0.0.30.
 | Change a field and lend the same value to a closure, `f(mut screen.scroll, { .. screen.window .. })` | `call_aliases` | Copy the field out, and put it back after |
 | Hear of a new size of a `ui.Window` | There is no event: `poll_window` has used the size already | Compare `scene.vp()` before and after. `window/wait.blood` does |
 | Call a method `copy` | `not_built_yet: ownership` | Say what it does: `send_copied` |
+| Add to a `str` with `text += more` | `invalid_operator`: `str` has no `+` | `text.push(more)`, or `"$text$more"` |
 | Cut a `str` inside a character, `text[0..n]` | The program stops there | Look for the boundary first, or work with `[u8]` |
+| Read a variable such as HOME in a `fork` | `worker_violation`: the C function behind it isn't safe there | Read it before the `fork`, as `workers.folders()` does |
+| Change something inside an `Option` | There is no `is .Some(mut x)` | A struct with its own "nothing", such as `Picker.is_open`. Or `.clone()` it, change it, and put it back |
 
 Found another one? Add a line.
