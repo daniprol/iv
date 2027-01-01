@@ -1,0 +1,112 @@
+/// Draws the editor in the window.
+namespace window
+
+/// Tells the editor how many columns and rows there is room for.
+pub fn Screen.measure(screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    let size = screen.scene.vp()
+    let columns = (size.w.to_f64() - 2.0 * MARGIN) / screen.font.column_width
+    let rows = (size.h.to_f64() - screen.title_bar_height()) / screen.font.line_height
+    editor.resize(std.num.max(columns, 0.0).to_u64(), std.num.max(rows, 0.0).to_u64())
+}
+
+/// On a Mac, the title bar is a part of the window that we draw on. Elsewhere this is 0.
+priv fn Screen.title_bar_height(screen: Screen) -> f64 needs { ui.WindowHost } { screen.window.titlebar_insets().top.to_f64() }
+
+pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    send_copied(screen, mut editor)
+    screen.measure(mut editor)
+    let font = screen.font
+    let look = look_of(screen, editor)
+    let (picture, drawing) = make_drawing(mut look, mut editor, { text => measure(font, screen.window, text) })
+    screen.scroll = look.scroll
+    screen.picture = .Some(move picture)
+    screen.show(drawing)
+    if drawing.main_cursor is .Some(cursor) { screen.place_input_method(cursor) }
+    screen.show_title(editor.buffers[editor.current()].path ?? "iv")
+    if screen.got_focus {
+        screen.got_focus = false
+        read_clipboard(screen, mut editor)
+    }
+}
+
+priv fn look_of(screen: Screen, editor: iv.Editor) -> Look needs { ui.WindowHost } {
+    Look {
+        width: screen.scene.vp().w.to_f64(), top: screen.title_bar_height(), font: screen.font, mode: editor.vim.mode
+        scroll: screen.scroll, composing: screen.composing.clone()
+    }
+}
+
+/// Scrolls, and then draws. Tests can call this without a window.
+priv fn make_drawing(mut look: Look, mut editor: iv.Editor, measure: str -> f64) -> (view.Picture, Drawing) {
+    scroll_window(mut look.scroll, mut editor, look.font, measure)
+    let top = top_of(editor, look.scroll.window)
+    // While the text scrolls, half of the first row and half of the last one are visible, so there is one more.
+    let picture = view.picture(mut editor, look.font.column_width, 1, measure)
+    show_first_row(mut look.scroll, editor, top, picture)
+    let drawing = drawing_of(picture, look, measure)
+    (picture, drawing)
+}
+
+/// Puts text that somebody has copied in the clipboard of the system.
+priv fn send_copied(screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    if std.mem.take(mut editor.vim.registers.copied) is .Some(text) {
+        if !screen.window.clipboard_write(text) { editor.message = "That didn't reach the clipboard. On Linux, the limit is 4 MB." }
+    }
+}
+
+/// The registers `+` and `*` are the clipboard. Somebody can only have changed it while another window was in front.
+priv fn read_clipboard(screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    if screen.window.clipboard_read() is .Some(text) { editor.vim.registers.clipboard = text.replace("\r\n", "\n") }
+}
+
+priv fn Screen.show(mut screen: Screen, drawing: Drawing) needs { ui.WindowHost } {
+    // `ui` can skip a picture when nothing has changed. What we draw is not its business, so we say that it has.
+    screen.scene.invalidate()
+    let font = screen.font
+    let kind = screen.scene.step_host_with(drawing, mut screen.window, { drawing, mut page =>
+        let background = page.style(ui.Style { bg: .Some(to_ui_colour(BACKGROUND)) })
+        page.stack("window", ui.Box { h: .Fill, style: background }) { mut page =>
+            paint(drawing.text, font, mut page)
+            page.stack("cursors", ui.Box { h: .Fill }) { mut page => paint(drawing.cursors, font, mut page) }
+            page.stack("bars", ui.Box { h: .Fill }) { mut page => paint(drawing.bars, font, mut page) }
+            for i in 0..drawing.boxes.len() {
+                page.stack_ix(i, ui.Box { h: .Fill }) { mut page => paint(drawing.boxes[i], font, mut page) }
+            }
+        }
+    })
+    // While the text still moves, the system tells us when the screen is ready for the next picture.
+    let _ = screen.window.present(mut screen.scene, kind, is_moving(screen.scroll))
+}
+
+priv fn paint(layer: Layer, font: Font, mut page: ui.View<Message>) {
+    for box in layer.boxes {
+        let at = ui.Rect { x: box.x.to_f32(), y: box.y.to_f32(), w: box.width.to_f32(), h: box.height.to_f32() }
+        let _ = page.paint_rect(ui.PaintRect { at, fill: to_ui_colour(box.colour) })
+    }
+    for label in layer.labels {
+        let _ = page.paint_text(label.text, ui.PaintText {
+            at: ui.Rect { x: label.x.to_f32(), y: label.y.to_f32(), w: TEXT_ROOM, h: font.line_height.to_f32() }
+            color: to_ui_colour(label.colour)
+            font: ui.Font { face: ui.FACE_MONO, size_pt: font.size }
+        })
+    }
+}
+
+/// Wide enough for any text, because `ui` would break a longer one into lines.
+priv const TEXT_ROOM: f32 = 10000.0
+
+/// Turns on input methods, and says where they may show their suggestions.
+///
+/// They are always on, also in normal mode: on a Mac, many keyboards type `[`, `{` or `@` with Option, and only
+/// input methods know how.
+priv fn Screen.place_input_method(mut screen: Screen, cursor: Box) needs { ui.WindowHost } {
+    let at = ui.Rect { x: cursor.x.to_f32(), y: cursor.y.to_f32(), w: cursor.width.to_f32(), h: cursor.height.to_f32() }
+    // It answers false where there are none, as on Linux.
+    let _ = screen.window.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
+}
+
+priv fn Screen.show_title(mut screen: Screen, title: str) needs { ui.WindowHost } {
+    if screen.title == title { return }
+    screen.title = title.clone()
+    let _ = screen.window.set_title(title)
+}
