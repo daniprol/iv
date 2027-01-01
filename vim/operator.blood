@@ -16,19 +16,20 @@ priv fn operator(keys: str, about: str, move operator: Operator) -> Word {
 
 priv fn operator_words() -> Vec<Word> {
     [
-        operator("d", "Deletes.", Operator { run: delete, takes_whole_lines: true })
-        operator("c", "Deletes, and then lets you type in the same place.", Operator { run: change })
-        operator("y", "Copies.", Operator { run: copy, changes: false })
-        operator(">", "Moves lines to the right.", Operator { run: { mut state, mut buffer, area, command =>
+        operator("d", "Deletes text. `dw` deletes a word, `dd` a line.", Operator { run: delete, takes_whole_lines: true })
+        operator("c", "Deletes text, and then lets you type in the same place. `ciw` changes a word.", Operator { run: change })
+        operator("y", "Copies text. `yiw` copies a word, `yy` a line.", Operator { run: copy, changes: false })
+        operator("zy", "Copies text like `y`, but the rows of a block lose the spaces at their ends.", Operator { run: copy_without_spaces, changes: false })
+        operator(">", "Moves lines to the right. `>>` moves one line.", Operator { run: { mut state, mut buffer, area, command =>
             shift(mut state, mut buffer, area, command, true)
         } })
-        operator("<lt>", "Moves lines to the left.", Operator { run: { mut state, mut buffer, area, command =>
+        operator("<lt>", "Moves lines to the left. `<<` moves one line.", Operator { run: { mut state, mut buffer, area, command =>
             shift(mut state, mut buffer, area, command, false)
         } })
-        operator("gu", "Makes letters small.", Operator { run: { mut state, mut buffer, area, _command =>
+        operator("gu", "Makes letters small. `guiw` does it for a word.", Operator { run: { mut state, mut buffer, area, _command =>
             rewrite(mut state, mut buffer, area, std.text.lower)
         } })
-        operator("gU", "Makes letters large.", Operator { run: { mut state, mut buffer, area, _command =>
+        operator("gU", "Makes letters large. `gUiw` does it for a word.", Operator { run: { mut state, mut buffer, area, _command =>
             rewrite(mut state, mut buffer, area, upper)
         } })
         operator("g~", "Makes small letters large, and large ones small.", Operator { run: { mut state, mut buffer, area, _command =>
@@ -36,6 +37,11 @@ priv fn operator_words() -> Vec<Word> {
         } })
         operator("g?", "Moves each letter by 13 places in the alphabet. Twice gives the text back.", Operator {
             run: { mut state, mut buffer, area, _command => rewrite(mut state, mut buffer, area, rot13) }
+        })
+        operator("gq", "Breaks long lines and fills up short ones, up to the option `textwidth`.", Operator { run: format })
+        operator("gw", "Like `gq`, and the cursor stays where it is.", Operator { run: format_in_place })
+        operator("zq", "Places many cursors: one wherever this motion leads, again and again. `zqw` is at every word from here on.", Operator {
+            changes: false, run: { mut _state, mut _buffer, _area, _command => .Failed }
         })
         operator("g@", "Picks a part of the text for a script.", Operator { run: pick, changes: false })
     ]
@@ -54,14 +60,23 @@ priv fn pick(mut state: State, mut buffer: edit.Buffer, area: Area, _command: Co
     } else {
         state.picked.push(Picked { shape: area.shape, start: area.start, end: area.end })
     }
-    // Visual mode can end at the last of several lines. Then the cursor goes to the first one, as in Vim.
-    let is_below = area.shape == .Lines && buffer.text.line_at(area.cursor) > buffer.text.line_at(area.start)
-    move_cursor(mut state, buffer, if is_below { area.start } else { area.cursor })
+    move_cursor(mut state, buffer, area.cursor)
     .Done
 }
 
 priv fn copy(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
-    store_copied(mut state.registers, command.register, content_of(buffer.text, area, state.options.tabstop))
+    copy_content(mut state, mut buffer, area, command, content_of(buffer.text, area, state.options.tabstop))
+}
+
+/// `zy`
+priv fn copy_without_spaces(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    let content = content_of(buffer.text, area, state.options.tabstop)
+    if area.shape == .Block { content.text = std.text.join(content.text.split("\n").map { row => row.trim_end().clone() }, "\n") }
+    copy_content(mut state, mut buffer, area, command, content)
+}
+
+priv fn copy_content(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command, content: Content) -> Outcome {
+    store_copied(mut state.registers, command.register, content)
     mark_range(mut buffer, std.num.min(area.start, area.end), std.num.max(area.start, area.end), area.shape == .Block)
     move_cursor(mut state, buffer, area.cursor)
     .Done
@@ -207,8 +222,7 @@ priv fn rot13(text: str) -> str {
 /// `>` and `<`. In Visual mode, the count says how often, and otherwise it has picked the lines.
 priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command, right: bool) -> Outcome {
     if area.shape == .Block { return shift_block(mut state, mut buffer, area, command.count ?? 1, right) }
-    let first = buffer.text.line_at(area.start)
-    let last = buffer.text.line_at(if area.end > area.start && area.shape != .Block { buffer.text.previous(area.end) } else { area.end })
+    let (first, last) = first_and_last_line(buffer.text, area)
     let times = if command.operator is .None { command.count ?? 1 } else { 1 }
     // After a motion such as `}`, the lines start at the cursor. An object such as `i{` may start elsewhere.
     let column = if area.became_lines { Column.Cell(cells_at(buffer.text, area.cursor, state.options.tabstop).0) } else { column_of(state, buffer.text) }

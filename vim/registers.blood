@@ -12,6 +12,11 @@ pub struct Register {
     pub shape: Shape
     /// How many cells wide a block is.
     pub width: u64 = 0
+    /// Which cursor each text comes from, and how many there were.
+    priv writers: Vec<u64> = [0]
+    priv cursors: u64 = 1
+    /// The command that wrote it.
+    priv command: u64 = 0
 }
 
 /// What goes into a register, or comes out of it, for one cursor.
@@ -33,6 +38,8 @@ pub struct Registers {
     /// Which cursor reads and writes now, and of how many.
     priv cursor: u64 = 0
     priv cursors: u64 = 1
+    /// Counts the commands, so that a cursor can tell whether one before it wrote to a register for the same command.
+    priv command: u64 = 0
 }
 
 /// The register with this name, such as `a`, `0` or `"`.
@@ -41,12 +48,25 @@ pub fn Registers.get(registers: Registers, name: str) -> Option<Register> {
     registers.named.get_cloned(if name == "\"" { registers.last_used.clone() } else { std.text.ascii_lower_str(name) })
 }
 
+/// What the main cursor gets from a register.
+pub fn State.register(state: State, cursors: edit.Selections, name: str) -> Option<Register> {
+    let registers = state.registers
+    registers.cursor = cursors.main
+    registers.cursors = cursors.all.len()
+    read_register(registers, name).map { move content => Register { texts: [content.text.clone()], shape: content.shape, width: content.width } }
+}
+
 /// What the cursor at work gets from a register. If as many cursors wrote to it as there are now, each gets its own.
 priv fn read_register(registers: Registers, name: str) -> Option<Content> {
     let register = registers.get(name) ?? { return .None }
-    let has_own = register.texts.len() == registers.cursors
-    let text = if has_own { register.texts[registers.cursor].clone() } else { std.text.join(register.texts, "\n") }
-    .Some(Content { text, shape: register.shape, width: register.width })
+    let Register { texts, shape, width, writers, cursors, .. } = register
+    if cursors == registers.cursors {
+        // Maybe this cursor found nothing to copy.
+        let .Some(own) = writers.find_index({ writer => writer == registers.cursor }) else { return .None }
+        return .Some(Content { text: texts[own].clone(), shape, width })
+    }
+    // The texts of several cursors become lines.
+    .Some(Content { text: std.text.join(texts, "\n"), shape: if shape == .Characters && texts.len() > 1 { .Lines } else { shape }, width })
 }
 
 priv fn clipboard_register(text: str) -> Option<Register> {
@@ -91,16 +111,17 @@ priv fn store(mut registers: Registers, name: str, content: Content) {
     }
     let lower = std.text.ascii_lower_str(name)
     let adds = lower != name
-    let register = Register { texts: [], shape: content.shape }
+    let register = Register { texts: [], shape: content.shape, writers: [], command: registers.command }
     if registers.named.remove(lower) is .Some(old) {
-        if adds || registers.cursor > 0 { register = old.clone() }
+        if adds || old.command == registers.command { register = old.clone() }
     }
-    if adds && registers.cursor < register.texts.len() {
-        let index = registers.cursor
+    register.cursors = registers.cursors
+    if adds && register.writers.find_index({ writer => writer == registers.cursor }) is .Some(index) {
         register.texts[index] = joined(register.texts[index], register.shape, content.text, content.shape)
         if content.shape == .Lines { register.shape = .Lines }
     } else {
         register.texts.push(content.text.clone())
+        register.writers.push(registers.cursor)
     }
     register.width = std.num.max(register.width, content.width)
     // Names that only Vim itself writes to, such as `.`, are not what `p` should read.
