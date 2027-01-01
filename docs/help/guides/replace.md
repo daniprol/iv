@@ -66,4 +66,6 @@ If you always want `g`, put `iv.opt.gdefault = true` in your settings. Then `g` 
 | `&` | The last `:s` again, in this line |
 | `g&` | The last `:s` again in the whole file, for what you have searched for last |
 
+To replace something in many files, use [a list of places](places.md#changing-all-of-them).
+
 See also: [Searching](search.md), [Changing many lines at once](many-lines.md), [Typing in many places at once](many-cursors.md)

@@ -1,0 +1,105 @@
+/// The window with the list of places.
+namespace iv
+
+priv const ROWS_OF_PLACES: u64 = 10
+
+/// Opens the window, or goes to it if it is open.
+priv fn open_places(mut editor: Editor, rows: u64 = ROWS_OF_PLACES) {
+    let .Some(list) = place_list(editor) else { return editor.show_problem("There is no list of places yet. :grep makes one, and so does Ctrl-Q in the picker.") }
+    let current = list.current ?? 0
+    let count = list.places.len()
+    if window_with_places(editor) is .Some(id) {
+        editor.go_to_window(id)
+    } else {
+        let text = written_places(editor, 0, list.places)
+        let _ = open_at_bottom(mut editor, .Places, "", text, std.num.clamp(count, 1, rows))
+    }
+    show_current_place(mut editor, current)
+    editor.message = "Enter goes to a place, ]q to the next one. q closes the list."
+}
+
+priv fn window_with_places(editor: Editor) -> Option<u64> {
+    for window in editor.windows {
+        if bottom_text(editor, window.buffer) is .Some(text) && text.kind == .Places { return .Some(window.id) }
+    }
+    .None
+}
+
+/// One line for each place: `src/main.rs:12:5  let x = 1`.
+priv fn written_places(editor: Editor, first: u64, places: Vec<ListedPlace>) -> str {
+    let text = ""
+    for i in 0..places.len() {
+        if first + i > 0 { text.push("\n") }
+        let place = places[i]
+        text.push(editor.shown_path(place.path).replace("\n", " "))
+        if place.line is .Some(line) { text.push(":${line + 1}:${place.column + 1}") }
+        // What comes out of a program can have several lines.
+        if !place.text.is_empty() { text.push("  ${place.text.trim().replace("\n", " ")}") }
+    }
+    text
+}
+
+/// Adds places to the window, if it is open. `first` is the row of the first one.
+priv fn write_places(mut editor: Editor, first: u64, places: Vec<ListedPlace>) {
+    let id = window_with_places(editor) ?? { return }
+    let window = editor.window_index(id) ?? { return }
+    let index = editor.index_of(editor.windows[window].buffer) ?? { return }
+    let added = written_places(editor, first, places)
+    // A new list takes the place of the one before.
+    let start = if first == 0 { 0 } else { editor.buffers[index].text.len() }
+    let end = editor.buffers[index].text.len()
+    let change = edit.Change { start, end, added }
+    let _ = editor.buffers[index].text.apply(edit.Edit { changes: [change] })
+    editor.buffers[index].revision += 1
+    editor.buffers[index].locked = true
+    if first == 0 {
+        for window in mut editor.windows {
+            if window.buffer != editor.buffers[index].id { continue }
+            window.selections = edit.Selections.one(0)
+            window.top_line = 0
+        }
+    }
+}
+
+/// Puts the cursor of the window on the place where somebody is now.
+priv fn show_current_place(mut editor: Editor, row: u64) {
+    let id = window_with_places(editor) ?? { return }
+    let window = editor.window_index(id) ?? { return }
+    let index = editor.index_of(editor.windows[window].buffer) ?? { return }
+    editor.windows[window].selections = edit.Selections.one(editor.buffers[index].text.line_start(row))
+    let Window { top_line, rows, .. } = editor.windows[window]
+    if row < top_line || row >= top_line + rows { editor.windows[window].top_line = std.u64.saturating_sub(row, rows / 2) }
+}
+
+/// What the status line says: `References  3 of 14`.
+priv fn title_of_places(editor: Editor) -> str {
+    let .Some(list) = place_list(editor) else { return "Places" }
+    let count = list.places.len()
+    if list.current is .Some(row) { "${list.title}  ${row + 1} of $count" } else { "${list.title}  $count" }
+}
+
+/// The colours of these rows: the file, and where in it. The place where somebody is now stands out.
+priv fn colours_of_places(editor: Editor, text: edit.Text, rows: Vec<u64>) -> Vec<Vec<Highlight>> {
+    let current: Option<u64> = if place_list(editor) is .Some(list) { list.current } else { .None }
+    rows.map { row =>
+        let line = text.line(row)
+        let end = line.find("  ") ?? line.len()
+        let start = end
+        while start > 0 && (std.text.is_ascii_digit(line.byte(start - 1)) || line.byte(start - 1) == ':') { start -= 1 }
+        let file: Tone = if current == .Some(row) { .Matched } else { .Function }
+        [Highlight { line: row, start: 0, end: start, tone: file }, Highlight { line: row, start, end, tone: .LineNumber }]
+    }
+}
+
+/// Answers whether the key was for the list, and not for Vim.
+priv fn press_in_places(mut editor: Editor, key: vim.Key) -> bool {
+    let window = editor.windows[editor.active]
+    let .Some(BottomText { kind: .Places, .. }) = bottom_text(editor, window.buffer) else { return false }
+    if editor.vim.mode != .Normal || !editor.vim.pending.is_empty() { return false }
+    match key.written() {
+        "<CR>" => { let _ = go_to_place(mut editor, editor.buffers[editor.current()].text.line_at(window.selections.head())) }
+        "q" => close_bottom(mut editor, window.buffer)
+        _ => return false
+    }
+    true
+}

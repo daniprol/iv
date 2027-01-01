@@ -72,7 +72,7 @@ pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
         editor.is_in_front = is_in_front
         return
     }
-    if editor.vim.is_playing() {
+    if editor.vim.is_playing() || works_at_places(editor) {
         // What somebody types while a macro plays comes after it. Only Ctrl-C ends it, and also the Insert mode that it
         // may be in.
         if !(input is .Key { key } && key.written() == "<C-c>") {
@@ -80,6 +80,7 @@ pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
             return
         }
         editor.vim.stop_playing()
+        if stop_work(mut editor) { return }
     }
     // What came before is about to be handled.
     if !editor.waiting.is_empty() && !editor.has_to_wait() { editor.waiting.push(move input) } else { record_and_take_in(mut editor, move input) }
@@ -109,13 +110,18 @@ pub fn Editor.play_next_key(mut editor: Editor) -> bool needs { Plugins } {
         take_in(mut editor, .Key { key }, true)
         return true
     }
+    if works_at_places(editor) {
+        go_on_at_places(mut editor)
+        tell_plugins(mut editor)
+        return true
+    }
     let .Ok(input) = try editor.waiting.remove(0) else { return false }
     record_and_take_in(mut editor, input)
     true
 }
 
 pub fn Editor.has_keys_to_play(editor: Editor) -> bool {
-    (editor.vim.is_playing() || !editor.waiting.is_empty()) && !editor.has_to_wait()
+    (editor.vim.is_playing() || works_at_places(editor) || !editor.waiting.is_empty()) && !editor.has_to_wait()
 }
 
 /// Keys are for a text that is still loading, for what the picker or `gf` is about to open, for what `daf` will leave, or for a plugin.
@@ -208,6 +214,9 @@ priv fn start_key(mut editor: Editor, key: Option<vim.Key>) -> BeforeKey {
 priv fn finish_key(mut editor: Editor, before: BeforeKey) {
     settle_in_tree(mut editor)
     let typed = typed_character(editor, before.typed, before.revision)
+    settle_bottom_texts(mut editor)
+    move_places(mut editor, .None)
+    close_old_line_completion(mut editor)
     follow_snippet(mut editor)
     follow_typed_word(mut editor, typed)
     follow_call(mut editor, typed)
@@ -270,6 +279,7 @@ priv fn stop_waiting_for_key(mut editor: Editor) {
 }
 
 priv fn press_without_keymap(mut editor: Editor, key: vim.Key) {
+    if press_in_places(mut editor, key) || press_in_typed_lines(mut editor, key) || press_in_line_completion(mut editor, key) { return }
     if press_in_completion(mut editor, key) || press_in_snippet(mut editor, key) { return }
     if run_system_key(mut editor, key) { return }
     if press_on_start_screen(mut editor, key) { return }
@@ -328,6 +338,7 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
         .Run { command, lines } => run_own_command(mut editor, command, lines)
         .Window { keys, count } => run_window_key(mut editor, keys, count)
         .OtherBuffer { buffer, mark } => go_to_mark(mut editor, buffer, mark)
+        .ShowHistory { kind, line, cursor } => open_typed_lines(mut editor, kind, line, cursor)
         .Say { message } => editor.message = message.clone()
         .Done | .Pending | .Unknown | .Failed => {}
     }
@@ -343,6 +354,8 @@ priv fn give_to_vim_locked(mut editor: Editor, move input: ForVim) {
     editor.buffers[current].locked = false
     give_to_vim(mut editor, input)
     let .Some(index) = editor.index_of(before.id) else { return }
+    // iv itself has written a new text, such as another list of places.
+    if editor.buffers[index].locked { return }
     editor.buffers[index].locked = true
     if editor.buffers[index].revision == before.revision && !editor.vim.is_typing() { return }
     editor.vim.leave_mode()

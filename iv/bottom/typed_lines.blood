@@ -1,0 +1,41 @@
+/// `q:`, `q/` and `Ctrl-F` in the line: a window with everything that somebody has typed there. They can change a line with all keys of
+/// Vim, and Enter runs it.
+namespace iv
+
+priv const ROWS_OF_TYPED_LINES: u64 = 7
+
+/// Opens the window. Its last line is `line`, with the cursor at `cursor`.
+priv fn open_typed_lines(mut editor: Editor, kind: vim.LineKind, line: str, cursor: u64) {
+    let from = editor.windows[editor.active]
+    if bottom_text(editor, from.buffer) is .Some(text) && text.kind is .TypedLines { .. } {
+        return editor.show_problem("This window is open already.")
+    }
+    let lines = editor.vim.history.of(kind).map { old => old.replace("\n", " ") }
+    lines.push(line.clone())
+    let title = if kind == .Command { "Commands" } else { "Searches" }
+    let id = from.id
+    let _ = open_at_bottom(mut editor, .TypedLines { kind, from: id }, title, "${std.text.join(lines, "\n")}\n", ROWS_OF_TYPED_LINES)
+    let text = editor.buffers[editor.current()].text
+    let place = text.line_start(lines.len() - 1) + cursor
+    editor.windows[editor.active].selections = edit.Selections.one(place)
+    show_cursor(mut editor)
+    editor.message = "Enter runs a line. Ctrl-C takes it back to the line below. :q closes this window."
+}
+
+/// Answers whether the key was for this window, and not for Vim.
+priv fn press_in_typed_lines(mut editor: Editor, key: vim.Key) -> bool {
+    let Window { buffer, selections, .. } = editor.windows[editor.active]
+    let .Some(BottomText { kind: .TypedLines { kind, from }, .. }) = bottom_text(editor, buffer) else { return false }
+    let keys = key.written()
+    if !(keys is "<CR>" | "<C-c>") || !(editor.vim.mode is .Normal | .Insert) || !editor.vim.pending.is_empty() { return false }
+    let text = editor.buffers[editor.current()].text
+    let line = text.line(text.line_at(selections.head()))
+    editor.vim.leave_mode()
+    close_bottom(mut editor, buffer)
+    editor.go_to_window(from)
+    if line.is_empty() { return true }
+    press_in_vim(mut editor, vim.key_of_character(kind.prompt()))
+    editor.vim.type_in_command_line(line)
+    if keys == "<CR>" { press_in_vim(mut editor, vim.Key.new("Enter")) }
+    true
+}

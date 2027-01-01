@@ -77,6 +77,11 @@ pub struct Editor {
     /// Open files that are images, and how the windows show them.
     pub viewing: Viewing = Viewing {}
     pub programs: Programs = Programs {}
+    /// What searches and compilers have found.
+    pub places: PlaceLists = PlaceLists {}
+    /// Texts in windows along the bottom.
+    priv bottom_texts: Vec<BottomText> = []
+    pub line_completion: LineCompletion = LineCompletion {}
     /// The window that shows a Markdown text as people will read it.
     pub preview: MarkdownPreview = MarkdownPreview {}
     /// What waits for a worker that reads code, or for a program.
@@ -84,6 +89,8 @@ pub struct Editor {
     priv next_question: u64 = 1
     /// The text for which Vim's keys know the indentation.
     priv indented: Option<IndentedText> = .None
+    /// How somebody wants texts to be indented, after `:set shiftwidth=2` and the like.
+    priv typed_indentations: Vec<TypedIndentation> = []
     /// What language servers have told us.
     pub language: Language = Language {}
     /// What could stand where somebody is typing, and the parameters of the call there.
@@ -193,7 +200,7 @@ pub fn Editor.open_empty(mut editor: Editor) {
 
 /// Shows an open buffer in the active window, where the cursor was when a window showed it last. `Ctrl-O` comes back.
 priv fn show_buffer(mut editor: Editor, buffer: u64) {
-    if !editor.is_page(buffer) { leave_help(mut editor) }
+    if !belongs_to_iv(editor, buffer) { leave_help(mut editor) }
     remember_file(mut editor, buffer)
     let Window { id, buffer: old, selections, .. } = editor.windows[editor.active]
     if old == buffer { return }
@@ -202,7 +209,7 @@ priv fn show_buffer(mut editor: Editor, buffer: u64) {
 }
 
 priv fn change_buffer(mut editor: Editor, buffer: u64) {
-    if !editor.is_page(buffer) { leave_help(mut editor) }
+    if !belongs_to_iv(editor, buffer) { leave_help(mut editor) }
     remember_cursor(mut editor, editor.active)
     let Window { id, columns, rows, buffer: old, .. } = editor.windows[editor.active]
     editor.is_untouched = false
@@ -251,6 +258,7 @@ priv fn close_unused_buffers(mut editor: Editor) {
 /// Closes a buffer, also if something isn't saved. No window may show it any more.
 priv fn close_buffer(mut editor: Editor, buffer: u64) {
     if editor.saves.any({ save => save.buffer == buffer }) { save_unprepared(mut editor) }
+    move_places(mut editor, .Some(buffer))
     editor.requests.push(.Closed { buffer })
     editor.events.push(.Closed { buffer })
     editor.sign_lists.retain { list => list.buffer != buffer }
@@ -258,8 +266,13 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     forget_image(mut editor, buffer)
     forget_served_text(mut editor, buffer)
     forget_terminal(mut editor, buffer)
+    editor.typed_indentations.retain { typed => typed.buffer != buffer }
+    editor.bottom_texts.retain { text => text.buffer != buffer }
     editor.buffers.retain { open => open.id != buffer }
 }
+
+/// It is a page of the help or the like, and no text of the user.
+priv fn belongs_to_iv(editor: Editor, buffer: u64) -> bool { editor.is_page(buffer) || bottom_text(editor, buffer) is .Some(_) }
 
 priv fn is_needed(editor: Editor, buffer: edit.Buffer, shown: Vec<u64>) -> bool {
     shown.contains(buffer.id) || editor.is_page(buffer.id) || is_wanted_later(editor, buffer.id) || buffer.path is .Some(_) || buffer.is_changed() || buffer.saving_revision is .Some(_)
