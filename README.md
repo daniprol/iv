@@ -16,6 +16,15 @@ tools/install_blood.sh
 
 The first command installs Blood, in the version that iv needs, in the folder `~/.blood`.
 
+For a window of its own, build the second program, and put `iv-window` in a folder of your `PATH`. Then `iv --window` works too.
+
+```sh
+~/.blood/bin/blood build app_window.main --release -o target/iv-window
+target/iv-window notes.txt
+```
+
+macOS needs nothing else for it. Linux needs more: [In a window](docs/help/guides/window.md#linux) says what.
+
 Settings are Lua, in `~/.config/iv/init.lua`:
 
 ```lua
@@ -25,7 +34,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 
 ## Find your way
 
-`app/run.blood` is the main loop, and a good place to start reading. From there:
+`app/run.blood` is the main loop, and a good place to start reading, together with `main_loop/session.blood`. From there:
 
 | Folder | What is in it |
 |:--|:--|
@@ -36,7 +45,9 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `script` | Lua |
 | `workers` | Files, on another thread |
 | `term` | The terminal |
-| `app` | The program, which puts them together |
+| `window` | The window on the desktop |
+| `main_loop` | What the terminal and the desktop do in the same way |
+| `app`, `app_window` | The programs `iv` and `iv-window`, which put them together |
 
 - [docs/rfc.md](docs/rfc.md): how iv is built, and why
 - [docs/plan.md](docs/plan.md): what gets built, in which order

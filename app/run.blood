@@ -1,9 +1,6 @@
 /// The main loop: wait for a key or a reply, change the editor, draw.
 namespace app
 
-/// How long the first picture waits for the file. If it takes longer, iv shows an empty text until then.
-priv const FIRST_PICTURE_MS: u64 = 5
-
 /// Runs the editor until somebody quits. Answers the exit code.
 priv fn run(path: Option<str>) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.ProcSys
@@ -43,45 +40,18 @@ priv fn edit_until_quit(
 } {
     let editor = iv.Editor.new()
     screen.measure(mut editor)
-    match path {
-        .Some(file) => editor.open(file)
-        .None => editor.requests.push(.FindLostText { buffer: editor.buffers[0].id })
-    }
-    // The worker reads the file while the settings run.
-    workers.submit(mut editor.requests, to_workers)
-    let engine = script.Engine.new()
-    run_settings(mut engine, mut editor)
-    iv.Plugins.on_event(mut editor, .Started)
-    if path is .Some(_) && workers.next_reply_within(from_workers, FIRST_PICTURE_MS) is .Some(reply) { editor.receive(reply) }
-
+    let session = main_loop.start(move editor, path, to_workers, from_workers)
     while screen.is_open() {
-        while workers.next_reply(from_workers) is .Some(reply) { editor.receive(reply) }
-        finish_changes(mut engine, mut editor, to_workers)
-        if editor.quitting == .Now { break }
-        if editor.pausing {
-            editor.pausing = false
+        session.catch_up(to_workers, from_workers)
+        if session.is_over() { break }
+        if session.editor.pausing {
+            session.editor.pausing = false
             pause()
         }
-        screen.draw(mut editor)
-        for input in move screen.wait(editor) {
-            editor.handle(input)
-            engine.run_calls(mut editor)
-            // What was typed after `:q` is not for us any more.
-            if editor.quitting == .Now { break }
-        }
+        screen.draw(mut session.editor)
+        session.handle(move screen.wait(session.editor))
     }
-    // Also when the terminal was closed: then the workers keep what isn't saved.
-    editor.end()
-    workers.submit(mut editor.requests, to_workers)
-}
-
-/// Runs what the last keys and replies have caused, and passes on what the editor asks for.
-priv fn finish_changes(
-    mut engine: script.Engine, mut editor: iv.Editor, to_workers: std.sync.Channel<iv.Request>,
-) needs { iv.Plugins } {
-    engine.run_calls(mut editor)
-    editor.announce()
-    workers.submit(mut editor.requests, to_workers)
+    session.end(to_workers)
 }
 
 /// Gives the terminal back to the shell until somebody types `fg`. We send the signal that the terminal itself
