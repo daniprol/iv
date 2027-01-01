@@ -53,6 +53,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | Folder | What is in it |
 |:--|:--|
 | `edit` | The text, changes, selections |
+| `patterns` | Vim's search patterns |
 | `vim` | What keys do: modes and motions |
 | `iv` | The editor: buffers, windows, commands, options, keymaps, plugins |
 | `view` | Which rows are visible, and how they look |

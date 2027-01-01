@@ -1,0 +1,144 @@
+/// Looks at a pattern for what makes the search faster.
+namespace patterns
+
+/// How many characters a part can match, at least and at most.
+priv fn width(node: Node) -> (u64, Option<u64>) {
+    match node {
+        .One { .. } => (1, .Some(1))
+        .At { .. } | .LookAhead { .. } | .LookBehind { .. } | .SetStart | .SetEnd => (0, .Some(0))
+        .Again { .. } => (0, .None)
+        .Group { node: inner, .. } | .Once { node: inner } => width(inner)
+        .Repeat { node: inner, least, most, .. } => {
+            let (shortest, longest) = width(inner)
+            let longest: Option<u64> = if most is .Some(times) && longest is .Some(one) { .Some(times_at_most(times, one)) } else { .None }
+            (times_at_most(least, shortest), longest)
+        }
+        .Sequence { nodes } => width_of_all(nodes)
+        .Prefix { nodes } => (0, width_of_all(nodes).1)
+        .Choice { nodes } => {
+            let (shortest, longest) = width(nodes[0])
+            for other in nodes {
+                let (least, most) = width(other)
+                shortest = std.num.min(shortest, least)
+                longest = if longest is .Some(a) && most is .Some(b) { .Some(std.num.max(a, b)) } else { .None }
+            }
+            (shortest, longest)
+        }
+    }
+}
+
+priv fn width_of_all(nodes: Vec<Node>) -> (u64, Option<u64>) {
+    let shortest: u64 = 0
+    let longest: Option<u64> = .Some(0)
+    for node in nodes {
+        let (least, most) = width(node)
+        shortest = std.num.min(shortest + least, MOST)
+        longest = if longest is .Some(a) && most is .Some(b) { .Some(std.num.min(a + b, MOST)) } else { .None }
+    }
+    (shortest, longest)
+}
+
+/// Both numbers can be up to `MOST`, and their product too large for a `u64`.
+priv fn times_at_most(a: u64, b: u64) -> u64 { if b != 0 && a > MOST / b { MOST } else { a * b } }
+
+priv fn has_groups(node: Node) -> bool {
+    match node {
+        .Group { .. } => true
+        .One { .. } | .At { .. } | .Again { .. } | .SetStart | .SetEnd => false
+        .Repeat { node: inner, .. } | .LookAhead { node: inner, .. } | .LookBehind { node: inner, .. } | .Once { node: inner } => has_groups(inner)
+        .Sequence { nodes } | .Choice { nodes } | .Prefix { nodes } => nodes.any({ part => has_groups(part) })
+    }
+}
+
+/// Tells each `Many` which byte comes after it. `.*foo` then looks only at the places with an `f`.
+priv fn add_what_follows(mut steps: Vec<Step>) {
+    for i in 0..steps.len() - 1 {
+        if !(steps[i].does is .Many { .. }) { continue }
+        steps[i].then = if steps[i + 1].does is .One { set } { set.only_byte() } else { .None }
+    }
+}
+
+/// What every match has to start with.
+priv fn start_of(steps: Vec<Step>) -> Start {
+    if steps[after_keeps(steps)].does is .At { check: .LineStart } { return .LineStart }
+    let text = starting_text(steps)
+    if !text.is_empty() { return .Text { text } }
+    starting_bytes(steps)
+}
+
+priv fn after_keeps(steps: Vec<Step>) -> u64 {
+    let first: u64 = 0
+    while steps[first].does is .Keep { .. } | .KeepStart { first += 1 }
+    first
+}
+
+/// The fork of the step that every match starts with, if that is a `*`.
+priv fn first_row(steps: Vec<Step>) -> Option<u64> {
+    if steps[after_keeps(steps)].does is .Many { most: .None, greedy: true, fork, .. } { .Some(fork) } else { .None }
+}
+
+/// The characters that always come first, as far as it's clear.
+priv fn starting_text(steps: Vec<Step>) -> str {
+    let text = ""
+    let i: u64 = 0
+    while true {
+        match steps[i].does {
+            .One { set } => {
+                let .Character { code, rest, folds: false, ignores_marks: false } = set.others else { break }
+                text.push_scalar(code)
+                for mark in rest { text.push_scalar(mark) }
+                i += 1
+            }
+            // These match no characters.
+            .At { .. } | .Keep { .. } | .KeepStart => i += 1
+            .LookAhead { .. } | .LookBehind { .. } => i = steps[i].to
+            .Many { .. } | .Fork { .. } | .Jump | .LeaveIfEmpty { .. } | .Again { .. } | .Once | .Done => break
+        }
+    }
+    text
+}
+
+/// The bytes that the first character can start with. Follows all ways from the first step to a step that needs a character.
+priv fn starting_bytes(steps: Vec<Step>) -> Start {
+    let all = std.bytes.ByteSet.new()
+    let seen = Vec.filled(steps.len(), false)
+    let open: Vec<u64> = [0]
+    while (try open.pop()).ok() is .Some(i) {
+        if seen[i] { continue }
+        seen[i] = true
+        match steps[i].does {
+            .One { set } => all = all.union(set.first_bytes())
+            .Many { set, least, .. } => {
+                all = all.union(set.first_bytes())
+                if least == 0 { open.push(i + 1) }
+            }
+            .At { .. } | .Keep { .. } | .KeepStart | .Once => open.push(i + 1)
+            .Fork { .. } | .LeaveIfEmpty { .. } => {
+                open.push(i + 1)
+                open.push(steps[i].to)
+            }
+            .Jump => open.push(steps[i].to)
+            .LookAhead { .. } | .LookBehind { .. } => open.push(steps[i].to)
+            .Done if i + 1 < steps.len() => open.push(i + 1)
+            // It can match without any character, or we can't know.
+            .Again { .. } | .Done => { return .Anything }
+        }
+    }
+    .Bytes { set: all }
+}
+
+priv fn first_byte(code: u32) -> std.bytes.ByteSet {
+    let byte = std.text.from_scalar(code).byte(0)
+    range(byte, byte)
+}
+
+pub fn Set.first_bytes(set: Set) -> std.bytes.ByteSet {
+    match set.others {
+        .Nothing => set.ascii
+        .Character { code, folds: false, .. } => set.ascii.union(first_byte(code))
+        // An ASCII character with an accent can be in any set.
+        .Marked { .. } => range(0, 255)
+        .Character { code, folds: true, .. } if code < 128 => both_cases(code.to_u8(), code.to_u8()).union(range(128, 255))
+        .Everything | .Character { .. } | .Class { .. } | .Collection { .. } => set.ascii.union(range(128, 255))
+    }
+}
