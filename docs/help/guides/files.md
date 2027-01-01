@@ -1,4 +1,4 @@
-<!-- search: w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload, recover, crash, swap, swapfile, autosave, open, quit, recovery, line, endings, windows, unix, encoding, backup, ^M -->
+<!-- search: w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload, recover, crash, swap, swapfile, autosave, open, quit, recovery, line, endings, windows, unix, encoding, backup, ^M, gf, gF, go to file, alternate file, Ctrl-^, Ctrl-6, previous file -->
 # Opening and saving files
 
 iv saves a file the way it found it, and never replaces something that you haven't seen.
@@ -15,6 +15,19 @@ iv saves a file the way it found it, and never replaces something that you haven
 | `:wq` | Saves and quits |
 | `:recover` | Brings back what you hadn't saved when iv crashed |
 | `:recover!` | Deletes it instead |
+
+## Going to another file
+
+| Keys | iv |
+|:--|:--|
+| `gf` | Opens the file whose name is at the cursor, or the one that you have selected |
+| `gF` | The same, and goes to the line after the name, as in `main.c:12` or `File "main.py", line 12` |
+| `Ctrl-W f`, `Ctrl-W F` | The same in a second window |
+| `Ctrl-^` or `:e #` | Goes back to the file that this window showed before. Again, and you are here again |
+
+iv looks for the file next to the one that you are in, and then in the folder that iv works in. On many keyboards, `Ctrl-6` is easier to find than `Ctrl-^`, and does the same.
+
+An open file comes back with the cursor where it was. `Ctrl-O` goes back too, [place by place](going-back.md).
 
 ## When another program changes the file
 

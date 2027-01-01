@@ -55,12 +55,18 @@ pub struct Editor {
     /// Files that were in a window since iv started, the last one first.
     pub recent_files: Vec<str> = []
     pub help: Help = Help {}
+    /// What iv is about to do with files on the disk, and what it has done.
+    priv file_changes: FileChanges = FileChanges {}
+    /// How wide the letters of prose are. Only the desktop has such letters.
+    pub letters: Letters = Letters {}
     priv sign_lists: Vec<SignList> = []
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
     /// Open files that are images, and how the windows show them.
     pub viewing: Viewing = Viewing {}
     pub programs: Programs = Programs {}
+    /// The window that shows a Markdown text as people will read it.
+    pub preview: MarkdownPreview = MarkdownPreview {}
     /// What waits for a worker that reads code, or for a program.
     priv question: Option<KeyQuestion> = .None
     priv next_question: u64 = 1
@@ -90,20 +96,31 @@ pub struct Editor {
     /// A script waits for a key. It gets the next one, and not the keymaps or Vim.
     pub key_wanted: bool = false
     pub key_for_script: Option<vim.Key> = .None
-    /// What somebody has chosen from the list of a script. The script takes it out when the picker is closed.
-    pub chosen: Option<u64> = .None
+    /// What people have done with the pickers of scripts. The package `script` takes it out.
+    pub script_pickers: Vec<UsedPicker> = []
     /// The package `script` takes out the results of jobs that scripts have started. `announce` tells plugins the rest.
     pub ended_jobs: Vec<EndedJob> = []
+    /// The same for lines that programs have written in the meantime.
+    pub job_lines: Vec<JobLines> = []
     /// What plugins haven't heard of yet.
     priv events: Vec<Event> = []
     pub quitting: Quitting = Quitting.No
     /// Somebody wants to go back to the shell for a while, as with `Ctrl-Z`. Whoever runs the editor does that, and
     /// then sets this to false.
     pub pausing: bool = false
+    /// What the frontend has to show as notifications of the system. It takes them out.
+    pub notifications: Vec<Notification> = []
+    /// What a click on a notification does.
+    priv clicks: Vec<Click> = []
+    priv next_notification: u64 = 1
+    /// Whether somebody can see iv. A frontend that knows sends `Input.FrontChanged`.
+    pub is_in_front: bool = true
     /// What came in while the file was still loading. It is handled after that.
     priv waiting: Vec<Input> = []
     /// Buffers that are loading, but already had a text from their file.
     priv reloading: Vec<u64> = []
+    /// What `gf` waits for.
+    priv wanted_file: Option<WantedFile> = .None
     /// Where windows go as soon as the text of their file is there.
     priv arrivals: Vec<Arrival> = []
     /// For `:recover`.
@@ -113,6 +130,7 @@ pub struct Editor {
     priv next_buffer: u64 = 2
     priv next_job: u64 = 1
     priv next_search: u64 = 1
+    priv next_picker: u64 = 1
 }
 
 /// Whether iv is about to end.
@@ -154,7 +172,7 @@ pub fn Editor.open_empty(mut editor: Editor) {
     show_buffer(mut editor, id)
 }
 
-/// Shows an open buffer in the active window, from its start. `Ctrl-O` comes back.
+/// Shows an open buffer in the active window, where the cursor was when a window showed it last. `Ctrl-O` comes back.
 priv fn show_buffer(mut editor: Editor, buffer: u64) {
     if !editor.is_page(buffer) { leave_help(mut editor) }
     remember_file(mut editor, buffer)
@@ -166,18 +184,35 @@ priv fn show_buffer(mut editor: Editor, buffer: u64) {
 
 priv fn change_buffer(mut editor: Editor, buffer: u64) {
     if !editor.is_page(buffer) { leave_help(mut editor) }
-    let Window { id, columns, rows, .. } = editor.windows[editor.active]
+    remember_cursor(mut editor, editor.active)
+    let Window { id, columns, rows, buffer: old, .. } = editor.windows[editor.active]
     editor.is_untouched = false
-    editor.windows[editor.active] = Window { columns, rows, ..Window.new(id, buffer) }
+    editor.windows[editor.active] = Window { columns, rows, previous_buffer: .Some(old), ..Window.new(id, buffer) }
+    if editor.buffers[editor.current()].marks.get(LAST_PLACE) is .Some(place) {
+        editor.windows[editor.active].selections = edit.Selections.one(place)
+    }
     close_unused_buffers(mut editor)
+}
+
+/// The mark with the place where the cursor was when a window last showed the buffer. Its name is that of Neovim.
+priv const LAST_PLACE: str = "\""
+
+/// Call this before a window shows something else, or closes.
+priv fn remember_cursor(mut editor: Editor, window: u64) {
+    let Window { buffer, selections, .. } = editor.windows[window]
+    let head = selections.head()
+    if editor.index_of(buffer) is .Some(index) { editor.buffers[index].marks.set(LAST_PLACE, head) }
 }
 
 /// Puts the file of a buffer in front of the recent ones.
 priv fn remember_file(mut editor: Editor, buffer: u64) {
     let .Some(index) = editor.index_of(buffer) else { return }
-    let .Some(path) = editor.buffers[index].path.clone() else { return }
+    if editor.buffers[index].path.clone() is .Some(path) { remember_path(mut editor, path) }
+}
+
+priv fn remember_path(mut editor: Editor, path: str) {
     editor.recent_files.retain { old => old != path }
-    let _ = editor.recent_files.insert(0, path) ?? ()
+    let _ = editor.recent_files.insert(0, path.clone()) ?? ()
     editor.recent_files.truncate(MOST_RECENT_FILES)
 }
 

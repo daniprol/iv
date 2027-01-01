@@ -1,0 +1,42 @@
+namespace changed
+
+test "changed files are in the list while Git still writes, and Ctrl-A stages one" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = iv.Editor.new()
+        iv.Plugins.on_event(mut editor, .Started)
+        editor.run("changed")
+        editor.announce()
+        let (job, asked) = last_job(editor)
+        assert asked == "status --short --no-renames --untracked-files=all"
+        editor.receive(.JobWrote { job, lines: [" M src/a.py", "?? \"my notes.md\""] })
+        editor.announce()
+        assert editor.picker.results.map { item => (item.text.clone(), item.detail.clone()) } == [("src/a.py", "M"), ("my notes.md", "??")]
+        for key in vim.keys("notes<C-a>") { editor.handle(.Key { key: key.clone() }) }
+        editor.announce()
+        assert last_job(editor).1 == "add -- my notes.md"
+    }
+}
+
+test "Enter opens a changed file" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = iv.Editor.new()
+        iv.Plugins.on_event(mut editor, .Started)
+        editor.run("changed")
+        editor.announce()
+        let (job, _) = last_job(editor)
+        editor.receive(.JobWrote { job, lines: ["MM a.py"] })
+        editor.receive(.JobEnded { job, result: .Ran { exit_code: 0, output: "", error_output: "" } })
+        editor.announce()
+        editor.handle(.Key { key: vim.Key.new("Enter") })
+        assert editor.buffers[editor.current()].path == .Some("a.py")
+    }
+}
+
+/// The number of the last program, and what Git was asked for.
+priv fn last_job(editor: iv.Editor) -> (u64, str) {
+    let last: (u64, str) = (0, "")
+    for request in editor.requests {
+        if request is .StartJob { job, work: .Run { program } } { last = (job, std.text.join(program.arguments, " ")) }
+    }
+    last
+}

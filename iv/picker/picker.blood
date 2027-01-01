@@ -1,6 +1,7 @@
 /// The picker: a box where you type a few letters of what you want, a list of what matches, and a preview.
 ///
-/// This file has what the picker knows. `keys.blood` has what its keys do, and `view/picker.blood` how it looks.
+/// This file has what the picker knows. `keys.blood` has what its keys do, and `view/picker.blood` how it looks. Plugins
+/// and scripts can have pickers of their own: `own_pickers.blood`.
 ///
 /// The editor looks through short lists itself. Files and text are the work of `workers/search`, so typing never
 /// waits for them: each letter starts a new search, and the results come in when they are found.
@@ -9,8 +10,12 @@ namespace iv
 pub struct Picker {
     /// Without this, nothing else here matters.
     pub is_open: bool = false
+    /// Every picker has another one, so that plugins know theirs.
+    pub number: u64 = 0
     pub title: str = ""
     pub source: PickerSource = PickerSource.List { items: [] }
+    /// Keys that only this picker has.
+    pub keys: Vec<PickerKey> = []
     /// What somebody has typed.
     pub query: str = ""
     /// The best items for the query, in their order. There may be more: see `matching`.
@@ -25,10 +30,18 @@ pub struct Picker {
     pub progress: Progress = Progress.Done
     /// More about the selected item, or nothing if there is nothing to see.
     pub preview: Option<Preview> = .None
+    /// The item that `preview` is about, or will be when it is there.
+    priv previewed: Option<PickerItem> = .None
     /// The number of the newest search. Results with another number are too late.
     priv search: u64 = 0
-    /// Somebody has pressed Enter or the like before there were results. We do it when they are there.
-    priv choosing: Option<OpenIn> = .None
+    /// Somebody has pressed Enter, or another key that chooses, before there were results. We do it when they are there.
+    priv choosing: Option<str> = .None
+    /// What a plugin or a script has brought until now, for `PickerSource.Brought`.
+    priv brought: Vec<PickerItem> = []
+    /// What the query looks at, for each of them. Making it for 100,000 items takes longer than the search.
+    priv searched: Vec<str> = []
+    /// A script has opened it, and not iv or a plugin.
+    priv is_of_script: bool = false
 }
 
 /// Where the items come from.
@@ -44,6 +57,11 @@ pub enum PickerSource {
     /// Projects that were open lately, and with `Recent` files too. They are in `editor.recent`.
     Projects
     Recent
+    /// A plugin or a script brings the items when iv asks for them, maybe in several parts: `PickerUse.ItemsWanted`.
+    /// iv finds those that match the query.
+    Brought { has_preview: bool }
+    /// A plugin or a script is asked again for each query, and finds what matches itself. iv shows what it brings in the same order.
+    Searched { has_preview: bool }
 }
 
 pub struct PickerItem {
@@ -51,6 +69,9 @@ pub struct PickerItem {
     /// Stands behind the text, less visible. The query looks here too.
     pub detail: str = ""
     pub choice: Choice
+    pub preview: PreviewSource = PreviewSource.OfChoice
+    /// For the plugin or the script that has made the item, to know it again. iv only gives it back.
+    pub number: u64 = 0
     /// What the query has found in the text, and behind it in the detail, as if there was one space between them.
     pub matched: Vec<MatchedPart> = []
 }
@@ -74,8 +95,9 @@ pub enum Choice {
     OpenHelp { target: str }
     /// It is also visible while it is selected: see `Editor.theme`.
     UseTheme { name: str }
-    /// Nothing but `editor.chosen`, for scripts. `number` is the place in the list, from 0.
-    Answer { number: u64 }
+    /// iv does nothing itself. The plugin or the script that has opened the picker hears of it, as it does of all
+    /// others: `PickerUse.Chosen`.
+    Tell
     /// Does what a language server has offered: its place in the answer.
     RunAction { action: u64 }
 }
@@ -99,12 +121,25 @@ pub const MOST_RESULTS: u64 = 500
 
 /// Opens a picker, in place of one that is open already.
 pub fn Editor.open_picker(mut editor: Editor, title: str, move source: PickerSource, query: str = "") {
-    editor.picker = Picker { is_open: true, title: title.clone(), source: move source, query: query.clone() }
+    start_picker(mut editor, Picker { title: title.clone(), source: move source, query: query.clone() })
+}
+
+priv fn start_picker(mut editor: Editor, move picker: Picker) {
+    editor.close_picker()
+    editor.picker = move picker
+    editor.picker.is_open = true
+    editor.picker.number = editor.next_picker
+    editor.next_picker += 1
     find_results(mut editor)
 }
 
 pub fn Editor.close_picker(mut editor: Editor) {
     if !editor.picker.is_open { return }
+    tell_user(mut editor, .Closed)
+    forget_picker(mut editor)
+}
+
+priv fn forget_picker(mut editor: Editor) {
     editor.picker = Picker {}
     editor.requests.push(.StopSearch)
 }
@@ -113,7 +148,8 @@ pub fn Editor.close_picker(mut editor: Editor) {
 pub fn Picker.has_preview(picker: Picker) -> bool {
     match picker.source {
         .Files { .. } | .Text { .. } | .Help { .. } | .Projects | .Recent => true
-        .List { items } => items.any { item => item.choice is .Open { .. } | .GoTo { .. } | .ShowBuffer { .. } }
+        .Brought { has_preview } | .Searched { has_preview } => has_preview
+        .List { items } => items.any { item => !(item.preview is .OfChoice) || item.choice is .Open { .. } | .GoTo { .. } | .ShowBuffer { .. } }
     }
 }
 
@@ -125,6 +161,10 @@ pub fn Picker.has_themes(picker: Picker) -> bool {
 /// Looks for what matches the query now.
 priv fn find_results(mut editor: Editor) {
     let query = editor.picker.query.clone()
+    if editor.picker.source is .Brought { .. } && editor.picker.search > 0 {
+        show_brought(mut editor)
+        return
+    }
     let search = editor.next_search
     let start = editor.folder.clone()
     editor.next_search += 1
@@ -151,6 +191,10 @@ priv fn find_results(mut editor: Editor) {
             editor.picker.progress = .Waiting
             editor.requests.push(.Search { search, kind: .Text, start, folder: folder.clone(), query })
         }
+        .Brought { .. } | .Searched { .. } => {
+            editor.picker.progress = .Waiting
+            tell_user(mut editor, .ItemsWanted { list: search, query })
+        }
     }
 }
 
@@ -164,7 +208,11 @@ priv fn show_list(mut editor: Editor, items: Vec<PickerItem>) {
 priv struct FoundItems { items: Vec<PickerItem>, matching: u64 }
 
 priv fn search_list(query: str, items: Vec<PickerItem>) -> FoundItems {
-    let lines = items.map { item => item.searched() }
+    search_lines(query, items.map { item => item.searched() }, items)
+}
+
+/// The same, with what the query looks at for each item.
+priv fn search_lines(query: str, lines: Vec<str>, items: Vec<PickerItem>) -> FoundItems {
     let ranking = rank(query, lines, .Letters, MOST_RESULTS)
     let found: Vec<PickerItem> = []
     for i in ranking.best {
@@ -178,6 +226,11 @@ pub fn PickerItem.searched(item: PickerItem) -> str {
     if item.detail.is_empty() { item.text.clone() } else { "${item.text} ${item.detail}" }
 }
 
+/// Whether this is the same item, maybe from another search.
+pub fn PickerItem.is_same(item: PickerItem, other: PickerItem) -> bool {
+    item.number == other.number && item.choice == other.choice && item.text == other.text && item.detail == other.detail
+}
+
 /// What the workers have found so far.
 priv fn take_results(
     mut editor: Editor, search: u64, move items: Vec<PickerItem>, matching: u64, total: u64, is_done: bool,
@@ -185,9 +238,19 @@ priv fn take_results(
     if !editor.picker.is_open || editor.picker.search != search { return }
     show_results(mut editor, items, matching, total)
     editor.picker.progress = if is_done { .Done } else { .Searching }
-    // Until all files are there, the best one may be missing. Lines stay in the order in which they are found.
-    let is_first_known = is_done || editor.picker.source is .Text { .. } && editor.picker.matching > 0
-    if is_first_known && editor.picker.choosing is .Some(place) { choose(mut editor, place) }
+    choose_when_found(mut editor)
+}
+
+/// Does what somebody wanted before there were results, if they are there now.
+priv fn choose_when_found(mut editor: Editor) needs { Plugins } {
+    let .Some(keys) = editor.picker.choosing.clone() else { return }
+    let is_first_known = match editor.picker.progress {
+        .Waiting => false
+        // Until all are there, the best one may be missing. Here they stay in the order in which they are found.
+        .Searching => editor.picker.source is .Text { .. } | .Searched { .. } && editor.picker.matching > 0
+        .Done => true
+    }
+    if is_first_known { choose(mut editor, keys) }
 }
 
 /// Puts new results in the list. Somebody who has gone down the list stays at the same item, if it is still there.
@@ -198,7 +261,7 @@ priv fn show_results(mut editor: Editor, move items: Vec<PickerItem>, matching: 
     editor.picker.total = total
     editor.picker.selected = 0
     if old is .Some(before) {
-        editor.picker.selected = editor.picker.results.find_index({ item => item.choice == before.choice }) ?? 0
+        editor.picker.selected = editor.picker.results.find_index({ item => item.is_same(before) }) ?? 0
     }
     show_preview(mut editor)
 }

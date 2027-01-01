@@ -19,7 +19,7 @@ from session import Session  # noqa: E402
 
 KEYS = 400
 SECONDS_TO_SEARCH = 60
-TEXT = "fn main() {\n\tlet x = 1\n}\n\nhéllo 漢字 👍\n" * 30
+TEXT = "fn main() {\n\tlet x = b.txt:1\n}\n\nhéllo 漢字 👍\n" * 30
 
 # The long code for Escape. The short one is also how other codes start: followed by a letter at once, it means Alt, or
 # the start of a message from the terminal.
@@ -27,7 +27,7 @@ ESCAPE = "\x1b[27u"
 # No `Z`: `ZZ` and `ZQ` quit.
 LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXY0123456789 \"'`.,;<>()[]{}$^%#*@~&|+-=_/?\\é漢👍"
 CTRL = "abdefghjklnoprtuvwxy"
-NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1bOP"]
+NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1bOP", "\x1e"]
 SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
 # No `:` among the letters: a random command could write files or start programs.
 LINE_COMMANDS = [
@@ -35,7 +35,7 @@ LINE_COMMANDS = [
     ":g/^$/d\r", ":%s/\\n//\r", ":pu\r", ":u\r", ":$\r", "&", "g&", ":.,$retab! 3\r", ":%!sort\r", "!!cat -n\r", "!jtr a-z b-za\r", ":r !echo é; echo x\r", ":!seq 30\r", ":!false\r",
     ":%!cat /nowhere\r", ":r a.txt\r", ":2w! b.txt\r", ":w !wc\r", ":%s/e/é", ":g/f/", "\x03", ":e a.txt | 3d\r",
 ]
-COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r"]
+COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf", ":e b.md\r", ":preview\r"]
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]
 
 
@@ -66,6 +66,7 @@ def random_key(choose):
 def problem_after(iv, folder, steps):
     """Takes the steps, and quits. Answers what went wrong, if anything."""
     (folder / "a.txt").write_text(TEXT)
+    (folder / "b.md").write_text("# Title\n\nSome *words* 漢字 and [a link](a.txt).\n\n```\ncode\n```\n\n- [ ] one\n" * 10)
     session = Session(iv, ["a.txt"], folder)
     session.wait_for("fn main")
     try:

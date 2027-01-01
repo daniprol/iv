@@ -1,0 +1,69 @@
+/// What the system tells iv: somebody has chosen something in the menu, or wants to open a file.
+namespace desktop
+
+/// The functions of mac/desktop.m. Ask `std.os.target_os() == 1` in the same function that calls one: then Blood leaves the call
+/// out on other systems, which don't have these functions.
+pub extern service System {
+    @target(os: "macos")
+    priv fn start() = "iv_desktop_start";
+    @target(os: "macos")
+    priv fn next_event(mut event: RawEvent) -> u32 = "iv_desktop_next_event";
+    @target(os: "macos")
+    priv fn path(mut path: [u8]) = "iv_desktop_path";
+    @target(os: "macos")
+    priv fn show_unsaved(is_unsaved: bool) = "iv_desktop_show_unsaved";
+    @target(os: "macos")
+    priv fn start_menus() = "iv_desktop_start_menus";
+    @target(os: "macos")
+    priv fn add_menu(title: [u8]) = "iv_desktop_add_menu";
+    @target(os: "macos")
+    priv fn add_line() = "iv_desktop_add_line";
+    @target(os: "macos")
+    priv fn add_item(title: [u8], action: [u8], key: [u8], modifiers: u32, item: u32) = "iv_desktop_add_item";
+    @target(os: "macos")
+    priv fn show_menus(window_title: [u8], help_title: [u8]) = "iv_desktop_show_menus";
+    @target(os: "macos")
+    priv fn process_id() -> i32 = "getpid";
+}
+
+/// The same as `Event` in mac/desktop.m.
+@repr(C) @derive(Copy)
+priv struct RawEvent { kind: u32, item: u32, x: f64, y: f64, path_length: u64 }
+
+/// The kinds of `RawEvent`.
+priv const MENU_ITEM: u32 = 1
+priv const FILE_OPENED: u32 = 2
+
+pub enum Event {
+    /// Somebody has chosen a menu item, and this is its `number`.
+    MenuItem { number: u64 }
+    /// Somebody wants to open a file or a folder. With a place, they have dropped it there, in points from the top left
+    /// corner of the window. Without one, it comes from the Finder or the Dock.
+    FileOpened { path: str, place: Option<(f64, f64)> }
+}
+
+/// Call this once, when the window is open and before you wait for its events. Without it, no events come.
+pub fn start() needs { System } { if std.os.target_os() == 1 { System.start() } }
+
+/// What has happened next, if something has. This never waits.
+pub fn next_event() -> Option<Event> needs { System } {
+    if std.os.target_os() != 1 { return .None }
+    let event = RawEvent { kind: 0, item: 0, x: 0.0, y: 0.0, path_length: 0 }
+    match System.next_event(mut event) {
+        MENU_ITEM => .Some(.MenuItem { number: event.item.to_u64() })
+        FILE_OPENED => .Some(.FileOpened {
+            path: path_of(event), place: if event.x < 0.0 { .None } else { .Some((event.x, event.y)) }
+        })
+        _ => .None
+    }
+}
+
+priv fn path_of(event: RawEvent) -> str needs { System } {
+    let path = std.bytes.Bytes.zeroed(event.path_length)
+    let bytes: [u8] = path.slice_mut(0, event.path_length)
+    if std.os.target_os() == 1 { System.path(mut bytes) }
+    std.text.from_utf8_lossy(path)
+}
+
+/// On a Mac, shows a dot in the red button that closes the window.
+pub fn show_unsaved(is_unsaved: bool) needs { System } { if std.os.target_os() == 1 { System.show_unsaved(is_unsaved) } }

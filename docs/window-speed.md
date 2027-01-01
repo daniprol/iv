@@ -37,6 +37,8 @@ Linux, X11, no graphics card, 4 processors. The file for keys and scrolling has 
 | Opening: what iv adds to an empty window, with settings and a small file | 3.4 | 10 |
 | A key: the work of iv until the picture is handed over, 99 of 100 | 1.5 | 4 |
 | A step of scrolling, the same | 1.8 | 4 |
+| A step in the help, with proportional letters, the same | 2.3 | 4 |
+| Opening a page of the help, the same | 4.6 | 16 |
 | Work in 3 seconds without a key | 0 | 20 |
 
 Until the picture is really done, a key takes 17 ms here, because the processor has to do the work of a graphics card. So this says nothing about a real computer.
