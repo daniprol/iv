@@ -2,14 +2,14 @@
 
 Measured on 1 January 2027 on one of GitHub's computers, with 4 cores of an Intel Xeon 6975P-C and Ubuntu 24.04. Each number is the middle one of many runs.
 
-| | iv 0.0.1 | Neovim 0.13.0 | Helix 25.07.1 | Zed 1.33.0, in a window |
+| | iv 0.0.2 | Neovim 0.13.0 | Helix 25.07.1 | Zed 1.33.0, in a window |
 |:--|--:|--:|--:|--:|
-| Start, small file | **2.2 ms** | 14.8 ms | 13.9 ms | 208.0 ms |
-| Start, file of 100 MB | **2.9 ms** | 126.2 ms | 83.9 ms | 511.6 ms |
-| Start until a letter can be typed, file of 100 MB | **58.3 ms** | 125.2 ms | 84.8 ms | not measured |
-| Key to letter, file of 1 MB | **0.1 ms** | **0.1 ms** | 0.3 ms | 14.4 ms |
-| Key to letter, the slowest of 100 | **0.1 ms** | 0.3 ms | 0.3 ms | 33.2 ms |
-| Memory, small file | **13.7 MB** | 16.7 MB | 18.2 MB | 303.7 MB |
+| Start, small file | **2.6 ms** | 15.1 ms | 14.1 ms | 201.6 ms |
+| Start, file of 100 MB | **3.3 ms** | 125.6 ms | 84.8 ms | 522.2 ms |
+| Start until a letter can be typed, file of 100 MB | **60.5 ms** | 126.0 ms | 85.7 ms | not measured |
+| Key to letter, file of 1 MB | 0.2 ms | **0.1 ms** | 0.3 ms | 15.3 ms |
+| Key to letter, the slowest of 100 | **0.2 ms** | 0.3 ms | 0.3 ms | 23.9 ms |
+| Memory, small file | **14.0 MB** | 16.7 MB | 18.4 MB | 302.5 MB |
 
 iv starts about six times as fast as Neovim and Helix. About half of its time is what the system needs to start any program. While typing, iv and
 Neovim are equally fast, and nobody can feel the difference to Helix.
@@ -30,8 +30,7 @@ arrives.
 
 ## What to keep in mind
 
-- **iv does less today.** Neovim and Helix start with colours for many languages, and much else that iv doesn't have yet. We measure again when iv
-  has it.
+- **iv does less today.** Neovim and Helix have much that iv doesn't have yet. We measure again as it grows.
 - **Zed has a window,** and we wait until the pixels are on the screen. For the others, the work of the terminal is missing. Zed also runs without a
   graphics card here, so on your computer it will be faster. It draws 60 pictures a second, and a key waits about 8 ms for the next one. The fair
   comparison is with iv's own window, which we haven't measured like this yet.
