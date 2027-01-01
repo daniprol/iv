@@ -1,0 +1,61 @@
+namespace parser
+
+test "PHP has colours" {
+    provide { TreeSitter } {
+        let cases = [
+            (r#"$a = MAX + 1;"#, "operator:= constant:MAX operator:+ number:1 punctuation:;")
+            (r#"$this->a->b();"#, r#"variable.builtin:$this punctuation:-> property:a punctuation:-> function:b punctuation:();"#)
+            (r#"use A\B;"#, r#"keyword:use module:A punctuation:\ type:B punctuation:;"#)
+            (r#"use function A\b;"#, r#"keyword:use keyword:function module:A punctuation:\ function:b punctuation:;"#)
+            // The keyword static is a class here.
+            ("static::a();", "variable.builtin:static punctuation::: function:a punctuation:();")
+            ("A::B;", "type:A punctuation::: constant:B punctuation:;")
+            ("A::class;", "type:A punctuation::: keyword:class punctuation:;")
+            (r#"function f(?int $a) {}"#, r#"keyword:function function:f punctuation:( operator:? type:int variable.parameter:$a punctuation:) punctuation:{}"#)
+            // A variable in a string doesn't look like the string.
+            (r#"$a = "b $c";"#, r#"operator:= string:"b  string:" punctuation:;"#)
+        ]
+        for case in cases { assert painted("php", "<?php ${case.0}") == "tag:<?php ${case.1}" }
+    }
+}
+
+test "PHP has folds and objects" {
+    provide { TreeSitter } {
+        let text = r#"<?php
+#[A]
+class B {
+  function c(int $d, $e = [1, 'f' => 2]) {
+    if ($d) { $this->g($e); }
+    else { return; }
+  }
+}"#
+        assert folds("php", text)[0..4].to_vec() == ["#[A]", "#[A]", "{", r#"function c(int $d, $e = [1, 'f' => 2]) {"#]
+        assert objects("php", text, "class.outer") == [text[6..text.len()].clone()]
+        assert objects("php", text, "parameter.inner") == [r#"int $d"#, r#"$e = [1, 'f' => 2]"#, "1", "2", r#"$e"#]
+        assert objects("php", text, "conditional.inner") == [r#"{ $this->g($e); }"#, "{ return; }"]
+    }
+}
+
+test "the long form of a PHP loop has a fold and an inside" {
+    provide { TreeSitter } {
+        let text = r#"<?php foreach ($a as $b):
+  c;
+  d;
+endforeach;"#
+        assert folds("php", text) == [r#"foreach ($a as $b):"#]
+        assert objects("php", text, "loop.inner") == ["c;", "d;"]
+    }
+}
+
+test "PHP has HTML around it, and other languages in long strings" {
+    provide { TreeSitter } {
+        let .Some(language) = language("php") else { assert false }
+        let text = r#"<p><?= $a ?></p>
+<?php $b = <<<CSS
+  a {}
+  CSS;
+"#
+        assert found(language.grammar, language.inside, text, "injection.content") == ["<p>", "</p>\n", "\n  a {}"]
+        assert found(language.grammar, language.inside, text, "injection.language") == ["CSS"]
+    }
+}

@@ -1,0 +1,40 @@
+namespace parser
+
+test "C has colours" {
+    provide { TreeSitter } {
+        let cases = [
+            ("int add(int a);", "type:int function:add punctuation:( type:int variable.parameter:a punctuation:);")
+            ("char **argv[] = X1;", "type:char operator:** punctuation:[] operator:= constant:X1 punctuation:;")
+            ("auto int x = e->size;", "keyword:auto type:int operator:= punctuation:-> property:size punctuation:;")
+            // A call of a macro is a call, although the name is in capitals.
+            ("int x = MAX(1);", "type:int operator:= function:MAX punctuation:( number:1 punctuation:);")
+            ("struct a { int b; };", "keyword:struct type:a punctuation:{ type:int property:b punctuation:; punctuation:};")
+            (r#"char *s = "a\n";"#, r#"type:char operator:* operator:= string:"a string.escape:\n string:" punctuation:;"#)
+        ]
+        for case in cases { assert painted("c", case.0) == case.1 }
+    }
+}
+
+test "C has folds and objects" {
+    provide { TreeSitter } {
+        let text = "typedef struct {\n  int a;\n} b;\nenum c { RED, GREEN };\nint f(void) {\n  if (x) return 1;\n  else { g(2, 3); }\n}\n"
+        assert folds("c", text) == ["struct {", "enum c { RED, GREEN }", "int f(void) {", "(void)", "{", "{ g(2, 3); }", "(2, 3)"]
+        assert objects("c", text, "function.inner") == ["{\n  if (x) return 1;\n  else { g(2, 3); }\n}"]
+        assert objects("c", text, "parameter.outer") == ["RED", "GREEN", "void", "2", "3"]
+        assert objects("c", text, "conditional.inner") == ["return 1;", "{ g(2, 3); }"]
+        assert objects("c", text, "call.inner") == ["(2, 3)"]
+    }
+}
+
+test "the semicolon after a C struct belongs to it" {
+    provide { TreeSitter } {
+        assert objects("c", "struct a { int b; };", "class.outer") == ["struct a { int b; }", ";"]
+    }
+}
+
+test "what a C macro stands for is C" {
+    provide { TreeSitter } {
+        let .Some(language) = language("c") else { assert false }
+        assert found(language.grammar, language.inside, "#define TWICE(x) ((x) * 2)\n", "injection.content") == ["((x) * 2)"]
+    }
+}

@@ -2,5 +2,120 @@
 namespace parser
 
 priv fn go() -> Language needs { TreeSitter } {
-    Language { name: "go", grammar: TreeSitter.go() }
+    Language {
+        name: "go"
+        grammar: TreeSitter.go()
+        colours: GO_COLOURS
+        folds: GO_FOLDS
+        objects: GO_OBJECTS
+    }
 }
+
+priv const GO_COLOURS: str = r##"
+; Names. An ordinary one has no colour.
+((identifier) @constant
+  (#match? @constant "^[A-Z][A-Z0-9]*_[A-Z0-9_]+$"))
+(const_spec name: (identifier) @constant)
+(type_identifier) @type
+(type_parameter_declaration name: (identifier) @type)
+(package_identifier) @module
+(field_identifier) @property
+(keyed_element key: (literal_element (identifier) @property))
+(label_name) @label
+
+(parameter_declaration name: (identifier) @variable.parameter)
+(variadic_parameter_declaration name: (identifier) @variable.parameter)
+
+; Functions
+(function_declaration name: (identifier) @function)
+(method_declaration name: (field_identifier) @function)
+(method_elem name: (field_identifier) @function)
+(call_expression function: [
+  (identifier) @function
+  (selector_expression field: (field_identifier) @function)
+  (parenthesized_expression (identifier) @function)
+])
+
+; These look like calls, but change the type of a value.
+((call_expression function: (identifier) @type)
+  (#any-of? @type
+    "any" "bool" "byte" "complex64" "complex128" "error" "float32" "float64" "int" "int8" "int16" "int32" "int64"
+    "rune" "string" "uint" "uint8" "uint16" "uint32" "uint64" "uintptr"))
+
+; Values
+[(int_literal) (float_literal) (imaginary_literal)] @number
+[(interpreted_string_literal) (raw_string_literal) (rune_literal)] @string
+(escape_sequence) @string.escape
+[(true) (false) (nil) (iota)] @constant
+((type_identifier) @constant
+  (#eq? @constant "nil"))
+
+(comment) @comment
+; Comments that tell the compiler something, such as //go:embed.
+((comment) @attribute
+  (#match? @attribute "^//(go:[a-z]|export |line )"))
+
+[
+  "break" "case" "chan" "const" "continue" "default" "defer" "else" "fallthrough" "for" "func" "go" "goto" "if" "import"
+  "interface" "map" "package" "range" "return" "select" "struct" "switch" "type" "var"
+] @keyword
+
+[
+  "=" ":=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=" "&^="
+  "+" "-" "*" "/" "%" "++" "--" "&" "|" "^" "&^" "<<" ">>" "~"
+  "!" "&&" "||" "==" "!=" "<" ">" "<=" ">=" "<-" "..."
+] @operator
+
+["(" ")" "[" "]" "{" "}" "," ";" ":" "."] @punctuation
+"##
+
+priv const GO_FOLDS: str = r##"
+[
+  (function_declaration) (method_declaration) (block)
+  (type_declaration) (struct_type) (interface_type)
+  (import_declaration) (const_declaration) (var_declaration)
+  (expression_switch_statement) (type_switch_statement) (select_statement)
+  (expression_case) (type_case) (communication_case) (default_case)
+  (parameter_list) (argument_list) (literal_value)
+  (raw_string_literal)
+  (comment)
+] @fold
+"##
+
+priv const GO_OBJECTS: str = r##"
+(function_declaration body: (_)? @function.inner) @function.outer
+(method_declaration body: (_)? @function.inner) @function.outer
+(func_literal body: (_) @function.inner) @function.outer
+(method_elem) @function.outer
+
+; The word "type" belongs to it, unless it is for several types in brackets.
+((type_declaration (type_spec type: (struct_type (_) @class.inner))) @class.outer
+  (#not-match? @class.outer "^type *\\("))
+((type_declaration (type_spec type: (interface_type "{" @class.inner "}" @class.inner))) @class.outer
+  (#not-match? @class.outer "^type *\\("))
+(type_declaration "(" (type_spec type: (struct_type (_) @class.inner)) @class.outer)
+(type_declaration "(" (type_spec type: (interface_type "{" @class.inner "}" @class.inner)) @class.outer)
+
+(parameter_list [
+  (parameter_declaration)
+  (variadic_parameter_declaration)
+] @parameter.inner @parameter.outer)
+(type_parameter_list (_) @parameter.inner @parameter.outer)
+(type_arguments (_) @parameter.inner @parameter.outer)
+(argument_list [(_expression) (_simple_type) (variadic_argument)] @parameter.inner @parameter.outer)
+(literal_value (literal_element) @parameter.inner @parameter.outer)
+(literal_value (keyed_element value: (_) @parameter.inner) @parameter.outer)
+
+(call_expression arguments: (_) @call.inner) @call.outer
+(type_conversion_expression operand: (_) @call.inner) @call.outer
+
+(if_statement consequence: (_) @conditional.inner) @conditional.outer
+(if_statement alternative: (block) @conditional.inner)
+(expression_switch_statement "{" @conditional.inner "}" @conditional.inner) @conditional.outer
+(type_switch_statement "{" @conditional.inner "}" @conditional.inner) @conditional.outer
+(select_statement "{" @conditional.inner "}" @conditional.inner) @conditional.outer
+
+(for_statement body: (_) @loop.inner) @loop.outer
+
+(comment) @comment.outer
+"##
