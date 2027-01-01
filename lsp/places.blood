@@ -1,0 +1,71 @@
+/// Questions about what stands at a place in a text: what it means, where it comes from, and who uses it.
+namespace lsp
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AtPlace { text_document: TextName, position: Position }
+
+priv fn at_place(uri: str, position: Position) -> str {
+    std.json.encode(AtPlace { text_document: TextName { uri: uri.clone() }, position })
+}
+
+pub fn ask_hover(id: u64, uri: str, position: Position) -> str {
+    question(id, "textDocument/hover", at_place(uri, position))
+}
+
+@derive(std.Json)
+priv struct Hover { contents: std.json.Value }
+
+/// Markdown, or "" if the server has nothing to say.
+pub fn read_hover(result: str) -> str fails { std.json.Bad } {
+    let hover = std.json.decode<Option<Hover>>(result)?
+    if hover is .Some(found) { text_in(found.contents).trim() } else { "" }
+}
+
+/// What to look for.
+@derive(Copy, Eq, Show)
+pub enum Target { Definition, TypeDefinition, Implementation, References }
+
+pub fn ask_places(id: u64, uri: str, position: Position, target: Target) -> str {
+    match target {
+        .Definition => question(id, "textDocument/definition", at_place(uri, position))
+        .TypeDefinition => question(id, "textDocument/typeDefinition", at_place(uri, position))
+        .Implementation => question(id, "textDocument/implementation", at_place(uri, position))
+        .References => {
+            let params = AskReferences { text_document: TextName { uri: uri.clone() }, position, context: ReferenceContext {} }
+            question(id, "textDocument/references", std.json.encode(params))
+        }
+    }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AskReferences { text_document: TextName, position: Position, context: ReferenceContext }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ReferenceContext { include_declaration: bool = true }
+
+@derive(Eq, Show)
+pub struct Location { pub uri: str, pub range: Range }
+
+/// A server may answer with either form, and a few use the second one although we don't ask for it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AnyLocation {
+    uri: Option<str>, range: Option<Range>
+    target_uri: Option<str>, target_selection_range: Option<Range>
+}
+
+pub fn read_places(result: str) -> Vec<Location> fails { std.json.Bad } {
+    // One place alone may come without a list.
+    let list = if result.trim().starts_with("{") { "[$result]" } else { result.clone() }
+    let all: Vec<Location> = []
+    for place in std.json.decode<Option<Vec<AnyLocation>>>(list)? ?? [] {
+        let uri = place.uri.clone() ?? place.target_uri.clone() ?? continue
+        let range = place.range ?? place.target_selection_range ?? continue
+        let location = Location { uri, range }
+        if !all.contains(location) { all.push(location) }
+    }
+    all
+}

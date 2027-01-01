@@ -57,7 +57,7 @@ An empty list says why it is empty: `Nothing matches.`
 
 ## Completion
 
-Not built yet, see workstream J in the [plan](plan.md).
+The list is in `iv/language/completion_box.blood`.
 
 ```
   const answer = resp▏
@@ -70,12 +70,14 @@ Not built yet, see workstream J in the [plan](plan.md).
 ```
 
 - The names start in the same column as the word that somebody types. If there is no room on the right, the box moves to the left.
-- Three parts: the name, with the typed letters in `.Matched`; at the right edge, its kind as a word in `.Comment`. What is deprecated is `.Comment`
-  altogether.
+- Three parts: the name, with the typed letters in `.Matched`; what belongs to it, such as the module that it comes from, in `.Comment`; at the right edge, its
+  kind as a word in `.Comment`. What is deprecated is `.Comment` altogether. The middle part is cut first.
 - At most 8 rows, and at most 60 columns. If there are more, a `▐` in the right line of the frame shows which part of the list this is.
 - The explanation of the selected row stands on the right, if there are 40 columns for it. It comes after a short pause, so that it doesn't flicker while
   somebody goes through the list. Otherwise it stays away.
-- The list only opens when there is something in it, and keeps its width until the word changes. Never "Loading" in a box: that would cover text to say nothing.
+- It stands below the line, or above it if there isn't room for 8 rows. That doesn't depend on how many there are now, so it never changes sides in a word.
+  Where the parameters of a call stand already, it goes on the other side of them.
+- The list only opens when there is something in it, and doesn't get narrower until the word changes. Never "Loading" in a box: that would cover text to say nothing.
 - The first row is not selected on its own. Enter starts a new line until somebody has chosen a row, so iv never types something that nobody asked for.
 
 ## Problems in the code
@@ -86,19 +88,22 @@ Not built yet, see workstream J in the [plan](plan.md).
      ~~~~
 ```
 
-- **The line number** has the colour of the worst problem in the line.
-- **Under the text** there is a wavy line, or a straight one where a terminal has no wavy ones. Letters keep their colours.
+- **The line number** has the colour of the worst problem that starts in the line.
+- **Under the text** there is a wavy line, or a straight one where a terminal has no wavy ones. Letters keep their colours. A problem over many lines
+  only has it in its first one, or it would paint half of the screen. One between two characters has the second of them, and one at the end of a line
+  a space after it, for example where a `;` is missing.
+- **Code that nobody uses** is pale, in all its lines. It only has a line under it if it is an error.
 - **After the end of the line**, two columns away, `●` and the first line of the message: only for the line with the cursor, and not while typing. It never wraps, and ends with
   `…` if it is too long. Messages next to every line turn a file with ten errors into a wall.
 - **The whole message** is in a box, with the name of the tool that says so, such as `gopls`, at the end in `.Comment`.
 - **The status line** counts: `2 errors  1 warning`, left of the position. In a narrow window `2E 1W`, and then nothing.
-- Without line numbers, signs take over: `E` and `W`.
+- Without line numbers, signs take over: `E` and `W`. They stand in front of the signs of Git, and there is room for them as soon as the server starts.
 
 | Kind | Tone | Without a theme |
 |:--|:--|:--|
 | Error | `.Problem` | red |
-| Warning | `.Warning`, new | yellow |
-| Hint, information | `.Hint`, new | the colour of comments |
+| Warning | `.Warning` | yellow |
+| Hint, information | `.Hint` | the colour of comments, also with a theme |
 
 Problems wait until somebody stops typing. A red line under a word that isn't finished is noise.
 
@@ -108,7 +113,8 @@ Problems wait until somebody stops typing. A red line under a word that isn't fi
   60 columns and 15 rows, with the rows that are left at the lower line: `─ 12 more ─`.
 - **Parameters** while typing a call are one row in a box above the line, so the list of completions has its place below. The parameter that comes next is bold, the others
   are plain.
-- **Inlay hints**, such as the type of a variable, stand in `.Comment` within the line, without a background. They move the text, so they are off until somebody wants them.
+- **Inlay hints**, such as the type of a variable, stand in `.Comment` within the line, without a background. They move the text, so they are off until somebody wants them,
+  with `iv.opt.inlayhints = true`. A hint belongs to the character before it: they wrap together, and a click on it goes there.
 - **References, symbols and code actions** are lists in the picker, with a preview.
 - **Renaming** asks in the last line: `New name: response`. All the places change at once, and a message says how many: `Renamed 12 places in 3 files.`
 - **A server that is busy** says so at the right of the last line in `.Comment`: `rust-analyzer 45%`. No spinner, because each picture costs battery. If a server

@@ -1,0 +1,94 @@
+/// Which completions fit to the letters that somebody has typed, and which of them come first.
+namespace iv
+
+/// Searches again in the list that we have, and shows the result.
+priv fn find_completions(mut editor: Editor) {
+    let typed = text_to_complete(editor)
+    // Words of the text are only what starts like the one before the cursor, as in Vim. A server knows more about what makes sense.
+    let fit: Fit = if editor.completion.answered is .Some(_) { .Letters } else { .Start }
+    editor.completion.found = matching_completions(typed, editor.completion.items, fit)
+    editor.completion.chosen = .None
+    editor.completion.top = 0
+    show_completions(mut editor)
+}
+
+/// The text before the cursor that a completion takes the place of.
+priv fn text_to_complete(editor: Editor) -> str {
+    let cursor = editor.windows[editor.active].selections.head()
+    editor.buffers[editor.current()].text.slice(start_of_completion(editor), cursor)
+}
+
+/// Where that text starts. Mostly it is the word, but a server can want more: in CSS, all of `background-c`.
+priv fn start_of_completion(editor: Editor) -> u64 {
+    let cursor = editor.windows[editor.active].selections.head()
+    let .Some(word) = editor.completion.word else { return cursor }
+    // All items of an answer start at the same place.
+    let .Some(item) = editor.completion.items.get_view(0) else { return word.start }
+    replaced_from(editor, item, word.start)
+}
+
+/// Where the text starts that an item replaces, if what the server says makes sense.
+priv fn replaced_from(editor: Editor, item: Completion, word: u64) -> u64 {
+    let .Some(start) = item.start else { return word }
+    let text = editor.buffers[editor.current()].text
+    let cursor = editor.windows[editor.active].selections.head()
+    let is_in_line = start <= cursor && text.line_at(start) == text.line_at(cursor)
+    if is_in_line && text.is_between_characters(start) { start } else { word }
+}
+
+/// Whether taking an item would change nothing. If it has a detail, that can be the module that it comes from, and then the import may be
+/// missing. Many servers only tell about it when somebody takes the name.
+priv fn is_there_already(item: Completion, typed: str) -> bool {
+    item.added == typed && item.detail.is_empty() && item.more_edits.changes.is_empty()
+}
+
+@derive(Copy, Eq)
+priv enum Fit {
+    /// The letters are there in this order, maybe with others between them.
+    Letters
+    /// The name starts with them.
+    Start
+}
+
+/// How much better a name is that starts with the letters just as they are typed. `add` should find `add` before `Add`, whatever the
+/// server thinks. A match of one letter is worth 16.
+priv const SAME_START: i64 = 8
+
+/// The places of the items that fit, the best first. Those that fit equally well stay in the order of the server, because it knows
+/// what makes sense here.
+priv fn matching_completions(typed: str, items: Vec<Completion>, fit: Fit) -> Vec<u64> {
+    if typed.is_empty() { return Vec.from_fn(items.len(), { i => i }) }
+    if fit == .Start {
+        let all: Vec<u64> = Vec.from_fn(items.len(), { i => i })
+        return all.filter { i => items[i].added != typed && starts_with_letters(items[i].added, typed) }
+    }
+    let scored: Vec<(u64, i64)> = []
+    let matcher = fuzzy.Matcher.new(.Smart)
+    for i in 0..items.len() {
+        // `Matcher.rank_lines` is for what people type into a picker, where a `!` or a space means something.
+        if matcher.score_only_folded(typed, items[i].filter, .Fold) is .Some(score) {
+            let bonus = if items[i].filter.starts_with(typed) { SAME_START } else { 0 }
+            scored.push((i, score + bonus))
+        }
+    }
+    scored.sort_by { a, b => b.1.cmp(a.1) }
+    // A list with nothing but what is there already is only in the way.
+    if scored.len() == 1 && is_there_already(items[scored[0].0], typed) { return [] }
+    scored.map { pair => pair.0 }
+}
+
+/// The same, whether the letters are upper or lower case.
+priv fn starts_with_letters(name: str, letters: str) -> bool {
+    name.starts_with(letters) || name.len() >= letters.len() && name.is_char_boundary(letters.len())
+        && std.text.eq_ignore_ascii_case(name[0..letters.len()], letters)
+}
+
+/// The parts of a label that somebody has typed.
+priv fn typed_parts(typed: str, label: str) -> Vec<MatchedPart> {
+    if typed.is_empty() { return [] }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let places: Vec<u64> = []
+    // The label can be another text than the one that we search in.
+    if matcher.match_indices_folded_into(typed, label, .Fold, mut places) is .None { return [] }
+    joined(places.map { place => MatchedPart { start: place, end: place + 1 } })
+}

@@ -77,6 +77,8 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
         return
     }
     close_after_key(mut editor)
+    let typed_key: Option<vim.Key> = if input is .Key { key } && editor.vim.mode == .Insert { .Some(key.clone()) } else { .None }
+    let revision = editor.buffers[editor.current()].revision
     match input {
         .Key { key } if editor.key_wanted => {
             editor.key_wanted = false
@@ -87,8 +89,23 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
         .Mouse { action, window, position } => handle_mouse(mut editor, action, window, position)
         .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit => {}
     }
+    let typed = typed_character(editor, typed_key, revision)
+    follow_typed_word(mut editor, typed)
+    follow_call(mut editor, typed)
     // The next key is for the text as the command of a plugin has left it.
     tell_plugins(mut editor)
+}
+
+/// The character that a key has just put before the cursor. Nothing if it did something else. `revision` is that of the text before the key.
+priv fn typed_character(editor: Editor, key: Option<vim.Key>, revision: u64) -> Option<str> {
+    let .Some(pressed) = key else { return .None }
+    let .Some(character) = pressed.character() else { return .None }
+    let buffer = editor.buffers[editor.current()]
+    let cursor = editor.windows[editor.active].selections.head()
+    if editor.vim.mode != .Insert || buffer.revision == revision || cursor < character.len() { return .None }
+    let start = cursor - character.len()
+    let is_there = buffer.text.is_between_characters(start) && buffer.text.slice(start, cursor) == character
+    if is_there { .Some(character) } else { .None }
 }
 
 /// Handles what came in while a file was loading.
@@ -102,7 +119,8 @@ priv fn press(mut editor: Editor, key: vim.Key) {
         .Found { target } => run_target(mut editor, target)
         .Waiting => {}
         .Nothing { keys } => for unused in keys {
-            if run_system_key(mut editor, unused) || press_on_start_screen(mut editor, unused) { continue }
+            if press_in_completion(mut editor, unused) || run_system_key(mut editor, unused) { continue }
+            if press_on_start_screen(mut editor, unused) { continue }
             press_in_vim(mut editor, unused)
         }
     }

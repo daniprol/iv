@@ -1,0 +1,65 @@
+/// Servers that run code of a project only start after somebody has said that they trust it.
+///
+/// Some servers build a project to understand it. Then whoever has written the project decides what runs, and somebody may have
+/// opened it only to read it. So iv asks once for each project, and remembers the answer in the folder for its state.
+namespace workers
+
+/// Programs that only read a project, so they start at once. All others wait, also those that iv doesn't know.
+///
+/// Before you add one, try it with a project that wants to run something, or find a promise of its authors.
+priv const ONLY_READ: [str; 10] = [
+    "bash-language-server", "basedpyright-langserver", "blood", "gopls", "pyright-langserver", "tsc"
+    "vscode-css-language-server", "vscode-html-language-server", "vscode-json-language-server", "yaml-language-server"
+]
+
+/// Whether this program has to wait for `:trust` in this project.
+priv fn needs_trust(servers: Servers, program: str, project: str) -> bool needs { std.sys.Fs } {
+    for name in ONLY_READ { if name == program { return false } }
+    !trusted_projects(servers).contains(project)
+}
+
+/// Somebody trusts the projects of a text. The servers that have waited for it start in this round.
+priv fn trust_projects(mut servers: Servers, buffer: u64) needs { std.sys.Fs } {
+    let .Some(text) = text_of(servers, buffer) else { return }
+    let trusted = trusted_projects(servers)
+    for server in servers.texts[text].servers {
+        let project = servers.all[server].folder.clone()
+        if servers.all[server].stage == .Untrusted && !trusted.contains(project) { trusted.push(project) }
+    }
+    keep_trusted(mut servers, trusted)
+}
+
+/// Another iv may have changed the list, so we read it each time. If we can't, nobody is trusted.
+priv fn trusted_projects(servers: Servers) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(path) = servers.trusted_path else { return [] }
+    try { std.json.decode<Vec<str>>(std.sys.Fs.read_text(path)?)? } catch {
+        // Mostly there is none yet.
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => []
+    }
+}
+
+priv fn keep_trusted(mut servers: Servers, trusted: Vec<str>) needs { std.sys.Fs } {
+    let .Some(path) = servers.trusted_path.clone() else {
+        servers.replies.push(.ServerSays { server: "iv", text: "can't remember whom you trust, because it knows no folder for its state." })
+        return
+    }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.Fs.write_atomic(path, std.json.encode(trusted))?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            servers.replies.push(.ServerSays { server: "iv", text: "can't write $path: ${reason(kind)}." })
+            return
+        }
+    }
+    // They look at the list again.
+    for server in mut servers.all { if server.stage == .Untrusted { server.stage = .Wanted } }
+}
+
+/// Whether a program is there. Nobody should have to trust a project for a server that isn't installed.
+priv fn is_installed(servers: Servers, program: str) -> bool needs { std.sys.Fs } {
+    let folders = servers.programs.clone() ?? ProgramFolders {}
+    // From a terminal, programs get our own variables, and `folders` is empty.
+    if folders.variables.is_empty() { folders.variables = ["PATH=${servers.path}"] }
+    program.contains("/") || find_program(program, folders) != program
+}

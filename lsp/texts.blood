@@ -1,0 +1,68 @@
+/// Telling a server about the texts that are open. From then on it believes us and not the file on the disk.
+namespace lsp
+
+/// How a server wants to hear of edits.
+@derive(Copy, Eq, Show)
+pub enum Sync { Nothing, WholeText, Changes }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct TextItem { uri: str, language_id: str, version: u64, text: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Opened { text_document: TextItem }
+
+/// Names a text in most messages.
+@derive(std.Json)
+priv struct TextName { uri: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct OnlyText { text_document: TextName }
+
+@derive(std.Json)
+priv struct VersionedName { uri: str, version: u64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Changed { text_document: VersionedName, content_changes: Vec<ContentChange> }
+
+/// Without a range, `text` is all of it.
+@derive(std.Json)
+priv struct ContentChange { @std.Json(omit_empty: true) range: Option<Range> = .None, text: str }
+
+/// `version` goes up with every change. We use the revision of the buffer.
+pub fn opened(uri: str, language: str, version: u64, text: edit.Text) -> str {
+    let item = TextItem { uri: uri.clone(), language_id: language.clone(), version, text: text.to_str() }
+    news("textDocument/didOpen", std.json.encode(Opened { text_document: item }))
+}
+
+/// `before` is the text before the edit, which makes `version` of it.
+pub fn changed(uri: str, version: u64, before: edit.Text, edit: edit.Edit, counting: Counting) -> str {
+    let changes: Vec<ContentChange> = []
+    // All our positions are from before the edit, but a server applies one change after the other. If the last one comes
+    // first, it doesn't move the others.
+    for i in 0..edit.changes.len() {
+        let change = edit.changes[edit.changes.len() - 1 - i].clone()
+        let range = range_to_lsp(before, change.start, change.end, counting)
+        changes.push(ContentChange { range: .Some(range), text: change.added })
+    }
+    content_changed(uri, version, changes)
+}
+
+pub fn replaced(uri: str, version: u64, text: edit.Text) -> str {
+    content_changed(uri, version, [ContentChange { text: text.to_str() }])
+}
+
+priv fn content_changed(uri: str, version: u64, content_changes: Vec<ContentChange>) -> str {
+    let text_document = VersionedName { uri: uri.clone(), version }
+    news("textDocument/didChange", std.json.encode(Changed { text_document, content_changes: content_changes.clone() }))
+}
+
+pub fn saved(uri: str) -> str { news("textDocument/didSave", only_text(uri)) }
+
+pub fn closed(uri: str) -> str { news("textDocument/didClose", only_text(uri)) }
+
+/// For questions about a whole text.
+priv fn only_text(uri: str) -> str { std.json.encode(OnlyText { text_document: TextName { uri: uri.clone() } }) }

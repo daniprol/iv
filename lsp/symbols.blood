@@ -1,0 +1,64 @@
+/// The names that a file or a whole project defines: functions, types, constants.
+namespace lsp
+
+pub struct Symbol {
+    pub name: str
+    /// A word such as `function`.
+    pub kind: str
+    /// What it is inside of, such as the name of a class. Can be "".
+    pub container: str
+    /// Nothing means the text that we have asked about.
+    pub uri: Option<str>
+    pub range: Range
+}
+
+pub fn ask_symbols(id: u64, uri: str) -> str { question(id, "textDocument/documentSymbol", only_text(uri)) }
+
+pub fn ask_project_symbols(id: u64, query: str) -> str {
+    question(id, "workspace/symbol", "{\"query\":${std.json.encode(query)}}")
+}
+
+/// Either form: a tree, or a list where each has its location.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AnySymbol {
+    name: str
+    kind: u64 = 0
+    selection_range: Option<Range>
+    children: Option<Vec<AnySymbol>>
+    location: Option<SymbolLocation>
+    container_name: Option<str>
+}
+
+@derive(std.Json)
+priv struct SymbolLocation { uri: str, range: Option<Range> }
+
+/// All symbols as one list. What is inside of something comes right after it.
+pub fn read_symbols(result: str) -> Vec<Symbol> fails { std.json.Bad } {
+    let all: Vec<Symbol> = []
+    add_symbols(mut all, std.json.decode<Option<Vec<AnySymbol>>>(result)? ?? [], "")
+    all
+}
+
+priv fn add_symbols(mut all: Vec<Symbol>, found: Vec<AnySymbol>, container: str) {
+    for symbol in found {
+        let uri: Option<str> = if symbol.location is .Some(place) { .Some(place.uri.clone()) } else { .None }
+        let start = Position { line: 0, character: 0 }
+        let in_location: Option<Range> = if symbol.location is .Some(place) { place.range } else { .None }
+        let range = symbol.selection_range ?? in_location ?? Range { start, end: start }
+        let inside = symbol.container_name.clone() ?? container.clone()
+        all.push(Symbol { name: symbol.name.clone(), kind: symbol_kind(symbol.kind), container: inside, uri, range })
+        if symbol.children is .Some(children) { add_symbols(mut all, children, symbol.name) }
+    }
+}
+
+priv const SYMBOL_KINDS: [str; 26] = [
+    "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface", "function"
+    "variable", "constant", "text", "number", "boolean", "array", "object", "key", "null", "member", "struct", "event", "operator"
+    "type parameter"
+]
+
+/// The protocol counts kinds from 1.
+priv fn symbol_kind(number: u64) -> str {
+    if number >= 1 && number <= SYMBOL_KINDS.len() { SYMBOL_KINDS[number - 1].clone() } else { "" }
+}

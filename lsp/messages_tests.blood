@@ -1,0 +1,70 @@
+namespace lsp
+
+/// What is in the inbox, in short.
+priv fn taken(mut inbox: Inbox) -> Vec<str> {
+    let all: Vec<str> = []
+    while inbox.next() is .Some(message) {
+        all.push(match message {
+            .Question { id, method, params } => "question $id $method $params"
+            .News { method, params } => "news $method $params"
+            .Answer { id, result } => "answer $id $result"
+            .Refused { id, code, problem } => "refused $id $code $problem"
+        })
+    }
+    all
+}
+
+priv fn inbox_with(written: str) -> Inbox {
+    let inbox = Inbox {}
+    inbox.add(written)
+    inbox
+}
+
+test "messages arrive in parts of any size" {
+    let written = "${question(7, "a/b", "{\"x\":\"é\"}")}${news("c", "[]")}${answer("7", "null")}"
+    let bytes = std.bytes.of_str(written)
+    let inbox = Inbox {}
+    let all: Vec<str> = []
+    for i in 0..bytes.len() {
+        inbox.add(bytes[i..i + 1])
+        all.append_move(taken(mut inbox))
+    }
+    assert all == ["question 7 a/b {\"x\":\"é\"}", "news c []", "answer 7 null"]
+}
+
+test "all kinds of messages" {
+    let cases: Vec<(str, str)> = [
+        // The number of a question can be a text. It goes back as it came.
+        ("{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"m\"}", "question \"a\" m null")
+        ("{\"id\":3,\"error\":{\"code\":-32801,\"message\":\"content modified\"}}", "refused 3 -32801 content modified")
+        ("{\"id\":3,\"result\":{\"a\":[1]},\"jsonrpc\":\"2.0\"}", "answer 3 {\"a\":[1]}")
+        ("{\"id\":3}", "answer 3 null")
+    ]
+    for (json, expected) in cases {
+        assert taken(mut inbox_with(with_length(json))) == [expected.clone()]
+    }
+}
+
+test "what isn't a message does no harm" {
+    let good = news("m", "null")
+    for bad in ["Warning: old version\r\n\r\n", "Starting\nContent-Type: x\r\n\r\n", with_length("no json"), with_length("{\"id\":{}}")] {
+        assert taken(mut inbox_with("$bad$good")) == ["news m null"]
+    }
+    // A line without an end runs into the next message.
+    assert taken(mut inbox_with("hello\n$good")) == ["news m null"]
+    // Nobody waits for the rest of this one.
+    assert taken(mut inbox_with("Content-Length: 99999999999999\r\n\r\n$good")) == ["news m null"]
+}
+
+test "tells a server what iv can" {
+    let inbox = Inbox.new()
+    inbox.add(std.bytes.of_str(initialize(1, 7, "/home/ana/my project", "")))
+    let .Some(.Question { params, .. }) = inbox.next() else { assert false }
+    let sent = std.json.decode<std.json.Value>(params)?
+    let folders = sent.get("rootUri")?
+    assert folders.as_str() == .Some("file:///home/ana/my%20project")
+    // It is a long text, and with one wrong bracket it would be sent as nothing.
+    let capabilities = sent.get("capabilities")?
+    let window = capabilities.get("window")?
+    assert window.encode() == "{\"workDoneProgress\":true}"
+}

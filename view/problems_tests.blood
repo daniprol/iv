@@ -1,0 +1,152 @@
+namespace view
+
+priv fn problem(start: u64, end: u64, severity: iv.Severity = .Error, message: str = "wrong") -> iv.Problem {
+    iv.Problem { start, end, line: 0, column: 0, severity, message: message.clone(), source: "tool" }
+}
+
+priv fn unused(start: u64, end: u64, severity: iv.Severity = .Hint) -> iv.Problem {
+    iv.Problem { is_unused: true, ..problem(start, end, severity) }
+}
+
+/// A text, and what a server has found in it.
+priv fn editor_with(text: str, problems: Vec<iv.Problem>) -> iv.Editor {
+    let editor = iv.Editor.new(text)
+    find(mut editor, problems)
+    editor
+}
+
+priv fn find(mut editor: iv.Editor, problems: Vec<iv.Problem>) {
+    provide { iv.Plugins.Last } {
+        let revision = editor.buffers[0].revision
+        editor.receive(.ProblemsFound { server: "s", buffer: .Some(1), path: "a", revision, problems: problems.clone() })
+    }
+}
+
+priv fn rows_in(mut editor: iv.Editor, columns: u64) -> Vec<Row> {
+    editor.resize(columns, 8)
+    rows(editor, editor.windows[0], 1.0, 0, vim.cells)
+}
+
+/// A row with `~` on both sides of what has a line under it, and `(` and `)` around what is pale.
+priv fn marked(row: Row) -> str {
+    let all = ""
+    for span in row.spans {
+        let text = if span.tone == .Hint { "(${span.text})" } else { span.text.clone() }
+        all.push(if span.underline is .Some(_) { "~$text~" } else { text })
+    }
+    all
+}
+
+test "there is a line under what is wrong" {
+    let cases = [
+        // start, end, and the two rows after that
+        (4u64, 7u64, "one ~two~ 日本", "three")
+        // Between two characters, the second one has it.
+        (4, 4, "one ~t~wo 日本", "three")
+        (8, 8, "one two ~日~本", "three")
+        // In the middle of a character, in case the server counts in another way.
+        (9, 10, "one two ~日~本", "three")
+        // Something is missing at the end of the line.
+        (14, 14, "one two 日本~ ~", "three")
+        (14, 15, "one two 日本~ ~", "three")
+        (20, 20, "one two 日本", "three~ ~")
+        // Only the first line of many.
+        (4, 18, "one ~two 日本~", "three")
+        // The server has another text than we do.
+        (90, 99, "one two 日本", "three")
+    ]
+    for (start, end, first, second) in cases {
+        // Without a message there is none next to the line.
+        let editor = editor_with("one two 日本\nthree", [problem(start, end, .Error, "")])
+        let rows = rows_in(mut editor, 20)
+        let shown = (marked(rows[0]), marked(rows[1]))
+        assert "$start $end ${shown.0}|${shown.1}" == "$start $end $first|$second"
+    }
+}
+
+test "the worst problem wins where several meet" {
+    let editor = editor_with("abcdef", [problem(0, 6, .Hint), problem(1, 5, .Warning), problem(2, 4, .Error), problem(3, 6, .Hint)])
+    let tones = rows_in(mut editor, 6)[0].spans.map { span => (span.text.clone(), span.underline) }
+    assert tones == [
+        ("a", .Some(iv.Tone.Hint)), ("b", .Some(iv.Tone.Warning)), ("cd", .Some(iv.Tone.Problem)), ("e", .Some(iv.Tone.Warning)), ("f", .Some(iv.Tone.Hint))
+    ]
+}
+
+test "unused code is pale, in all its lines" {
+    let editor = editor_with("a bcd\n\nef gh", [unused(2, 9)])
+    editor.options.vim.wrap = false
+    let rows = rows_in(mut editor, 9)
+    assert rows.map({ row => marked(row) }) == ["a (bcd)", "", "(ef) gh"]
+    // An error has its line too.
+    find(mut editor, [unused(2, 5, .Error)])
+    assert marked(rows_in(mut editor, 9)[0]) == "a ~(bcd)~"
+    // When its start isn't visible.
+    find(mut editor, [unused(2, 9)])
+    editor.windows[0].top_line = 2
+    assert marked(rows_in(mut editor, 9)[0]) == "(ef) gh"
+}
+
+test "a line number has the colour of the worst problem that starts there" {
+    let editor = editor_with("ab\ncd\nef", [problem(0, 1, .Hint), problem(1, 2, .Warning), problem(3, 8, .Error)])
+    editor.options.number = true
+    assert rows_in(mut editor, 5).map({ row => row.spans[0].tone }) == [iv.Tone.Warning, iv.Tone.Problem, iv.Tone.LineNumber]
+    // In the rows below it, there is no number.
+    editor.resize(4, 9)
+    editor.windows[0].selections = edit.Selections.one(3)
+    let narrow = rows(editor, editor.windows[0], 1.0, 0, vim.cells)
+    assert narrow.map({ row => row.spans[0].tone }) == [iv.Tone.Warning, .LineNumber, .Problem, .LineNumber, .LineNumber, .LineNumber]
+}
+
+test "without line numbers, letters stand at the left" {
+    let editor = editor_with("ab\ncd\nef", [problem(0, 1, .Warning), problem(3, 4, .Error), problem(6, 7, .Hint)])
+    editor.set_signs(1, "git", [iv.Sign { start: 0, end: 8, text: "┃", tone: .Added }])
+    editor.windows[0].sign_columns = editor.sign_columns(1)
+    assert rows_in(mut editor, 9).map({ row => row.spans[0].text.clone() }) == ["W", "E", "┃"]
+    // With numbers, both can be seen.
+    editor.options.number = true
+    editor.windows[0].sign_columns = editor.sign_columns(1)
+    assert rows_in(mut editor, 9).map({ row => row.spans[0].text.clone() }) == ["┃", "┃", "┃"]
+}
+
+test "the message is next to the line of the cursor" {
+    let cases = [
+        (60u64, 0u64, "let x = 1  ● This is never used.")
+        // At the cursor, the worst one.
+        (60, 4, "let x = 1  ● There is no x.")
+        (60, 8, "let x = 1  ● Too small")
+        (29, 0, "let x = 1  ● This is never u…")
+        (27, 0, "let x = 1  ● This is never…")
+        // There is no room for something useful.
+        (26, 0, "let x = 1")
+        (9, 0, "let x = 1")
+        // A short one needs less.
+        (22, 8, "let x = 1  ● Too small")
+        // In another line.
+        (60, 10, "let x = 1")
+    ]
+    let problems: Vec<iv.Problem> = [
+        problem(0, 5, .Warning, "This is never used.\nDelete it."), problem(4, 5, .Hint, "a hint"), problem(4, 5, .Warning, "There is no x."), problem(8, 9, .Hint, " \nToo small")
+    ]
+    for (columns, cursor, wanted) in cases {
+        let editor = editor_with("let x = 1\nnext", problems)
+        editor.windows[0].selections = edit.Selections.one(cursor)
+        let shown = ""
+        for span in rows_in(mut editor, columns)[0].spans {
+            shown.push(" ".repeat(span.x.to_u64() - vim.cells(shown).to_u64()))
+            shown.push(span.text)
+        }
+        assert "$columns $cursor $shown" == "$columns $cursor $wanted"
+    }
+}
+
+test "while somebody types, there is no message" {
+    let editor = editor_with("let x", [problem(4, 5)])
+    editor.vim.mode = .Insert
+    assert marked(rows_in(mut editor, 40)[0]) == "let ~x~"
+}
+
+test "a long line wraps with its problems" {
+    let editor = editor_with("abcdefgh\n", [problem(2, 7)])
+    editor.windows[0].selections = edit.Selections.one(9)
+    assert rows_in(mut editor, 3).map({ row => marked(row) }) == ["ab~c~", "~def~", "~g~h"]
+}

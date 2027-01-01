@@ -1,0 +1,213 @@
+/// The first two messages: we say what iv can, and the server answers what it can.
+namespace lsp
+
+/// What a server is able to do.
+pub struct Abilities {
+    pub counting: Counting = Counting.Utf16
+    pub sync: Sync = Sync.Nothing
+    /// Wants to know when a file is saved.
+    pub hears_of_saving: bool = false
+    /// Waits until we ask for problems. Other servers send them when they have some. A few do both.
+    pub is_asked_for_problems: bool = false
+    pub hover: bool = false
+    pub definition: bool = false
+    pub type_definition: bool = false
+    pub implementation: bool = false
+    pub references: bool = false
+    pub symbols: bool = false
+    pub project_symbols: bool = false
+    pub rename: bool = false
+    pub actions: bool = false
+    /// Tells more about an action when somebody has chosen it.
+    pub resolves_actions: bool = false
+    pub format: bool = false
+    pub hints: bool = false
+    pub completion: bool = false
+    /// Tells more about a completion when somebody has selected it.
+    pub resolves_completions: bool = false
+    /// Characters after which completions make sense, such as `.`.
+    pub completion_starts: Vec<str> = []
+    pub parameters: bool = false
+    /// Characters after which the parameters of a call are interesting, such as `(`.
+    pub parameter_starts: Vec<str> = []
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Initialize {
+    process_id: u32
+    client_info: ClientInfo = ClientInfo {}
+    root_path: str
+    root_uri: str
+    workspace_folders: Vec<Folder>
+    @std.Json(raw: true) initialization_options: str
+    @std.Json(raw: true) capabilities: str = WHAT_IV_CAN
+}
+
+@derive(std.Json)
+priv struct ClientInfo { name: str = "iv" }
+
+@derive(std.Json)
+priv struct Folder { uri: str, name: str }
+
+/// The first question. `process` is the number of ours, so that the server ends if iv crashes. `folder` is the project, as a whole
+/// path. `options` is JSON that only this server understands.
+pub fn initialize(id: u64, process: u32, folder: str, options: str) -> str {
+    let uri = uri_of(folder)
+    let name = std.path.file_name(folder) ?? folder.clone()
+    let params = Initialize {
+        process_id: process, root_path: folder.clone(), root_uri: uri.clone(), workspace_folders: [Folder { uri, name }]
+        initialization_options: if options.is_empty() { "null" } else { options.clone() }
+    }
+    question(id, "initialize", std.json.encode(params))
+}
+
+/// Comes after the answer to `initialize`. Only then may we send other messages. `settings` is JSON.
+pub fn initialized(settings: str) -> str {
+    let all = news("initialized", "{}")
+    if !settings.is_empty() { all.push(news("workspace/didChangeConfiguration", "{\"settings\":$settings}")) }
+    all
+}
+
+/// The last two messages.
+pub fn goodbye(id: u64) -> str { "${question(id, "shutdown", "null")}${news("exit", "null")}" }
+
+/// What servers may send us, and which forms of answers we understand. Most servers leave things out that aren't here.
+priv const WHAT_IV_CAN: str = """
+    {
+    "general": { "positionEncodings": ["utf-8", "utf-16"] },
+    "window": { "workDoneProgress": true },
+    "workspace": {
+        "applyEdit": true, "configuration": true, "workspaceFolders": true,
+        "workspaceEdit": { "documentChanges": true },
+        "diagnostics": { "refreshSupport": true },
+        "inlayHint": { "refreshSupport": true },
+        "symbol": {}
+    },
+    "textDocument": {
+        "synchronization": { "didSave": true },
+        "publishDiagnostics": { "versionSupport": true, "tagSupport": { "valueSet": [1, 2] } },
+        "diagnostic": { "tagSupport": { "valueSet": [1, 2] } },
+        "hover": { "contentFormat": ["markdown", "plaintext"] },
+        "definition": {}, "typeDefinition": {}, "implementation": {}, "references": {},
+        "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+        "rename": {}, "formatting": {}, "inlayHint": {},
+        "signatureHelp": {
+            "contextSupport": true,
+            "signatureInformation": {
+                "documentationFormat": ["markdown", "plaintext"], "activeParameterSupport": true,
+                "parameterInformation": { "labelOffsetSupport": true }
+            }
+        },
+        "codeAction": {
+            "dataSupport": true, "isPreferredSupport": true, "disabledSupport": true,
+            "resolveSupport": { "properties": ["edit"] },
+            "codeActionLiteralSupport": { "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "source"] } }
+        },
+        "completion": {
+            "contextSupport": true,
+            "completionItem": {
+                "snippetSupport": false, "deprecatedSupport": true, "tagSupport": { "valueSet": [1] }, "labelDetailsSupport": true,
+                "documentationFormat": ["markdown", "plaintext"],
+                "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] }
+            },
+            "completionList": { "itemDefaults": ["editRange", "data"] }
+        }
+    }
+    }
+    """
+
+@derive(std.Json)
+priv struct Initialized { capabilities: Capabilities }
+
+/// Many of these are either `true` or an object with more about it.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Capabilities {
+    position_encoding: Option<str>
+    text_document_sync: Option<std.json.Value>
+    diagnostic_provider: Option<std.json.Value>
+    hover_provider: Option<std.json.Value>
+    definition_provider: Option<std.json.Value>
+    type_definition_provider: Option<std.json.Value>
+    implementation_provider: Option<std.json.Value>
+    references_provider: Option<std.json.Value>
+    document_symbol_provider: Option<std.json.Value>
+    workspace_symbol_provider: Option<std.json.Value>
+    rename_provider: Option<std.json.Value>
+    code_action_provider: Option<std.json.Value>
+    document_formatting_provider: Option<std.json.Value>
+    inlay_hint_provider: Option<std.json.Value>
+    completion_provider: Option<std.json.Value>
+    signature_help_provider: Option<std.json.Value>
+}
+
+pub fn read_abilities(result: str) -> Abilities fails { std.json.Bad } {
+    let can = std.json.decode<Initialized>(result)?.capabilities
+    Abilities {
+        counting: if can.position_encoding == .Some("utf-8") { .Bytes } else { .Utf16 }
+        sync: read_sync(can.text_document_sync), hears_of_saving: hears_of_saving(can.text_document_sync)
+        is_asked_for_problems: is_offered(can.diagnostic_provider)
+        hover: is_offered(can.hover_provider)
+        definition: is_offered(can.definition_provider)
+        type_definition: is_offered(can.type_definition_provider)
+        implementation: is_offered(can.implementation_provider)
+        references: is_offered(can.references_provider)
+        symbols: is_offered(can.document_symbol_provider)
+        project_symbols: is_offered(can.workspace_symbol_provider)
+        rename: is_offered(can.rename_provider)
+        actions: is_offered(can.code_action_provider)
+        resolves_actions: has_flag(can.code_action_provider, "resolveProvider")
+        format: is_offered(can.document_formatting_provider)
+        hints: is_offered(can.inlay_hint_provider)
+        completion: is_offered(can.completion_provider)
+        resolves_completions: has_flag(can.completion_provider, "resolveProvider")
+        completion_starts: characters(can.completion_provider)
+        parameters: is_offered(can.signature_help_provider)
+        parameter_starts: characters(can.signature_help_provider)
+    }
+}
+
+priv fn is_offered(provider: Option<std.json.Value>) -> bool {
+    let .Some(value) = provider else { return false }
+    value.as_bool() ?? true
+}
+
+priv fn has_flag(provider: Option<std.json.Value>, name: str) -> bool {
+    let .Some(value) = provider else { return false }
+    let flag = value.get(name) ?? { return false }
+    flag.as_bool() ?? false
+}
+
+priv fn characters(provider: Option<std.json.Value>) -> Vec<str> {
+    let .Some(value) = provider else { return [] }
+    let list = value.get("triggerCharacters") ?? { return [] }
+    let all: Vec<str> = []
+    for i in 0..list.len() {
+        let character = list.at(i) ?? break
+        if character.as_str() is .Some(text) { all.push(text.clone()) }
+    }
+    all
+}
+
+/// Either a number, or an object that has the same number as `change`.
+priv fn read_sync(sync: Option<std.json.Value>) -> Sync {
+    let .Some(value) = sync else { return .Nothing }
+    let kind = value.as_u64() ?? {
+        let change = value.get("change") ?? { return .Nothing }
+        change.as_u64() ?? 0
+    }
+    match kind {
+        1 => .WholeText
+        2 => .Changes
+        _ => .Nothing
+    }
+}
+
+/// `save` is `true` or an object. A server that gives only a number hears of everything.
+priv fn hears_of_saving(sync: Option<std.json.Value>) -> bool {
+    let .Some(value) = sync else { return false }
+    if value.as_u64() is .Some(_) { return true }
+    let save = value.get("save") ?? { return false }
+    save.as_bool() ?? true
+}

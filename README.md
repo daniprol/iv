@@ -58,7 +58,8 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `view` | Which rows are visible, and how they look |
 | `script` | Lua |
 | `parser` | What is a function, a text or a comment in a file, in 32 languages |
-| `workers` | Files, on another thread |
+| `lsp` | What iv and a language server say to each other |
+| `workers` | Files, programs and language servers, on other threads |
 | `term` | The terminal |
 | `window` | The window on the desktop |
 | `main_loop` | What the terminal and the desktop do in the same way |
