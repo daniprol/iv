@@ -20,6 +20,6 @@ This also works with numbers such as `0xff` and `0b101`.
 | `gqq` | The same for one line. `gq` takes every motion, and what is selected. |
 | `gw` | Like `gq`, and the cursor stays where it is |
 
-- Lines end before column 80.
+- Lines end before column 80. `iv.opt.textwidth = 100` chooses another width, and then iv also starts a new line while you type.
 - In a comment, each new line starts with `//` or whatever the comment has. In a list, the text stays behind the `-`.
 - `J` is the opposite, and makes one line out of two. It takes away the `//` in the middle.
