@@ -1,0 +1,65 @@
+/// Draws the editor in the window.
+namespace window
+
+pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    let buffer = editor.current()
+    let frame = Frame { width: screen.width, height: screen.height, font: screen.font }
+    move_text(
+        mut screen.scroll, mut editor.windows[editor.active], editor.buffers[buffer].text, text_height(frame), screen.font.line_height,
+    )
+    frame.hidden = screen.scroll.hidden
+    let font = screen.font
+    let picture = picture_of(editor, frame, screen.composing, { text => measure(font, screen.window, text) })
+    screen.show(picture)
+    if picture.main_cursor is .Some(cursor) { screen.place_input_method(cursor) }
+    screen.show_title(editor.buffers[buffer].path ?? "iv")
+}
+
+priv fn Screen.show(mut screen: Screen, picture: Picture) needs { ui.WindowHost } {
+    // `ui` can skip a picture when nothing has changed. What we draw is not its business, so we say that it has.
+    screen.scene.invalidate()
+    let size = screen.font.size
+    let kind = screen.scene.step_host_with(picture, mut screen.window, { picture, mut page =>
+        let background = page.style(ui.Style { bg: .Some(to_ui_colour(BACKGROUND)) })
+        page.stack("window", ui.Box { h: .Fill, style: background }) { mut page =>
+            paint(picture.text, size, mut page)
+            page.stack("cursors", ui.Box { h: .Fill }) { mut page => paint(picture.cursors, size, mut page) }
+            page.stack("bars", ui.Box { h: .Fill }) { mut page => paint(picture.bars, size, mut page) }
+        }
+    })
+    // While the text still moves, the system tells us when the screen is ready for the next picture.
+    let _ = screen.window.present(mut screen.scene, kind, is_moving(screen.scroll))
+}
+
+priv fn paint(layer: Layer, size: f32, mut page: ui.View<Message>) {
+    for box in layer.boxes {
+        let at = ui.Rect { x: box.x.to_f32(), y: box.y.to_f32(), w: box.width.to_f32(), h: box.height.to_f32() }
+        let _ = page.paint_rect(ui.PaintRect { at, fill: to_ui_colour(box.colour) })
+    }
+    for label in layer.labels {
+        let _ = page.paint_text(label.text, ui.PaintText {
+            at: ui.Rect { x: label.x.to_f32(), y: label.y.to_f32(), w: TEXT_ROOM, h: size * 1.5 }
+            color: to_ui_colour(label.colour)
+            font: ui.Font { face: ui.FACE_MONO, size_pt: size }
+        })
+    }
+}
+
+/// Wide enough for any text, because `ui` would break a longer one into lines.
+priv const TEXT_ROOM: f32 = 10000.0
+
+/// Turns on input methods, and says where they may show their suggestions.
+///
+/// They are always on, also in normal mode: on a Mac, many keyboards type `[`, `{` or `@` with Option, and only
+/// input methods know how.
+priv fn Screen.place_input_method(mut screen: Screen, cursor: Box) needs { ui.WindowHost } {
+    let at = ui.Rect { x: cursor.x.to_f32(), y: cursor.y.to_f32(), w: cursor.width.to_f32(), h: cursor.height.to_f32() }
+    // It answers false where there are none, as on Linux.
+    let _ = screen.window.set_ime_cursor(ui.ImeCursor.at(at, 0, 0))
+}
+
+priv fn Screen.show_title(mut screen: Screen, title: str) needs { ui.WindowHost } {
+    if screen.title == title { return }
+    screen.title = title.clone()
+    let _ = screen.window.set_title(title)
+}

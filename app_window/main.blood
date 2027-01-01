@@ -1,0 +1,58 @@
+/// The program for the desktop. It is a program of its own, so that `iv` in the terminal starts without loading anything for graphics.
+///
+/// What it does is in `main_loop`, like for the terminal.
+namespace app_window
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.os.Libc, std.tasks.PoolTasks
+        ui.WindowHost, window.Wake
+        iv.Plugins.Last
+    } {
+        let arguments = std.os.args()
+        if arguments.len() > 1 { return explain("iv opens one file at a time for now.") }
+        if arguments.is_empty() { return run(.None) }
+        if arguments[0].starts_with("-") { return explain("iv-window takes a file, and nothing else. `iv --help` says more.") }
+        run(.Some(arguments[0].clone()))
+    }
+}
+
+priv fn explain(problem: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(problem)
+    2
+}
+
+/// Runs the editor until somebody quits. Answers the exit code.
+priv fn run(path: Option<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, window.Wake, iv.Plugins
+} {
+    let screen = window.open()
+    defer screen.close()
+    if !screen.is_open() { return explain("iv can't open a window. Is there a screen? In the terminal, use `iv`.") }
+    let to_workers = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(to_workers)
+    let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(from_workers)
+    let waker = screen.waker()
+    // The scope ends when the worker has done everything, so what we asked it to save is saved.
+    scope {
+        let working = fork { workers.work(to_workers, from_workers, { => waker.wake() }) }
+        edit_until_quit(path, mut screen, to_workers, from_workers)
+        std.sync.Channel.close(to_workers)
+        std.tasks.Task.join_ok(move working)
+    }
+    0
+}
+
+priv fn edit_until_quit(
+    path: Option<str>, mut screen: window.Screen,
+    to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+) needs { std.sys.Fs, std.sys.Env, ui.WindowHost, iv.Plugins } {
+    let session = main_loop.start(path, to_workers, from_workers)
+    while screen.is_open() {
+        session.catch_up(to_workers, from_workers)
+        if session.is_over() { return }
+        screen.draw(mut session.editor)
+        session.handle(move screen.wait())
+    }
+}

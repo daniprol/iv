@@ -1,0 +1,77 @@
+/// From what the window receives to what the editor understands.
+namespace window
+
+/// What a key press means for us.
+@derive(Eq, Show)
+priv enum Pressed {
+    Key { key: vim.Key }
+    /// The keys for "paste" on this system.
+    Paste
+    /// Nothing for the editor, such as Cmd-H on a Mac.
+    Nothing
+}
+
+/// `ui` calls the main modifier of a system `cmd`: Cmd on a Mac, and Ctrl everywhere else. What it calls `ctrl` is
+/// Ctrl on a Mac, and the Windows key everywhere else.
+priv fn to_pressed(key: ui.KeyIn, modifiers: ui.Mods, is_mac: bool) -> Pressed {
+    let ctrl = if is_mac { modifiers.ctrl } else { modifiers.cmd }
+    let belongs_to_system = if is_mac { modifiers.cmd } else { modifiers.ctrl }
+    if is_paste(key, modifiers, is_mac) { return .Paste }
+    if belongs_to_system { return .Nothing }
+    let (name, shift) = match key {
+        // Shift is already in the letter.
+        .Char { ch } => (character(ch), false)
+        .Space => (" ", false)
+        other => (name_of(other), modifiers.shift)
+    }
+    if name.is_empty() { return .Nothing }
+    .Key { key: vim.Key { name, ctrl, alt: modifiers.opt, shift } }
+}
+
+/// Cmd-V on a Mac. Elsewhere Ctrl-Shift-V, as in terminals, because Ctrl-V is a key of Vim. Shift-Insert works too.
+priv fn is_paste(key: ui.KeyIn, modifiers: ui.Mods, is_mac: bool) -> bool {
+    if key is .Insert && modifiers.shift { return true }
+    key == .Char { ch: 'v' } && modifiers.cmd && (is_mac || modifiers.shift)
+}
+
+/// The name that `vim.Key` has for a key that types nothing.
+priv fn name_of(key: ui.KeyIn) -> str {
+    match key {
+        .Tab => "Tab"
+        .Enter => "Enter"
+        .Escape => "Escape"
+        .Backspace => "Backspace"
+        .Insert => "Insert"
+        .Delete => "Delete"
+        .Home => "Home"
+        .End => "End"
+        .PageUp => "PageUp"
+        .PageDown => "PageDown"
+        .Left => "Left"
+        .Right => "Right"
+        .Up => "Up"
+        .Down => "Down"
+        .F { n } => "F$n"
+        .Space | .Char { .. } | .Hotkey { .. } => ""
+    }
+}
+
+priv fn character(code: u32) -> str {
+    let .Some(character) = std.text.Char.check(code) else { return "" }
+    let text = ""
+    std.text.push_char(mut text, character)
+    text
+}
+
+/// A text that an input method has finished, as if somebody had typed it letter by letter. So it works wherever
+/// keys do, for example after `f`.
+priv fn typed(text: str) -> Vec<iv.Input> {
+    let inputs: Vec<iv.Input> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let next = at + std.text.decode_char(text, at).len
+        inputs.push(.Key { key: vim.Key.new(text[at..next].clone()) })
+        at = next
+    }
+    inputs
+}

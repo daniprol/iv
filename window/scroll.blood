@@ -1,0 +1,101 @@
+/// Smooth scrolling. The editor knows which line is at the top; how much of that line is hidden is known only here.
+namespace window
+
+@derive(Copy, Eq, Show)
+priv struct Scroll {
+    /// How much of the first line is above the top edge, in points. Less than the height of a line.
+    hidden: f64 = 0.0
+    /// What the picture still has to move, in points. Above zero means towards the end of the text.
+    waiting: f64 = 0.0
+    /// Whether `waiting` is spread over several pictures.
+    glides: bool = false
+}
+
+/// How much of the way is done in each picture. The movement is fast at first and then slows down.
+priv const PART_PER_PICTURE: f64 = 0.3
+
+/// A trackpad sends many small movements, which we follow at once. A wheel sends big ones, which would jump.
+priv fn add_movement(mut scroll: Scroll, points: f64, is_precise: bool) {
+    // Turning back ends the movement at once.
+    if scroll.waiting * points < 0.0 { scroll.waiting = 0.0 }
+    scroll.waiting += points
+    scroll.glides = !is_precise
+}
+
+priv fn is_moving(scroll: Scroll) -> bool { scroll.waiting != 0.0 }
+
+/// Moves the text for the next picture, and keeps the main cursor visible.
+///
+/// `text_height` is the height of the part of the window that shows text.
+priv fn move_text(
+    mut scroll: Scroll, mut window: iv.Window, text: edit.Text, text_height: f64, line_height: f64,
+) {
+    if is_moving(scroll) {
+        scroll.move_lines(mut window, vim.shown_lines(text), line_height)
+        let (first, last) = scroll.whole_lines(window, text_height, line_height)
+        pull_cursor(mut window, text, first, last)
+    } else {
+        scroll.follow_cursor(mut window, text, text_height, line_height)
+    }
+}
+
+priv fn Scroll.move_lines(mut scroll: Scroll, mut window: iv.Window, line_count: u64, line_height: f64) {
+    let step = scroll.waiting
+    // The last point is not worth another picture.
+    if scroll.glides && std.f64.abs(step) > 1.0 { step *= PART_PER_PICTURE }
+    let top = window.top_line.to_f64() * line_height + scroll.hidden
+    // The last line can go up to the top, but not further.
+    let lowest = (line_count - 1).to_f64() * line_height
+    let wanted = top + step
+    let new_top = std.f64.min(std.f64.max(wanted, 0.0), lowest)
+    scroll.waiting = if wanted == new_top { scroll.waiting - step } else { 0.0 }
+    window.top_line = std.f64.floor(new_top / line_height).to_u64()
+    scroll.hidden = new_top - window.top_line.to_f64() * line_height
+}
+
+/// The first line that is completely visible, and the last one.
+priv fn Scroll.whole_lines(scroll: Scroll, window: iv.Window, text_height: f64, line_height: f64) -> (u64, u64) {
+    let first = window.top_line + if scroll.hidden > 0.0 { 1 } else { 0 }
+    let end = window.top_line + std.f64.floor((text_height + scroll.hidden) / line_height).to_u64()
+    (first, std.num.max(first, std.u64.saturating_sub(end, 1)))
+}
+
+/// The opposite of scrolling: the cursor has moved, and the text has to follow.
+priv fn Scroll.follow_cursor(
+    mut scroll: Scroll, mut window: iv.Window, text: edit.Text, text_height: f64, line_height: f64,
+) {
+    let (first, last) = scroll.whole_lines(window, text_height, line_height)
+    let line = text.line_at(window.selections.head())
+    if first <= line && line <= last { return }
+    scroll.hidden = 0.0
+    view.follow_cursor(mut window, text, std.num.max(std.f64.floor(text_height / line_height).to_u64(), 1))
+}
+
+/// Moves the main cursor into the lines between `first` and `last`, to the same column if the line is long enough.
+/// Other cursors stay where they are.
+priv fn pull_cursor(mut window: iv.Window, text: edit.Text, first: u64, last: u64) {
+    let selection = window.selections.all[window.selections.main]
+    let line = text.line_at(selection.head)
+    let last_shown = std.num.min(last, vim.shown_lines(text) - 1)
+    let wanted = std.num.clamp(line, std.num.min(first, last_shown), last_shown)
+    if wanted == line { return }
+    let column = std.text.char_count(text.slice(text.line_start(line), selection.head))
+    let head = position_at(text, wanted, column)
+    // In visual mode the other end stays, so scrolling selects more.
+    let anchor = if selection.is_cursor() { head } else { selection.anchor }
+    window.selections.all[window.selections.main] = edit.Selection { anchor, head }
+    // It can have met another cursor.
+    window.selections.merge()
+}
+
+/// The position of a character in a line, or of the last one if the line is shorter.
+priv fn position_at(text: edit.Text, line: u64, column: u64) -> u64 {
+    let position = text.line_start(line)
+    let end = text.line_end(line)
+    for _ in 0..column {
+        let next = text.next(position)
+        if next >= end { break }
+        position = next
+    }
+    position
+}
