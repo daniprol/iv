@@ -84,6 +84,9 @@ priv fn exit_command(mut editor: Editor, arguments: Arguments) {
 priv fn about_file(editor: Editor) -> str {
     let buffer = editor.buffers[editor.current()]
     let name = buffer.path.clone() ?? "This text has no name"
+    if editor.image_of(buffer.id) is .Some(image) {
+        return if image.file is .Some(file) { "$name, ${file.format}, ${file.width} × ${file.height} pixels" } else { name }
+    }
     let changed = if buffer.is_changed() { ", not saved" } else { "" }
     let lines = vim.shown_lines(buffer.text)
     let line = buffer.text.line_at(editor.windows[editor.active].selections.head()) + 1
@@ -101,6 +104,11 @@ priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
 
 /// Asks the workers to save a buffer: its place in `editor.buffers`. Answers whether there was a name to save it under.
 priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
+    if editor.image_of(editor.buffers[current].id) is .Some(_) {
+        // Its buffer has an empty text, which must never take the place of the image.
+        editor.message = if arguments.text.is_empty() { "iv shows images and doesn't change them, so there is nothing to save." } else { "iv can't save images." }
+        return arguments.text.is_empty()
+    }
     let own_path = editor.buffers[current].path.clone()
     if arguments.text.is_empty() && own_path is .None {
         editor.show_problem("This text has no file yet. Give it a name: :w notes.txt")
@@ -130,6 +138,10 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .FirstPartRead { buffer, text } => show_first_part(mut editor, buffer, text)
         .FileRead { buffer, text, format, damaged } => finish_loading(mut editor, buffer, text, format, damaged)
         .FileMissing { buffer } => finish_without_file(mut editor, buffer)
+        .ImageFound { buffer, file } => open_image(mut editor, buffer, .Some(file), "")
+        .ImageFailed { buffer, version: .Some(version), problem } => fail_image(mut editor, buffer, version, problem)
+        .ImageFailed { buffer, version: .None, problem } => open_image(mut editor, buffer, .None, problem)
+        .ImageDrawn { order, bytes } => take_pixels(mut editor, order, bytes)
         .ReadFailed { buffer, problem } => fail_loading(mut editor, buffer, problem)
         .FileChanged { buffer } => follow_file(mut editor, buffer)
         .TextWanted { buffer } => {

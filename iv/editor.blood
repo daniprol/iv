@@ -54,6 +54,8 @@ pub struct Editor {
     priv sign_lists: Vec<SignList> = []
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
+    /// Open files that are images, and how the windows show them.
+    pub viewing: Viewing = Viewing {}
     /// What waits for a worker that reads code.
     priv question: Option<KeyQuestion> = .None
     priv next_question: u64 = 1
@@ -199,6 +201,7 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     editor.events.push(.Closed { buffer })
     editor.sign_lists.retain { list => list.buffer != buffer }
     forget_code(mut editor, buffer)
+    forget_image(mut editor, buffer)
     forget_served_text(mut editor, buffer)
     editor.buffers.retain { open => open.id != buffer }
 }
@@ -221,7 +224,7 @@ pub fn Editor.current(editor: Editor) -> u64 {
 /// Types a text at every cursor of the active window, whatever the mode.
 pub fn Editor.insert(mut editor: Editor, added: str) {
     let current = editor.current()
-    if editor.buffers[current].loading || is_locked(mut editor) { return }
+    if editor.buffers[current].loading || editor.is_on_image() || is_locked(mut editor) { return }
     let edits_before = editor.buffers[current].new_edits.len()
     editor.vim.type_text(added, mut editor.buffers[current], mut editor.windows[editor.active].selections)
     follow_new_edits(mut editor, edits_before)
@@ -235,10 +238,11 @@ priv fn is_locked(mut editor: Editor) -> bool {
 }
 
 /// Changes any open buffer, and moves the cursors of all windows that show it. Answers whether that was
-/// possible: the buffer may be closed or still loading, and the edit may not fit.
+/// possible: the buffer may be closed, still loading or an image, and the edit may not fit.
 pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> bool {
     let .Some(index) = editor.index_of(buffer) else { return false }
-    if editor.buffers[index].loading || editor.buffers[index].locked || !edit.fits(editor.buffers[index].text) { return false }
+    if editor.buffers[index].loading || editor.buffers[index].locked || editor.image_of(buffer) is .Some(_) { return false }
+    if !edit.fits(editor.buffers[index].text) { return false }
     let cursors = cursors_in(editor, buffer)
     for window in mut editor.windows {
         if window.buffer != buffer { continue }
