@@ -132,3 +132,14 @@ class WindowsTerminal:
 
 
 Terminal = WindowsTerminal if WINDOWS else UnixTerminal
+
+
+def make_program(path, code):
+    """A program in Python that others start by its name alone, without `.py`, when its folder is in the PATH."""
+    path.parent.mkdir(exist_ok=True)
+    if WINDOWS:
+        path.with_suffix(".py").write_text(code)
+        path.with_suffix(".cmd").write_text(f'@"{sys.executable}" "%~dpn0.py" %*\n')
+    else:
+        path.write_text(f"#!{sys.executable}\n{code}")
+        path.chmod(0o755)

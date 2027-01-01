@@ -4,6 +4,7 @@ import stat
 import subprocess
 
 from session import Session
+from terminals import WINDOWS
 
 
 def test_edits_and_saves(iv, folder):
@@ -22,7 +23,7 @@ def test_edits_and_saves(iv, folder):
     assert session.exit_code() == 0
     assert real.read_text() == "one\nthello wo\n"
     assert link.is_symlink()
-    assert stat.S_IMODE(real.stat().st_mode) == 0o640
+    assert WINDOWS or stat.S_IMODE(real.stat().st_mode) == 0o640
 
 
 def test_types_faster_than_the_file_loads(iv, folder):

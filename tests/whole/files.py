@@ -4,6 +4,7 @@ import os
 import time
 
 from session import Session
+from terminals import WINDOWS
 
 
 def test_keeps_encoding_and_line_ends(iv, folder):
@@ -38,7 +39,7 @@ def test_follows_other_programs(iv, folder):
 
 
 def test_protects_write_protected_files(iv, folder):
-    if os.geteuid() == 0:
+    if not WINDOWS and os.geteuid() == 0:
         return  # Nothing is protected from root.
     file = folder / "a.txt"
     file.write_text("old")

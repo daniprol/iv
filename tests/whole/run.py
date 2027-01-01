@@ -7,6 +7,7 @@ A test gets the path of iv and an empty folder. Each one runs in a process of it
 """
 
 import concurrent.futures
+import functools
 import importlib
 import os
 import subprocess
@@ -39,7 +40,8 @@ def run_in_own_process(program, test):
     try:
         result = subprocess.run(
             [sys.executable, __file__, "--one", program, *test],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SECONDS_PER_TEST,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", timeout=SECONDS_PER_TEST,
+            env={**os.environ, "PYTHONUTF8": "1"},
         )
         worked, output = result.returncode == 0, result.stdout
     except subprocess.TimeoutExpired:
@@ -49,6 +51,9 @@ def run_in_own_process(program, test):
 
 
 def run_here(program, file, name):
+    if sys.platform == "win32":
+        # Python would write other line ends there, and the tests are about every byte.
+        Path.write_text = functools.partialmethod(Path.write_text, newline="\n")
     with tempfile.TemporaryDirectory() as folder:
         getattr(importlib.import_module(file), name)(program, Path(folder))
 
