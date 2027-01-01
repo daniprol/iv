@@ -129,9 +129,11 @@ def try_everything(browser, address):
     browser.wait_for_text("namespace hello")
     step("Ctrl-P finds a file.")
 
-    browser.press(*":vsplit", ENTER, (ALT, "w"), "q")
+    # On a Mac, Cmd-W closes the tab, so Ctrl-W is free.
+    is_mac = browser.run("return navigator.platform.startsWith('Mac')")
+    browser.press(*":vsplit", ENTER, (CONTROL if is_mac else ALT, "w"), "q")
     browser.wait_for("one window", "return !window.iv.text().split('\\n')[5].includes('│')")
-    step("Alt-W does what Ctrl-W can't do in a browser.")
+    step("Ctrl-W closes a window of iv, and Alt-W does where Ctrl-W would close the tab.")
 
     browser.run("window.iv.setTheme('no-such-theme')")
     browser.wait_for_text("The option theme has to be")

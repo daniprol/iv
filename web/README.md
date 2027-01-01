@@ -41,7 +41,7 @@ Nothing is loaded before that call. What was in the element stays there until iv
 - **Threads.** There are none, so a request is answered at once, before the next picture.
 - **The C code of Tree-sitter** needs a C library: that of WASI. `tools/build_web.sh` explains how it gets there.
 - **Size.** Only the grammars for the files of the demo are in it, see `parser/language.blood`. A new language in `project.js` has to be added there.
-- **Keys that belong to the browser**, such as Ctrl-W, which closes the tab. Alt-W does the same in iv.
+- **Keys that belong to the browser**, such as Ctrl-W, which closes the tab. There, Alt-W does the same in iv. On a Mac, Ctrl-W is free.
 
 | Measured in Chromium 159, headless, on a cloud machine with 4 cores | |
 |:--|--:|
