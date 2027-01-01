@@ -1,0 +1,230 @@
+/// Commands of Normal mode that are complete without a motion: `p`, `J`, `i`, `u` and so on.
+namespace vim
+
+priv struct Action {
+    run: fn(mut State, mut edit.Buffer, Command) -> Outcome
+    /// Whether the command `.` repeats it.
+    changes: bool = false
+    /// Runs once, and not for each cursor.
+    once: bool = false
+}
+
+priv fn action(keys: str, about: str, move action: Action) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .Action(action) }
+}
+
+priv fn action_words() -> Vec<Word> {
+    [
+        short("x", "dl", "Deletes the character at the cursor.")
+        short("<Del>", "dl", "Deletes the character at the cursor.")
+        short("X", "dh", "Deletes the character before the cursor.")
+        short("D", "d$", "Deletes the rest of the line.")
+        short("C", "c$", "Deletes the rest of the line, and lets you type there.")
+        short("s", "cl", "Deletes the character at the cursor, and lets you type there.")
+        short("S", "cc", "Deletes the text of the line, and lets you type there.")
+        short("Y", "y$", "Copies the rest of the line. `yy` copies all of it.")
+
+        action("i", "Lets you type before the cursor.", Action { changes: true, run: { mut state, mut buffer, command =>
+            insert_at(mut state, cursor(state), command)
+        } })
+        short("<Insert>", "i", "Lets you type before the cursor.")
+        action("a", "Lets you type after the cursor.", Action { changes: true, run: { mut state, mut buffer, command =>
+            insert_at(mut state, after_character(buffer.text, cursor(state)), command)
+        } })
+        action("I", "Lets you type at the start of the line, after its indentation.", Action {
+            changes: true, run: { mut state, mut buffer, command =>
+                let line = buffer.text.line_at(cursor(state))
+                insert_at(mut state, buffer.text.line_start(line) + indent_length(buffer.text.line(line)), command)
+            }
+        })
+        action("gI", "Lets you type at the very start of the line.", Action { changes: true, run: { mut state, mut buffer, command =>
+            insert_at(mut state, buffer.text.line_start(buffer.text.line_at(cursor(state))), command)
+        } })
+        action("A", "Lets you type at the end of the line.", Action { changes: true, run: { mut state, mut buffer, command =>
+            insert_at(mut state, buffer.text.line_end(buffer.text.line_at(cursor(state))), command)
+        } })
+        action("gi", "Lets you type where you did last.", Action { changes: true, run: { mut state, mut buffer, command =>
+            insert_at(mut state, buffer.marks.get("^") ?? cursor(state), command)
+        } })
+        action("o", "Starts a new line below.", Action { changes: true, run: { mut state, mut buffer, command =>
+            open_line(mut state, mut buffer, command, .After)
+        } })
+        action("O", "Starts a new line above.", Action { changes: true, run: { mut state, mut buffer, command =>
+            open_line(mut state, mut buffer, command, .Before)
+        } })
+        action("R", "Lets you type over the text.", Action { changes: true, run: { mut state, mut buffer, command =>
+            start_replace(mut state, command)
+        } })
+
+        action("p", "Pastes after the cursor, or below the line.", Action { changes: true, run: { mut state, mut buffer, command =>
+            put(mut state, mut buffer, command, .After, false)
+        } })
+        action("P", "Pastes before the cursor, or above the line.", Action { changes: true, run: { mut state, mut buffer, command =>
+            put(mut state, mut buffer, command, .Before, false)
+        } })
+        action("gp", "Like `p`, and the cursor goes behind the new text.", Action {
+            changes: true, run: { mut state, mut buffer, command => put(mut state, mut buffer, command, .After, true) }
+        })
+        action("gP", "Like `P`, and the cursor goes behind the new text.", Action {
+            changes: true, run: { mut state, mut buffer, command => put(mut state, mut buffer, command, .Before, true) }
+        })
+
+        Word { takes_character: true, ..action("r", "Replaces the character at the cursor.", Action {
+            changes: true, run: replace_characters
+        }) }
+        action("~", "Makes a small letter large, or a large one small, and goes on to the next.", Action {
+            changes: true, run: swap_case_here
+        })
+        action("J", "Joins this line and the next one, with a space between them.", Action {
+            changes: true, run: { mut state, mut buffer, command => join_below(mut state, mut buffer, command, true) }
+        })
+        action("gJ", "Joins this line and the next one as they are.", Action {
+            changes: true, run: { mut state, mut buffer, command => join_below(mut state, mut buffer, command, false) }
+        })
+
+        action(".", "Does the last change again.", Action { run: repeat_last, once: true })
+        action("u", "Takes the last change back.", Action { once: true, run: { mut state, mut buffer, command =>
+            undo(mut state, mut buffer, command, { mut buffer => buffer.undo() })
+        } })
+        action("<C-r>", "Does a change again that you took back.", Action { once: true, run: { mut state, mut buffer, command =>
+            undo(mut state, mut buffer, command, { mut buffer => buffer.redo() })
+        } })
+        action("g-", "Goes back to the text before, in the order of time.", Action { once: true, run: { mut state, mut buffer, command =>
+            undo(mut state, mut buffer, command, { mut buffer => if buffer.step() == 0 { .None } else { buffer.go_to_step(buffer.step() - 1) } })
+        } })
+        action("g+", "Goes to the text after, in the order of time.", Action { once: true, run: { mut state, mut buffer, command =>
+            undo(mut state, mut buffer, command, { mut buffer => buffer.go_to_step(buffer.step() + 1) })
+        } })
+
+        action("v", "Selects characters.", Action { once: true, run: { mut state, mut _buffer, _command =>
+            start_visual(mut state, .Visual)
+        } })
+        action("V", "Selects lines.", Action { once: true, run: { mut state, mut _buffer, _command =>
+            start_visual(mut state, .VisualLine)
+        } })
+        action("<C-v>", "Selects a block.", Action { once: true, run: { mut state, mut _buffer, _command =>
+            start_visual(mut state, .VisualBlock)
+        } })
+
+        Word { takes_character: true, ..action("m", "Sets a mark with this name.", Action {
+            run: { mut state, mut buffer, command => set_mark(cursor(state), mut buffer, command.character) }
+        }) }
+        action(":", "Lets you type a command.", Action { once: true, run: { mut state, mut buffer, command =>
+            start_command_line(mut state, command, "")
+        } })
+    ]
+}
+
+/// The name of a mark, as the buffer knows it. Some have two.
+priv fn mark_name(character: str) -> str {
+    if character == "'" { "`" } else { character.clone() }
+}
+
+priv fn set_mark(position: u64, mut buffer: edit.Buffer, character: str) -> Outcome {
+    let byte = character.byte(0)
+    if character.len() > 1 || !(std.text.is_ascii_alpha(byte) || (byte is '\'' | '`' | '[' | ']' | '<' | '>')) { return .Failed }
+    buffer.marks.set(mark_name(character), position)
+    .Done
+}
+
+priv fn replace_characters(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    let start = cursor(state)
+    let line_end = buffer.text.line_end(buffer.text.line_at(start))
+    let count = command.count ?? 1
+    let end = start
+    for _i in 0..count {
+        if end >= line_end { return .Failed }
+        end = buffer.text.next(end)
+    }
+    // Any number of characters becomes one new line.
+    let added = if command.character == "\n" {
+        "\n${indent_for(state, buffer.text, buffer.text.line_at(start))}"
+    } else {
+        command.character.repeat(count)
+    }
+    let after = start + added.len()
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end, added }] })
+    move_cursor(mut state, buffer, if command.character == "\n" { after } else { buffer.text.previous(after) })
+    .Done
+}
+
+priv fn swap_case_here(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    let start = cursor(state)
+    let line_end = buffer.text.line_end(buffer.text.line_at(start))
+    if start == line_end { return .Failed }
+    let end = start
+    for _i in 0..(command.count ?? 1) {
+        if end < line_end { end = buffer.text.next(end) }
+    }
+    let new = swap_case(buffer.text.slice(start, end))
+    let after = start + new.len()
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end, added: new }] })
+    move_cursor(mut state, buffer, after)
+    .Done
+}
+
+priv fn join_below(mut state: State, mut buffer: edit.Buffer, command: Command, with_space: bool) -> Outcome {
+    let first = buffer.text.line_at(cursor(state))
+    let lines = std.num.max(command.count ?? 2, 2)
+    let last = shown_lines(buffer.text) - 1
+    // One line too many is an error for Vim, unless there is at least one to join.
+    if first == last { return .Failed }
+    join_lines(mut state, mut buffer, first, std.num.min(first + lines - 1, last), with_space)
+    .Done
+}
+
+/// Makes one line out of the lines from `first` to `last`. The cursor goes to the last seam.
+priv fn join_lines(mut state: State, mut buffer: edit.Buffer, first: u64, last: u64, with_space: bool) {
+    let changes: Vec<edit.Change> = []
+    let all = buffer.text.line(first)
+    let seam = all.len()
+    for line in first + 1..=last {
+        let content = buffer.text.line(line)
+        let start = buffer.text.line_start(line) - 1
+        let indent = if with_space { indent_length(content) } else { 0 }
+        let rest = content[indent..content.len()].clone()
+        let needs_space = with_space && !rest.is_empty() && !rest.starts_with(")") && !all.is_empty()
+            && !all.ends_with(" ") && !all.ends_with("\t")
+        seam = all.len()
+        if needs_space { all.push(" ") }
+        all.push(rest)
+        changes.push(edit.Change { start, end: start + 1 + indent, added: if needs_space { " " } else { "" } })
+    }
+    let line_start = buffer.text.line_start(first)
+    apply(mut state, mut buffer, edit.Edit { changes: move changes })
+    move_cursor(mut state, buffer, line_start + seam)
+}
+
+/// Goes over `count` steps, each with `step`.
+priv fn undo(
+    mut state: State, mut buffer: edit.Buffer, command: Command, step: (mut edit.Buffer) -> Option<edit.Restored>,
+) -> Outcome {
+    let last: Option<edit.Restored> = .None
+    for _i in 0..(command.count ?? 1) {
+        let .Some(restored) = step(mut buffer) else { break }
+        last = .Some(restored)
+    }
+    let .Some(restored) = last else { return .Failed }
+    put_cursors_after_undo(mut state, buffer, restored)
+    .Done
+}
+
+/// Vim goes to the first line that has changed. If the cursor was there before the change, it goes back to its place.
+priv fn put_cursors_after_undo(mut state: State, buffer: edit.Buffer, restored: edit.Restored) {
+    state.cursors = restored.selections.clone()
+    state.current = state.cursors.main
+    if state.cursors.all.len() > 1 || restored.changed.is_empty() { return }
+    let line = buffer.text.line_at(restored.changed[0])
+    if buffer.text.line_at(cursor(state)) != line { place_cursor(mut state, first_not_blank(buffer.text, line)) }
+    move_cursor(mut state, buffer, cursor(state))
+}
+
+/// Starts a line with `:`, where `start` is there already. A count becomes a range of lines.
+priv fn start_command_line(mut state: State, command: Command, start: str) -> Outcome {
+    state.command_line = start.clone()
+    if command.count is .Some(count) && start.is_empty() {
+        state.command_line = if count == 1 { "." } else { ".,.+${count - 1}" }
+    }
+    state.mode = .CommandLine
+    .Done
+}

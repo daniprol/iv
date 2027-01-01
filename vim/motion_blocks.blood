@@ -1,0 +1,109 @@
+/// Motions between brackets: `%`, `[(`, `]}`.
+namespace vim
+
+priv fn block_motions() -> Vec<Word> {
+    [
+        motion("%", "To the bracket that belongs to this one.", Motion {
+            to: matching_bracket, reach: .Inclusive, jumps: true
+        })
+        motion("{count}%", "To a percentage of the text.", Motion { to: to_percentage, reach: .Lines, jumps: true })
+        motion("[(", "Back to the `(` around the cursor.", Motion { to: { text, position, ask => outside(text, position, ask, '(') }, jumps: true })
+        motion("[{", "Back to the `{` around the cursor.", Motion { to: { text, position, ask => outside(text, position, ask, '{') }, jumps: true })
+        motion("])", "To the `)` around the cursor.", Motion {
+            to: { text, position, ask => outside(text, position, ask, ')') }, reach: .Inclusive, jumps: true
+        })
+        motion("]}", "To the `}` around the cursor.", Motion {
+            to: { text, position, ask => outside(text, position, ask, '}') }, reach: .Inclusive, jumps: true
+        })
+    ]
+}
+
+/// The bracket that belongs to `bracket`, and whether it comes later in the text.
+priv fn partner(bracket: u8) -> Option<(u8, bool)> {
+    match bracket {
+        '(' => .Some((')', true))
+        '[' => .Some((']', true))
+        '{' => .Some(('}', true))
+        '<' => .Some(('>', true))
+        ')' => .Some(('(', false))
+        ']' => .Some(('[', false))
+        '}' => .Some(('{', false))
+        '>' => .Some(('<', false))
+        _ => .None
+    }
+}
+
+priv fn to_percentage(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    let percent = ask.times
+    if percent > 100 { return .None }
+    .Some(first_not_blank(text, (percent * shown_lines(text) + 99) / 100 - 1))
+}
+
+priv fn matching_bracket(text: edit.Text, position: u64, _ask: Ask) -> Option<u64> {
+    // The bracket may also come later in the line.
+    let end = text.line_end(text.line_at(position))
+    let line = text.slice(position, end)
+    for i in 0..line.len() {
+        let bracket = line.byte(i)
+        if bracket is '<' | '>' { continue }
+        if partner(bracket) is .Some((other, forward)) { return matching(text, position + i, bracket, other, forward) }
+    }
+    .None
+}
+
+/// The place of `other` that belongs to the `bracket` at `position`.
+priv fn matching(text: edit.Text, position: u64, bracket: u8, other: u8, forward: bool) -> Option<u64> {
+    if forward { find_closing(text, position + 1, bracket, other, 1) } else { find_opening(text, position, other, bracket, 1) }
+}
+
+/// The bracket around the cursor, `count` levels further out.
+priv fn outside(text: edit.Text, position: u64, ask: Ask, bracket: u8) -> Option<u64> {
+    let .Some((other, forward)) = partner(bracket) else { return .None }
+    if forward {
+        find_opening(text, position, bracket, other, ask.times)
+    } else {
+        find_closing(text, std.num.min(position + 1, text.len()), other, bracket, ask.times)
+    }
+}
+
+/// The closing bracket that ends `levels` levels, starting at `start`.
+priv fn find_closing(text: edit.Text, start: u64, open: u8, close: u8, levels: u64) -> Option<u64> {
+    let left = levels
+    let at = start
+    while at < text.len() {
+        let end = part_end(text, at)
+        let part = text.slice(at, end)
+        for i in 0..part.len() {
+            let byte = part.byte(i)
+            if byte == open { left += 1 }
+            if byte == close {
+                left -= 1
+                if left == 0 { return .Some(at + i) }
+            }
+        }
+        at = end
+    }
+    .None
+}
+
+/// The opening bracket that starts `levels` levels, looking back from `end`.
+priv fn find_opening(text: edit.Text, end: u64, open: u8, close: u8, levels: u64) -> Option<u64> {
+    let left = levels
+    let at = end
+    while at > 0 {
+        let start = part_start(text, at)
+        let part = text.slice(start, at)
+        let i = part.len()
+        while i > 0 {
+            i -= 1
+            let byte = part.byte(i)
+            if byte == close { left += 1 }
+            if byte == open {
+                left -= 1
+                if left == 0 { return .Some(start + i) }
+            }
+        }
+        at = start
+    }
+    .None
+}

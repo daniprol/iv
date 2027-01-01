@@ -1,0 +1,92 @@
+/// `p` and `P`: puts the text of a register into the buffer.
+namespace vim
+
+@derive(Copy, Eq, Show)
+priv enum PutSide { Before, After }
+
+/// `cursor_after` is for `gp` and `gP`: the cursor goes behind the new text.
+priv fn put(mut state: State, mut buffer: edit.Buffer, command: Command, side: PutSide, cursor_after: bool) -> Outcome {
+    let .Some((text, shape)) = read_register(state.registers, command.register ?? "\"") else { return .Failed }
+    let count = command.count ?? 1
+    match shape {
+        .Characters => put_characters(mut state, mut buffer, text.repeat(count), side, cursor_after)
+        .Lines => put_lines(mut state, mut buffer, std.text.join(Vec.filled(count, text), "\n"), side, cursor_after)
+        .Block => put_block(mut state, mut buffer, text, count, side, cursor_after)
+    }
+    .Done
+}
+
+priv fn put_characters(mut state: State, mut buffer: edit.Buffer, text: str, side: PutSide, cursor_after: bool) {
+    let head = cursor(state)
+    let start = if side == .After { after_character(buffer.text, head) } else { head }
+    if text.is_empty() { return }
+    apply(mut state, mut buffer, edit.Edit.insert(start, text))
+    let end = start + text.len()
+    if cursor_after {
+        // Behind the last character of a line is allowed here.
+        place_cursor(mut state, end)
+    } else if text.contains("\n") {
+        move_cursor(mut state, buffer, start)
+    } else {
+        move_cursor(mut state, buffer, buffer.text.previous(end))
+    }
+}
+
+priv fn put_lines(mut state: State, mut buffer: edit.Buffer, text: str, side: PutSide, cursor_after: bool) {
+    let line = buffer.text.line_at(cursor(state))
+    let first = if side == .After { line + 1 } else { line }
+    insert_lines(mut state, mut buffer, first, text)
+    let lines = std.text.count(text, "\n") + 1
+    if cursor_after {
+        move_cursor(mut state, buffer, buffer.text.line_start(std.num.min(first + lines, shown_lines(buffer.text) - 1)))
+    } else {
+        move_cursor(mut state, buffer, first_not_blank(buffer.text, first))
+    }
+}
+
+/// Puts whole lines before line `line`, which may be the one after the last.
+priv fn insert_lines(mut state: State, mut buffer: edit.Buffer, line: u64, text: str) {
+    if line >= buffer.text.line_count() {
+        // The last line has no newline, and still doesn't after this.
+        apply(mut state, mut buffer, edit.Edit.insert(buffer.text.len(), "\n$text"))
+    } else {
+        apply(mut state, mut buffer, edit.Edit.insert(buffer.text.line_start(line), "$text\n"))
+    }
+}
+
+/// Each row goes into the next line, all in the same column. Short lines get spaces first.
+priv fn put_block(mut state: State, mut buffer: edit.Buffer, text: str, count: u64, side: PutSide, cursor_after: bool) {
+    let tabstop = state.options.tabstop
+    let head = cursor(state)
+    let first = buffer.text.line_at(head)
+    let (left, right) = cells_at(buffer.text, head, tabstop)
+    let column = if side == .After && !is_line_end(buffer.text, head) { right } else { left }
+    let rows = text.split("\n")
+    let missing = first + rows.len()
+    if missing > shown_lines(buffer.text) {
+        let empty = "\n".repeat(missing - shown_lines(buffer.text) - 1)
+        insert_lines(mut state, mut buffer, shown_lines(buffer.text), empty)
+    }
+    let width = block_width(text, tabstop)
+
+    let changes: Vec<edit.Change> = []
+    let end: u64 = 0
+    for i in 0..rows.len() {
+        let line = buffer.text.line(first + i)
+        let at = byte_at_cell(line, column, tabstop)
+        let here = cells(line[0..at], tabstop)
+        let added = " ".repeat(if here < column { column - here } else { 0 })
+        for n in 0..count {
+            added.push(rows[i])
+            // Nothing stands behind it in the last line, so spaces there would be at the end of the line.
+            if n + 1 < count || at < line.len() { added.push(" ".repeat(width - cells(rows[i], tabstop))) }
+        }
+        let start = buffer.text.line_start(first + i) + at
+        end = start + added.len()
+        for earlier in changes { end += earlier.added.len() }
+        changes.push(edit.Change { start, end: start, added })
+    }
+    let top = buffer.text.line_start(first) + byte_at_cell(buffer.text.line(first), column, tabstop)
+    apply(mut state, mut buffer, edit.Edit { changes: move changes })
+    if cursor_after { place_cursor(mut state, end) } else { move_cursor(mut state, buffer, top) }
+}

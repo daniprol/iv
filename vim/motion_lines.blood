@@ -1,0 +1,174 @@
+/// Motions over lines: up, down, to a line, to a place on the screen, and by paragraphs, sentences and sections.
+namespace vim
+
+priv fn line_motions() -> Vec<Word> {
+    [
+        motion("j", "Down.", Motion { to: down, reach: .Lines, column: .Same })
+        short("<Down>", "j", "Down.")
+        short("<C-j>", "j", "Down.")
+        short("<C-n>", "j", "Down.")
+        short("gj", "j", "Down.")
+        short("g<Down>", "j", "Down.")
+        motion("k", "Up.", Motion { to: up, reach: .Lines, column: .Same })
+        short("<Up>", "k", "Up.")
+        short("<C-p>", "k", "Up.")
+        short("gk", "k", "Up.")
+        short("g<Up>", "k", "Up.")
+        motion("+", "Down, to the first character that is not blank.", Motion { to: down_to_first, reach: .Lines })
+        short("<CR>", "+", "Down, to the first character that is not blank.")
+        short("<C-m>", "+", "Down, to the first character that is not blank.")
+        motion("-", "Up, to the first character that is not blank.", Motion { to: up_to_first, reach: .Lines })
+        motion("_", "To the first character that is not blank. With a count, of a line further down.", Motion {
+            to: first_below, reach: .Lines
+        })
+        motion("G", "To the last line. With a count, to that line.", Motion {
+            to: to_line_or_last, reach: .Lines, column: .Same, jumps: true
+        })
+        short("<C-End>", "G", "To the last line.")
+        motion("gg", "To the first line. With a count, to that line.", Motion {
+            to: to_line_or_first, reach: .Lines, column: .Same, jumps: true
+        })
+        short("<C-Home>", "gg", "To the first line.")
+        motion("H", "To the top of the window. With a count, that many lines from there.", Motion {
+            to: to_window_top, reach: .Lines, column: .Same, jumps: true
+        })
+        motion("M", "To the middle of the window.", Motion {
+            to: to_window_middle, reach: .Lines, column: .Same, jumps: true
+        })
+        motion("L", "To the bottom of the window. With a count, that many lines from there.", Motion {
+            to: to_window_bottom, reach: .Lines, column: .Same, jumps: true
+        })
+        motion("}", "To the empty line after this paragraph.", Motion { to: next_paragraph, jumps: true })
+        motion("{", "To the empty line before this paragraph.", Motion { to: previous_paragraph, jumps: true })
+        motion(")", "To the next sentence.", Motion { to: next_sentence, jumps: true })
+        motion("(", "To the start of this sentence, or of the one before.", Motion { to: previous_sentence, jumps: true })
+        motion("]]", "To the next line that starts with `{`.", Motion { to: next_section, jumps: true })
+        motion("][", "To the next line that starts with `}`.", Motion { to: next_section_end, jumps: true })
+        motion("[[", "Back to a line that starts with `{`.", Motion { to: previous_section, jumps: true })
+        motion("[]", "Back to a line that starts with `}`.", Motion { to: previous_section_end, jumps: true })
+    ]
+}
+
+priv fn down(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let line = text.line_at(position)
+    let last = shown_lines(text) - 1
+    if line >= last { return .None }
+    .Some(in_column(text, std.num.min(line + ask.times, last), ask))
+}
+
+priv fn up(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let line = text.line_at(position)
+    if line == 0 { return .None }
+    .Some(in_column(text, line - std.num.min(ask.times, line), ask))
+}
+
+/// The place in `line` in the column that the cursor tries to keep.
+priv fn in_column(text: edit.Text, line: u64, ask: Ask) -> u64 {
+    match ask.column {
+        .End => last_character(text, text.line_start(line))
+        .Cell(cell) => position_at_cell(text, line, cell, ask.options.tabstop)
+    }
+}
+
+priv fn down_to_first(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let .Some(target) = down(text, position, ask) else { return .None }
+    .Some(first_not_blank(text, text.line_at(target)))
+}
+
+priv fn up_to_first(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let .Some(target) = up(text, position, ask) else { return .None }
+    .Some(first_not_blank(text, text.line_at(target)))
+}
+
+priv fn first_below(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    if ask.times == 1 { return first_in_line(text, position, ask) }
+    down_to_first(text, position, Ask { times: ask.times - 1, ..ask.clone() })
+}
+
+/// Goes to a line, for motions that only change the column if the option `startofline` says so.
+priv fn to_line(text: edit.Text, line: u64, ask: Ask) -> Option<u64> {
+    let line = std.num.min(line, shown_lines(text) - 1)
+    .Some(if ask.options.startofline { first_not_blank(text, line) } else { in_column(text, line, ask) })
+}
+
+priv fn to_line_or_last(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    to_line(text, (ask.count ?? shown_lines(text)) - 1, ask)
+}
+
+priv fn to_line_or_first(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    to_line(text, ask.times - 1, ask)
+}
+
+/// The last line that the window shows.
+priv fn window_bottom(text: edit.Text, ask: Ask) -> u64 {
+    std.num.min(ask.view.top_line + std.num.max(ask.view.height, 1), shown_lines(text)) - 1
+}
+
+priv fn to_window_top(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    to_line(text, std.num.min(ask.view.top_line + ask.times - 1, window_bottom(text, ask)), ask)
+}
+
+priv fn to_window_middle(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    to_line(text, (ask.view.top_line + window_bottom(text, ask)) / 2, ask)
+}
+
+priv fn to_window_bottom(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    let bottom = window_bottom(text, ask)
+    let up = std.num.min(ask.times - 1, bottom)
+    to_line(text, std.num.max(bottom - up, ask.view.top_line), ask)
+}
+
+/// A paragraph ends at an empty line. Lines with blanks don't count as empty.
+priv fn next_paragraph(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let end = text_end(text)
+    if position >= (if ask.for_operator { end } else { last_character(text, end) }) { return .None }
+    let at = position
+    for _i in 0..ask.times {
+        // Out of the empty lines first, if we are in some.
+        if is_empty_line_at(text, at) { while at < end && text.byte(at) == '\n' { at += 1 } }
+        at = find_text(text, "\n\n", at) ?? end
+        if at == end { break }
+        at += 1
+    }
+    .Some(at)
+}
+
+priv fn previous_paragraph(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    if position == 0 { return .None }
+    let at = text.line_start(text.line_at(position))
+    for _i in 0..ask.times {
+        while at > 0 && text.byte(at - 1) == '\n' { at -= 1 }
+        let .Some(found) = find_text_before(text, "\n\n", at) else { return .Some(0) }
+        at = found + 1
+    }
+    .Some(at)
+}
+
+priv fn next_section(text: edit.Text, position: u64, ask: Ask) -> Option<u64> { section(text, position, ask, '{', true) }
+
+priv fn next_section_end(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    section(text, position, ask, '}', true)
+}
+
+priv fn previous_section(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    section(text, position, ask, '{', false)
+}
+
+priv fn previous_section_end(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    section(text, position, ask, '}', false)
+}
+
+/// The next line, or the one before, that starts with `bracket`. Without one, the end or the start of the text.
+priv fn section(text: edit.Text, position: u64, ask: Ask, bracket: u8, forward: bool) -> Option<u64> {
+    let last = shown_lines(text) - 1
+    let line = text.line_at(position)
+    if line == (if forward { last } else { 0 }) { return .None }
+    for _i in 0..ask.times {
+        loop {
+            if line == (if forward { last } else { 0 }) { break }
+            line = if forward { line + 1 } else { line - 1 }
+            if text.line(line).starts_with(if bracket == '{' { "{" } else { "}" }) { break }
+        }
+    }
+    .Some(if line == last && !text.line(line).starts_with("}") && forward { text_end(text) } else { text.line_start(line) })
+}

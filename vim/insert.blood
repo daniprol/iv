@@ -1,56 +1,201 @@
-/// Insert mode: keys type text, at every cursor.
+/// Insert and Replace mode: keys go into the text, at every cursor.
 namespace vim
 
-priv fn press_in_insert(
-    mut state: State, key: Key, mut buffer: edit.Buffer, mut selections: edit.Selections,
-) -> Outcome {
-    if key.character() is .Some(character) {
-        type_text(character, mut buffer, mut selections)
-        return .Done
-    }
-    if key.ctrl || key.alt { return .Unknown }
-    match key.name {
-        "Escape" => {
-            move_cursors(buffer.text, mut selections, left)
-            state.mode = .Normal
-        }
-        "Enter" => type_text("\n", mut buffer, mut selections)
-        "Tab" => type_text("\t", mut buffer, mut selections)
-        "Backspace" => delete_before(mut buffer, mut selections)
-        "Left" => move_cursors(buffer.text, mut selections, left)
-        "Right" => move_cursors(buffer.text, mut selections, right_while_typing)
-        "Down" => move_cursors(buffer.text, mut selections, down)
-        "Up" => move_cursors(buffer.text, mut selections, up)
-        _ => return .Unknown
-    }
+priv struct Insert {
+    /// How often the text appears in the end, as in `3ix<Esc>`.
+    count: u64 = 1
+    /// `o` and `O` with a count start a line for each time.
+    opens_lines: bool = false
+    /// Keys and text since Insert mode began or a key moved the cursor.
+    keys: Vec<Key> = []
+    text: str = ""
+    /// The blanks before the cursor come from the line above. If nothing is typed after them, they go away again.
+    has_fresh_indent: bool = false
+    /// All cursors but the first are only there for this. `I` and `A` on a block make one for each line.
+    is_block: bool = false
+    /// What Replace mode has typed over, at each cursor. `.None` stands for a character at the end of the line.
+    replaced: Vec<Vec<Option<str>>> = []
+}
+
+priv fn start_insert(mut state: State) {
+    state.mode = .Insert
+    state.insert = Insert { is_block: state.insert.is_block && state.current > 0 }
+}
+
+/// The start of `i`, `a` and the like.
+priv fn insert_at(mut state: State, position: u64, command: Command) -> Outcome {
+    place_cursor(mut state, position)
+    start_insert(mut state)
+    state.insert.count = command.count ?? 1
     .Done
 }
 
-/// Types the same text at every cursor. A paste in insert mode does this too.
-pub fn type_text(added: str, mut buffer: edit.Buffer, mut selections: edit.Selections) {
-    let changes: Vec<edit.Change> = []
-    for selection in selections.all {
-        changes.push(edit.Change { start: selection.head, end: selection.head, added: added.clone() })
+priv fn start_replace(mut state: State, command: Command) -> Outcome {
+    let _ = insert_at(mut state, cursor(state), command)
+    state.mode = .Replace
+    .Done
+}
+
+/// Adds a cursor that types along until Insert mode ends.
+priv fn add_cursor(mut state: State, position: u64) {
+    if position == cursor(state) { return }
+    state.cursors.all.push(edit.Selection.cursor(position))
+    state.insert.is_block = true
+}
+
+/// The indentation that a new line gets after line `line`.
+priv fn indent_for(state: State, text: edit.Text, line: u64) -> str {
+    if !state.options.autoindent { return "" }
+    let content = text.line(line)
+    content[0..indent_length(content)].clone()
+}
+
+priv fn open_line(mut state: State, mut buffer: edit.Buffer, command: Command, side: PutSide) -> Outcome {
+    let line = buffer.text.line_at(cursor(state))
+    add_line(mut state, mut buffer, line, side)
+    let has_indent = !is_line_start(buffer.text, cursor(state))
+    let _ = insert_at(mut state, cursor(state), command)
+    state.insert.opens_lines = true
+    state.insert.has_fresh_indent = has_indent
+    .Done
+}
+
+/// Adds a line next to line `line`, and puts the cursor into it.
+priv fn add_line(mut state: State, mut buffer: edit.Buffer, line: u64, side: PutSide) {
+    let indent = indent_for(state, buffer.text, line)
+    let new = if side == .After { line + 1 } else { line }
+    insert_lines(mut state, mut buffer, new, indent)
+    place_cursor(mut state, buffer.text.line_start(new) + indent.len())
+}
+
+priv fn press_in_insert(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
+    if !state.repeat.is_running { state.repeat.keys.push(key.clone()) }
+    state.pending.push(key.clone())
+    let reader = Reader { keys: state.pending.clone() }
+    let word = read_word(mut reader, insert_words()) catch {
+        Unfinished { .. } => return .Pending
+        NoCommand { .. } => {
+            state.pending.clear()
+            let .Some(character) = key.character() else { return .Unknown }
+            state.insert.keys.push(key.clone())
+            type_everywhere(mut state, mut buffer, character)
+            return .Done
+        }
     }
-    change(move changes, mut buffer, mut selections)
-}
-
-/// Deletes the character before every cursor. At the start of a line that is the newline.
-priv fn delete_before(mut buffer: edit.Buffer, mut selections: edit.Selections) {
-    let changes: Vec<edit.Change> = []
-    for selection in selections.all {
-        let start = buffer.text.previous(selection.head)
-        if start < selection.head { changes.push(edit.Change { start, end: selection.head, added: "" }) }
+    let character = if !word.takes_character { "" } else {
+        read_character(mut reader) catch {
+            Unfinished { .. } => return .Pending
+            NoCommand { .. } => {
+                state.pending.clear()
+                return .Unknown
+            }
+        }
     }
-    if !changes.is_empty() { change(move changes, mut buffer, mut selections) }
+    let typed = std.mem.take(mut state.pending)
+    let .Action(action) = word.means else { return .Unknown }
+    let command = Command { word: word.clone(), character, keys: typed.clone() }
+    let run = action.run
+    if action.once { return run(mut state, mut buffer, command).clone() }
+    state.insert.keys.append_move(typed)
+    for_each_cursor(mut state, mut buffer) { mut state, mut buffer => run(mut state, mut buffer, command).clone() }
 }
 
-priv fn change(move changes: Vec<edit.Change>, mut buffer: edit.Buffer, mut selections: edit.Selections) {
-    buffer.apply(edit.Edit { changes: move changes }, mut selections)
-    selections.merge()
+/// Types a text at every cursor.
+priv fn type_everywhere(mut state: State, mut buffer: edit.Buffer, text: str) {
+    state.insert.has_fresh_indent = false
+    state.insert.text.push(text)
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        type_at_cursor(mut state, mut buffer, text)
+        .Done
+    }
 }
 
-/// While typing, the cursor can also stand after the last character of a line.
-priv fn right_while_typing(text: edit.Text, position: u64) -> u64 {
-    if position == text.line_end(text.line_at(position)) { position } else { text.next(position) }
+priv fn type_at_cursor(mut state: State, mut buffer: edit.Buffer, text: str) {
+    let head = cursor(state)
+    if state.mode == .Replace && text != "\n" {
+        let old: Option<str> = .None
+        let end = after_character(buffer.text, head)
+        if end > head { old = .Some(buffer.text.slice(head, end)) }
+        while state.insert.replaced.len() <= state.current { state.insert.replaced.push([]) }
+        state.insert.replaced[state.current].push(move old)
+        apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: head, end, added: text.clone() }] })
+        place_cursor(mut state, head + text.len())
+        return
+    }
+    apply(mut state, mut buffer, edit.Edit.insert(head, text))
+}
+
+/// Types a text at every cursor. A paste in Insert mode does this too.
+pub fn State.type_text(mut state: State, added: str, mut buffer: edit.Buffer, mut selections: edit.Selections) {
+    std.mem.swap(mut state.cursors, mut selections)
+    type_everywhere(mut state, mut buffer, added)
+    state.cursors.merge()
+    std.mem.swap(mut state.cursors, mut selections)
+}
+
+/// Escape.
+priv fn end_insert(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    repeat_insert(mut state, mut buffer)
+    if state.insert.has_fresh_indent { remove_fresh_indent(mut state, mut buffer) }
+    if !state.insert.text.is_empty() { remember_typed(mut state.registers, state.insert.text) }
+    if state.insert.is_block {
+        state.cursors = edit.Selections.one(state.cursors.all[0].head)
+        state.insert.is_block = false
+    }
+    buffer.marks.set("^", state.cursors.head())
+    for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        state.mode = .Normal
+        let head = cursor(state)
+        move_cursor(mut state, buffer, if is_line_start(buffer.text, head) { head } else { buffer.text.previous(head) })
+        .Done
+    }
+}
+
+/// Types everything again as often as the count says.
+priv fn repeat_insert(mut state: State, mut buffer: edit.Buffer) {
+    let keys = state.insert.keys.clone()
+    let count = state.insert.count
+    state.insert.count = 1
+    for _i in 1..count {
+        if state.insert.opens_lines {
+            let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+                add_line(mut state, mut buffer, buffer.text.line_at(cursor(state)), .After)
+                .Done
+            }
+        }
+        let text = state.insert.text.clone()
+        let _ = press_again(mut state, mut buffer, keys)
+        state.insert.text = move text
+    }
+}
+
+priv fn remove_fresh_indent(mut state: State, mut buffer: edit.Buffer) {
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let head = cursor(state)
+        let start = buffer.text.line_start(buffer.text.line_at(head))
+        if start < head { apply(mut state, mut buffer, edit.Edit.delete(start, head)) }
+        .Done
+    }
+}
+
+priv fn new_line(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let had_fresh_indent = state.insert.has_fresh_indent
+    state.insert.text.push("\n")
+    let has_indent = false
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let head = cursor(state)
+        let line = buffer.text.line_at(head)
+        let start = buffer.text.line_start(line)
+        let before = buffer.text.slice(start, head)
+        let indent = if state.options.autoindent { before[0..indent_length(before)].clone() } else { "" }
+        if !indent.is_empty() { has_indent = true }
+        // Blanks around the place where the line breaks would be at the end and the start of a line.
+        let rest = buffer.text.slice(head, buffer.text.line_end(line))
+        let end = if state.options.autoindent { head + indent_length(rest) } else { head }
+        let from = if had_fresh_indent { start } else { head }
+        apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: from, end, added: "\n$indent" }] })
+        .Done
+    }
+    state.insert.has_fresh_indent = has_indent
+    .Done
 }

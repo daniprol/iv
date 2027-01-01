@@ -1,0 +1,211 @@
+/// Operators: what happens to the text that a motion, a text object or a selection picks.
+namespace vim
+
+priv struct Operator {
+    keys: str = ""
+    run: fn(mut State, mut edit.Buffer, Area, Command) -> Outcome
+    /// Whether the command `.` repeats it.
+    changes: bool = true
+    /// `d` takes lines as a whole if only blanks are left of them.
+    takes_whole_lines: bool = false
+}
+
+priv fn operator(keys: str, about: str, move operator: Operator) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .Operator(Operator { keys: keys.clone(), ..operator }) }
+}
+
+priv fn operator_words() -> Vec<Word> {
+    [
+        operator("d", "Deletes.", Operator { run: delete, takes_whole_lines: true })
+        operator("c", "Deletes, and then lets you type in the same place.", Operator { run: change })
+        operator("y", "Copies.", Operator { run: copy, changes: false })
+        operator(">", "Moves lines to the right.", Operator { run: { mut state, mut buffer, area, command =>
+            shift(mut state, mut buffer, area, command, true)
+        } })
+        operator("<lt>", "Moves lines to the left.", Operator { run: { mut state, mut buffer, area, command =>
+            shift(mut state, mut buffer, area, command, false)
+        } })
+        operator("gu", "Makes letters small.", Operator { run: { mut state, mut buffer, area, _command =>
+            rewrite(mut state, mut buffer, area, std.text.lower)
+        } })
+        operator("gU", "Makes letters large.", Operator { run: { mut state, mut buffer, area, _command =>
+            rewrite(mut state, mut buffer, area, std.text.upper)
+        } })
+        operator("g~", "Makes small letters large, and large ones small.", Operator { run: { mut state, mut buffer, area, _command =>
+            rewrite(mut state, mut buffer, area, swap_case)
+        } })
+        operator("g?", "Moves each letter by 13 places in the alphabet. Twice gives the text back.", Operator {
+            run: { mut state, mut buffer, area, _command => rewrite(mut state, mut buffer, area, rot13) }
+        })
+    ]
+}
+
+priv fn copy(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    let copied = text_of(buffer.text, area, state.options.tabstop)
+    store_copied(mut state.registers, command.register, copied, area.shape)
+    move_cursor(mut state, buffer, area.cursor)
+    .Done
+}
+
+priv fn delete(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    if area.start == area.end && area.shape == .Characters { return .Done }
+    keep_deleted(mut state, buffer.text, area, command)
+    match area.shape {
+        .Characters => {
+            apply(mut state, mut buffer, edit.Edit.delete(area.start, area.end))
+            move_cursor(mut state, buffer, area.start)
+        }
+        .Lines => {
+            let line = buffer.text.line_at(area.start)
+            delete_lines(mut state, mut buffer, area)
+            let last = shown_lines(buffer.text) - 1
+            move_cursor(mut state, buffer, first_not_blank(buffer.text, std.num.min(line, last)))
+        }
+        .Block => {
+            let rows = rows_of(buffer.text, area, state.options.tabstop)
+            replace_rows(mut state, mut buffer, rows) { row => " ".repeat(row.before + row.after) }
+            move_cursor(mut state, buffer, rows[0].start + rows[0].before)
+        }
+    }
+    .Done
+}
+
+/// Puts the text that is about to go away in a register.
+priv fn keep_deleted(mut state: State, text: edit.Text, area: Area, command: Command) {
+    let deleted = text_of(text, area, state.options.tabstop)
+    // These motions count as large, even inside one line.
+    let is_large = command.word.keys is "%" | "(" | ")" | "`" | "/" | "?" | "n" | "N" | "{" | "}"
+    store_deleted(mut state.registers, command.register, deleted, area.shape, is_large)
+}
+
+/// Deletes whole lines. If the last line has no newline, the one before the lines goes away instead.
+priv fn delete_lines(mut state: State, mut buffer: edit.Buffer, area: Area) {
+    let start = area.start
+    let ends_with_newline = area.end > start && buffer.text.byte(area.end - 1) == '\n'
+    if area.end == buffer.text.len() && start > 0 && !ends_with_newline { start -= 1 }
+    // A text that ended with a newline still does, even if no line is left.
+    let added = if start == 0 && area.end == buffer.text.len() && ends_with_newline { "\n" } else { "" }
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end: area.end, added }] })
+}
+
+priv fn change(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    if area.shape == .Block { return change_block(mut state, mut buffer, area, command) }
+    if area.start < area.end { keep_deleted(mut state, buffer.text, area, command) }
+    let start = area.start
+    let end = area.end
+    if area.shape == .Lines {
+        // One line stays, with its indentation.
+        if state.options.autoindent { start += indent_length(buffer.text.line(buffer.text.line_at(start))) }
+        end = buffer.text.line_end(buffer.text.line_at(if end > area.start { buffer.text.previous(end) } else { end }))
+    }
+    if start < end { apply(mut state, mut buffer, edit.Edit.delete(start, end)) }
+    place_cursor(mut state, start)
+    start_insert(mut state)
+    .Done
+}
+
+/// Deletes a block, and lets people type in all of its lines at once.
+priv fn change_block(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    keep_deleted(mut state, buffer.text, area, command)
+    let first = buffer.text.line_at(area.start)
+    let rows = rows_of(buffer.text, area, state.options.tabstop)
+    replace_rows(mut state, mut buffer, rows) { row => " ".repeat(row.before + row.after) }
+    let (left, _) = cells_at(buffer.text, rows[0].start + rows[0].before, state.options.tabstop)
+    for i in 0..rows.len() {
+        if rows[i].is_short { continue }
+        let line = buffer.text.line_start(first + i)
+        add_cursor(mut state, line + byte_at_cell(buffer.text.line(first + i), left, state.options.tabstop))
+    }
+    start_insert(mut state)
+    .Done
+}
+
+/// Gives each row of a block a new text.
+priv fn replace_rows(mut state: State, mut buffer: edit.Buffer, rows: Vec<Row>, added: Row -> str) {
+    let changes: Vec<edit.Change> = []
+    for row in rows {
+        if !row.is_short { changes.push(edit.Change { start: row.start, end: row.end, added: added(row) }) }
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+}
+
+/// Replaces the text by what `convert` makes of it.
+priv fn rewrite(mut state: State, mut buffer: edit.Buffer, area: Area, convert: str -> str) -> Outcome {
+    let rows: Vec<Row> = if area.shape == .Block {
+        rows_of(buffer.text, area, state.options.tabstop)
+    } else {
+        [Row { start: area.start, end: area.end }]
+    }
+    let changes: Vec<edit.Change> = []
+    for row in rows {
+        let old = buffer.text.slice(row.start, row.end)
+        let new = convert(old)
+        if new != old { changes.push(edit.Change { start: row.start, end: row.end, added: new }) }
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+    move_cursor(mut state, buffer, area.cursor)
+    .Done
+}
+
+priv fn swap_case(text: str) -> str {
+    let all = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let next = at + std.text.decode_char(text, at).len
+        let character = text[at..next].clone()
+        let large = std.text.upper(character)
+        all.push(if large == character { std.text.lower(character) } else { large })
+        at = next
+    }
+    all
+}
+
+priv fn rot13(text: str) -> str {
+    let all: Vec<u8> = []
+    for byte in std.bytes.of_str(text) {
+        let small = std.text.ascii_lower(byte)
+        all.push(if small >= 'a' && small <= 'm' { byte + 13 } else if small >= 'n' && small <= 'z' { byte - 13 } else { byte })
+    }
+    // Only ASCII letters have changed, so it is still valid text.
+    std.text.from_utf8_lossy(all)
+}
+
+/// `>` and `<`. In Visual mode, the count says how often, and otherwise it has picked the lines.
+priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command, right: bool) -> Outcome {
+    let first = buffer.text.line_at(area.start)
+    let last = buffer.text.line_at(if area.end > area.start && area.shape != .Block { buffer.text.previous(area.end) } else { area.end })
+    let times = if command.operator is .None { command.count ?? 1 } else { 1 }
+    let changes: Vec<edit.Change> = []
+    for line in first..=last {
+        let start = buffer.text.line_start(line)
+        let content = buffer.text.line(line)
+        if content.is_empty() && right { continue }
+        let length = indent_length(content)
+        let width = shifted(cells(content[0..length], state.options.tabstop), times, right, state.options)
+        changes.push(edit.Change { start, end: start + length, added: indentation(width, state.options) })
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+    move_cursor(mut state, buffer, first_not_blank(buffer.text, first))
+    .Done
+}
+
+/// How far a line is indented after it moved `times` steps.
+priv fn shifted(width: u64, times: u64, right: bool, options: Options) -> u64 {
+    let step = shift_step(options)
+    let steps = std.num.min(times, 1000)
+    if options.shiftround {
+        let whole = width / step
+        // Going left from between two stops, the first step only goes to the stop.
+        if !right && width % step > 0 { whole += 1 }
+        return (if right { whole + steps } else { whole - std.num.min(steps, whole) }) * step
+    }
+    if right { width + steps * step } else { width - std.num.min(steps * step, width) }
+}
+
+priv fn shift_step(options: Options) -> u64 { if options.shiftwidth == 0 { options.tabstop } else { options.shiftwidth } }
+
+/// An indentation of `width` cells, with tabs if the options allow it.
+priv fn indentation(width: u64, options: Options) -> str {
+    if options.expandtab { return " ".repeat(width) }
+    "${"\t".repeat(width / options.tabstop)}${" ".repeat(width % options.tabstop)}"
+}

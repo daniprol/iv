@@ -1,0 +1,214 @@
+/// The keys of Insert and Replace mode that do something else than type themselves.
+namespace vim
+
+priv fn insert_words() -> Vec<Word> {
+    [
+        action("<Esc>", "Goes back to Normal mode.", Action { run: end_insert, once: true })
+        action("<C-c>", "Goes back to Normal mode.", Action { run: end_insert, once: true })
+        action("<C-Bslash><C-n>", "Goes back to Normal mode.", Action { run: end_insert, once: true })
+        action("<CR>", "Starts a new line.", Action { run: { mut state, mut buffer, command =>
+            state.insert.keys.append_cloned(command.keys)
+            new_line(mut state, mut buffer, command)
+        }, once: true })
+        action("<Tab>", "Types a tab, or spaces with the option `expandtab`.", Action { run: type_tab })
+        action("<BS>", "Deletes the character before the cursor.", Action { run: delete_before })
+        action("<Del>", "Deletes the character at the cursor.", Action { run: delete_after })
+        action("<C-w>", "Deletes the word before the cursor.", Action { run: delete_word_before })
+        action("<C-u>", "Deletes what you have typed in this line, or else everything before the cursor.", Action {
+            run: delete_line_before
+        })
+        action("<C-t>", "Indents the line by one step.", Action { run: { mut state, mut buffer, _command =>
+            indent_while_typing(mut state, mut buffer, true)
+        } })
+        action("<C-d>", "Takes one step of indentation away.", Action { run: { mut state, mut buffer, _command =>
+            indent_while_typing(mut state, mut buffer, false)
+        } })
+        action("<C-e>", "Types the character that is below the cursor.", Action { run: { mut state, mut buffer, _command =>
+            type_from_line(mut state, mut buffer, .After)
+        } })
+        action("<C-y>", "Types the character that is above the cursor.", Action { run: { mut state, mut buffer, _command =>
+            type_from_line(mut state, mut buffer, .Before)
+        } })
+        Word { takes_character: true, ..action("<C-r>", "Types what is in a register.", Action { run: type_register }) }
+        Word { takes_character: true, ..action("<C-v>", "Types the next key as it is.", Action { run: type_literally }) }
+        Word { takes_character: true, ..action("<C-q>", "Types the next key as it is.", Action { run: type_literally }) }
+        action("<C-a>", "Types what you typed the last time.", Action { run: type_last_text, once: true })
+        action("<Insert>", "Switches between Insert and Replace mode.", Action { once: true, run: { mut state, mut _buffer, _command =>
+            state.mode = if state.mode == .Insert { .Replace } else { .Insert }
+            .Done
+        } })
+        action("<C-g>u", "Starts a new step for undo.", Action { once: true, run: { mut _state, mut buffer, _command =>
+            buffer.end_step()
+            .Done
+        } })
+        cursor_key("<Left>", "h", "Left.")
+        cursor_key("<Right>", "l", "Right.")
+        cursor_key("<Up>", "k", "Up.")
+        cursor_key("<Down>", "j", "Down.")
+        cursor_key("<Home>", "0", "To the start of the line.")
+        cursor_key("<End>", "$", "To the end of the line.")
+        cursor_key("<S-Left>", "b", "One word to the left.")
+        cursor_key("<C-Left>", "b", "One word to the left.")
+        cursor_key("<S-Right>", "w", "One word to the right.")
+        cursor_key("<C-Right>", "w", "One word to the right.")
+        cursor_key("<C-Home>", "gg", "To the start of the text.")
+        cursor_key("<C-End>", "G", "To the end of the text.")
+    ]
+}
+
+/// A key that moves the cursor as a motion of Normal mode does.
+priv fn cursor_key(keys: str, _same_as: str, about: str) -> Word {
+    action(keys, about, Action { once: true, run: move_while_typing })
+}
+
+priv fn move_while_typing(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    let keys = match command.word.keys {
+        "<Left>" => "h"
+        "<Right>" => "l"
+        "<Up>" => "k"
+        "<Down>" => "j"
+        "<Home>" => "0"
+        "<End>" => "$"
+        "<S-Left>" | "<C-Left>" => "b"
+        "<S-Right>" | "<C-Right>" => "w"
+        "<C-Home>" => "gg"
+        _ => "G"
+    }
+    let motion_command = Command { word: word_named(keys) }
+    // What was typed before can be undone on its own, and a count doesn't repeat it.
+    buffer.end_step()
+    state.insert = Insert { is_block: state.insert.is_block }
+    for_each_cursor(mut state, mut buffer) { mut state, mut buffer => run_at_cursor(mut state, mut buffer, motion_command) }
+}
+
+priv fn type_tab(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let tabstop = state.options.tabstop
+    let (cell, _) = cells_at(buffer.text, cursor(state), tabstop)
+    state.insert.has_fresh_indent = false
+    let text = if state.options.expandtab { " ".repeat(tabstop - cell % tabstop) } else { "\t" }
+    if state.current == 0 { state.insert.text.push("\t") }
+    type_at_cursor(mut state, mut buffer, text)
+    .Done
+}
+
+priv fn delete_before(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let head = cursor(state)
+    if head == 0 { return .Failed }
+    if state.mode == .Replace { return restore_before(mut state, mut buffer) }
+    if state.current == 0 { forget_last(mut state.insert.text) }
+    apply(mut state, mut buffer, edit.Edit.delete(buffer.text.previous(head), head))
+    .Done
+}
+
+priv fn forget_last(mut text: str) {
+    if text.is_empty() { return }
+    text = text[0..std.text.prev_grapheme(text, text.len())].clone()
+}
+
+/// Backspace in Replace mode brings back what was there.
+priv fn restore_before(mut state: State, mut buffer: edit.Buffer) -> Outcome {
+    let head = cursor(state)
+    let before = buffer.text.previous(head)
+    let old: Option<Option<str>> = .None
+    if state.current < state.insert.replaced.len() { old = state.insert.replaced[state.current].try_pop() }
+    match old {
+        .Some(original) => {
+            let added = original.clone() ?? ""
+            apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: before, end: head, added }] })
+            place_cursor(mut state, before)
+        }
+        // Nothing was typed here, so the cursor only moves.
+        .None => place_cursor(mut state, before)
+    }
+    .Done
+}
+
+priv fn delete_after(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let head = cursor(state)
+    if head >= text_end(buffer.text) { return .Failed }
+    apply(mut state, mut buffer, edit.Edit.delete(head, buffer.text.next(head)))
+    .Done
+}
+
+/// Where the cursor at work began to type in its line, if that is before the cursor.
+priv fn typed_from(state: State, text: edit.Text) -> Option<u64> {
+    let head = cursor(state)
+    let typed = state.insert.text.len()
+    let start = head - std.num.min(typed, head - text.line_start(text.line_at(head)))
+    if start < head && typed > 0 { .Some(start) } else { .None }
+}
+
+priv fn delete_word_before(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let head = cursor(state)
+    if head == 0 { return .Failed }
+    let start = if is_line_start(buffer.text, head) { head - 1 } else {
+        let line = buffer.text.line_start(buffer.text.line_at(head))
+        let word = std.num.max(word_before(buffer.text, head, false), line)
+        // It stops once where the typing began.
+        if typed_from(state, buffer.text) is .Some(typed) { std.num.max(word, typed) } else { word }
+    }
+    state.insert.text = ""
+    apply(mut state, mut buffer, edit.Edit.delete(start, head))
+    .Done
+}
+
+priv fn delete_line_before(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let head = cursor(state)
+    if head == 0 { return .Failed }
+    let line = buffer.text.line_start(buffer.text.line_at(head))
+    let start = if line == head { head - 1 } else { typed_from(state, buffer.text) ?? line }
+    state.insert.text = ""
+    apply(mut state, mut buffer, edit.Edit.delete(start, head))
+    .Done
+}
+
+priv fn indent_while_typing(mut state: State, mut buffer: edit.Buffer, right: bool) -> Outcome {
+    let line = buffer.text.line_at(cursor(state))
+    let start = buffer.text.line_start(line)
+    let content = buffer.text.line(line)
+    let length = indent_length(content)
+    let options = Options { shiftround: true, ..state.options }
+    let width = shifted(cells(content[0..length], options.tabstop), 1, right, options)
+    let added = indentation(width, options)
+    let behind = cursor(state) - start
+    let after = if behind >= length { behind - length + added.len() } else { std.num.min(behind, added.len()) }
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end: start + length, added }] })
+    place_cursor(mut state, start + after)
+    .Done
+}
+
+/// `Ctrl-E` and `Ctrl-Y` copy from the line below or above.
+priv fn type_from_line(mut state: State, mut buffer: edit.Buffer, side: PutSide) -> Outcome {
+    let line = buffer.text.line_at(cursor(state))
+    if line == 0 && side == .Before { return .Failed }
+    let other = if side == .After { line + 1 } else { line - 1 }
+    if other >= shown_lines(buffer.text) { return .Failed }
+    let (cell, _) = cells_at(buffer.text, cursor(state), state.options.tabstop)
+    let content = buffer.text.line(other)
+    let at = byte_at_cell(content, cell, state.options.tabstop)
+    if at == content.len() { return .Failed }
+    let text = content[at..std.text.next_grapheme(content, at)].clone()
+    if state.current == 0 { state.insert.text.push(text) }
+    type_at_cursor(mut state, mut buffer, text)
+    .Done
+}
+
+priv fn type_register(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    let .Some((text, shape)) = read_register(state.registers, command.character) else { return .Failed }
+    let all = if shape == .Lines { "$text\n" } else { text }
+    if state.current == 0 { state.insert.text.push(all) }
+    apply(mut state, mut buffer, edit.Edit.insert(cursor(state), all))
+    .Done
+}
+
+priv fn type_literally(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    if state.current == 0 { state.insert.text.push(command.character) }
+    type_at_cursor(mut state, mut buffer, command.character)
+    .Done
+}
+
+priv fn type_last_text(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let .Some(register) = state.registers.get(".") else { return .Failed }
+    type_everywhere(mut state, mut buffer, register.texts[0])
+    .Done
+}

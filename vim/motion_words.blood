@@ -1,0 +1,152 @@
+/// Motions by words: `w`, `b`, `e`, `ge`, and the same for WORDS, which only blanks separate.
+namespace vim
+
+priv fn word_motions() -> Vec<Word> {
+    [
+        motion("w", "To the start of the next word.", Motion { to: { text, position, ask => next_word(text, position, ask, false) } })
+        short("<S-Right>", "w", "To the start of the next word.")
+        short("<C-Right>", "W", "To the start of the next WORD.")
+        motion("W", "To the start of the next WORD.", Motion { to: { text, position, ask => next_word(text, position, ask, true) } })
+        motion("b", "To the start of this word, or of the one before.", Motion {
+            to: { text, position, ask => previous_word(text, position, ask, false) }
+        })
+        short("<S-Left>", "b", "To the start of this word, or of the one before.")
+        short("<C-Left>", "B", "To the start of this WORD, or of the one before.")
+        motion("B", "To the start of this WORD, or of the one before.", Motion {
+            to: { text, position, ask => previous_word(text, position, ask, true) }
+        })
+        motion("e", "To the end of this word, or of the next one.", Motion {
+            to: { text, position, ask => word_end(text, position, ask, false) }, reach: .Inclusive
+        })
+        motion("E", "To the end of this WORD, or of the next one.", Motion {
+            to: { text, position, ask => word_end(text, position, ask, true) }, reach: .Inclusive
+        })
+        motion("ge", "Back to the end of the word before.", Motion {
+            to: { text, position, ask => previous_word_end(text, position, ask, false) }, reach: .Inclusive
+        })
+        motion("gE", "Back to the end of the WORD before.", Motion {
+            to: { text, position, ask => previous_word_end(text, position, ask, true) }, reach: .Inclusive
+        })
+    ]
+}
+
+/// What kind of character it is. A word is a row of characters of the same kind.
+@derive(Copy, Eq, Show)
+priv enum Kind {
+    Blank
+    Newline
+    Punctuation
+    Letter
+    /// Scripts without spaces. Where one of them changes to another, a new word starts.
+    Script { first: u32 }
+}
+
+/// Where scripts and symbols start and end that Vim sees as words of their own.
+priv const SCRIPTS: [(u32, u32); 12] = [
+    (0x2070, 0x207f), (0x2080, 0x2094), (0x2190, 0x27bf), (0x2800, 0x28ff), (0x3040, 0x309f), (0x30a0, 0x30ff)
+    (0x3300, 0x9fff), (0xac00, 0xd7a3), (0xf900, 0xfaff), (0x1f000, 0x1faff), (0x20000, 0x2a6df), (0x2a700, 0x2ebe0)
+]
+
+/// Punctuation outside ASCII.
+priv const PUNCTUATION: [(u32, u32); 9] = [
+    (0x80, 0xb4), (0xb6, 0xbf), (0xd7, 0xd7), (0xf7, 0xf7), (0x2010, 0x206f), (0x20a0, 0x20cf), (0x2100, 0x218f)
+    (0x3001, 0x3020), (0xff00, 0xff0f)
+]
+
+/// The kind of the character at `position`. For WORDS, everything that is not blank is a letter.
+priv fn kind_at(text: edit.Text, position: u64, big: bool) -> Kind {
+    if position >= text.len() { return .Newline }
+    kind_of(text.slice(position, text.next(position)), big)
+}
+
+priv fn kind_of(character: str, big: bool) -> Kind {
+    let code: u32 = std.text.decode_char(character, 0).c
+    if code == '\n' { return .Newline }
+    if code == ' ' || code == '\t' || code == 0 || code == 0xa0 || code == 0x3000 { return .Blank }
+    if big { return .Letter }
+    if code < 128 {
+        let byte = code.to_u8()
+        return if std.text.is_ascii_alnum(byte) || byte == '_' { .Letter } else { .Punctuation }
+    }
+    for (first, last) in PUNCTUATION { if code >= first && code <= last { return .Punctuation } }
+    for (first, last) in SCRIPTS { if code >= first && code <= last { return .Script { first } } }
+    .Letter
+}
+
+/// An empty line counts as a word.
+priv fn is_empty_line_at(text: edit.Text, position: u64) -> bool {
+    is_line_start(text, position) && is_line_end(text, position)
+}
+
+priv fn next_word(text: edit.Text, position: u64, ask: Ask, big: bool) -> Option<u64> {
+    let end = text_end(text)
+    if position >= (if ask.for_operator { end } else { last_character(text, end) }) { return .None }
+    let at = position
+    for _i in 0..ask.times - 1 { at = word_after(text, at, end, big) }
+    // `cw` leaves the blanks after the word, unlike `dw`.
+    if ask.for_change && !(kind_at(text, at, big) is .Blank | .Newline) { return .Some(end_of_kind(text, at, end, big)) }
+    let next = word_after(text, at, end, big)
+    // `dw` on the last word of a line leaves the newline alone.
+    let line_end = text.line_end(text.line_at(at))
+    .Some(if ask.for_operator && next > line_end && at < line_end { line_end } else { next })
+}
+
+/// Where the next word starts, or the end of the text.
+priv fn word_after(text: edit.Text, position: u64, end: u64, big: bool) -> u64 {
+    let at = if kind_at(text, position, big) is .Blank | .Newline { position } else { end_of_kind(text, position, end, big) }
+    while at < end && (kind_at(text, at, big) is .Blank | .Newline) {
+        if at != position && is_empty_line_at(text, at) { break }
+        at = text.next(at)
+    }
+    at
+}
+
+/// Where the row of characters of one kind ends that `position` is in.
+priv fn end_of_kind(text: edit.Text, position: u64, end: u64, big: bool) -> u64 {
+    let kind = kind_at(text, position, big)
+    let at = position
+    while at < end && kind_at(text, at, big) == kind { at = text.next(at) }
+    at
+}
+
+priv fn previous_word(text: edit.Text, position: u64, ask: Ask, big: bool) -> Option<u64> {
+    if position == 0 { return .None }
+    let at = position
+    for _i in 0..ask.times { at = word_before(text, at, big) }
+    .Some(at)
+}
+
+/// Where this word starts, or the one before if we are at its start already.
+priv fn word_before(text: edit.Text, position: u64, big: bool) -> u64 {
+    if position == 0 { return 0 }
+    let at = text.previous(position)
+    while at > 0 && (kind_at(text, at, big) is .Blank | .Newline) && !is_empty_line_at(text, at) { at = text.previous(at) }
+    let kind = kind_at(text, at, big)
+    while at > 0 && kind_at(text, text.previous(at), big) == kind && kind != .Newline { at = text.previous(at) }
+    at
+}
+
+priv fn word_end(text: edit.Text, position: u64, ask: Ask, big: bool) -> Option<u64> {
+    let last = last_character(text, text_end(text))
+    if position >= last && !ask.for_operator { return .None }
+    let at = position
+    for _i in 0..ask.times {
+        if at >= last { break }
+        at = text.next(at)
+        while at < last && (kind_at(text, at, big) is .Blank | .Newline) { at = text.next(at) }
+        let kind = kind_at(text, at, big)
+        while at < last && kind_at(text, text.next(at), big) == kind { at = text.next(at) }
+    }
+    .Some(at)
+}
+
+priv fn previous_word_end(text: edit.Text, position: u64, ask: Ask, big: bool) -> Option<u64> {
+    if position == 0 { return .None }
+    let at = position
+    for _i in 0..ask.times {
+        let kind = kind_at(text, at, big)
+        while at > 0 && kind_at(text, at, big) == kind && !(kind is .Blank | .Newline) { at = text.previous(at) }
+        while at > 0 && (kind_at(text, at, big) is .Blank | .Newline) && !is_empty_line_at(text, at) { at = text.previous(at) }
+    }
+    .Some(at)
+}

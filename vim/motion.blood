@@ -1,57 +1,194 @@
-/// Motions: where a cursor goes. Each one is a function, and a line in the table.
+/// Motions: where a cursor goes. Each one is a function, and a line in the list of words.
 namespace vim
 
-/// `target` gets the text and the position of a cursor, and answers the new position.
-priv struct Motion { key: str, target: fn(edit.Text, u64) -> u64 }
+priv struct Motion {
+    /// Gets the text, the position of a cursor, and what else there is to know. Answers the new
+    /// position, or nothing if the cursor can't go there.
+    to: fn(edit.Text, u64, Ask) -> Option<u64>
+    reach: Reach = Reach.Exclusive
+    column: ColumnAfter = ColumnAfter.Here
+    /// Whether `Ctrl-O` comes back from here.
+    jumps: bool = false
+}
 
-priv fn motions() -> Vec<Motion> {
+/// What an operator gets when it is combined with this motion.
+@derive(Copy, Eq, Show)
+priv enum Reach {
+    /// Not the character at the end.
+    Exclusive
+    Inclusive
+    /// Whole lines.
+    Lines
+}
+
+/// `j` and `k` try to stay in one column, also across shorter lines. This says which column that is
+/// after a motion.
+@derive(Copy, Eq, Show)
+priv enum ColumnAfter {
+    /// The one where the cursor is now.
+    Here
+    /// The same as before the motion.
+    Same
+    /// The end of each line, however long it is.
+    End
+    /// The one in the count, also if the line is shorter. Only for `|`.
+    Asked
+}
+
+/// A column that `j` and `k` aim for, in cells on the screen.
+@derive(Copy, Eq, Show)
+priv enum Column { Cell { cell: u64 }, End }
+
+/// What a motion may want to know.
+priv struct Ask {
+    count: Option<u64> = .None
+    /// Most motions go once if nobody says how often.
+    times: u64 = 1
+    character: str = ""
+    /// An operator waits for the motion. Then it may end behind the last character of a line.
+    for_operator: bool = false
+    /// The operator is `c`, which treats words in its own way.
+    for_change: bool = false
+    /// The motion comes from `;` or `,`.
+    repeats_find: bool = false
+    column: Column = Column.End
+    options: Options = Options {}
+    view: View = View {}
+    /// Where the mark is that the motion goes to.
+    mark: Option<u64> = .None
+}
+
+priv fn motion_words() -> Vec<Word> {
+    let all = character_motions()
+    all.append_move(line_motions())
+    all.append_move(word_motions())
+    all.append_move(find_motions())
+    all.append_move(block_motions())
+    all
+}
+
+priv fn motion(keys: str, about: str, move motion: Motion) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .Motion(motion) }
+}
+
+priv fn short(keys: str, same_as: str, about: str) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .Short(same_as.clone()) }
+}
+
+priv fn character_motions() -> Vec<Word> {
     [
-        Motion { key: "h", target: left }
-        Motion { key: "Left", target: left }
-        Motion { key: "Backspace", target: left }
-        Motion { key: "l", target: right }
-        Motion { key: "Right", target: right }
-        Motion { key: " ", target: right }
-        Motion { key: "j", target: down }
-        Motion { key: "Down", target: down }
-        Motion { key: "k", target: up }
-        Motion { key: "Up", target: up }
+        motion("h", "Left.", Motion { to: left })
+        short("<Left>", "h", "Left.")
+        short("<BS>", "<C-h>", "Left, also to the line before.")
+        motion("<C-h>", "Left, also to the line before.", Motion { to: left_across_lines })
+        motion("l", "Right.", Motion { to: right })
+        short("<Right>", "l", "Right.")
+        motion("<Space>", "Right, also to the next line.", Motion { to: right_across_lines })
+        motion("0", "To the start of the line.", Motion { to: line_start })
+        short("<Home>", "0", "To the start of the line.")
+        short("g0", "0", "To the start of the line.")
+        motion("^", "To the first character of the line that is not blank.", Motion { to: first_in_line })
+        short("g^", "^", "To the first character of the line that is not blank.")
+        motion("$", "To the end of the line. With a count, of a line further down.", Motion {
+            to: line_end, reach: .Inclusive, column: .End
+        })
+        short("<End>", "$", "To the end of the line.")
+        short("g$", "$", "To the end of the line.")
+        motion("g_", "To the last character of the line that is not blank.", Motion {
+            to: last_in_line, reach: .Inclusive
+        })
+        motion("|", "To a column: `20|` goes to column 20.", Motion { to: to_column, column: .Asked })
+        motion("gm", "To the middle of the screen's width.", Motion { to: middle_of_screen })
+        motion("gM", "To the middle of the line. With a count, to that percentage of it.", Motion { to: middle_of_line })
+        motion("go", "To a byte of the text, counted from 1.", Motion { to: to_byte, jumps: true })
     ]
 }
 
-priv fn motion_for(key: str) -> Option<Motion> { motions().find { motion => motion.key == key } }
-
 /// One character to the left, but not to the line before.
-priv fn left(text: edit.Text, position: u64) -> u64 {
-    if position == text.line_start(text.line_at(position)) { position } else { text.previous(position) }
+priv fn left(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let start = text.line_start(text.line_at(position))
+    if position == start { return .None }
+    let at = position
+    for _i in 0..ask.times {
+        if at == start { break }
+        at = text.previous(at)
+    }
+    .Some(at)
 }
 
 /// One character to the right, but not past the last one of the line.
-priv fn right(text: edit.Text, position: u64) -> u64 {
-    let next = text.next(position)
-    if next >= text.line_end(text.line_at(position)) { position } else { next }
+priv fn right(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let end = text.line_end(text.line_at(position))
+    let last = if ask.for_operator { end } else { last_character(text, position) }
+    if position >= last { return .None }
+    let at = position
+    for _i in 0..ask.times {
+        if at >= last { break }
+        at = text.next(at)
+    }
+    .Some(at)
 }
 
-priv fn down(text: edit.Text, position: u64) -> u64 {
+priv fn left_across_lines(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    if position == 0 { return .None }
+    let at = position
+    for _i in 0..ask.times {
+        if at == 0 { break }
+        at = text.previous(at)
+        // The newline is not a place for the cursor, unless the line is empty.
+        if !ask.for_operator && is_line_end(text, at) && !is_line_start(text, at) { at = text.previous(at) }
+    }
+    .Some(at)
+}
+
+priv fn right_across_lines(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let end = text_end(text)
+    let at = position
+    for _i in 0..ask.times {
+        let next = text.next(at)
+        if !ask.for_operator && is_line_end(text, next) && !is_line_end(text, at) && next < end { next = text.next(next) }
+        if next > end || !ask.for_operator && next == end && !is_line_start(text, next) { break }
+        at = next
+    }
+    if at == position { .None } else { .Some(at) }
+}
+
+priv fn line_start(text: edit.Text, position: u64, _ask: Ask) -> Option<u64> {
+    .Some(text.line_start(text.line_at(position)))
+}
+
+priv fn first_in_line(text: edit.Text, position: u64, _ask: Ask) -> Option<u64> {
+    .Some(first_not_blank(text, text.line_at(position)))
+}
+
+priv fn line_end(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let .Some(line) = line_below(text, position, ask.times - 1) else { return .None }
+    .Some(last_character(text, text.line_start(line)))
+}
+
+priv fn last_in_line(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let .Some(line) = line_below(text, position, ask.times - 1) else { return .None }
+    let start = text.line_start(line)
+    let length = text.line(line).trim_end().len()
+    .Some(if length == 0 { start } else { text.previous(start + length) })
+}
+
+priv fn to_column(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    .Some(position_at_cell(text, text.line_at(position), ask.times - 1, ask.options.tabstop))
+}
+
+priv fn middle_of_screen(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    .Some(position_at_cell(text, text.line_at(position), ask.view.width / 2, ask.options.tabstop))
+}
+
+priv fn middle_of_line(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
     let line = text.line_at(position)
-    if line + 1 >= shown_lines(text) { position } else { same_column(text, position, line, line + 1) }
+    let percent = std.num.min(ask.count ?? 50, 100)
+    .Some(position_at_cell(text, line, cells(text.line(line), ask.options.tabstop) * percent / 100, ask.options.tabstop))
 }
 
-priv fn up(text: edit.Text, position: u64) -> u64 {
-    let line = text.line_at(position)
-    if line == 0 { position } else { same_column(text, position, line, line - 1) }
-}
-
-/// Like `line_count`, but without the empty line after the last newline. Vim doesn't show that one.
-pub fn shown_lines(text: edit.Text) -> u64 {
-    let count = text.line_count()
-    if count > 1 && text.line_start(count - 1) == text.len() { count - 1 } else { count }
-}
-
-/// The position in line `to` that is as many characters from its start as `position` is in line `from`.
-priv fn same_column(text: edit.Text, position: u64, from: u64, to: u64) -> u64 {
-    let column = std.text.char_count(text.slice(text.line_start(from), position))
-    let target = text.line_start(to)
-    for _i in 0..column { target = right(text, target) }
-    target
+priv fn to_byte(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    let at = std.num.min(ask.times - 1, text_end(text))
+    while !text.is_between_characters(at) { at -= 1 }
+    .Some(at)
 }

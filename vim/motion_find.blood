@@ -1,0 +1,67 @@
+/// Motions to a character in the line, `f`, `t` and friends, and to marks.
+namespace vim
+
+priv fn find_motions() -> Vec<Word> {
+    [
+        takes_character("f", "To the next place with this character in the line.", Motion {
+            to: { text, position, ask => find_forward(text, position, ask, false) }, reach: .Inclusive
+        })
+        takes_character("t", "Like `f`, but stops before the character.", Motion {
+            to: { text, position, ask => find_forward(text, position, ask, true) }, reach: .Inclusive
+        })
+        takes_character("F", "Back to this character in the line.", Motion {
+            to: { text, position, ask => find_backward(text, position, ask, false) }
+        })
+        takes_character("T", "Like `F`, but stops after the character.", Motion {
+            to: { text, position, ask => find_backward(text, position, ask, true) }
+        })
+        // The state puts the last `f`, `t`, `F` or `T` in the place of these two.
+        motion(";", "Repeats the last `f`, `t`, `F` or `T`.", Motion { to: nowhere })
+        motion(",", "Repeats the last `f`, `t`, `F` or `T` in the other direction.", Motion { to: nowhere })
+        takes_character("`", "To a mark.", Motion { to: to_mark, jumps: true })
+        takes_character("'", "To the line of a mark.", Motion { to: to_line_of_mark, reach: .Lines, jumps: true })
+        takes_character("g`", "To a mark, without adding to the jump list.", Motion { to: to_mark })
+        takes_character("g'", "To the line of a mark, without adding to the jump list.", Motion {
+            to: to_line_of_mark, reach: .Lines
+        })
+    ]
+}
+
+priv fn takes_character(keys: str, about: str, move to: Motion) -> Word {
+    Word { takes_character: true, ..motion(keys, about, to) }
+}
+
+priv fn nowhere(_text: edit.Text, _position: u64, _ask: Ask) -> Option<u64> { .None }
+
+priv fn find_forward(text: edit.Text, position: u64, ask: Ask, before: bool) -> Option<u64> {
+    let line = text.slice(position, text.line_end(text.line_at(position)))
+    if line.is_empty() { return .None }
+    let first = std.text.next_grapheme(line, 0)
+    // `;` after `t` would stay where it is if the character comes next. Then it goes on to the one after.
+    if before && ask.repeats_find && line[first..line.len()].starts_with(ask.character) { first += ask.character.len() }
+    let at = first
+    for i in 0..ask.times {
+        if i > 0 { at += ask.character.len() }
+        at = line.find_from(ask.character, at) catch { NotFound { .. } => return .None }
+    }
+    let found = position + at
+    .Some(if before { text.previous(found) } else { found })
+}
+
+priv fn find_backward(text: edit.Text, position: u64, ask: Ask, after: bool) -> Option<u64> {
+    let start = text.line_start(text.line_at(position))
+    let line = text.slice(start, position)
+    if after && ask.repeats_find && line.ends_with(ask.character) { line = line[0..line.len() - ask.character.len()].clone() }
+    let at = line.len()
+    for _i in 0..ask.times {
+        at = line[0..at].rfind(ask.character) catch { NotFound { .. } => return .None }
+    }
+    .Some(start + at + (if after { ask.character.len() } else { 0 }))
+}
+
+priv fn to_mark(_text: edit.Text, _position: u64, ask: Ask) -> Option<u64> { ask.mark }
+
+priv fn to_line_of_mark(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    let .Some(position) = ask.mark else { return .None }
+    .Some(first_not_blank(text, text.line_at(position)))
+}

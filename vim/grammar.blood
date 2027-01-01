@@ -1,0 +1,168 @@
+/// Reads what somebody types in Normal and Visual mode.
+///
+/// Vim's commands are small sentences: a register, a count, an operator, another count, a motion. Only
+/// the last word has to be there. In `"a2d3w`, the register is `a`, the count 2 times 3, the operator `d`
+/// and the motion `w`. After every key we read the sentence from the start, until it is complete.
+namespace vim
+
+/// A complete sentence.
+priv struct Command {
+    /// The name after `"`.
+    register: Option<str> = .None
+    count: Option<u64> = .None
+    operator: Option<Operator> = .None
+    /// People can choose the shape themselves, with `v`, `V` or `Ctrl-V` after an operator.
+    forced: Option<Shape> = .None
+    /// The last word.
+    word: Word
+    /// The character after words like `f`, `r` and `m`.
+    character: str = ""
+    /// All keys but the counts. The command `.` presses them again.
+    keys: Vec<Key> = []
+}
+
+/// A word of the language. All of them are in `words.blood`.
+priv struct Word {
+    /// As people write them in settings, such as `gg` or `<C-a>`.
+    keys: str
+    /// For the help. Its first sentence is enough on its own.
+    about: str
+    /// Whether the word needs one more key, as `f` does.
+    takes_character: bool = false
+    means: Meaning
+}
+
+priv enum Meaning {
+    Motion { motion: Motion }
+    Object { object: Object }
+    Operator { operator: Operator }
+    Action { action: Action }
+    /// Other keys that do the same: `x` is `dl`.
+    Short { keys: str }
+    /// An operator twice, such as `dd`. It works on whole lines.
+    Lines
+}
+
+/// More keys have to follow.
+priv struct Unfinished { after_operator: bool }
+
+/// No command starts like this.
+priv struct NoCommand {}
+
+/// A larger count helps nobody, and could fill the memory.
+priv const LARGEST_COUNT: u64 = 9_999_999
+
+priv fn read_command(keys: Vec<Key>, is_visual: bool) -> Command fails { Unfinished, NoCommand } {
+    let reader = Reader { keys: keys.clone() }
+    let register: Option<str> = .None
+    let count: Option<u64> = .None
+    read_register_and_count(mut reader, mut register, mut count)?
+
+    let start = reader.at
+    let word = read_word(mut reader, if is_visual { visual_words() } else { normal_words() })?
+    if word.means is .Short(long) {
+        let same = keys.slice(0, start)
+        same.append_move(vim.keys(long))
+        same.append_move(keys.slice(reader.at, keys.len()))
+        return read_command(same, is_visual)?
+    }
+
+    let operator: Option<Operator> = .None
+    let forced: Option<Shape> = .None
+    if !is_visual && word.means is .Operator(found) {
+        operator = .Some(found.clone())
+        reader.after_operator = true
+        read_register_and_count(mut reader, mut register, mut count)?
+        while forced_shape(reader.peek()?) is .Some(shape) {
+            forced = .Some(shape)
+            reader.next()?
+            read_register_and_count(mut reader, mut register, mut count)?
+        }
+        word = read_word(mut reader, words_after(word.keys))?
+    }
+    let character = if word.takes_character { read_character(mut reader)? } else { "" }
+    Command { register, count, operator, forced, word, character, keys: std.mem.take(mut reader.kept) }
+}
+
+/// Reads `"a` and numbers, in any order.
+priv fn read_register_and_count(
+    mut reader: Reader, mut register: Option<str>, mut count: Option<u64>,
+) fails { Unfinished } {
+    let number: Option<u64> = .None
+    loop {
+        let key = reader.peek()?
+        // A `0` alone is a motion, to the start of the line.
+        if digit(key) is .Some(next) && (next > 0 || number is .Some(_)) {
+            number = .Some(std.num.min((number ?? 0) * 10 + next, LARGEST_COUNT))
+            reader.at += 1
+        } else if key == Key.new("\"") {
+            reader.next()?
+            register = .Some(reader.next()?.name)
+        } else {
+            break
+        }
+    }
+    // `2d3w` deletes six words.
+    if number is .Some(new) { count = .Some(std.num.min((count ?? 1) * new, LARGEST_COUNT)) }
+}
+
+priv fn digit(key: Key) -> Option<u64> {
+    if key.ctrl || key.alt || key.name.len() != 1 { return .None }
+    let byte = key.name.byte(0)
+    if std.text.is_ascii_digit(byte) { .Some((byte - '0').to_u64()) } else { .None }
+}
+
+priv fn forced_shape(key: Key) -> Option<Shape> {
+    match key.written() {
+        "v" => .Some(.Characters)
+        "V" => .Some(.Lines)
+        "<C-v>" => .Some(.Block)
+        _ => .None
+    }
+}
+
+/// How far we have read.
+priv struct Reader {
+    keys: Vec<Key>
+    at: u64 = 0
+    /// What we have read, without the counts.
+    kept: Vec<Key> = []
+    after_operator: bool = false
+}
+
+priv fn Reader.peek(reader: Reader) -> Key fails { Unfinished } {
+    reader.keys.get(reader.at) catch { NotFound { .. } => fail Unfinished { after_operator: reader.after_operator } }
+}
+
+priv fn Reader.next(mut reader: Reader) -> Key fails { Unfinished } {
+    let key = reader.peek()?
+    reader.at += 1
+    reader.kept.push(key.clone())
+    key
+}
+
+/// Reads as many keys as it takes to find one of `words`.
+priv fn read_word(mut reader: Reader, words: Vec<Word>) -> Word fails { Unfinished, NoCommand } {
+    let typed = ""
+    loop {
+        typed.push(reader.next()?.written())
+        if words.find_index({ word => word.keys == typed }) is .Some(i) { return words[i].clone() }
+        if words.find_index({ word => word.keys.starts_with(typed) }) is .None { fail NoCommand {} }
+    }
+}
+
+/// Reads the character that `f`, `r` and others ask for.
+priv fn read_character(mut reader: Reader) -> str fails { Unfinished, NoCommand } {
+    let key = reader.next()?
+    match key.written() {
+        "<CR>" => "\n"
+        "<Tab>" => "\t"
+        // The next key as it is, even if it means something else.
+        "<C-v>" => control_character(reader.next()?) ?? ""
+        "<C-k>" => digraph(reader.next()?.name, reader.next()?.name)
+        _ => {
+            let .Some(character) = key.character() else { fail NoCommand {} }
+            character
+        }
+    }
+}
