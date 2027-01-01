@@ -5,6 +5,7 @@ import os
 import pty
 import re
 import select
+import signal
 import struct
 import termios
 import time
@@ -13,7 +14,7 @@ ESCAPE_CODES = re.compile(rb"\x1b\[[0-9;?<>=:]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x
 
 
 class Session:
-    """One running iv. `settings` is a folder with `iv/init.lua` in it."""
+    """One running iv. `settings` is a folder with `iv/init.lua` in it. Recovery files go to `state` in there."""
 
     def __init__(self, program, arguments, settings, rows=24, columns=80):
         self.output = b""
@@ -22,7 +23,8 @@ class Session:
         self.started = time.perf_counter()
         self.process, self.terminal = pty.fork()
         if self.process == 0:
-            os.environ.update(TERM="xterm-256color", XDG_CONFIG_HOME=str(settings))
+            os.environ.update(TERM="xterm-256color", XDG_CONFIG_HOME=str(settings),
+                              XDG_STATE_HOME=os.path.join(settings, "state"))
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
             os.execv(program, [program, *arguments])
 
@@ -56,6 +58,17 @@ class Session:
         os.waitpid(self.process, 0)
         os.close(self.terminal)
         raise AssertionError(f"iv did not quit. The screen got: {self.screen()!r}")
+
+    def crash(self):
+        """Ends the program without a chance to do anything."""
+        os.kill(self.process, signal.SIGKILL)
+        os.waitpid(self.process, 0)
+        os.close(self.terminal)
+
+    def close_terminal(self):
+        """Closes the window that the program runs in."""
+        os.close(self.terminal)
+        os.waitpid(self.process, 0)
 
     def _read(self, seconds):
         """Answers False when the program has closed the terminal."""

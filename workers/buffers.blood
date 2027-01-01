@@ -1,0 +1,84 @@
+/// The thread that looks after the files of all open buffers, and after their recovery files.
+namespace workers
+
+/// How often we write what has been typed to recovery files, and look whether another program has changed a
+/// file, in nanoseconds: every second.
+///
+/// The system could tell us about changes at once, but not for files on a network, and looking at a few files
+/// costs nothing.
+priv const ROUND: u64 = 1_000_000_000
+
+/// Answers requests until the channel is closed and empty, and makes its round every second.
+priv fn look_after_files(
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+    recovery_folder: Option<str>, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Clock } {
+    let files = Files {}
+    let recovery = new_recovery(recovery_folder.clone())
+    defer close_recovery(move recovery)
+    let last_round = std.time.Timer.start()
+    while true {
+        let pause = ROUND - std.num.min(last_round.elapsed_ns(), ROUND)
+        match requests.recv_timeout(pause) {
+            .Ok(request) => answer(mut files, mut recovery, request, from_workers, wake)
+            .Err(.Timeout) => {}
+            .Err(.Closed) => break
+        }
+        // Somebody who types without a break must not keep us from it.
+        if last_round.elapsed_ns() < ROUND { continue }
+        make_round(mut files, mut recovery, from_workers, wake)
+        last_round = std.time.Timer.start()
+    }
+    // What was typed last. If this fails, there is nobody left to tell.
+    write_edits(mut recovery) ?? ()
+}
+
+priv fn make_round(
+    mut files: Files, mut recovery: Recovery, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Fs } {
+    for change in move changed_files(mut files) { reply(change, from_workers, wake) }
+    let problem = problem_of(mut recovery, try write_edits(mut recovery))
+    if move problem is .Some(problem) { reply(.RecoveryFailed { problem }, from_workers, wake) }
+    for buffer in wanted_texts(mut recovery) { reply(.TextWanted { buffer }, from_workers, wake) }
+}
+
+priv fn answer(
+    mut files: Files, mut recovery: Recovery, request: iv.Request, from_workers: std.sync.Channel<iv.Reply>,
+    wake: () -> (),
+) needs { std.sys.Fs } {
+    match request {
+        .ReadFile { buffer, path } => {
+            if read_first_part(buffer, path) is .Some(first) { reply(first, from_workers, wake) }
+            let read = read_file(mut files, buffer, path)
+            let lost: Option<edit.Text> = match read {
+                .FileRead { text, .. } => find_lost_text(mut recovery, buffer, .Some(path.clone()), text)
+                .FileMissing { .. } => find_lost_text(mut recovery, buffer, .Some(path.clone()), edit.Text.from_str(""))
+                _ => .None
+            }
+            reply(read, from_workers, wake)
+            if lost is .Some(text) { reply(.LostTextFound { buffer, text }, from_workers, wake) }
+        }
+        .FindLostText { buffer } => {
+            if find_lost_text(mut recovery, buffer, .None, edit.Text.from_str("")) is .Some(text) {
+                reply(.LostTextFound { buffer, text }, from_workers, wake)
+            }
+        }
+        .DeleteLostText { buffer } => delete_lost_text(mut recovery, buffer)
+        .WriteFile { buffer, revision, path, text, format, replace } => {
+            let written = write_file(mut files, buffer, revision, path, text, format, replace)
+            if written is .FileWritten { .. } && owns(files, buffer, path) { forget_edits(mut recovery, buffer) }
+            reply(written, from_workers, wake)
+        }
+        .Edited { buffer, edit, .. } => keep_edit(mut recovery, buffer, edit)
+        .KeepText { buffer, path, text } => {
+            let problem = problem_of(mut recovery, try keep_text(mut recovery, buffer, path, text.to_str()))
+            if move problem is .Some(problem) { reply(.RecoveryFailed { problem }, from_workers, wake) }
+        }
+        .Closed { buffer } => {
+            forget_file(mut files, buffer)
+            forget_edits(mut recovery, buffer)
+        }
+        // `work` deals with these.
+        .StartJob { .. } | .StopJob { .. } => {}
+    }
+}
