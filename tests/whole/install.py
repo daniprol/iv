@@ -115,6 +115,19 @@ def test_installs_after_a_yes(iv, folder):
     assert (computer.home / ".zshrc").read_text() == f'\n# For iv\nexport PATH="{computer.program.parent}:$PATH"\n'
 
 
+def test_shows_the_logo_once(_iv, folder):
+    """When iv is new here, and not at each update. In colour only on a terminal."""
+    computer = Computer(folder)
+    computer.release("1.0.0", fake("1.0.0"))
+    _, on_a_terminal = computer.install(answers=["n"])
+    assert "\033[31m  ▄█▄" in on_a_terminal, on_a_terminal
+    _, in_a_file = computer.install("--yes")
+    assert "  ▄█▄" in in_a_file and "\033" not in in_a_file, in_a_file
+    computer.release("2.0.0", fake("2.0.0"))
+    _, update = computer.install("--yes")
+    assert "2.0.0 is installed" in update and "▄█▄" not in update, update
+
+
 def test_installs_nothing_after_a_no(_iv, folder):
     computer = Computer(folder)
     computer.release("1.0.0", fake("1.0.0"))

@@ -32,6 +32,7 @@ main() {
     system=$(name_of_system)
     find_newest_version
     choose_folder
+    if [ -z "$current" ]; then show_logo; fi
     ask_to_install
     download
     put_in_place
@@ -93,6 +94,31 @@ choose_folder() {
     stop_if_not_ours "$folder/iv"
     # One that doesn't start is replaced like any other.
     current=$("$folder/iv" --version 2>/dev/null </dev/null) || current="iv that doesn't start"
+}
+
+# The same as art/logo.txt. This script has to be a single file.
+show_logo() {
+    case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in
+        *UTF-8* | *utf-8* | *UTF8* | *utf8*) ;;
+        *) return 0 ;;
+    esac
+    red= normal=
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+        red=$(printf '\033[31m')
+        normal=$(printf '\033[0m')
+    fi
+    cat <<LOGO
+
+$red  ▄█▄
+ █████
+  ▀▀▀$normal
+█████   ███     ███
+  ███   ▀██▄   ▄██▀
+  ███    ▀██▄ ▄██▀
+  ███     ▀██▄██▀
+███████    █████  $red███████$normal
+
+LOGO
 }
 
 stop_if_not_ours() {
