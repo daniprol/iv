@@ -1,0 +1,117 @@
+/// Pickers of plugins and scripts.
+///
+/// Whoever opens a picker hears what people do with it. A plugin gets `Event.PickerUsed`, and a script gets the same
+/// in Lua:
+///
+///     let picker = editor.open_own_picker("Commits", .Brought { has_preview: true })
+///         <- .ItemsWanted { list, .. } ... editor.add_items(list, items), as often as it likes, and then editor.finish_items(list)
+///         <- .PreviewWanted { item } ..... editor.show_in_preview(picker, item, preview)
+///         <- .Chosen { items, .. } or .Closed: the picker is gone
+///
+/// Nobody has to hurry. Until the items are there, people can type on, and answers that come too late do nothing.
+namespace iv
+
+/// What somebody does with a picker. The last one is always `Chosen` or `Closed`.
+pub enum PickerUse {
+    /// iv needs items for a list: once for `PickerSource.Brought`, and for each query for `PickerSource.Searched`. Each list has
+    /// another number.
+    ItemsWanted { list: u64, query: str }
+    /// Somebody has selected an item with `PreviewSource.Asked`.
+    PreviewWanted { item: PickerItem }
+    /// `keys` is `<CR>`, `<C-s>` or `<C-v>`, or one of the keys of this picker. Unless it is one of those, iv has done what
+    /// the choice of the item says. There is one item, and maybe more as soon as iv lets people mark several.
+    Chosen { items: Vec<PickerItem>, keys: str, query: str }
+    /// Somebody has closed it, or opened another one.
+    Closed
+}
+
+/// A key that only one picker has. It closes the picker, and the plugin or the script does the rest.
+pub struct PickerKey {
+    /// Written as in keymaps, such as `<C-x>`. iv ignores those that `can_be_picker_key` refuses.
+    pub keys: str
+    /// A word or two. They stand below the list.
+    pub description: str
+}
+
+/// Keys that iv needs itself in every picker, now or as soon as people can mark items.
+priv const KEYS_OF_IV: [str; 24] = [
+    "<Esc>", "<C-[>", "<C-c>", "<CR>", "<C-m>", "<C-j>", "<C-s>", "<C-v>", "<Down>", "<Up>", "<C-n>", "<C-p>"
+    "<PageDown>", "<PageUp>", "<C-f>", "<C-b>", "<BS>", "<C-h>", "<C-w>", "<C-u>", "<Tab>", "<S-Tab>", "<C-i>", "<C-q>"
+]
+
+/// Whether a picker can have this key for itself: one key, that doesn't type anything and that iv doesn't need.
+pub fn can_be_picker_key(written: str) -> bool {
+    let keys = vim.keys(written)
+    keys.len() == 1 && keys[0].character() is .None && !KEYS_OF_IV.any { key => key == vim.written(keys) }
+}
+
+/// Something that a script has to hear of. For plugins, it is an `Event`.
+pub struct UsedPicker { pub picker: u64, pub how: PickerUse }
+
+/// Opens a picker for a plugin or a script. Answers its number, which is in all that they hear about it.
+pub fn Editor.open_own_picker(
+    mut editor: Editor, title: str, move source: PickerSource, keys: Vec<PickerKey> = [], query: str = "", is_of_script: bool = false,
+) -> u64 {
+    // `<c-x>` and `<C-x>` are the same key.
+    let own_keys = keys.filter { key => can_be_picker_key(key.keys) }.map { key => PickerKey { keys: vim.written(vim.keys(key.keys)), description: key.description.clone() } }
+    start_picker(mut editor, Picker { title: title.clone(), source: move source, query: query.clone(), keys: move own_keys, is_of_script })
+    editor.picker.number
+}
+
+/// Adds items to a list that iv has asked for. Answers false if iv needs no more, because there are enough, somebody has
+/// typed something else, or the picker is closed.
+pub fn Editor.add_items(mut editor: Editor, list: u64, move items: Vec<PickerItem>) -> bool {
+    if !is_wanted(editor, list) { return false }
+    let is_first = editor.picker.progress == .Waiting
+    if is_first { editor.picker.progress = .Searching }
+    if editor.picker.source is .Brought { .. } {
+        for item in items { editor.picker.searched.push(item.searched()) }
+        editor.picker.brought.append_move(move items)
+        show_brought(mut editor)
+        return true
+    }
+    for item in mut items { item.matched = matched_parts(editor.picker.query, item.searched(), .Words) }
+    let all: Vec<PickerItem> = if is_first { [] } else { editor.picker.results.clone() }
+    all.append_move(move items)
+    let has_enough = all.len() >= MOST_RESULTS
+    all.truncate(MOST_RESULTS)
+    let count = all.len()
+    show_results(mut editor, move all, count, count)
+    !has_enough
+}
+
+/// Says that these were all items of a list.
+pub fn Editor.finish_items(mut editor: Editor, list: u64) {
+    if !is_wanted(editor, list) { return }
+    // Nothing has come, so what is there belongs to an older query.
+    if editor.picker.progress == .Waiting { show_results(mut editor, [], 0, 0) }
+    editor.picker.progress = .Done
+}
+
+/// Shows something in the preview, if the item is still selected.
+pub fn Editor.show_in_preview(mut editor: Editor, picker: u64, item: PickerItem, move preview: Preview) {
+    if editor.picker.number != picker { return }
+    let .Some(selected) = editor.picker.results.get_cloned(editor.picker.selected) else { return }
+    if selected.is_same(item) { editor.picker.preview = .Some(move preview) }
+}
+
+priv fn is_wanted(editor: Editor, list: u64) -> bool {
+    editor.picker.is_open && editor.picker.search == list && editor.picker.source is .Brought { .. } | .Searched { .. }
+}
+
+/// Shows those of the items until now that match the query.
+priv fn show_brought(mut editor: Editor) {
+    let found = search_lines(editor.picker.query, editor.picker.searched, editor.picker.brought)
+    let count = editor.picker.brought.len()
+    show_results(mut editor, found.items, found.matching, count)
+}
+
+/// Tells whoever has opened the picker.
+priv fn tell_user(mut editor: Editor, move how: PickerUse) {
+    let picker = editor.picker.number
+    if editor.picker.is_of_script {
+        editor.script_pickers.push(UsedPicker { picker, how })
+    } else {
+        editor.events.push(.PickerUsed { picker, how })
+    }
+}

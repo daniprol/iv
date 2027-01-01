@@ -25,7 +25,12 @@ priv struct WaitingScript { script: PausedScript, wait: Wait, role: Role }
 
 /// Settings are special: the first picture waits for them, and those of the project run after your own.
 @derive(Copy, Eq)
-priv enum Role { Settings, Project, Other }
+priv enum Role {
+    Settings, Project
+    /// Finds the items of a picker, or its preview. Out of date as soon as somebody types or selects something else.
+    Items { list: u64 }, Preview
+    Other
+}
 
 priv struct FileJob { job: u64, next: Next }
 
@@ -91,28 +96,29 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
     for _ in 0..MAX_ROUNDS {
         let calls = std.mem.take(mut editor.script_calls)
         let events = std.mem.take(mut editor.script_events)
+        let lines = take_lines(mut engine, mut editor)
         let jobs = take_jobs(mut engine, mut editor)
+        let pickers = std.mem.take(mut editor.script_pickers)
         let key = editor.key_for_script.take()
         let has_motion = is_motion_over(engine, editor)
-        let has_choice = !editor.picker.is_open && engine.waiting.any({ waiting => waiting.wait is .Choice })
-        if calls.is_empty() && events.is_empty() && jobs.is_empty() && key is .None && !has_motion && !has_choice { return finish_reload(mut engine, mut editor) }
+        let is_quiet = calls.is_empty() && events.is_empty() && lines.is_empty() && jobs.is_empty() && pickers.is_empty()
+        if is_quiet && key is .None && !has_motion { return finish_reload(mut engine, mut editor) }
         for call in calls { do_call(mut engine, mut editor, call) }
         for event in events {
             for function in handlers_of(engine.machine, event) { call_function(mut engine, mut editor, function, .Event { event: event.clone() }) }
         }
+        for written in lines { tell_lines(mut engine, mut editor, written) }
         for ended in jobs { finish_job(mut engine, mut editor, ended) }
+        for used in pickers { tell_picker(mut engine, mut editor, used) }
         if key is .Some(pressed) { finish_waiting(mut engine, mut editor, .Key, .Key { key: pressed.clone() }) }
         if has_motion {
             let all = std.mem.take(mut editor.vim.picked)
             finish_waiting(mut engine, mut editor, .Motion, .Picked { all })
         }
-        if has_choice {
-            let place = editor.chosen.take()
-            finish_waiting(mut engine, mut editor, .Choice, .Chosen { place })
-        }
     }
     editor.script_calls.clear()
     editor.script_events.clear()
+    editor.script_pickers.clear()
     tell(mut editor, "Scripts kept calling each other, so iv stopped them.")
 }
 
@@ -153,13 +159,8 @@ priv fn enter_project(mut engine: Engine, mut editor: iv.Editor) {
 
 /// Starts again with a new machine, so that nothing is left of the old settings.
 priv fn start_again(mut engine: Engine, mut editor: iv.Editor) {
+    drop_scripts(mut engine, mut editor, engine.waiting.clone())
     let forgotten = std.mem.take(mut engine.forgotten)
-    for waiting in engine.waiting {
-        if waiting.wait is .Job { job } {
-            editor.stop_job(job)
-            forgotten.push(job)
-        }
-    }
     for file in engine.files { forgotten.push(file.job) }
     editor.forget_scripts()
     let jobs = ask_for_settings(engine.folders, mut editor)
@@ -185,8 +186,12 @@ priv fn take_note(mut engine: Engine, mut editor: iv.Editor, progress: Progress,
             engine.waiting.push(WaitingScript { script, wait, role })
             return
         }
-        .Done => {}
-        .Failed { message } => tell(mut editor, message)
+        .Done { .. } => {}
+        .Failed { message } => {
+            tell(mut editor, message)
+            // Otherwise the picker would look as if it still searches.
+            if role is .Items { list } { editor.finish_items(list) }
+        }
     }
     if role == .Settings { finish_settings(mut engine, mut editor) }
 }
@@ -213,6 +218,36 @@ priv fn finish_waiting(mut engine: Engine, mut editor: iv.Editor, wait: Wait, gi
     if engine.waiting.any({ waiting => waiting.wait is .Key }) { editor.key_wanted = true }
 }
 
+/// Ends scripts that wait, and what they wait for.
+priv fn drop_scripts(mut engine: Engine, mut editor: iv.Editor, dropped: Vec<WaitingScript>) {
+    for waiting in dropped {
+        engine.waiting.retain { other => other.script != waiting.script }
+        drop_script(mut engine.machine, waiting.script)
+        if waiting.wait is .Job { job } {
+            editor.stop_job(job)
+            forget_listener(mut engine.machine, job)
+            engine.forgotten.push(job)
+        }
+    }
+}
+
+/// Tells a script what somebody does with its picker. First ends what it does for an older query or for another item.
+priv fn tell_picker(mut engine: Engine, mut editor: iv.Editor, used: iv.UsedPicker) {
+    let role: Role = match used.how {
+        .ItemsWanted { list, .. } => .Items { list }
+        .PreviewWanted { .. } => .Preview
+        .Chosen { .. } | .Closed => .Other
+    }
+    let old = engine.waiting.filter { waiting => match waiting.role {
+        .Items { .. } => !(role is .Preview)
+        .Preview => !(role is .Items { .. })
+        .Settings | .Project | .Other => false
+    } }
+    drop_scripts(mut engine, mut editor, old)
+    if start_picker_function(mut engine.machine, mut editor, used) is .Some(progress) { take_note(mut engine, mut editor, progress, role) }
+    if role == .Other { finish_waiting(mut engine, mut editor, .PickerEnd { picker: used.picker }, .Nothing) }
+}
+
 /// Whether a script waits for a motion, and it is there, or somebody has pressed something else.
 priv fn is_motion_over(engine: Engine, editor: iv.Editor) -> bool {
     engine.waiting.any({ waiting => waiting.wait is .Motion }) && editor.vim.mode != .OperatorPending
@@ -235,6 +270,29 @@ priv fn take_jobs(mut engine: Engine, mut editor: iv.Editor) -> Vec<iv.EndedJob>
     ours
 }
 
+/// The same for what programs have written.
+priv fn take_lines(mut engine: Engine, mut editor: iv.Editor) -> Vec<iv.JobLines> {
+    let ours: Vec<iv.JobLines> = []
+    for written in move std.mem.take(mut editor.job_lines) {
+        if is_ours(engine, written.job) {
+            ours.push(written)
+        } else if !engine.forgotten.contains(written.job) {
+            editor.job_lines.push(written)
+        }
+    }
+    ours
+}
+
+/// If the function for the lines fails or answers `false`, the program has to stop.
+priv fn tell_lines(mut engine: Engine, mut editor: iv.Editor, written: iv.JobLines) {
+    let .Some(progress) = start_listener(mut engine.machine, mut editor, written) else { return }
+    if progress is .Done { is_refused: true } | .Failed { .. } {
+        forget_listener(mut engine.machine, written.job)
+        editor.stop_job(written.job)
+    }
+    take_note(mut engine, mut editor, progress, .Other)
+}
+
 priv fn is_ours(engine: Engine, job: u64) -> bool {
     engine.waiting.any({ waiting => waiting.wait == .Job { job } }) || engine.files.any({ file => file.job == job })
 }
@@ -244,6 +302,7 @@ priv fn finish_job(mut engine: Engine, mut editor: iv.Editor, ended: iv.EndedJob
         engine.files.retain { other => other.job != ended.job }
         finish_file(mut engine, mut editor, file.next, ended.result)
     } else {
+        forget_listener(mut engine.machine, ended.job)
         finish_waiting(mut engine, mut editor, .Job { job: ended.job }, .JobResult { result: ended.result.clone() })
     }
 }

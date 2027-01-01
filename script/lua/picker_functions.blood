@@ -1,0 +1,156 @@
+/// Pickers in Lua. The part that scripts see is written in Lua itself: it keeps what a script has given, and calls its functions.
+/// iv knows each item only by a number.
+namespace script
+
+priv const PICKERS: str = r#"
+local open_list, add_items, finish_items = iv.picker.open_list, iv.picker.add_items, iv.picker.finish_items
+local show_preview, wait_for_end = iv.picker.show_preview, iv.picker.wait_for_end
+iv.picker.open_list, iv.picker.add_items, iv.picker.finish_items = nil, nil, nil
+iv.picker.show_preview, iv.picker.wait_for_end = nil, nil
+
+-- Calls a function of iv. If that fails, the message has the line of the script, and not one in here. The script is `level`
+-- calls away. With 0, no line of a script is to blame.
+local function call(level, run, ...)
+  local ok, answer = pcall(run, ...)
+  if not ok then error(answer:gsub("^iv:%d+: ", ""), level) end
+  return answer
+end
+
+-- Whether iv has something to show about these items.
+local function have_preview(items)
+  for _, item in ipairs(items) do
+    if type(item) == "table" and (item.path or item.preview) then return true end
+  end
+  return false
+end
+
+-- Opens the picker, and answers its number. `choose` also gets the place of the item among all that were given.
+local function open(options)
+  local items, search, preview, choose = options.items, options.search, options.preview, options.choose
+  if (items == nil) == (search == nil) then error("a picker needs items or search, and not both", 3) end
+  if preview == nil and type(items) == "table" then preview = have_preview(items) end
+  local given, count = {}, 0
+  local keys, described = {}, {}
+  for written, key in pairs(options.keys or {}) do
+    if type(key) == "function" then key = { key } end
+    described[#described + 1] = { written, key.desc or "" }
+    keys[written:lower()] = key[1]
+  end
+  table.sort(described, function(a, b) return a[1] < b[1] end)
+
+  local function add(level, list, more)
+    local is_wanted = call(level, add_items, list, count + 1, more, choose ~= nil, type(preview) == "function")
+    for i = 1, #more do given[count + i] = more[i] end
+    count = count + #more
+    return is_wanted
+  end
+
+  local picker
+  picker = call(4, open_list, options.title or "", options.query or "", search ~= nil, preview ~= nil and preview ~= false, described, function(use, about, text, query)
+    if use == "items" then
+      -- This is a tail call, so Lua forgets `give`, and the script is only three calls away.
+      local function give(more) return add(3, about, more) end
+      local found = items
+      if search then found = search(text, give) elseif type(items) == "function" then found = items(give) end
+      if found then add(0, about, found) end
+      finish_items(about)
+    elseif use == "preview" then
+      show_preview(picker, about, preview(given[about]) or "")
+    elseif use == "chosen" then
+      local chosen = {}
+      for i, number in ipairs(about) do chosen[i] = given[number] end
+      if keys[text:lower()] then
+        keys[text:lower()](chosen, query)
+      elseif choose then
+        for i, item in ipairs(chosen) do choose(item, query, about[i]) end
+      end
+    end
+  end)
+  return picker
+end
+
+function iv.picker.open(options) open(options) end
+
+function iv.picker.choose(title, items)
+  local chosen
+  local picker = open({ title = title, items = items, choose = function(_, _, number) chosen = number end })
+  call(3, wait_for_end, picker)
+  return chosen
+end
+"#
+
+priv fn add_picker_functions(mut vm: luna.Vm<World>) {
+    // All four do the same with their own name.
+    let pickers = [
+        ("files", "Opens the list of files, to find one by a few letters. With the name of a folder, only those in there.")
+        ("text", "Opens the list where you find a line in all files. With the name of a folder, only in those in there.")
+        ("buffers", "Opens the list of files that you had open.")
+        ("commands", "Opens the list of everything that iv can do.")
+    ]
+    for (kind, description) in pickers {
+        add(mut vm, "iv.picker.$kind", if kind == "files" || kind == "text" { "(folder)" } else { "()" }, description) { mut vm => try {
+            let folder: Option<str> = vm.arg(1)?
+            open_picker(mut vm.world.editor, vm.called().replace("iv.picker.", ""), folder ?? "")
+        } }
+    }
+
+    describe(
+        mut vm, "iv.picker.open", "({ title = text, items = .., search = .., choose = .., preview = .., keys = .. })"
+        "Opens a list of your own. Its items are a table, or a function that gives them, and search is a function that finds them for each query."
+    )
+    describe(
+        mut vm, "iv.picker.choose", "(title, items)"
+        "Lets you choose from a table of texts or items, and answers the place of the chosen one, from 1. After Escape, it answers nil."
+    )
+
+    // These are for the Lua above, which takes them away from scripts.
+    vm.register("iv.picker.open_list") { mut vm => try {
+        let (title, query): (str, str) = (vm.arg(1)?, vm.arg(2)?)
+        let (search, has_preview): (bool, bool) = (vm.arg(3)?, vm.arg(4)?)
+        let keys: Vec<(str, str)> = vm.arg(5)?
+        let used: luna.Value = vm.arg(6)?
+        let source: iv.PickerSource = if search { .Searched { has_preview } } else { .Brought { has_preview } }
+        let opened: Result<u64, Mistake> = try open_list(mut vm.world.editor, title, move source, query, keys)
+        if opened is .Ok(picker) {
+            let function = vm.pin(used)
+            vm.world.pickers.push(PickerOfScript { picker, function })
+        }
+        answer(mut vm, opened)?
+    } }
+    vm.register("iv.picker.add_items") { mut vm => try {
+        let (list, first): (u64, u64) = (vm.arg(1)?, vm.arg(2)?)
+        let given: Vec<GivenItem> = vm.arg(3)?
+        let rules = ItemRules { chooses: vm.arg(4)?, previews: vm.arg(5)? }
+        answer(mut vm, try add_items(mut vm.world.editor, list, first, given, rules))?
+    } }
+    vm.register("iv.picker.finish_items") { mut vm => try {
+        let list: u64 = vm.arg(1)?
+        vm.world.editor.finish_items(list)
+    } }
+    vm.register("iv.picker.show_preview") { mut vm => try {
+        let (picker, number, text): (u64, u64, str) = (vm.arg(1)?, vm.arg(2)?, vm.arg(3)?)
+        show_preview(mut vm.world.editor, picker, number, text)
+    } }
+    vm.register("iv.picker.wait_for_end") { mut vm => try {
+        let picker: u64 = vm.arg(1)?
+        if !vm.can_wait() {
+            vm.world.editor.close_picker()
+            fail vm.fault("iv.picker.choose can't wait here, inside a function such as table.sort or string.gsub")
+        }
+        vm.world.wait = .Some(.PickerEnd { picker })
+        vm.yields()
+    } }
+}
+
+/// A text alone, or a table. A table can have more in it than iv knows, for the script itself.
+impl luna.FromLua for GivenItem {
+    fn from_lua(v: luna.Value, heap: luna.Heap) -> GivenItem fails { luna.Wrong } {
+        if v is .Text(_) { return GivenItem { text: luna.FromLua.from_lua(v, heap)? } }
+        let detail: Option<str> = luna.read_field(v, heap, "detail")?
+        GivenItem {
+            text: luna.read_field(v, heap, "text")?, detail: detail ?? "", path: luna.read_field(v, heap, "path")?
+            line: luna.read_field(v, heap, "line")?, column: luna.read_field(v, heap, "column")?
+            preview: luna.read_field(v, heap, "preview")?
+        }
+    }
+}

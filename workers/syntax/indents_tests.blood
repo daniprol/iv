@@ -1,0 +1,104 @@
+namespace workers
+
+/// What `=` makes of all lines of a text, with four spaces for a step.
+priv fn indented(language: str, code: str) -> str needs { parser.TreeSitter } {
+    let reader = CodeReader {}
+    let text = edit.Text.from_str(code)
+    reader.all.push(Code { buffer: 1, language: language.clone(), revision: 0, text: text.clone() })
+    let wanted = find_indents(mut reader, 1, [vim.LineRange { first: 0, last: text.line_at(text.len()) }])
+    close_reader(move reader)
+    let _ = text.apply(vim.indent_edit(text, wanted, vim.Options { shiftwidth: 4, expandtab: true }))
+    text.to_str()
+}
+
+/// What we find out about each line when somebody asks for it alone, and when somebody asks for all of them.
+priv fn alone_and_together(language: str, code: str) -> (Vec<vim.LineIndent>, Vec<vim.LineIndent>) needs { parser.TreeSitter } {
+    let reader = CodeReader {}
+    let text = edit.Text.from_str(code)
+    reader.all.push(Code { buffer: 1, language: language.clone(), revision: 0, text: text.clone() })
+    let last = text.line_at(text.len())
+    let alone: Vec<vim.LineIndent> = []
+    for line in 0..=last { alone.append_move(find_indents(mut reader, 1, [vim.LineRange { first: line, last: line }])) }
+    let together = find_indents(mut reader, 1, [vim.LineRange { first: 0, last }])
+    close_reader(move reader)
+    (alone, together)
+}
+
+/// The code without any indentation.
+priv fn flat(code: str) -> str { std.text.join(code.split("\n").map { line => line.trim_start().clone() }, "\n") }
+
+test "code without indentation gets it back" {
+    provide { parser.TreeSitter } {
+        for (language, code) in INDENTED {
+            assert (language.clone(), indented(language, flat(code))) == (language.clone(), code.clone())
+        }
+    }
+}
+
+test "code that looks as it should stays as it is" {
+    provide { parser.TreeSitter } {
+        for codes in [INDENTED.to_vec(), OWN_WAYS.to_vec()] {
+            for (language, code) in codes { assert (language.clone(), indented(language, code)) == (language.clone(), code.clone()) }
+        }
+    }
+}
+
+test "one line gets the same as all lines" {
+    provide { parser.TreeSitter } {
+        for codes in [INDENTED.to_vec(), OWN_WAYS.to_vec()] {
+            for (language, code) in codes {
+                let (alone, together) = alone_and_together(language, code)
+                assert (language.clone(), alone) == (language.clone(), together)
+            }
+        }
+    }
+}
+
+test "after a mistake, lines stay as they are until the next block" {
+    provide { parser.TreeSitter } {
+        let found = indented("c", "int a() {\n  b(;;\n      c();\n}\n\nint d() {\ne();\n}\n")
+        assert found == "int a() {\n    b(;;\n      c();\n}\n\nint d() {\n    e();\n}\n"
+    }
+}
+
+priv const INDENTED: [(str, str); 24] = [
+    ("cmake", "if(A)\n    foreach(b c)\n        d()\n        e()\n    endforeach()\nelse()\n    f()\nendif()\n")
+    ("c", "#if A\nint a(int b) {\n    if (b) {\n        c();\n    } else {\n        d();\n    }\n    switch (b) {\n    case 1:\n        c();\n        break;\n    default: {\n        d();\n    }\n    }\n}\n#endif\n")
+    ("cpp", "class A {\npublic:\n    void b();\n};\n")
+    ("javascript", "const a = {\n    b: [\n        1,\n    ],\n};\nc(d, () => {\n    e();\n});\nswitch (a) {\ncase 1:\n    b();\n    break;\ndefault:\n    c();\n}\n")
+    ("tsx", "const a = (\n    <ul>\n        <li\n            b={1}\n        >\n            c\n        </li>\n        <br />\n    </ul>\n);\n")
+    ("go", "func a() {\n    switch b {\n    // About it.\n    case 1:\n        c()\n        d()\n    default:\n        e()\n    }\n    f(\n        1,\n    )\n}\n")
+    ("rust", "fn a() {\n    match b {\n        1 => {\n            c()\n        }\n        _ => d(),\n    }\n}\n")
+    ("java", "class A {\n    void b() {\n        switch (c) {\n        case 1:\n            d();\n            break;\n        }\n    }\n}\n")
+    ("php", "<?php\nclass A {\n    function b() {\n        foreach ($$c as $$d) {\n            e([\n                1,\n            ]);\n        }\n    }\n}\n")
+    ("zig", "fn a() void {\n    if (b) {\n        c();\n    }\n}\n")
+    ("proto", "message A {\n    oneof b {\n        string c = 1;\n    }\n}\n")
+    ("graphql", "query {\n    a {\n        b\n    }\n}\n")
+    ("lua", "local function a(b)\n    if b then\n        c()\n        d()\n    elseif e then\n        f()\n    else\n        g({\n            1,\n        })\n    end\n    repeat\n        h()\n    until i\nend\n")
+    ("ruby", "class A\n    def b\n        c.each do |d|\n            e\n            f\n        end\n        case g\n        when 1\n            h\n        else\n            i\n        end\n    rescue\n        j\n    end\nend\n")
+    ("bash", "a() {\n    if b; then\n        c\n    elif d\n    then\n        e\n    else\n        f\n    fi\n    for g in *; do\n        h\n        i\n    done\n    case \"$$1\" in\n    a)\n        b\n        c\n        ;;\n    *) d ;;\n    esac\n}\n")
+    ("fish", "function a\n    if b\n        c\n    else\n        d\n    end\nend\n")
+    ("nix", "{\n    a = [\n        1\n    ];\n}\n")
+    ("hcl", "a \"b\" {\n    c = [\n        1,\n    ]\n}\n")
+    ("toml", "[a]\nb = [\n    1,\n]\n")
+    ("xml", "<?xml version=\"1.0\"?>\n<a>\n    <b>\n        c\n    </b>\n    <d/>\n</a>\n")
+    ("html", "<ul>\n    <li>\n        a\n    </li>\n    <br>\n    <script>\n        if (b) {\n            c();\n        }\n    </script>\n</ul>\n")
+    ("css", "@media print {\n    a,\n    b {\n        c: d;\n    }\n}\n")
+    ("json", "{\n    \"a\": [\n        1,\n        {\n            \"b\": 2\n        }\n    ]\n}\n")
+    ("blood", "fn a(b: u64) {\n    match b {\n        1 => c()\n        _ => {\n            d()\n        }\n    }\n}\n")
+]
+
+/// Lines that go on with others, and lines in quotes. People write them in many ways.
+priv const OWN_WAYS: [(str, str); 11] = [
+    ("c", "int a(int b,\n      int c) {\n    return b +\n           c;\n}\n")
+    ("c", "switch (a) {\n    case 1:\n        b();\n}\n")
+    ("c", "/* One\n * two\n     three */\nint a;\n")
+    ("python", "def a(b,\n      c):\n    if b:\n        return [\n            c,\n        ]\n    d = \"\"\"\n  e\n\"\"\"\n    return d\n")
+    ("javascript", "a\n  .b(() => {\n      c();\n  })\n  .d();\nconst e = `\n      f\n`;\n")
+    ("bash", "cat <<END\n   a\n END\nEND\ncase $$a in\n    b) c ;;\nesac\n")
+    ("ruby", "a = <<~B\n      c\nB\n\nd e,\n  f\n")
+    ("yaml", "a:\n- b\nc:\n  - d: |\n      e\n       f\n")
+    ("make", "a: b\n	c \\\n	  d\n")
+    ("markdown", "- a\n  b\n    - c\n\n```js\na(\n  b,\n)\n```\n")
+    ("blood", "let a = b\n    .map { c =>\n        d(c)\n    }\n    ?? e\nlet f = r\"\n  g\n\"\n")
+]

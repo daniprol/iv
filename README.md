@@ -65,6 +65,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `workers` | Files, programs and language servers, on other threads |
 | `term` | The terminal |
 | `window` | The window on the desktop |
+| `desktop` | The menu of a Mac, dropped files, notifications |
 | `main_loop` | What the terminal and the desktop do in the same way |
 | `app`, `app_window` | The programs `iv` and `iv-window`, which put them together |
 | `plugins` | Plugins in Blood that come with iv, such as the Git signs |

@@ -1,0 +1,128 @@
+namespace iv
+
+/// Letters that are easy to add up: code is 10 wide, prose 8 with a narrow `i`, bold 9, and headings 12 and 16.
+priv fn easy_letters() -> Letters {
+    let faces: Vec<FaceLetters> = []
+    for width in [10.0f64, 8.0, 9.0, 12.0, 16.0] {
+        let ascii: Vec<f64> = []
+        for byte in FIRST_ASCII..=LAST_ASCII { ascii.push(if byte == 'i' && width == 8.0 { 4.0 } else { width }) }
+        faces.push(FaceLetters.new(move ascii))
+    }
+    Letters { revision: 1, column: 10.0, faces }
+}
+
+/// As the window does it. `To` is 2 points closer than both letters alone.
+priv fn learn_all(mut editor: Editor) {
+    let unknown = editor.unknown_letters()
+    let widths = unknown.map { letters =>
+        match letters.text { "To" => 14.0, " " => 8.0, "é" => 20.0, _ => easy_pair_width(letters) }
+    }
+    editor.learn_letters(unknown, widths)
+}
+
+priv fn easy_pair_width(pair: UnknownLetters) -> f64 {
+    let known = easy_letters().faces[face_index(pair.face)]
+    ascii_width(known, pair.text.byte(0)) + ascii_width(known, pair.text.byte(1))
+}
+
+test "letters stand after each other, each as wide as it is" {
+    let line = easy_letters().set("it is", [vim.FacePart { start: 3, end: 5, face: .Code }], [])
+    assert line.places == [0.0, 4.0, 12.0, 20.0, 30.0, 40.0]
+    assert line.width() == 40.0
+    assert line.face_at(1) == .Prose && line.face_at(3) == .Code
+}
+
+test "a stop moves the text to the right, and the spaces before it share the room" {
+    let letters = easy_letters()
+    assert letters.set("a  b", [], [vim.Stop { at: 3, x: 50.0 }]).places == [0.0, 8.0, 29.0, 50.0, 58.0]
+    // The same if the spaces need more than that.
+    assert letters.set("a    b", [], [vim.Stop { at: 5, x: 20.0 }]).places == [0.0, 8.0, 11.0, 14.0, 17.0, 20.0, 28.0]
+    // Text that is too long pushes the next column away instead of covering it.
+    assert letters.set("aaaa b", [], [vim.Stop { at: 5, x: 20.0 }]).places[5] == 40.0
+}
+
+test "pairs and other letters are measured once, and then everything stands where it belongs" {
+    let editor = Editor.new("text")
+    editor.use_letters(easy_letters())
+    editor.boxes.push(FloatingBox { name: "card", lines: ["To é To"], set_lines: [editor.letters.set("To é To", [], [])], anchor: .Middle })
+    assert editor.boxes[0].set_lines[0].has_guesses
+    // A space before `é` could be one letter with it, so it counts on its own.
+    assert editor.unknown_letters().map { letters => letters.text.clone() } == ["To", " ", "é"]
+    learn_all(mut editor)
+    assert editor.unknown_letters().is_empty()
+    let line = editor.boxes[0].set_lines[0]
+    assert !line.has_guesses
+    // `To`, a space, `é` with its two bytes, a space, and `To`.
+    assert line.places == [0.0, 6.0, 14.0, 22.0, 22.0, 42.0, 50.0, 56.0, 64.0]
+}
+
+test "a page on the desktop has the same words as in a terminal, and lines as wide as its letters allow" {
+    let source = "# Title\n\nSome words with `code` in them, and **bold** ones. ${"And more of them. ".repeat(20)}\n"
+    let letters = easy_letters()
+    let (page, in_terminal) = (page_from_markdown(source, 30, letters), page_from_markdown(source, 30))
+    assert page.text.split_whitespace() == in_terminal.text.split_whitespace()
+    assert in_terminal.set_lines.is_empty()
+    let lines = page.lines()
+    assert page.set_lines.len() == lines.len()
+    for i in 0..lines.len() {
+        assert page.set_lines[i].places.len() == lines[i].len() + 1
+        assert page.set_lines[i].width() <= 300.0
+    }
+    // The letters of prose are narrower than those of code.
+    assert lines.len() < in_terminal.lines().len()
+}
+
+test "the columns of a table line up, whatever is in them" {
+    let page = page_from_markdown("| Key | It |\n|---|---|\n| `gg` | Goes up. |\n| iiiiii i | Goes down. |\n", 60, easy_letters())
+    let lines = page.lines()
+    let starts: Vec<f64> = []
+    for i in 0..lines.len() {
+        for word in ["It", "Goes"] {
+            if lines[i].contains(word) { starts.push(page.set_lines[i].places[lines[i].split(word)[0].len()]) }
+        }
+    }
+    assert starts.len() == 3 && starts[0] == starts[1] && starts[1] == starts[2]
+}
+
+test "headings have larger letters and an empty line above them" {
+    let page = page_from_markdown("# One\n\nText.\n\n## Two\n\nText.\n\n### Three\n", 60, easy_letters())
+    let lines = page.lines()
+    for (title, face) in [("One", vim.Face.Title), ("Two", .Heading), ("Three", .Strong)] {
+        let .Some(line) = lines.find_index { line => line == title } else { assert false; return }
+        assert page.set_lines[line].face_at(0) == face
+        assert lines[line - 1].is_empty()
+    }
+}
+
+test "new letters lay an open page out again, and the cursor stays at its word" {
+    let editor = Editor.new("text")
+    editor.resize(120, 40)
+    editor.open_help("guides/files.md#encodings-and-line-ends")
+    let word = word_at_cursor(editor)
+    editor.use_letters(easy_letters())
+    let .Some(page) = editor.page_in(editor.buffers[editor.current()].id) else { assert false; return }
+    assert page.set_lines.len() == page.lines().len()
+    assert word_at_cursor(editor) == word
+    // The large letters of the heading have room above them.
+    let window = editor.windows[editor.active]
+    assert window.top_line + 1 == editor.buffers[editor.current()].text.line_at(window.selections.head())
+}
+
+priv fn word_at_cursor(editor: Editor) -> str {
+    let text = editor.buffers[editor.current()].text
+    let head = editor.windows[editor.active].selections.head()
+    let line = text.slice(head, text.line_end(text.line_at(head)))
+    line.split(" ")[0].clone()
+}
+
+test "proportionalfont is written like guifont, and its size follows the font for code" {
+    let editor = Editor.new("")
+    assert editor.options.set("proportionalfont", .Text { text: "Charter, Georgia:h17" }) is .None
+    assert editor.options.proportionalfont.names == ["Charter", "Georgia"]
+    assert editor.prose_size() == 17.0
+    editor.zoom = 2
+    assert editor.prose_size() == 19.0
+    assert editor.options.set("proportionalfont", .Text { text: "" }) is .None
+    assert editor.prose_size() > editor.font_size()
+    assert editor.options.set("proportionalfont", .Text { text: "Charter:hx" }) is .Some(_)
+}

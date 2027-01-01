@@ -15,10 +15,14 @@ priv fn Screen.title_bar_height(screen: Screen) -> f64 needs { ui.WindowHost } {
 pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
     send_copied(screen, mut editor)
     follow_font(mut screen, mut editor)
+    follow_prose_font(mut screen, mut editor)
     screen.measure(mut editor)
+    measure_unknown_letters(screen, mut editor)
     prepare_images(mut screen, mut editor)
     let (picture, drawing) = screen.make_picture(mut editor)
     if find_missing_fonts(mut screen, drawing) {
+        follow_prose_font(mut screen, mut editor)
+        measure_unknown_letters(screen, mut editor)
         let (again, with_fonts) = screen.make_picture(mut editor)
         picture = move again
         drawing = move with_fonts
@@ -26,10 +30,11 @@ pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowH
     let look = look_of(screen, editor)
     let images = placed_images(picture, screen.uploaded, look, pixels_per_point(screen))
     follow_theme(mut screen, look.theme)
-    screen.show(drawing, images, look.theme.background)
+    screen.show(drawing, images, look.theme)
     release_images(mut screen, picture)
     screen.picture = .Some(move picture)
     if drawing.main_cursor is .Some(cursor) { screen.place_input_method(cursor) }
+    tell_screen_reader(mut screen, editor)
     screen.show_title(if editor.buffers[editor.current()].path is .Some(path) { editor.shown_path(path) } else { "iv" })
     if screen.got_focus {
         screen.got_focus = false
@@ -88,10 +93,11 @@ priv fn read_clipboard(screen: Screen, mut editor: iv.Editor) needs { ui.WindowH
     if screen.window.clipboard_read() is .Some(text) { editor.vim.registers.clipboard = text.replace("\r\n", "\n") }
 }
 
-priv fn Screen.show(mut screen: Screen, drawing: Drawing, images: Vec<PlacedImage>, background_colour: u32) needs { ui.WindowHost } {
+priv fn Screen.show(mut screen: Screen, drawing: Drawing, images: Vec<PlacedImage>, theme: iv.Theme) needs { ui.WindowHost } {
     // `ui` can skip a picture when nothing has changed. What we draw is not its business, so we say that it has.
     screen.scene.invalidate()
     let font = screen.font
+    let (background_colour, theme_is_light) = (theme.background, theme.is_light())
     let kind = screen.scene.step_host_with(drawing, mut screen.window, { drawing, mut page =>
         let background = page.style(ui.Style { bg: .Some(to_ui_colour(background_colour)) })
         page.stack("window", ui.Box { h: .Fill, style: background }) { mut page =>
@@ -100,6 +106,7 @@ priv fn Screen.show(mut screen: Screen, drawing: Drawing, images: Vec<PlacedImag
             page.stack("cursors", ui.Box { h: .Fill }) { mut page => paint(drawing.cursors, font, mut page) }
             page.stack("bars", ui.Box { h: .Fill }) { mut page => paint(drawing.bars, font, mut page) }
             for i in 0..drawing.boxes.len() {
+                if drawing.boxes[i].raised is .Some(box) { paint_shadow(box, theme_is_light, i, mut page) }
                 page.stack_ix(i, ui.Box { h: .Fill }) { mut page => paint(drawing.boxes[i], font, mut page) }
             }
         }
@@ -111,14 +118,32 @@ priv fn Screen.show(mut screen: Screen, drawing: Drawing, images: Vec<PlacedImag
 priv fn paint(layer: Layer, font: Font, mut page: ui.View<Message>) {
     for box in layer.boxes {
         let at = ui.Rect { x: box.x.to_f32(), y: box.y.to_f32(), w: box.width.to_f32(), h: box.height.to_f32() }
-        let _ = page.paint_rect(ui.PaintRect { at, fill: to_ui_colour(box.colour) })
+        let edge = ui.PaintRect { at, fill: to_ui_colour(box.colour), radius: box.radius.to_f32() }
+        if box.edge is .Some(colour) {
+            edge.border_w = 1.0
+            edge.border_color = to_ui_colour(colour)
+        }
+        let _ = page.paint_rect(edge)
     }
     for label in layer.labels {
+        let height = label.height ?? font.line_height
         let _ = page.paint_text(label.text, ui.PaintText {
-            at: ui.Rect { x: label.x.to_f32(), y: label.y.to_f32(), w: TEXT_ROOM, h: font.line_height.to_f32() }
+            at: ui.Rect { x: label.x.to_f32(), y: label.y.to_f32(), w: TEXT_ROOM, h: height.to_f32() }
             color: to_ui_colour(label.colour)
-            font: ui.Font { face: label.face ?? font.face, size_pt: font.size }
+            font: ui.Font { face: label.face ?? font.face, size_pt: label.size ?? font.size }
         })
+    }
+}
+
+/// A box of the same size behind the layer, only for its shadow: what `paint` draws can't have one.
+priv fn paint_shadow(box: Box, is_light: bool, i: u64, mut page: ui.View<Message>) {
+    let place = ui.Insets { left: box.x.to_f32(), top: box.y.to_f32(), right: 0.0, bottom: 0.0, specified: true }
+    let style = page.style(ui.Style {
+        bg: .Some(to_ui_colour(box.colour)), radius: box.radius.to_f32()
+        shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: if is_light { 0.16 } else { 0.45 }
+    })
+    page.stack_at("shadow", i, ui.Box { h: .Fill, pad: place }) { mut page =>
+        page.stack("box", ui.Box { style, ..ui.Box.fixed(box.width.to_f32(), box.height.to_f32()) }) { _ => }
     }
 }
 

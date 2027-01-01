@@ -10,11 +10,25 @@ pub struct Preview {
     pub has_numbers: bool = true
     /// Their `line` is a place in `lines`.
     pub highlights: Vec<Highlight> = []
+    /// Where the letters stand, if this is prose on the desktop.
+    pub set_lines: Vec<vim.SetLine> = []
     /// The line that the item is about, as a place in `lines`. It stands out.
     pub line: Option<u64> = .None
     /// The first of `lines` that shows. Nothing means that nobody has scrolled: then the line that stands out is in
     /// the middle. Whoever draws the preview knows how high it is, and sets this.
     pub top: Option<u64> = .None
+}
+
+/// What the preview of an item shows.
+@derive(Eq, Show)
+pub enum PreviewSource {
+    /// What the choice is about, such as the file that it opens.
+    OfChoice
+    /// With a line, counted from 0, that one is in the middle and stands out.
+    File { path: str, line: Option<u64> }
+    Text { text: str }
+    /// The plugin or the script that has opened the picker is asked when somebody selects the item: `PickerUse.PreviewWanted`.
+    Asked
 }
 
 /// How many lines we keep above and below the line that an item is about.
@@ -24,16 +38,49 @@ pub const PREVIEW_LINES: u64 = 300
 priv fn show_preview(mut editor: Editor) {
     let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else {
         editor.picker.preview = .None
+        editor.picker.previewed = .None
         return
     }
-    match item.choice {
-        .Open { path } | .OpenRecent { path } => preview_file(mut editor, path, .None)
-        .OpenProject { path } => editor.picker.preview = .Some(preview_of_project(editor, path))
-        .GoTo { path, line, .. } => preview_file(mut editor, path, .Some(line))
-        .ShowBuffer { buffer } => editor.picker.preview = preview_of_buffer(editor, buffer, .None)
-        .OpenHelp { target } => editor.picker.preview = preview_of_help(editor, target)
-        .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Answer { .. } | .RunAction { .. } => editor.picker.preview = .None
+    if !editor.picker.has_preview() { return }
+    // More results have come, but this is still the same item. Somebody may have scrolled its preview.
+    if editor.picker.previewed is .Some(old) && old.is_same(item) { return }
+    editor.picker.previewed = .Some(item.clone())
+    if file_to_preview(editor, item) is .Some(file) { return preview_file(mut editor, file.path, file.line) }
+    match item.preview {
+        .Text { text } => editor.picker.preview = .Some(preview_of_text(text))
+        // As with a file, the old preview stays until then.
+        .Asked => tell_user(mut editor, .PreviewWanted { item })
+        .File { .. } => {}
+        .OfChoice => match item.choice {
+            .OpenProject { path } => editor.picker.preview = .Some(preview_of_project(editor, path))
+            .ShowBuffer { buffer } => editor.picker.preview = preview_of_buffer(editor, buffer, .None)
+            .OpenHelp { target } => editor.picker.preview = preview_of_help(editor, target)
+            .Open { .. } | .OpenRecent { .. } | .GoTo { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => {
+                editor.picker.preview = .None
+            }
+        }
     }
+}
+
+@derive(Eq)
+priv struct FileToPreview { path: str, line: Option<u64> }
+
+/// The file that an item is about, if it is about one.
+priv fn file_to_preview(editor: Editor, item: PickerItem) -> Option<FileToPreview> {
+    if item.preview is .File { path, line } { return .Some(FileToPreview { path: editor.full_path(path), line }) }
+    if !(item.preview is .OfChoice) { return .None }
+    match item.choice {
+        .Open { path } | .OpenRecent { path } => .Some(FileToPreview { path: editor.full_path(path), line: .None })
+        .GoTo { path, line, .. } => .Some(FileToPreview { path: editor.full_path(path), line: .Some(line) })
+        .OpenProject { .. } | .OpenHelp { .. } | .ShowBuffer { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => .None
+    }
+}
+
+/// The start of a text, without line numbers.
+pub fn preview_of_text(text: str) -> Preview {
+    let lines = text.lines()
+    lines.truncate(2 * PREVIEW_LINES)
+    Preview { title: "", lines, has_numbers: false }
 }
 
 /// What is typed but not saved shows too, if the file is open.
@@ -62,12 +109,7 @@ priv fn preview_of_buffer(editor: Editor, buffer: u64, line: Option<u64>) -> Opt
 /// The reply of the workers. By now, somebody may have selected another item.
 priv fn take_preview(mut editor: Editor, path: str, line: Option<u64>, move lines: Vec<str>, first_line: u64) {
     let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else { return }
-    let is_wanted = match item.choice {
-        .Open { path: wanted } | .OpenRecent { path: wanted } => wanted == path && line is .None
-        .GoTo { path: wanted, line: wanted_line, .. } => wanted == path && line == .Some(wanted_line)
-        .OpenProject { .. } | .OpenHelp { .. } | .ShowBuffer { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Answer { .. } | .RunAction { .. } => false
-    }
-    if !is_wanted { return }
+    if file_to_preview(editor, item) != .Some(FileToPreview { path: path.clone(), line }) { return }
     let place: Option<u64> = if line is .Some(number) && number >= first_line && number - first_line < lines.len() {
         .Some(number - first_line)
     } else {

@@ -1,0 +1,132 @@
+namespace iv
+
+/// Remembers what iv tells plugins about pickers, in words.
+layer Listening: Plugins needs { Plugins } {
+    let heard: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    fn on_key(mut editor: Editor, key: vim.Key) -> bool { Plugins.on_key(mut editor, key) }
+    fn on_event(mut editor: Editor, event: Event) -> () {
+        if event is .PickerUsed { how, .. } { heard.with { mut heard => heard.push(in_words(how)) } }
+        // The test asks for what was heard with a command of its own.
+        if event is .Command { name: "heard", .. } { editor.message = heard.with { mut heard => std.text.join(std.mem.take(mut heard), ", ") } }
+        Plugins.on_event(mut editor, event)
+    }
+}
+
+priv fn in_words(how: PickerUse) -> str {
+    match how {
+        .ItemsWanted { query, .. } => "wants '$query'"
+        .PreviewWanted { item } => "looks at ${item.text}"
+        .Chosen { items, keys, query } => "chooses ${std.text.join(items.map { item => item.text.clone() }, "+")} with $keys for '$query'"
+        .Closed => "closes"
+    }
+}
+
+/// What plugins have heard since the last call.
+priv fn heard(mut editor: Editor) -> str needs { Plugins } {
+    editor.announce()
+    editor.events.push(.Command { name: "heard", arguments: Arguments {} })
+    editor.announce()
+    std.mem.take(mut editor.message)
+}
+
+priv fn told(names: Vec<str>) -> Vec<PickerItem> { names.map { name => PickerItem { text: name.clone(), choice: .Tell } } }
+
+test "a plugin brings items in parts, and iv finds those that match" {
+    provide { Listening, Plugins.Last } {
+        let editor = Editor.new()
+        editor.open_own_picker("Colours", .Brought { has_preview: false })
+        assert heard(mut editor) == "wants ''"
+        let list = editor.picker.search
+        assert editor.add_items(list, told(["red", "green"]))
+        type_keys(mut editor, "gre")
+        assert shown(editor) == ["green"] && editor.picker.progress == .Searching
+        assert editor.add_items(list, told(["grey", "blue"]))
+        assert (shown(editor).len(), editor.picker.total) == (2, 4)
+        editor.finish_items(list)
+        assert editor.picker.progress == .Done
+        type_keys(mut editor, "y<CR>")
+        assert heard(mut editor) == "chooses grey with <CR> for 'grey'"
+        assert !editor.add_items(list, told(["late"])) && !editor.picker.is_open
+    }
+}
+
+test "a plugin that searches itself is asked for each query, and late answers are dropped" {
+    provide { Listening, Plugins.Last } {
+        let editor = Editor.new()
+        editor.open_own_picker("Notes", .Searched { has_preview: false }, [], "a")
+        let old = editor.picker.search
+        type_keys(mut editor, "b")
+        assert heard(mut editor) == "wants 'a', wants 'ab'"
+        assert !editor.add_items(old, told(["old"]))
+        let list = editor.picker.search
+        // iv keeps the order, and items that don't look as if they matched.
+        assert editor.add_items(list, told(["zzz", "ab"]))
+        assert shown(editor) == ["zzz", "ab"]
+        type_keys(mut editor, "c")
+        editor.finish_items(editor.picker.search)
+        assert shown(editor).is_empty()
+        type_keys(mut editor, "<Esc>")
+        assert heard(mut editor) == "wants 'abc', closes"
+    }
+}
+
+test "a plugin has given enough when nobody reads more" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open_own_picker("Notes", .Searched { has_preview: false })
+        let many: Vec<str> = []
+        for i in 0..MOST_RESULTS { many.push("$i") }
+        assert editor.add_items(editor.picker.search, told(["first"]))
+        assert !editor.add_items(editor.picker.search, told(many))
+        assert shown(editor).len() == MOST_RESULTS
+    }
+}
+
+test "Enter before there are items waits for them" {
+    provide { Listening, Plugins.Last } {
+        let editor = Editor.new()
+        editor.open_own_picker("Colours", .Brought { has_preview: false })
+        let list = editor.picker.search
+        type_keys(mut editor, "e<CR>ix<Esc>")
+        editor.add_items(list, told(["green"]))
+        editor.announce()
+        // A better one may still come.
+        assert editor.picker.is_open && text_of(editor) == ""
+        editor.add_items(list, told(["e"]))
+        editor.finish_items(list)
+        assert heard(mut editor) == "wants '', chooses e with <CR> for 'e'"
+        assert text_of(editor) == "x"
+    }
+}
+
+test "a key of a picker is for its plugin, and iv keeps its own keys" {
+    provide { Listening, Plugins.Last } {
+        let editor = Editor.new()
+        let keys = ["<c-x>", "<CR>", "<Tab>", "x"].map { keys => PickerKey { keys: keys.clone(), description: "" } }
+        let open = PickerItem { text: "a", choice: .Open { path: "a.txt" } }
+        editor.open_own_picker("Files", .List { items: [open.clone()] }, keys)
+        assert editor.picker.keys.map { key => key.keys.clone() } == ["<C-x>"]
+        type_keys(mut editor, "<C-x>")
+        assert (heard(mut editor), path_of_window(editor)) == ("chooses a with <C-x> for ''", "")
+        editor.open_own_picker("Files", .List { items: [open] })
+        type_keys(mut editor, "<CR>")
+        assert (heard(mut editor), path_of_window(editor)) == ("chooses a with <CR> for ''", "a.txt")
+    }
+}
+
+test "a preview is asked for once for each item, and a late one is dropped" {
+    provide { Listening, Plugins.Last } {
+        let editor = Editor.new()
+        let picker = editor.open_own_picker("Commits", .Brought { has_preview: true })
+        let list = editor.picker.search
+        let items = ["one", "two"].map { name => PickerItem { text: name.clone(), choice: .Tell, preview: .Asked } }
+        editor.add_items(list, items.clone())
+        editor.add_items(list, told(["three"]))
+        type_keys(mut editor, "<Down>")
+        assert heard(mut editor) == "wants '', looks at one, looks at two"
+        editor.show_in_preview(picker, items[0], preview_of_text("late"))
+        assert editor.picker.preview is .None
+        editor.show_in_preview(picker, items[1], preview_of_text("a\nb"))
+        assert (editor.picker.preview ?? preview_of_text("")).lines == ["a", "b"]
+    }
+}

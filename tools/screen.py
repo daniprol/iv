@@ -49,6 +49,8 @@ class Screen:
         self.is_cursor_visible = True
         # The codes that are switched on, such as "2004" for pasting.
         self.modes = set()
+        # How often the program has rung the bell.
+        self.bells = 0
         self._scroll_top, self._scroll_bottom = 0, rows - 1
         self._saved_cursor = (0, 0)
         self._behind = None
@@ -141,6 +143,8 @@ class Screen:
             self.column = max(column - 1, 0)
         elif character == "\t":
             self.column = min((column // 8 + 1) * 8, self.columns - 1)
+        elif character == "\a":
+            self.bells += 1
 
     def _line_feed(self):
         if self.row == self._scroll_bottom:

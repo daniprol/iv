@@ -1,7 +1,13 @@
 namespace script
 
 /// An editor with scripts. Instead of workers, `answer` does what they ask for, with the files in `files`.
-priv struct Session { engine: Engine, editor: iv.Editor, files: Map<str, str> }
+priv struct Session {
+    engine: Engine, editor: iv.Editor, files: Map<str, str>
+    /// What programs write, by the start of what runs, such as `git log`. All others say what they were asked.
+    programs: Map<str, str> = Map.new()
+    /// What has run, in its order, and what was stopped.
+    ran: Vec<str> = [], stopped: Vec<u64> = []
+}
 
 priv const INIT: str = "/home/ada/.config/iv/init.lua"
 
@@ -30,8 +36,12 @@ priv fn settle(mut session: Session) {
         let requests = std.mem.take(mut session.editor.requests)
         if requests.is_empty() { return }
         for request in requests {
+            if request is .StopJob { job } { session.stopped.push(job) }
             if request is .StartJob { job, work } {
                 let result = answer_job(mut session, work)
+                if result is .Ran { output, .. } && work is .Run { program } && program.tells_lines {
+                    session.editor.job_lines.push(iv.JobLines { job, lines: output.lines() })
+                }
                 session.editor.ended_jobs.push(iv.EndedJob { job, result })
             }
         }
@@ -40,7 +50,14 @@ priv fn settle(mut session: Session) {
 
 priv fn answer_job(mut session: Session, work: iv.Job) -> iv.JobResult {
     match work {
-        .Run { program } => .Ran { exit_code: 3, output: "${program.name} ${std.text.join(program.arguments, " ")}<${program.input}>", error_output: "oh" }
+        .Run { program } => {
+            let asked = "${program.name} ${std.text.join(program.arguments, " ")}"
+            session.ran.push(asked.clone())
+            for (start, output) in session.programs.entries() {
+                if asked.starts_with(start) { return .Ran { exit_code: 0, output: output.clone(), error_output: "" } }
+            }
+            .Ran { exit_code: 3, output: "$asked<${program.input}>", error_output: "oh" }
+        }
         .ReadText { path } => {
             if session.files.lookup(path) is .Some(text) { .Text { text } } else { .Missing { problem: "Can't read $path: no such file." } }
         }
@@ -184,9 +201,90 @@ test "a script lets somebody choose from a list, and two scripts don't get in ea
     session.editor.run("color")
     session.editor.run("color")
     settle(mut session)
-    assert session.editor.message.contains("another list is open already")
+    // The second list takes the place of the first one.
+    assert session.editor.message == "chose nil"
     type_keys(mut session, "<CR>")
     assert session.editor.message == "chose 1"
+}
+
+test "a picker gets its items from a program, and what nobody needs any more is stopped" {
+    let source = """
+iv.command("grep", function()
+  iv.picker.open({
+    search = function(query, give)
+      iv.run({ "grep", query }, { on_lines = function(lines) return give(lines) end })
+      print("searched for " .. query)
+    end,
+    choose = function(item, query) print(item .. " for " .. query) end,
+  })
+end)
+"""
+    let session = start_with("", source)
+    session.programs.insert("grep ab", "ab")
+    session.programs.insert("grep a", "a1\na2")
+    type_keys(mut session, ":grep<CR>a")
+    assert session.editor.picker.results.map { item => item.text.clone() } == ["a1", "a2"]
+    type_keys(mut session, "b<CR>")
+    assert session.editor.message == "ab for ab"
+
+    // Two letters before the first answer: the first search never goes on.
+    type_keys(mut session, ":grep<CR>")
+    provide { iv.Plugins.Last } {
+        session.editor.handle(.Key { key: vim.Key.new("a") })
+        session.engine.run_calls(mut session.editor)
+        session.editor.handle(.Key { key: vim.Key.new("b") })
+    }
+    settle(mut session)
+    assert session.stopped.len() == 1
+    assert session.editor.picker.results.map { item => item.text.clone() } == ["ab"]
+}
+
+test "the functions of a picker get the items that the script has given" {
+    let source = """
+iv.command("notes", function()
+  iv.picker.open({
+    items = { { text = "one", id = 1 }, { text = "two", id = 2 }, { path = "a/b.txt", line = 3 } },
+    query = "t",
+    preview = function(item) return "about " .. tostring(item.id) end,
+    choose = function(item, query) print("chose " .. item.id) end,
+    keys = { ["<C-x>"] = { function(items, query) print("deletes " .. items[1].id .. " of " .. #items .. query) end, desc = "Delete" } },
+  })
+end)
+"""
+    let session = start_with("", source)
+    type_keys(mut session, ":notes<CR>wo")
+    assert (session.editor.picker.preview ?? iv.preview_of_text("")).lines == ["about 2"]
+    assert session.editor.picker.keys[0].description == "Delete"
+    type_keys(mut session, "<C-x>")
+    assert session.editor.message == "deletes 2 of 1two"
+    type_keys(mut session, ":notes<CR>wo<CR>")
+    assert session.editor.message == "chose 2"
+}
+
+test "without a function to choose, a picker opens the place of an item" {
+    let source = "iv.command('places', function() iv.picker.open({ items = { { path = 'a.txt', line = 2, column = 3 } } }) end)"
+    let session = start_with("", source)
+    type_keys(mut session, ":places<CR>")
+    assert session.editor.picker.results[0].text == "a.txt"
+    assert session.editor.picker.results[0].choice == .GoTo { path: "a.txt", line: 1, column: 2 }
+    type_keys(mut session, "<CR>")
+    assert session.editor.buffers[session.editor.current()].path == .Some("/project/a.txt")
+}
+
+test "a mistake in a picker says what and where" {
+    for (options, problem) in [
+        ("items = { {} }", "the item 1 needs a text or a path")
+        ("items = function(give) give({ 'a', {} }) end", "init.lua:2: the item 2 needs a text or a path")
+        ("items = { { path = 'a', line = 0 } }", "the item 1 has a line or a column 0")
+        ("title = 'x'", "init.lua:2: a picker needs items or search")
+        ("items = { 'a' }, choose = function() error('oh') end", "init.lua:2: oh")
+    ] {
+        let session = start_with("", "iv.command('broken', function()\niv.picker.open({ $options }) end)")
+        type_keys(mut session, ":broken<CR>")
+        // The last one only does something wrong when somebody chooses.
+        if session.editor.picker.is_open && session.editor.message.is_empty() { type_keys(mut session, "<CR>") }
+        assert (session.editor.message.clone(), session.editor.message.contains(problem)) == (session.editor.message.clone(), true)
+    }
 }
 
 test "settings can wait for files, and other scripts run in the meantime" {

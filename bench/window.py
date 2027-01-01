@@ -1,4 +1,4 @@
-"""Measures how fast iv's window opens next to an empty one, how long a key and scrolling take, and what it does while nobody
+"""Measures how fast iv's window opens next to an empty one, how long a key, scrolling and the help take, and what it does while nobody
 types. Needs a screen, which can be a virtual one. Don't touch anything meanwhile: it takes about 20 seconds.
 
     blood build app_window.main --release -o target/iv-window
@@ -24,6 +24,8 @@ MOST_FOR_A_KEY = 4
 # GitHub's Macs are shared, and the slowest of 100 keys changes from 2 to 5 ms without a change in iv. Linux has the strict limit.
 if platform.system() == "Darwin" and "CI" in os.environ:
     MOST_FOR_A_KEY = 8
+# Opening a page of the help is rare, and has to fit into one picture of a screen with 60 in a second.
+MOST_FOR_A_PAGE = 16
 MOST_WHILE_IDLE = 20
 
 
@@ -104,7 +106,8 @@ def main():
         for name, milliseconds in start(empty, ["keys"], environment).items():
             print(f"{name:45}{milliseconds:8.2f} ms")
             # The computer itself can take a break in the worst one.
-            if name.endswith("work of iv, 99 of 100") and milliseconds > MOST_FOR_A_KEY:
+            most = MOST_FOR_A_PAGE if name.startswith("opening") else MOST_FOR_A_KEY
+            if name.endswith("work of iv, 99 of 100") and milliseconds > most:
                 problems.append(f"Too slow: {name}.")
 
         idle = measure_idle(iv, str(file), environment)
