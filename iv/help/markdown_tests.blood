@@ -1,0 +1,104 @@
+namespace iv
+
+test "pages look like plain text" {
+    let page = page_from_markdown(r#"# Tabs and *indentation*
+
+How iv shows **tabs**. Set `tabstop` in [your
+settings](settings.md), or type `:set tabstop=4`.
+
+- One thing.
+- Another thing that is long enough to need a second line.
+  1. First
+  2. Second
+
+## More
+
+```lua
+iv.opt.tabstop = 4 -- wide
+```
+
+> [!TIP]
+> This is useful.
+"#, 40)
+    assert page.text == r#"Tabs and indentation
+
+How iv shows tabs. Set tabstop in your
+settings, or type :set tabstop=4.
+
+• One thing.
+• Another thing that is long enough to
+  need a second line.
+  1. First
+  2. Second
+
+More
+
+    iv.opt.tabstop = 4 -- wide
+
+▎ Tip: This is useful.
+"#
+    assert page.title == "Tabs and indentation"
+}
+
+test "headings get the anchors of github" {
+    let page = page_from_markdown("# A page: with `:w`, and_more!\n\n## Keys\n\n## Keys\n", 80)
+    let anchors = page.headings.map { heading => heading.anchor.clone() }
+    assert anchors == ["a-page-with-w-and_more", "keys", "keys-1"]
+    assert page.place_of("keys") == .Some(28)
+    assert page.heading_at(30) == 1
+    assert page.place_of("nothing") == .None
+}
+
+test "links know where they lead" {
+    let source = "See [files](files.md#saving), [this](#top), [the RFC](../../rfc.md) and https://blood.dev now."
+    let page = page_of("guides/windows.md", source, 20)
+    let links = page.links.map { link => "${page.text[link.start..link.end]} > ${link.target}" }
+    assert links == [
+        "files > guides/files.md#saving", "this > guides/windows.md#top", "the > https://github.com/daniprol/iv/blob/main/docs/rfc.md"
+        "RFC > https://github.com/daniprol/iv/blob/main/docs/rfc.md", "https://blood.dev > https://blood.dev"
+    ]
+    let (start, _) = (page.links[0].start, page.links[0].end)
+    assert page.link_at(start + 4).map { move link => link.target } == .Some("guides/files.md#saving")
+    assert page.link_at(start + 5) is .None
+}
+
+test "tables fit and their rows have names" {
+    let source = r#"| Key | What it does |
+|---|---|
+| `gg` | Goes to the **first** line, or to another one with a count. |
+| `<C-w>\|` | Makes the window wide. |
+"#
+    let page = page_from_markdown(source, 40)
+    assert page.text == r#"Key      What it does
+────────────────────────────────────────
+gg       Goes to the first line, or to
+         another one with a count.
+<C-w>|   Makes the window wide.
+"#
+    let names = page.rows.map { row => row.name.clone() }
+    assert names == ["gg", "<C-w>|"]
+    let bold = page.styles.filter { part => part.tone == .Bold }.map { part => page.text[part.start..part.end].clone() }
+    assert bold == ["Key", "What it does", "first"]
+}
+
+test "examples can be copied without their indent" {
+    let page = page_from_markdown("Try:\n\n```lua\nif a then\n    b()\nend\n```\n\nDone.\n", 80)
+    assert page.examples[0].code == "if a then\n    b()\nend\n"
+    assert page.text[page.examples[0].start..page.examples[0].end] == "    if a then\n        b()\n    end"
+    let highlights = page.highlights()
+    assert highlights[0] == Highlight { line: 2, start: 4, end: 6, tone: .Keyword }
+}
+
+test "lua has colours" {
+    let parts = lua_colours("local a = iv.run(\"x\\\"y\", 12) -- ok\n")[0].map { part => (part.start, part.end, part.tone) }
+    assert parts == [
+        (0, 5, .Keyword), (13, 16, .Function), (17, 23, .Text), (25, 27, .Number), (29, 34, .Comment)
+    ]
+}
+
+/// What nobody writes on purpose must not stop iv.
+test "strange markdown is fine" {
+    for source in ["", "\n", "|a|\n|-|\n", "- \n  - \n", "> > a\n>\nb", "# \n", "[](x)", "**", "a\tb", "```\n```", "ééééééééééééééééééééé", "| |\n|-|\n| a |"] {
+        for columns in [1u64, 10, 80] { assert page_from_markdown(source, columns).lines().len() < 100 }
+    }
+}

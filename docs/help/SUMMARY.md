@@ -1,24 +1,42 @@
 # Help
 
-- [Installing, updating, uninstalling](guides/install.md)
+## Start here
+
+- [Welcome to iv](start/welcome.md)
+- [Using this help](start/help.md)
+- [Installing and updating](guides/install.md)
+- [Your settings](guides/settings.md)
+- [Not in iv, or not yet](guides/not-in-iv.md)
+
+## Files and text
+
 - [Opening and saving files](guides/files.md)
 - [Finding files and text](guides/picker.md)
-- [Language servers](guides/language-servers.md)
-- [Completing names](guides/completion.md)
 - [Projects and recent files](guides/projects.md)
-- [Colours for code](guides/colours.md)
-- [Themes](guides/themes.md)
-- [Working with functions and arguments](guides/code-objects.md)
-- [Folding code](guides/folds.md)
-- [Tabs, spaces and indentation](guides/indentation.md)
-- [Long lines and scrolling](guides/scrolling.md)
-- [Several windows](guides/windows.md)
 - [Going back to a place](guides/going-back.md)
-- [Recording keys and playing them](guides/macros.md)
+- [Recording keys](guides/macros.md)
 - [Typing in many places at once](guides/many-cursors.md)
 - [Counting up, and breaking long lines](guides/small-changes.md)
 - [Mouse, pasting and the shell](guides/mouse.md)
-- [Your settings](guides/settings.md)
-- [Writing a Lua plugin](guides/lua-plugin.md)
+
+## Code
+
+- [Language servers](guides/language-servers.md)
+- [Completing names](guides/completion.md)
+- [Working with functions and arguments](guides/code-objects.md)
+- [Folding code](guides/folds.md)
+- [Tabs, spaces and indentation](guides/indentation.md)
+- [Colours for code](guides/colours.md)
 - [Git signs](guides/git.md)
+
+## How iv looks
+
+- [Themes](guides/themes.md)
+- [Long lines and scrolling](guides/scrolling.md)
+- [Several windows](guides/windows.md)
+- [iv in a window of its own](guides/window.md)
+
+## Plugins
+
+- [Writing a Lua plugin](guides/lua-plugin.md)
 - [Writing a plugin in Blood](guides/blood-plugins.md)

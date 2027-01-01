@@ -1,0 +1,123 @@
+/// Names as Vim users type them: `'tabstop'`, `:set nu`, `CTRL-W v`, `i_CTRL-R`, `vim.opt.wrap`, `ciw`.
+namespace iv
+
+/// What the query may be the name of, the most likely first.
+priv fn names_meant(query: str) -> Vec<str> {
+    let typed = query.trim()
+    let names: Vec<str> = [typed.clone()]
+    if typed.contains(" ") { names.push(typed.replace(" ", "")) }
+    // Vim's help writes names of options like this.
+    names.push(typed.trim_matches("'"))
+    names.push(option_in_set(typed))
+    if !typed.contains(" ") { names.push(option_name(typed)) }
+    names.push(command_in(typed))
+    for start in ["vim.opt_local.", "vim.opt.", "vim.o.", "vim.wo.", "vim.bo.", "iv.opt."] {
+        if typed.starts_with(start) { names.push(option_name(typed[start.len()..typed.len()])) }
+    }
+    names.push(vim.written(vim.keys(with_brackets(typed).replace(" ", ""))))
+    names.push(without_second_ctrl(names[names.len() - 1]))
+    names.filter { name => !name.is_empty() }
+}
+
+/// `tabstop` for `:set tabstop=4`, and `wrap` for `set nowrap`.
+priv fn option_in_set(typed: str) -> str {
+    let words = typed.trim_matches(":").split_whitespace()
+    if words.len() < 2 || !" set se setlocal setl setglobal ".contains(" ${words[0]} ") { return "" }
+    option_name(words[1])
+}
+
+/// The long name of an option, from what stands before `=` or `!`.
+priv fn option_name(typed: str) -> str {
+    let end: u64 = 0
+    while end < typed.len() && std.text.is_ascii_alpha(typed.byte(end)) { end += 1 }
+    let name = typed[0..end].clone()
+    for start in ["no", "inv", ""] {
+        if !name.starts_with(start) { continue }
+        let rest = name[start.len()..name.len()].clone()
+        for info in option_list() {
+            // The first of the other words is the short name.
+            if info.name == rest || other_words_for(info.name).trim().starts_with("$rest ") { return info.name.clone() }
+        }
+    }
+    name
+}
+
+/// `:quit` for `:q!`, and `:write` for `:w notes.txt`.
+priv fn command_in(typed: str) -> str {
+    if !typed.starts_with(":") { return "" }
+    let (name, _) = split_command(typed[1..typed.len()])
+    if name.is_empty() { "" } else { ":$name" }
+}
+
+/// Keys as settings have them: `<C-w>v` for `CTRL-W v`, `Ctrl+W v`, `^Wv` and `i_CTRL-W v`.
+priv fn with_brackets(typed: str) -> str {
+    let keys = typed.clone()
+    for mode in ["i_", "v_", "c_", "n_"] { if keys.starts_with(mode) && keys.len() > 3 { keys = keys[2..keys.len()].clone() } }
+    for command in ["wincmd ", ":wincmd "] { if keys.starts_with(command) { keys = "<C-w>${keys[command.len()..keys.len()]}" } }
+    let written = ""
+    let at: u64 = 0
+    while at < keys.len() {
+        let start = length_of_ctrl(keys, at)
+        if start > 0 && at + start < keys.len() {
+            let next = std.text.next_grapheme(keys, at + start)
+            written.push("<C-${std.text.lower(keys[at + start..next])}>")
+            at = next
+        } else {
+            let next = std.text.next_grapheme(keys, at)
+            written.push(keys[at..next])
+            at = next
+        }
+    }
+    written
+}
+
+/// How long the word for the Ctrl key is, if there is one.
+priv fn length_of_ctrl(keys: str, at: u64) -> u64 {
+    let small = std.text.ascii_lower_str(keys)
+    let rest = small[at..small.len()]
+    for start in ["ctrl-", "ctrl+", "control-"] { if rest.starts_with(start) { return start.len() } }
+    if rest.starts_with("^") && rest.len() > 1 { 1 } else { 0 }
+}
+
+/// The ways to read a short text as an operator and something after it: `c` and `iw`, or `g~` and `iw`. Also `m` and `a`
+/// for keys that take a letter, where the letter means nothing.
+priv fn operator_and_rest(query: str) -> Vec<(str, str)> {
+    let typed = with_lt(query.trim())
+    if typed.len() > 8 || typed.contains(" ") { return [] }
+    let keys = vim.keys(typed)
+    let ways: Vec<(str, str)> = []
+    for i in 1..std.num.max(keys.len(), 1) { ways.push((vim.written(keys.slice(0, i)), vim.written(keys.slice(i, keys.len())))) }
+    ways
+}
+
+priv fn with_lt(keys: str) -> str { keys.replace("<<", "<lt><lt>") }
+
+/// How many letters are wrong, missing, too many, or exchanged with the next one. Stops counting after `most`.
+priv fn mistakes_between(first: str, second: str, most: u64) -> u64 {
+    if first.len() + most < second.len() || second.len() + most < first.len() { return most + 1 }
+    // Three rows of the usual table: for the letters of `first` up to `i`, `i - 1` and `i - 2`.
+    let before: Vec<u64> = []
+    let last: Vec<u64> = Vec.from_fn(second.len() + 1, { i => i })
+    for i in 1..first.len() + 1 {
+        let row: Vec<u64> = [i]
+        for j in 1..second.len() + 1 {
+            let is_same = first.byte(i - 1) == second.byte(j - 1)
+            let least = std.num.min(std.num.min(last[j], row[j - 1]) + 1, last[j - 1] + if is_same { 0 } else { 1 })
+            if i > 1 && j > 1 && first.byte(i - 1) == second.byte(j - 2) && first.byte(i - 2) == second.byte(j - 1) { least = std.num.min(least, before[j - 2] + 1) }
+            row.push(least)
+        }
+        before = move last
+        last = move row
+    }
+    last[second.len()]
+}
+
+/// ` Did you mean tabstop?` for `tabstpo` or `tabst`, and nothing if no name is close.
+priv fn did_you_mean(typed: str, names: Vec<str>) -> str {
+    let most = if typed.len() < 3 { 0u64 } else if typed.len() < 6 { 1 } else { 2 }
+    for mistakes in 1..most + 1 {
+        if names.find({ name => mistakes_between(typed, name, most) == mistakes }) is .Some(name) { return " Did you mean $name?" }
+    }
+    if typed.len() > 2 && names.find({ name => name.starts_with(typed) }) is .Some(name) { return " Did you mean $name?" }
+    ""
+}

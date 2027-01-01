@@ -133,6 +133,7 @@ priv fn count_text(picker: iv.Picker) -> str {
             let plus = if picker.matching >= iv.MOST_RESULTS { "+" } else { "" }
             "${picker.matching}$plus in ${picker.total} files$more"
         }
+        .Help { .. } => if picker.query.trim().is_empty() { "" } else { "${picker.matching} found" }
         .Files { .. } | .List { .. } | .Projects | .Recent => "${picker.matching} of ${picker.total}$more"
     }
 }
@@ -151,7 +152,8 @@ priv fn item_lines(
     for item in items {
         if !item.detail.is_empty() {
             let missing = std.num.max((text_width - measure(item.text)) / column_width, 0.0).ceil().to_u64()
-            add_with_detail(mut list, item, missing)
+            let room = width - std.num.max(text_width, measure(item.text)) - 2.0 * column_width
+            add_with_detail(mut list, with_short_detail(item, room, measure), missing)
         } else {
             // The end of a path says the most. Of a line of text, it's the start.
             let cut = if picker.source is .Files { .. } { start_that_fits(item.text, width, measure) } else { 0 }
@@ -187,18 +189,31 @@ priv fn add_place_tone(mut list: iv.FloatingBox, item: iv.PickerItem, place: str
     list.highlights.push(iv.Highlight { line: list.lines.len() - 1, start: 0, end: place.len(), tone: .Comment })
 }
 
+/// The item with a detail that fits, and only those matched parts that are still there.
+priv fn with_short_detail(item: iv.PickerItem, room: f64, measure: str -> f64) -> iv.PickerItem {
+    if measure(item.detail) <= room { return item.clone() }
+    let detail = start_of(item.detail, room, measure)
+    // `matched` counts as if there was one space between the two.
+    let end = item.text.len() + 1 + std.u64.saturating_sub(detail.len(), "…".len())
+    let matched = item.matched.filter { part => part.end <= end }
+    iv.PickerItem { detail, matched: move matched, ..item.clone() }
+}
+
 /// Adds the text and the detail of an item, with `missing` spaces more than usual between them.
 priv fn add_with_detail(mut list: iv.FloatingBox, item: iv.PickerItem, missing: u64) {
     let line = list.lines.len()
     let between = " ".repeat(missing + 2)
     list.lines.push("${item.text}$between${item.detail}")
+    // Where the detail goes on after what has been matched in it.
+    let start = item.text.len() + between.len()
     for part in item.matched {
         // `matched` counts as if there was one space between the two.
         let moved = if part.start > item.text.len() { part.moved(missing + 1) } else { part }
+        if moved.start > start { list.highlights.push(iv.Highlight { line, start, end: moved.start, tone: .Comment }) }
         list.highlights.push(iv.Highlight { line, start: moved.start, end: moved.end, tone: .Matched })
+        start = std.num.max(start, moved.end)
     }
-    let start = item.text.len() + between.len()
-    list.highlights.push(iv.Highlight { line, start, end: start + item.detail.len(), tone: .Comment })
+    list.highlights.push(iv.Highlight { line, start, end: item.text.len() + between.len() + item.detail.len(), tone: .Comment })
 }
 
 /// Where the longest end of a text starts that fits behind a `…`, or 0 if all of it fits.
@@ -223,11 +238,15 @@ priv fn preview_box(picker: iv.Picker, place: BoxPlace, column_width: f64, measu
     if top == end { return box }
     // As wide for all lines of the preview, so that the text doesn't move while somebody scrolls.
     let digits = std.num.max("${preview.first_line + preview.lines.len()}".len(), 2)
-    let text_x = (digits + 1).to_f64() * column_width
+    let text_x = if preview.has_numbers { (digits + 1).to_f64() * column_width } else { 0.0 }
     if text_x >= width { return box }
     // A box with a selected line cuts long lines. That is what we want here too.
     let shown = iv.FloatingBox { name: "preview", lines: preview.lines.slice(top, end), selected: .Some(0) }
+    for highlight in preview.highlights {
+        if highlight.line >= top && highlight.line < end { shown.highlights.push(iv.Highlight { line: highlight.line - top, ..highlight }) }
+    }
     box.rows = box_rows(shown, width - text_x, column_width, measure)
+    if !preview.has_numbers { return box }
     for i in 0..box.rows.len() {
         for span in mut box.rows[i].spans { span.x += text_x }
         let number = "${preview.first_line + top + i + 1}"
