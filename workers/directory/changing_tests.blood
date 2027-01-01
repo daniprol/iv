@@ -1,0 +1,162 @@
+namespace workers
+
+/// Makes files. Each has its own first name as its text, so that we can find it again. A name with a `/` at the end is a folder.
+priv fn make_work(names: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for name in names.split(" ") {
+        let path = "/work/$name"
+        if name.ends_with("/") {
+            std.sys.Fs.make_dir_all(path)?
+        } else {
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+            std.sys.write_text(path, name)?
+        }
+    }
+}
+
+/// Everything in `/work`, as `name=text`. Folders have a `/` at the end, and no text.
+priv fn files_now() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = all_files_in("/work", "")?
+    all.sort()
+    std.text.join(all, " ")
+}
+
+priv fn all_files_in(folder: str, start: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Vec<str> = []
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.kind == .Dir {
+            all.push("$start${entry.name}/")
+            all.append_move(all_files_in("$folder/${entry.name}", "$start${entry.name}/")?)
+        } else {
+            all.push("$start${entry.name}=${std.text.from_utf8_lossy(std.sys.Fs.read("$folder/${entry.name}")?)}")
+        }
+    }
+    all
+}
+
+/// Steps in short: `a>b` moves, `a+b` copies, `*a` makes a file, `*a/` a folder, and `-a` deletes.
+priv fn steps(written: str) -> Vec<iv.FileStep> {
+    written.split(" ").map { step =>
+        let name = "/work/${step[1..step.len()]}"
+        if step.starts_with("*") {
+            iv.FileStep.Create { path: "/${name.trim_matches("/")}", is_folder: name.ends_with("/") }
+        } else if step.starts_with("-") {
+            iv.FileStep.Delete { path: name }
+        } else if step.contains(">") {
+            let names = step.split(">")
+            iv.FileStep.Move { from: "/work/${names[0]}", to: "/work/${names[1]}" }
+        } else {
+            let names = step.split("+")
+            iv.FileStep.Copy { from: "/work/${names[0]}", to: "/work/${names[1]}" }
+        }
+    }
+}
+
+/// Does the steps, and answers the problem or the files.
+priv fn after(written: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .StepsDone { problem, .. } = do_steps(1, steps(written), .None) else { return "no answer" }
+    problem ?? files_now()?
+}
+
+test "files change their names, also with each other" {
+    for (before, written, expected) in [
+        ("a b", "a>c", "b=b c=a")
+        ("a b", "a>b b>a", "a=b b=a")
+        ("1 2 3", "1>2 2>3 3>4", "2=1 3=2 4=3")
+        ("a b c", "a>b b>c c>a", "a=c b=a c=b")
+        ("a b", "-a b>a", "a=b")
+        ("a b", "a+c a>b b>d", "b=a c=a d=b")
+        ("readme", "readme>README", "README=readme")
+    ] {
+        provide { std.sys.MemFs, std.sys.Clock.Live } {
+            make_work(before)?
+            assert "$written: ${after(written)?}" == "$written: $expected"
+        }
+    }
+}
+
+test "files move between folders, and new folders appear for them" {
+    for (before, written, expected) in [
+        ("a b/c", "a>b/a", "b/ b/a=a b/c=b/c")
+        ("a", "a>new/deep/a", "new/ new/deep/ new/deep/a=a")
+        ("a", "a>new/a *new/", "new/ new/a=a")
+        ("old/x", "old>new", "new/ new/x=old/x")
+        ("old/x old/y", "old>new old/x>x", "new/ new/y=old/y x=old/x")
+        ("old/x", "-old old/x>x", "x=old/x")
+        ("a", "*b *c/ *d/e", "a=a b= c/ d/ d/e=")
+        ("src/x src/y/z", "src+copy", "copy/ copy/x=src/x copy/y/ copy/y/z=src/y/z src/ src/x=src/x src/y/ src/y/z=src/y/z")
+    ] {
+        provide { std.sys.MemFs, std.sys.Clock.Live } {
+            make_work(before)?
+            assert "$written: ${after(written)?}" == "$written: $expected"
+        }
+    }
+}
+
+test "if one step fails, everything is as it was" {
+    for written in [
+        "a>c b>d missing>e", "a+c b>d missing>e", "a>b b>a missing>e", "*new/ a>new/a missing>e", "a>taken", "*x taken+b", "a>x *taken"
+    ] {
+        provide { std.sys.MemFs, std.sys.Clock.Live } {
+            make_work("a b taken folder/inside")?
+            let before = files_now()?
+            let problem = after(written)?
+            assert problem.ends_with("Everything is as it was.")
+            assert "$written: ${files_now()?}" == "$written: $before"
+        }
+    }
+}
+
+test "deleted files go to the trash, with a note of where they were" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_work("a x/a")?
+        let trash = find_trash("/home/ada", "", false)
+        let assert .StepsDone { trashed, problem: .None, .. } = do_steps(1, steps("-a -x/a"), trash)
+        assert files_now()? == "x/"
+        // The first one is the deepest, and the second one needs another name.
+        assert trashed == [
+            iv.Moved { from: "/work/x/a", to: "/home/ada/.local/share/Trash/files/a" }
+            iv.Moved { from: "/work/a", to: "/home/ada/.local/share/Trash/files/a 2" }
+        ]
+        assert std.sys.Fs.read_text("/home/ada/.local/share/Trash/files/a")? == "x/a"
+        let note = std.sys.Fs.read_text("/home/ada/.local/share/Trash/info/a 2.trashinfo")?
+        assert note.starts_with("[Trash Info]\nPath=/work/a\nDeletionDate=20")
+        // Back again. The note goes too.
+        let back: Vec<iv.FileStep> = [.Move { from: trashed[1].to.clone(), to: "/work/a" }]
+        let assert .StepsDone { problem: .None, .. } = do_steps(1, back, trash)
+        assert files_now()? == "a=a x/"
+        assert std.sys.Fs.list("/home/ada/.local/share/Trash/info")?.len() == 1
+    }
+}
+
+test "a failure brings files back from the trash" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_work("a b")?
+        let trash = find_trash("/home/ada", "/data", true)
+        let assert .StepsDone { problem: .Some(_), .. } = do_steps(1, steps("-a b>a missing>c"), trash)
+        assert files_now()? == "a=a b=b"
+        assert std.sys.Fs.list("/home/ada/.Trash")?.is_empty()
+    }
+}
+
+/// Lets two files change their names, and a third one move. For a simulation that cuts the power at every step.
+priv layer ChangingNames: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
+    fn setup() fails { std.sys.IoError } {
+        make_work("a b c")?
+        // Otherwise the simulated power cut takes the folder away.
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/"))?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/work"))?
+    }
+    fn run() fails { std.sys.IoError } { let _ = do_steps(1, steps("a>b b>a c>folder/c"), .None) }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let all = files_now()?
+        all.contains("=a") && all.contains("=b") && all.contains("=c")
+    }
+}
+
+test "if the power goes in the middle, no file is lost" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Live, ChangingNames } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline() && sweep.passed()
+        assert sweep.edges() >= 6
+    }
+}

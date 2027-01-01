@@ -1,0 +1,175 @@
+/// Which line of a folder stands for which file.
+///
+/// The text has only names, and people change them in every way that Vim knows: `dd` and `p`, `:sort`, a macro, undo. Still,
+/// `notes.txt` that became `plan.txt` has to be the same file, and not one that is deleted and another one that is empty. So each
+/// line has a mark with the number of its file. Marks move along with edits, and come back with undo.
+///
+/// A mark goes away with its line. If the line comes back, by pasting or sorting, we know the file by the text that
+/// its line had last.
+namespace iv
+
+/// A line that somebody has copied or cut, and the file that it stood for.
+priv struct TakenLine { text: str, path: str, is_folder: bool }
+
+/// The marks are called `folder/0`, `folder/1` and so on, with the place of the file in `OpenFolder.files`.
+priv const FOLDER_MARK: str = "folder/"
+
+/// Call this after every change. `edits_before` is how many new edits the buffer had before it.
+priv fn follow_lines(mut editor: Editor, index: u64, edits_before: u64) {
+    let .Some(at) = folder_index(editor, editor.buffers[index].id) else { return }
+    let new_edits = editor.buffers[index].new_edits.len()
+    if new_edits == edits_before { return }
+    if new_edits == edits_before + 1 {
+        let last = editor.buffers[index].new_edits[edits_before].clone()
+        let keeps_lines = !last.changes.any { change => change.added.contains("\n") }
+        let count = vim.shown_lines(editor.buffers[index].text)
+        if keeps_lines && count == editor.folders.open[at].lines.len() {
+            for change in last.changes { follow_line(mut editor, at, index, last.move_position(change.start, .Before)) }
+        } else {
+            find_lines(mut editor, at, index, whole_new_lines(editor.buffers[index].text, last))
+        }
+    } else {
+        find_lines(mut editor, at, index, [NewLines { first: 0, end: vim.shown_lines(editor.buffers[index].text) }])
+    }
+}
+
+/// Something has changed within the line at this position, such as by typing.
+priv fn follow_line(mut editor: Editor, at: u64, index: u64, position: u64) {
+    let line = editor.buffers[index].text.line_at(position)
+    let .Some(.Some(file)) = editor.folders.open[at].lines.get_cloned(line) else { return }
+    editor.folders.open[at].files[file].text = editor.buffers[index].text.line(line)
+    mark_line(mut editor, index, line, file)
+}
+
+/// A mark is at the start of its line, and stays with what comes after it. So it is right wherever a new line comes in.
+priv fn mark_line(mut editor: Editor, index: u64, line: u64, file: u64) {
+    editor.buffers[index].marks.set("$FOLDER_MARK$file", editor.buffers[index].text.line_start(line), .After)
+}
+
+/// A file without a line may still have a mark, such as after `J`. It stays, so that undo finds the line again.
+priv fn mark_all_lines(mut editor: Editor, at: u64, index: u64) {
+    for line in 0..editor.folders.open[at].lines.len() {
+        if editor.folders.open[at].lines[line] is .Some(file) { mark_line(mut editor, index, line, file) }
+    }
+}
+
+/// Lines from `first` up to `end`.
+@derive(Copy)
+priv struct NewLines { first: u64, end: u64 }
+
+/// The lines that an edit has added as a whole, such as with `p`. What somebody types comes letter by letter, and isn't one
+/// of them: a new file can have a name that another one had before.
+priv fn whole_new_lines(text: edit.Text, last: edit.Edit) -> Vec<NewLines> {
+    let all: Vec<NewLines> = []
+    for change in last.changes {
+        if !change.added.contains("\n") { continue }
+        let start = last.move_position(change.start, .Before)
+        let end = start + change.added.len()
+        let first = text.line_at(start)
+        if text.line_start(first) < start { first += 1 }
+        // The end is the start of the next line, or it is in a line that was there before.
+        let last_line = text.line_at(end)
+        if text.line_end(last_line) == end && text.line_start(last_line) < end { last_line += 1 }
+        if first < last_line { all.push(NewLines { first, end: last_line }) }
+    }
+    all
+}
+
+/// Lines have come, gone or changed their order.
+priv fn find_lines(mut editor: Editor, at: u64, index: u64, new_lines: Vec<NewLines>) {
+    let names = lines_of(editor.buffers[index].text)
+    let lines = marked_lines(editor, at, index, names)
+    let lost = lost_files(editor.folders.open[at], lines)
+    for NewLines { first, end } in new_lines {
+        for line in first..std.num.min(end, names.len()) {
+            if lines[line] is .Some(_) || names[line].trim().is_empty() { continue }
+            lines[line] = lost.take(names[line])
+            if lines[line] is .None { lines[line] = taken_file(mut editor, at, names[line]) }
+        }
+    }
+    for line in 0..lines.len() {
+        if lines[line] is .Some(file) { editor.folders.open[at].files[file].text = names[line].clone() }
+    }
+    editor.folders.open[at].lines = move lines
+    mark_all_lines(mut editor, at, index)
+}
+
+/// Which file each line has by its mark. If an edit has pushed two marks into one line, its text says which one is right,
+/// and otherwise the one that is closer to the start of the line.
+priv fn marked_lines(editor: Editor, at: u64, index: u64, names: Vec<str>) -> Vec<Option<u64>> {
+    let lines: Vec<Option<u64>> = Vec.filled(names.len(), .None)
+    let files = editor.folders.open[at].files
+    let marks = editor.buffers[index].marks.list(FOLDER_MARK)
+    marks.sort_by { a, b => a.1.cmp(b.1).then(a.0.cmp(b.0)) }
+    for (name, position) in marks {
+        let file = std.num.parse_u64(name[FOLDER_MARK.len()..name.len()]) ?? files.len()
+        let line = editor.buffers[index].text.line_at(position)
+        if line >= lines.len() || file >= files.len() { continue }
+        if lines[line] is .Some(other) {
+            if files[other].text == names[line] || files[file].text != names[line] { continue }
+        }
+        lines[line] = .Some(file)
+    }
+    lines
+}
+
+/// Files that had a line a moment ago, or should have one, by what their lines said and by their names.
+priv struct LostFiles { by_text: Map<str, u64> = Map.new(), by_name: Map<str, u64> = Map.new(), found: Set<u64> = Set.new() }
+
+priv fn lost_files(folder: OpenFolder, lines: Vec<Option<u64>>) -> LostFiles {
+    let lost = LostFiles {}
+    for line in lines { if line is .Some(file) { let _ = lost.found.insert(file) } }
+    let add = Vec.new<u64>()
+    for i in 0..folder.files.len() { if folder.files[i].standing == .Here { add.push(i) } }
+    // The lines of a moment ago come last, so they count if two have had the same text.
+    for line in folder.lines { if line is .Some(file) { add.push(file) } }
+    for i in add {
+        if lost.found.contains(i) { continue }
+        lost.by_text.insert(folder.files[i].text.clone(), i)
+        lost.by_name.insert(name_in_list(folder.files[i]), i)
+    }
+    lost
+}
+
+/// The file for a line with this text. Each is given away only once.
+priv fn LostFiles.take(mut lost: LostFiles, text: str) -> Option<u64> {
+    for file in [lost.by_text.lookup(text), lost.by_name.lookup(text)] {
+        if file is .Some(i) && lost.found.insert(i) { return .Some(i) }
+    }
+    .None
+}
+
+/// What a line says about a file that nobody has given another name.
+priv fn name_in_list(file: ListedFile) -> str { if file.is_folder { "${short_name(file.path)}/" } else { short_name(file.path) } }
+
+/// Remembers the files of copied and cut lines. Call it after a key, before `follow_lines`: then we still know which files those were.
+priv fn remember_taken_lines(mut editor: Editor, index: u64) {
+    let .Some(at) = folder_index(editor, editor.buffers[index].id) else { return }
+    let text = taken_lines(editor.vim.registers) ?? { return }
+    if text == editor.folders.taken_text { return }
+    let folder = editor.folders.open[at]
+    let files: Map<str, u64> = Map.new()
+    for line in folder.lines { if line is .Some(file) { files.insert(folder.files[file].text.clone(), file) } }
+    let taken: Vec<TakenLine> = []
+    for line in text.lines() {
+        let .Some(file) = files.lookup(line) else { continue }
+        let ListedFile { path, is_folder, standing, .. } = folder.files[file]
+        if standing is .Here | .Elsewhere { taken.push(TakenLine { text: line.clone(), path: path.clone(), is_folder }) }
+    }
+    editor.folders.taken = move taken
+    editor.folders.taken_text = move text
+}
+
+/// Whole lines in the register that `p` reads, or on their way to the clipboard of the system.
+priv fn taken_lines(registers: vim.Registers) -> Option<str> {
+    if registers.copied is .Some(text) { return .Some(text.clone()) }
+    let register = registers.get("\"")?
+    if register.shape == .Lines { .Some(std.text.join(register.texts, "\n")) } else { .None }
+}
+
+/// A pasted line stands for the file that it was copied from, also if that was in another folder.
+priv fn taken_file(mut editor: Editor, at: u64, text: str) -> Option<u64> {
+    let taken = editor.folders.taken.find({ line => line.text == text })?
+    editor.folders.open[at].files.push(ListedFile { path: taken.path, is_folder: taken.is_folder, text: taken.text, standing: .Elsewhere })
+    .Some(editor.folders.open[at].files.len() - 1)
+}

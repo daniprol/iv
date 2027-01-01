@@ -51,6 +51,8 @@ pub struct Editor {
     /// Files that were in a window since iv started, the last one first.
     pub recent_files: Vec<str> = []
     pub help: Help = Help {}
+    /// The folders that somebody edits like a text.
+    priv folders: Folders = Folders {}
     priv sign_lists: Vec<SignList> = []
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
@@ -126,6 +128,7 @@ pub fn Editor.open(mut editor: Editor, name: str) {
         show_buffer(mut editor, open.id)
         return
     }
+    if show_open_folder(mut editor, path) { return }
     let buffer = edit.Buffer.new(editor.next_buffer, "")
     editor.next_buffer += 1
     buffer.path = .Some(path.clone())
@@ -190,11 +193,12 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     editor.sign_lists.retain { list => list.buffer != buffer }
     forget_code(mut editor, buffer)
     forget_served_text(mut editor, buffer)
+    forget_folder(mut editor, buffer)
     editor.buffers.retain { open => open.id != buffer }
 }
 
 priv fn is_needed(editor: Editor, buffer: edit.Buffer, shown: Vec<u64>) -> bool {
-    shown.contains(buffer.id) || editor.is_page(buffer.id) || buffer.path is .Some(_) || buffer.is_changed() || buffer.saving_revision is .Some(_)
+    shown.contains(buffer.id) || editor.is_page(buffer.id) || editor.is_folder(buffer.id) || buffer.path is .Some(_) || buffer.is_changed() || buffer.saving_revision is .Some(_)
 }
 
 /// Where a buffer is in `editor.buffers`, if it is still open.
@@ -237,7 +241,9 @@ pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> b
         move_folds(mut window, edit)
     }
     if editor.windows[editor.active].buffer == buffer { editor.vim.follow(edit) }
+    let edits_before = editor.buffers[index].new_edits.len()
     editor.buffers[index].apply(move edit, mut cursors)
+    follow_lines(mut editor, index, edits_before)
     for window in mut editor.windows {
         if window.buffer != buffer { continue }
         window.keep_cursors_in_text(editor.buffers[index].text)
@@ -256,6 +262,7 @@ priv fn cursors_in(editor: Editor, buffer: u64) -> edit.Selections {
 /// buffer, and the folds of all. `edits_before` is how many new edits there were before.
 priv fn follow_new_edits(mut editor: Editor, edits_before: u64) {
     let current = editor.current()
+    follow_lines(mut editor, current, edits_before)
     for i in 0..editor.windows.len() {
         let new_edits = editor.buffers[current].new_edits.len()
         if editor.windows[i].buffer != editor.buffers[current].id || edits_before == new_edits { continue }
