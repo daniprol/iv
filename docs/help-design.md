@@ -171,11 +171,20 @@ without a description.
 
 ## The website
 
-The same pages, made by [mdBook](https://rust-lang.github.io/mdBook/). It's one program without Node, has a search, reads `SUMMARY.md`, and knows notes such as `[!TIP]` since version 0.5. `tools/help` writes the
-reference as Markdown for it, with the normal values. GitHub Pages shows the result.
+The same pages, at <https://daniprol.github.io/iv/docs/>, made by [mdBook](https://rust-lang.github.io/mdBook/). It's one program without Node, has a search, reads `SUMMARY.md`, and knows notes such as
+`[!TIP]`. To see them on your computer:
+
+```sh
+tools/install_mdbook.sh
+tools/help/make_website.py
+python3 -m http.server -d website
+```
+
+Then open <http://127.0.0.1:8000/docs/>. `make_website.py` also fails if a link leads nowhere. `tools/reference` writes the reference as Markdown, with the normal values. The colours and letters are those of the
+front page, in `tools/help/book/night.css`. `.github/workflows/website.yml` puts everything online after each change on `main`, and then reads the published pages in three browsers.
 
 We thought again about a generator of our own, as the proposal wants. For help inside iv we do need a tool, the small one above. HTML, themes and a search in the
-browser are a second product, and would not make reading in iv any better. If the website needs to look like iv one day, mdBook takes our CSS.
+browser are a second product, and would not make reading in iv any better.
 
 ## What changed from the proposal
 
