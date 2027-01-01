@@ -62,6 +62,8 @@ def test_goes_back_to_a_project(iv, folder):
 
 def test_opens_a_project_on_the_desktop(iv, folder):
     """It starts `iv-window` in the folder of the project. This one only writes down where it was started."""
+    if WINDOWS:
+        return  # Only a real program can have this name there. tests/desktop/try_window.ps1 tries that one.
     for name in ["garden", "shed", "programs"]:
         (folder / name).mkdir()
     new, started = str(folder / "new"), str(folder / "started")

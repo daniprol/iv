@@ -4,6 +4,9 @@ on:
     branches: [claude/project-thread-lnux0q]
 permissions:
   contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   program:
     runs-on: windows-2025
@@ -17,51 +20,12 @@ jobs:
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - name: Build iv
         run: blood build app.main --release -o target/iv.exe
-      - name: Start
-        if: always()
-        shell: bash
-        run: |
-          target/iv.exe --version; target/iv.exe x </dev/null || true
-          "/c/Program Files/LLVM/bin/llvm-objdump" -p target/iv.exe | grep "DLL Name"
-      - name: The whole program
-        if: always()
+      - name: Try it as a person would
         shell: bash
         run: |
           pip install -q pywinpty
           python tests/tools/screen_tests.py
           python tests/whole/run.py target/iv.exe
-  window:
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Blood
-        shell: powershell
-        run: |
-          tools/install_blood.ps1
-          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
-      - name: Build iv-window
-        run: blood build app_window.main --release -o target/iv-window.exe
-      - name: Start
-        if: always()
-        shell: bash
-        run: |
-          ls -la target; target/iv-window.exe --version | cat
-      - name: Which libraries it needs
-        if: always()
-        shell: bash
-        run: '"/c/Program Files/LLVM/bin/llvm-objdump" -p target/iv-window.exe | grep "DLL Name"'
-      - name: Try it
-        if: always()
-        shell: powershell
-        run: tests/desktop/try_window.ps1 target/iv-window.exe picture.png
-      - name: Show the picture
-        if: always()
-        shell: bash
-        run: |
-          pip install -q pillow
-          python -c "from PIL import Image; i=Image.open('picture.png').convert('RGB'); print(i.size); i.save('p.jpg', quality=80)"
-          echo PICTURE; base64 -w 200 p.jpg; echo END
   test:
     runs-on: windows-2025
     timeout-minutes: 30
@@ -74,3 +38,55 @@ jobs:
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - name: Test
         run: blood test
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: powershell
+        run: |
+          tools/install_blood.ps1
+          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
+      - name: Build
+        shell: powershell
+        run: tools/package.ps1
+      - name: Which libraries they need
+        shell: bash
+        run: |
+          for p in iv iv-window; do "/c/Program Files/LLVM/bin/llvm-objdump" -p target/release/iv/$p.exe | grep "DLL Name" | tr '\n' ' '; done
+          ls -la target/release target/release/iv
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: |
+            target/release/*.zip
+            target/release/checksums.txt
+      - name: Test the installer
+        if: always()
+        shell: powershell
+        run: tests/whole/install_on_windows.ps1
+      - name: Try the window
+        if: always()
+        shell: powershell
+        run: tests/desktop/try_window.ps1 target/release/iv/iv-window.exe picture.png
+      - name: Show the picture
+        if: always()
+        shell: bash
+        run: |
+          pip install -q pillow
+          python -c "from PIL import Image; i=Image.open('picture.png').convert('RGB'); print(i.size); i.save('p.jpg', quality=80)"
+          echo PICTURE; base64 -w 200 p.jpg; echo END
+  new-windows:
+    needs: release
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: release-windows, path: target/release }
+      - name: Install it in a Windows that has nothing else
+        shell: powershell
+        run: |
+          docker run --rm -v "${PWD}:C:\project" -e IV_DOWNLOADS=file:///C:/project/target/release mcr.microsoft.com/windows/servercore:ltsc2025 powershell -Command "`$ErrorActionPreference = 'Stop'; Test-Path C:\Windows\System32\vcruntime140.dll; C:\project\install.ps1 -Yes; & `$env:LOCALAPPDATA\Programs\iv\iv.exe --version; & `$env:LOCALAPPDATA\Programs\iv\iv.exe uninstall --yes; exit `$LASTEXITCODE"
+          exit $LASTEXITCODE
