@@ -68,6 +68,8 @@ priv fn add_cursor(mut state: State, position: u64) {
 priv fn open_line(mut state: State, mut buffer: edit.Buffer, command: Command, side: Side) -> Outcome {
     let line = buffer.text.line_at(cursor(state))
     add_line(mut state, mut buffer, line, side)
+    let start = buffer.text.line_start(buffer.text.line_at(cursor(state)))
+    state.touched = .Some(Touched { start, end: cursor(state), last: cursor(state) })
     let has_indent = !is_line_start(buffer.text, cursor(state))
     let _ = insert_at(mut state, cursor(state), command)
     state.insert.opens_lines = true
@@ -148,17 +150,15 @@ priv fn run_insert_word(mut state: State, mut buffer: edit.Buffer, word: Word, a
 /// Escape.
 priv fn end_insert(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
     repeat_insert(mut state, mut buffer)
+    if state.touched is .Some(touched) { state.touched = .Some(Touched { was_typed: true, ..touched }) }
     if state.insert.has_fresh_indent { remove_fresh_indent(mut state, mut buffer) }
     if !state.insert.is_resumed { remember_typed(mut state.registers, state.insert.text) }
-    if state.insert.is_block {
-        state.cursors = edit.Selections.one(state.cursors.all[0].head)
-        state.insert.is_block = false
-    }
+    let place = leave_block(mut state)
     buffer.marks.set("^", state.cursors.head())
-    if state.insert.returns_to is .Some(place) {
+    if place is .Some(start) {
         state.mode = .Normal
         state.current = 0
-        move_cursor(mut state, buffer, place)
+        move_cursor(mut state, buffer, start)
         return .Done
     }
     for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
@@ -166,6 +166,13 @@ priv fn end_insert(mut state: State, mut buffer: edit.Buffer, _command: Command)
         leave_typing_place(mut state, buffer)
         .Done
     }
+}
+
+/// A block had a cursor in each line, to type in all of them. Only the first one stays. Answers where it has to go.
+priv fn leave_block(mut state: State) -> Option<u64> {
+    if state.insert.is_block { state.cursors = edit.Selections.one(state.cursors.all[0].head) }
+    state.insert.is_block = false
+    std.mem.take(mut state.insert.returns_to)
 }
 
 /// Goes from between two characters to the one before.
@@ -179,6 +186,7 @@ priv fn repeat_insert(mut state: State, mut buffer: edit.Buffer) {
     let keys = state.insert.keys.clone()
     let count = state.insert.count
     state.insert.count = 1
+    let text = state.insert.text.clone()
     for _i in 1..count {
         if state.insert.opens_lines {
             let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
@@ -186,10 +194,9 @@ priv fn repeat_insert(mut state: State, mut buffer: edit.Buffer) {
                 .Done
             }
         }
-        let text = state.insert.text.clone()
         let _ = press_again(mut state, mut buffer, keys)
-        state.insert.text = move text
     }
+    state.insert.text = move text
 }
 
 priv fn remove_fresh_indent(mut state: State, mut buffer: edit.Buffer) {
@@ -212,6 +219,7 @@ priv fn pause_insert(mut state: State, mut buffer: edit.Buffer, _command: Comman
     }
     remember_typed(mut state.registers, state.insert.text)
     buffer.end_step()
+    if leave_block(mut state) is .Some(start) { state.cursors = edit.Selections.one(start) }
     let at_line_end = state.cursors.all.map { cursor => is_line_end(buffer.text, cursor.head) }
     state.pause = .Some(Pause { mode: state.mode, keeps_columns: state.insert.keeps_columns, at_line_end })
     for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
