@@ -1,0 +1,120 @@
+/// Queries: questions about a tree, such as "where are the names of functions?".
+///
+/// They are written in Tree-sitter's own language. `(function_item name: (identifier) @function)` finds such a node
+/// and calls its name `function`. That is a capture. Conditions such as `(#eq? @function "main")` can follow.
+/// https://tree-sitter.github.io/tree-sitter/using-parsers/queries describes the language.
+namespace parser
+
+/// Something that a query has found. Goes from `start` to `end`.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Capture {
+    /// Captures that were found together have the same number here.
+    pub match_number: u32
+    /// Which pattern of the query has found it. Later ones are usually more exact.
+    pub pattern: u32
+    /// Its name, as an index in `query.names`.
+    pub name: u32
+    pub start: u32
+    pub end: u32
+}
+
+/// Lives in the memory of Tree-sitter, like a tree. Making one takes up to a few milliseconds, so keep it.
+pub struct Query {
+    priv raw: CQuery
+    /// The names of its captures.
+    pub names: Vec<str>
+    priv patterns: Vec<Pattern>
+}
+
+/// What a pattern of a query says besides its shape.
+priv struct Pattern {
+    conditions: Vec<Condition> = []
+    /// What `(#set! name value)` says.
+    properties: Vec<(str, str)> = []
+}
+
+/// A query that we can't read. `at` is where in its source.
+@derive(Eq, Show)
+pub struct BadQuery { pub at: u64, pub problem: str }
+
+pub fn Query.new(grammar: Grammar, source: str) -> Query needs { TreeSitter } fails { BadQuery } {
+    let at: u32 = 0
+    let problem: u32 = 0
+    let .Some(raw) = TreeSitter.new_query(grammar, source, source.len().to_u32(), mut at, mut problem) else {
+        fail BadQuery { at: at.to_u64(), problem: query_problem(problem) }
+    }
+    let names: Vec<str> = []
+    for number in 0..TreeSitter.capture_count(raw) { names.push(capture_name(raw, number)) }
+    let patterns: Vec<Pattern> = []
+    for number in 0..TreeSitter.pattern_count(raw) {
+        let pattern = read_pattern(raw, number) catch { BadQuery { problem, .. } => {
+            TreeSitter.delete_query(raw)
+            fail BadQuery { at: 0, problem: "pattern ${number + 1}: $problem" }
+        } }
+        patterns.push(move pattern)
+    }
+    Query { raw, names: move names, patterns: move patterns }
+}
+
+pub fn Query.close(move query: Query) needs { TreeSitter } { TreeSitter.delete_query(query.raw) }
+
+/// Everything that the query finds between `start` and `end`, in the order of the text. What only begins or ends there
+/// counts too.
+pub fn Query.captures(query: Query, tree: Tree, text: str, start: u64, end: u64) -> Vec<Capture> needs { TreeSitter } {
+    let all: Vec<Capture> = []
+    let search = TreeSitter.new_search()
+    defer TreeSitter.delete_search(search)
+    TreeSitter.start_search(search, query.raw, tree.raw, start.to_u32(), end.to_u32())
+    let found = Vec.filled(MAX_CAPTURES, Capture { match_number: 0, pattern: 0, name: 0, start: 0, end: 0 })
+    loop {
+        let count = TreeSitter.next_match(search, mut found)
+        // A negative number means that there are no more.
+        if count < 0 { return all }
+        if count == 0 { continue }
+        let captures = found.slice(0, count.to_u64())
+        let pattern = captures[0].pattern.to_u64()
+        if query.patterns[pattern].fits(captures, text) { all.append_move(move captures) }
+    }
+}
+
+/// What the query says about a pattern with `(#set! name value)`.
+pub fn Query.property(query: Query, pattern: u64, name: str) -> Option<str> {
+    for property in query.patterns[pattern].properties {
+        if property.0 == name { return .Some(property.1.clone()) }
+    }
+    .None
+}
+
+/// How many captures we take from one match. Only a query that collects a long list has more.
+priv const MAX_CAPTURES: u64 = 64
+
+/// Names and texts in queries are short, except long lists for a regular expression.
+priv const MAX_QUERY_TEXT: u64 = 16384
+
+priv fn capture_name(raw: CQuery, number: u32) -> str needs { TreeSitter } {
+    let bytes = Vec.filled(MAX_QUERY_TEXT, 0u8)
+    let length = TreeSitter.capture_name(raw, number, mut bytes)
+    text_of(bytes, length)
+}
+
+priv fn query_text(raw: CQuery, number: u32) -> str needs { TreeSitter } {
+    let bytes = Vec.filled(MAX_QUERY_TEXT, 0u8)
+    let length = TreeSitter.query_text(raw, number, mut bytes)
+    text_of(bytes, length)
+}
+
+priv fn text_of(bytes: Vec<u8>, length: u32) -> str {
+    std.text.from_utf8_lossy(bytes[0..std.num.min(length.to_u64(), bytes.len())])
+}
+
+/// The numbers are those of Tree-sitter.
+priv fn query_problem(number: u32) -> str {
+    match number {
+        1 => "this isn't written like a query"
+        2 => "the language has no such node"
+        3 => "the language has no such field"
+        4 => "there is no capture with this name"
+        5 => "no tree can look like this"
+        _ => "the grammar is too old or too new"
+    }
+}

@@ -26,5 +26,5 @@ if git grep --untracked -n 'std\.Unsafe' -- '*.blood' ':!.claude'; then fail "No
 
 echo "== the whole program"
 blood build app.main --release -o target/iv
-python3 tests/whole/first_steps.py target/iv
-python3 tests/whole/files.py target/iv
+python3 tests/tools/screen_tests.py
+python3 tests/whole/run.py target/iv

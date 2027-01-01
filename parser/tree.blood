@@ -1,45 +1,53 @@
-/// Texts as trees: a function contains parameters and a block, a block contains statements, and so on.
+/// Texts as trees: a file contains functions, a function contains parameters and a block, and so on.
+///
+/// Tree-sitter builds them. It also finds its way in a text that has mistakes, as every text has while somebody
+/// types. After an edit it only reads again what has changed.
 namespace parser
 
-/// A language that Tree-sitter can read. It is a pointer to tables that are part of the program.
+/// A language that Tree-sitter can read. Points to tables that are part of the program.
 @repr(transparent) @derive(Copy)
 pub struct Grammar { priv raw: u64 }
 
-@repr(transparent) @derive(Copy)
-priv struct CParser { priv raw: u64 }
+/// A text as a tree. Lives in the memory of Tree-sitter, so somebody has to `close` it.
+pub struct Tree { priv raw: CTree }
 
-@repr(transparent) @derive(Copy)
-priv struct CTree { priv raw: u64 }
-
-/// A change of a text, for Tree-sitter. Rows and columns are counted from 0, and columns in bytes.
-@repr(C) @derive(Copy)
-priv struct CEdit {
-    start: u32, old_end: u32, new_end: u32
-    start_point: Point, old_end_point: Point, new_end_point: Point
-}
-
+/// A place in a text. Counts from 0, and columns in bytes.
 @repr(C) @derive(Copy, Eq, Show)
-pub struct Point { pub row: u32, pub column: u32 }
+pub struct Point { pub line: u32, pub column: u32 }
 
-@repr(C) @derive(Copy)
-pub struct Range { pub start_point: Point, pub end_point: Point, pub start: u32, pub end: u32 }
+/// A part of a text. `start` and `end` are positions.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Part { pub start_point: Point, pub end_point: Point, pub start: u32, pub end: u32 }
 
-pub shareable extern service Sys {
-    fn ts_parser_new() -> CParser = "ts_parser_new"
-    fn ts_parser_delete(parser: CParser) -> () = "ts_parser_delete"
-    fn ts_parser_set_language(parser: CParser, grammar: Grammar) -> bool = "ts_parser_set_language"
-    fn ts_parser_parse_string(parser: CParser, old: Option<CTree>, @ptr text: [u8], length: u32) -> Option<CTree> = "ts_parser_parse_string"
-    fn ts_tree_delete(tree: CTree) -> () = "ts_tree_delete"
-    fn ts_tree_edit(tree: CTree, edit: CEdit) -> () = "ts_tree_edit"
-    fn json() -> Grammar = "tree_sitter_json"
+/// The bytes from `start` to `old_end` were replaced, and what is there now ends at `new_end`.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct TreeEdit {
+    pub start: u32, pub old_end: u32, pub new_end: u32
+    pub start_point: Point, pub old_end_point: Point, pub new_end_point: Point
 }
 
-test "x" {
-    provide { Sys } {
-        let p = Sys.ts_parser_new()
-        assert Sys.ts_parser_set_language(p, Sys.json())
-        let text = "[1, 2]"
-        let tree = Sys.ts_parser_parse_string(p, .None, text, 6)
-        assert tree is .Some(_)
-    }
+/// Reads a text. `old` is the tree from before the last edits, and makes it much faster. Before that, tell it about them
+/// with `edit`.
+///
+/// If `parts` isn't empty, only these parts of the text are read, as if there was nothing between them. That's for a
+/// language inside another one, such as JavaScript in HTML.
+pub fn Tree.read(grammar: Grammar, text: str, old: Option<Tree> = .None, parts: Vec<Part> = []) -> Option<Tree>
+    needs { TreeSitter } {
+    if text.len() > MAX_TEXT { return .None }
+    let parser = TreeSitter.new_parser()
+    defer TreeSitter.delete_parser(parser)
+    // It says no to a grammar that is too old or too new, and to parts that aren't sorted.
+    if !TreeSitter.set_grammar(parser, grammar) { return .None }
+    if !parts.is_empty() && !TreeSitter.set_parts(parser, parts, parts.len().to_u32()) { return .None }
+    let old_tree: Option<CTree> = if old is .Some(tree) { .Some(tree.raw) } else { .None }
+    let .Some(raw) = TreeSitter.parse(parser, old_tree, text, text.len().to_u32()) else { return .None }
+    .Some(Tree { raw })
 }
+
+/// Tells the tree what has changed in its text. Then it is only good for `read`.
+pub fn Tree.edit(tree: Tree, edit: TreeEdit) needs { TreeSitter } { TreeSitter.edit_tree(tree.raw, edit) }
+
+pub fn Tree.close(move tree: Tree) needs { TreeSitter } { TreeSitter.delete_tree(tree.raw) }
+
+/// Tree-sitter counts with 32 bits.
+priv const MAX_TEXT: u64 = 4_000_000_000

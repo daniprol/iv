@@ -1,0 +1,103 @@
+/// What Insert and Replace mode take away from the text: Backspace, `Ctrl-W`, `Ctrl-U` and Delete.
+namespace vim
+
+priv fn delete_before(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let head = cursor(state)
+    if head == 0 { return .Failed }
+    if state.mode == .Replace {
+        restore_before(mut state, mut buffer)
+        return .Done
+    }
+    let (start, blanks) = start_of_step(state, buffer.text)
+    forget_text(mut state, head - start)
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end: head, added: blanks }] })
+    .Done
+}
+
+/// Where Backspace deletes from, and the blanks that stay. In the indentation, and with `softtabstop`, it can take
+/// several blanks at once.
+priv fn start_of_step(state: State, text: edit.Text) -> (u64, str) {
+    let head = cursor(state)
+    let one = (text.previous(head), "")
+    let line_start = text.line_start(text.line_at(head))
+    let before = text.slice(line_start, head)
+    if !before.ends_with(" ") && !before.ends_with("\t") { return one }
+    let step = if is_in_indent(text, head) { shift_step(state.options) } else if was_space_typed(state) { 0 } else {
+        state.options.softtabstop
+    }
+    if step == 0 { return one }
+    let wanted = (cells(before, state.options.tabstop) - 1) / step * step
+    let length = before.len()
+    while length > 0 && (before.byte(length - 1) is ' ' | '\t') && cells(before[0..length], state.options.tabstop) > wanted { length -= 1 }
+    (line_start + length, " ".repeat(std.u64.saturating_sub(wanted, cells(before[0..length], state.options.tabstop))))
+}
+
+/// Whether the key before this Backspace was a space. One that was typed goes alone.
+priv fn was_space_typed(state: State) -> bool {
+    let keys = state.insert.keys.len()
+    keys > 1 && state.insert.keys[keys - 2].name == " "
+}
+
+/// Backspace in Replace mode brings back what was there.
+priv fn restore_before(mut state: State, mut buffer: edit.Buffer) {
+    let head = cursor(state)
+    let before = buffer.text.previous(head)
+    let old: Option<Option<str>> = .None
+    if state.current < state.insert.replaced.len() { old = state.insert.replaced[state.current].try_pop() }
+    if old is .Some(original) {
+        let added = original.clone() ?? ""
+        forget_text(mut state, head - before)
+        apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: before, end: head, added }] })
+    }
+    // If nothing was typed here, the cursor only moves.
+    place_cursor(mut state, before)
+}
+
+priv fn delete_after(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let head = cursor(state)
+    if head >= text_end(buffer.text) { return .Failed }
+    apply(mut state, mut buffer, edit.Edit.delete(head, buffer.text.next(head)))
+    .Done
+}
+
+priv fn delete_word_before(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let head = cursor(state)
+    if head == 0 { return .Failed }
+    delete_back_to(mut state, mut buffer, std.num.max(word_before(buffer.text, head, false), line_start_before(buffer.text, head)))
+}
+
+priv fn delete_line_before(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let head = cursor(state)
+    if head == 0 { return .Failed }
+    let start = line_start_before(buffer.text, head)
+    // The indentation goes only if there is nothing else left.
+    if state.options.autoindent && !is_in_indent(buffer.text, head) { start = first_not_blank(buffer.text, buffer.text.line_at(head)) }
+    delete_back_to(mut state, mut buffer, start)
+}
+
+/// The start of the line. From there, the end of the line before.
+priv fn line_start_before(text: edit.Text, position: u64) -> u64 {
+    if is_line_start(text, position) { position - 1 } else { text.line_start(text.line_at(position)) }
+}
+
+/// Deletes from `start` to the cursor, but stops once where the typing began.
+priv fn delete_back_to(mut state: State, mut buffer: edit.Buffer, start: u64) -> Outcome {
+    let head = cursor(state)
+    let stop = std.num.max(start, typed_from(state, buffer.text) ?? start)
+    if state.mode == .Replace {
+        while cursor(state) > stop { restore_before(mut state, mut buffer) }
+        return .Done
+    }
+    forget_text(mut state, head - stop)
+    apply(mut state, mut buffer, edit.Edit.delete(stop, head))
+    .Done
+}
+
+/// Where the cursor at work began to type in its line, if that is before the cursor.
+priv fn typed_from(state: State, text: edit.Text) -> Option<u64> {
+    let head = cursor(state)
+    let lines = state.insert.text.split("\n")
+    let typed = lines[lines.len() - 1].len()
+    if typed == 0 || is_line_start(text, head) { return .None }
+    .Some(std.num.max(std.u64.saturating_sub(head, typed), text.line_start(text.line_at(head))))
+}

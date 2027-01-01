@@ -1,0 +1,62 @@
+/// The command `.`: presses the keys of the last change again.
+///
+/// So it means the same as before, and not the same text: after `daw`, `.` deletes whatever word is at the
+/// cursor. Neovim does the same since 0.13, also for what was selected in Visual mode.
+namespace vim
+
+priv struct Repeat {
+    count: Option<u64> = .None
+    /// The last change, and what was typed in Insert mode after it. Empty if nothing has changed yet.
+    keys: Vec<Key> = []
+    /// Since Visual mode began.
+    visual: Vec<Key> = []
+    /// The keys come from here now, and not from somebody who types.
+    is_running: bool = false
+}
+
+/// Takes note of a command that is about to run. `typed` is all of its keys, with the counts.
+priv fn remember_command(mut state: State, command: Command, typed: Vec<Key>, was_visual: bool) {
+    if state.repeat.is_running { return }
+    if was_visual { state.repeat.visual.append_cloned(typed) }
+    if !changes_text(command) { return }
+    state.repeat.count = if was_visual { .None } else { command.count }
+    state.repeat.keys = if was_visual { state.repeat.visual.clone() } else { command.keys.clone() }
+}
+
+priv fn changes_text(command: Command) -> bool {
+    if command.operator is .Some(operator) { return operator.changes }
+    match command.word.means {
+        .Operator(operator) => operator.changes
+        .Action(action) => action.changes
+        .Motion(_) | .Object(_) | .Short(_) | .Lines | .InsertMove(_) | .Window => false
+    }
+}
+
+/// The action `.`. A count replaces the one from before, also for the next time.
+priv fn repeat_last(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    if state.repeat.keys.is_empty() { return .Failed }
+    if command.count is .Some(_) { state.repeat.count = command.count }
+    use_next_number(mut state.repeat.keys)
+    let keys = if state.repeat.count is .Some(count) { vim.keys("$count") } else { [] }
+    keys.append_cloned(state.repeat.keys)
+    press_again(mut state, mut buffer, keys)
+}
+
+/// Presses keys that are not typed by anybody. Stops if one of them makes no sense.
+priv fn press_again(mut state: State, mut buffer: edit.Buffer, keys: Vec<Key>) -> Outcome {
+    let was_running = state.repeat.is_running
+    state.repeat.is_running = true
+    let outcome = Outcome.Done
+    for key in keys {
+        outcome = press_key(mut state, key, mut buffer)
+        if outcome is .Failed | .Unknown { break }
+    }
+    state.repeat.is_running = was_running
+    outcome
+}
+
+/// `"1p` and then `.` pastes `"2`, and so on. That finds something you deleted a while ago.
+priv fn use_next_number(mut keys: Vec<Key>) {
+    if keys.len() < 2 || keys[0].name != "\"" { return }
+    if digit(keys[1]) is .Some(number) && number > 0 && number < 9 { keys[1] = Key.new("${number + 1}") }
+}
