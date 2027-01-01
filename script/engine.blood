@@ -10,6 +10,8 @@ pub struct Engine {
     /// Files that the engine itself reads or writes.
     priv files: Vec<FileJob> = []
     priv settings_are_done: bool = false
+    /// They have run, so what they have set is there.
+    priv project_has_settings: bool = false
     /// The settings of the project, if they were there before yours were done.
     priv project_source: Option<str> = .None
     /// Jobs of scripts that were forgotten. Nobody wants their results any more.
@@ -126,11 +128,26 @@ priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) 
         }
         .Reload => reload(mut engine, mut editor)
         .Trust => read_file(mut engine, mut editor, PROJECT_FILE, .TrustProject)
+        .EnterFolder => enter_project(mut engine, mut editor)
+    }
+}
+
+priv fn reload(mut engine: Engine, mut editor: iv.Editor) {
+    start_again(mut engine, mut editor)
+    engine.reloading = true
+}
+
+/// iv works in another project now. Its settings run after yours, and nothing stays of those of the last project.
+priv fn enter_project(mut engine: Engine, mut editor: iv.Editor) {
+    if engine.project_has_settings {
+        start_again(mut engine, mut editor)
+    } else {
+        read_file(mut engine, mut editor, PROJECT_FILE, .LookAtProject)
     }
 }
 
 /// Starts again with a new machine, so that nothing is left of the old settings.
-priv fn reload(mut engine: Engine, mut editor: iv.Editor) {
+priv fn start_again(mut engine: Engine, mut editor: iv.Editor) {
     let forgotten = std.mem.take(mut engine.forgotten)
     for waiting in engine.waiting {
         if waiting.wait is .Job { job } {
@@ -143,7 +160,6 @@ priv fn reload(mut engine: Engine, mut editor: iv.Editor) {
     let jobs = ask_for_settings(engine.folders, mut editor)
     engine = Engine.start(engine.folders.clone(), jobs, mut editor)
     engine.forgotten = move forgotten
-    engine.reloading = true
 }
 
 priv fn finish_reload(mut engine: Engine, mut editor: iv.Editor) {
@@ -256,7 +272,8 @@ priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, resul
             look_at_project(mut engine, mut editor)
         }
         .CheckTrust { source } => {
-            if is_trusted(text, engine.folders.project, source) {
+            if is_trusted(text, editor.folder, source) {
+                engine.project_has_settings = true
                 let progress = start_source(mut engine.machine, mut editor, source, PROJECT_FILE)
                 take_note(mut engine, mut editor, progress, .Project)
             } else {
@@ -267,10 +284,11 @@ priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, resul
         .AddTrust { source } => {
             // If we couldn't read the list, writing it would lose what is in there.
             if (is_there || is_missing) && list_path(engine.folders) is .Some(path) {
-                let list = add_trust(text, engine.folders.project, source)
+                let list = add_trust(text, editor.folder, source)
                 let job = editor.start_job(.WriteText { path, text: list })
                 engine.files.push(FileJob { job, next: .FinishTrust })
             }
+            engine.project_has_settings = true
             engine.run(mut editor, source, PROJECT_FILE)
         }
         .FinishTrust => {}
