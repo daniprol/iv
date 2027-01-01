@@ -23,7 +23,11 @@ the same place.
 
 ## In the terminal
 
-iv tells you the format and the size of the image. To see it, type `:desktop photo.jpg`, which opens it in [a window](window.md).
+In [kitty](https://sw.kovidgoyal.net/kitty) and [Ghostty](https://ghostty.org), iv shows images too, with the same keys and the same mouse. This also works over SSH, but not in
+tmux.
+
+Other terminals can't show them, or not well enough. There, iv tells you the format and the size of the image. To see it, type `:desktop photo.jpg`, which opens it in
+[a window](window.md).
 
 ## What iv can show
 

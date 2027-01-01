@@ -48,14 +48,23 @@ pub struct ImageOrder {
     pub height: u64
     /// Whether the squares behind transparent parts are light or dark.
     pub is_light: bool
+    pub form: PixelForm
 }
 
-/// What a worker has made. There are four bytes for each pixel: red, green, blue, and 255.
+/// How a frontend wants to have the pixels.
+@derive(Copy, Eq, Show)
+pub enum PixelForm {
+    /// Four bytes for each pixel: red, green, blue, and 255.
+    Plain
+    /// A PNG file. It is smaller, for a terminal that may be far away.
+    Png
+}
+
+/// What a worker has made.
 pub struct ImagePixels {
     /// The number of the piece in `PlacedPiece`.
     pub piece: u64
-    pub width: u64
-    pub height: u64
+    pub order: ImageOrder
     pub bytes: Vec<u8>
 }
 
@@ -65,7 +74,7 @@ pub struct Viewing {
     priv views: Vec<ImageView> = []
     /// How many pixels of the screen a column and a row have. Nothing if the frontend can't show images.
     priv cell: Option<PixelSize> = .None
-    /// New pieces. The frontend takes them out and passes them on to the graphics card.
+    /// New pieces. The frontend takes them out, passes them on to the graphics card, and then calls `Editor.use_piece`.
     pub new_pixels: Vec<ImagePixels> = []
     priv next_piece: u64 = 1
 }
@@ -120,26 +129,41 @@ priv fn forget_image(mut editor: Editor, buffer: u64) {
     editor.viewing.views.retain { view => view.buffer != buffer }
 }
 
-/// A worker has made what we asked for. Somebody may have moved on since then, but it is still a part of the same image.
+/// A worker has made what we asked for.
 priv fn take_pixels(mut editor: Editor, order: ImageOrder, move bytes: Vec<u8>) {
     let .Some(image) = editor.image_of(order.buffer) else { return }
     if image.version != order.version { return }
-    let id = editor.viewing.next_piece
+    editor.viewing.new_pixels.push(ImagePixels { piece: editor.viewing.next_piece, order: order.clone(), bytes: move bytes })
+    editor.viewing.next_piece += 1
+}
+
+/// The screen has a new piece now, so from the next picture on it replaces the one before. Somebody may have moved on since we
+/// asked for it, but it is still a part of the same image.
+pub fn Editor.use_piece(mut editor: Editor, piece: u64, order: ImageOrder) {
     for view in mut editor.viewing.views {
         if view.window != order.window || view.buffer != order.buffer { continue }
-        let piece = Piece { id, area: order.area }
+        let new = Piece { id: piece, area: order.area }
         match order.layer {
-            .Whole => view.whole = .Some(piece)
-            .Visible => view.visible = .Some(piece)
+            .Whole => view.whole = .Some(new)
+            .Visible => view.visible = .Some(new)
         }
     }
-    editor.viewing.next_piece += 1
-    editor.viewing.new_pixels.push(ImagePixels { piece: id, width: order.width, height: order.height, bytes: move bytes })
+}
+
+/// The screen has lost all pieces, so we have to ask for them again.
+pub fn Editor.forget_pieces(mut editor: Editor) {
+    editor.viewing.new_pixels.clear()
+    for view in mut editor.viewing.views {
+        view.whole = .None
+        view.visible = .None
+        view.whole_order = .None
+        view.visible_order = .None
+    }
 }
 
 /// Asks for the pixels that the windows lack. A frontend that can show images calls this before each picture, and says how
 /// many pixels of the screen a column and a row have.
-pub fn Editor.order_images(mut editor: Editor, cell: PixelSize) {
+pub fn Editor.order_images(mut editor: Editor, cell: PixelSize, form: PixelForm = .Plain) {
     editor.viewing.cell = .Some(cell)
     if editor.viewing.images.is_empty() { return }
     // Windows may be closed, or show something else by now.
@@ -155,7 +179,7 @@ pub fn Editor.order_images(mut editor: Editor, cell: PixelSize) {
         let .Some(index) = editor.index_of(buffer) else { continue }
         let sketch = ImageOrder {
             window, buffer, path: editor.buffers[index].path.clone() ?? "", version: image.version
-            layer: .Whole, area: whole_area(file), width: 0, height: 0, is_light
+            layer: .Whole, area: whole_area(file), width: 0, height: 0, is_light, form
         }
         for order in move new_orders(mut editor.viewing.views[v], file, size, sketch) { editor.requests.push(.DrawImage { order }) }
     }

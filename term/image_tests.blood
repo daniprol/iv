@@ -1,0 +1,88 @@
+namespace term
+
+/// Cells of 10 × 20 pixels.
+priv const SIZE: Size = Size { columns: 80, rows: 24, cell_width: 10, cell_height: 20 }
+/// A window with 40 columns and 10 rows for the image. It starts in the fifth column and the third row.
+priv const PLACE: iv.Place = iv.Place { window: 1, column: 4, row: 2, columns: 40, rows: 11 }
+
+priv fn window_with(piece: iv.PlacedPiece) -> view.Picture {
+    let status = view.StatusLine { mode: "", parts: [] }
+    let window = view.WindowPicture { id: 1, place: PLACE, rows: [], pieces: [piece], status, has_tildes: false, is_active: true }
+    view.Picture { windows: [window], last_line: view.LastLine { text: "" }, boxes: [] }
+}
+
+/// The parts of the code that say where the image comes from and where it goes.
+priv fn place_of_piece(x: f64, y: f64, width: f64, height: f64, sent: Sent) -> str {
+    place_code(iv.PlacedPiece { piece: 1, x, y, width, height }, sent, PLACE, SIZE, 0)
+}
+
+priv fn sent(width: u64, height: u64) -> Sent { Sent { piece: 1, width, height } }
+
+priv fn waiting(text: str) -> Sending {
+    let area = iv.ImageArea { x: 0, y: 0, width: 30, height: 20 }
+    let order = iv.ImageOrder {
+        window: 1, buffer: 1, path: "a.png", version: 1, layer: .Whole, area, width: 30, height: 20, is_light: false, form: .Png
+    }
+    Sending { piece: 1, order, text: text.clone(), sent: 0 }
+}
+
+test "an image starts in the cell where it belongs, and at the right pixel of it" {
+    let code = place_of_piece(25.0, 47.0, 100.0, 60.0, sent(100, 60))
+    assert code.starts_with("\x1b[5;7H")
+    assert code.contains(",x=0,y=0,w=100,h=60,X=5,Y=7,")
+}
+
+test "only the part inside the window is visible" {
+    let code = place_of_piece(-30.0, -20.0, 1000.0, 600.0, sent(1000, 600))
+    assert code.starts_with("\x1b[3;5H")
+    assert code.contains(",x=30,y=20,w=400,h=200,X=0,Y=0,")
+    assert place_of_piece(400.0, 0.0, 10.0, 10.0, sent(10, 10)).is_empty()
+}
+
+test "a piece in another size is stretched until the right one is there" {
+    assert place_of_piece(0.0, 0.0, 200.0, 100.0, sent(100, 50)).contains(",x=0,y=0,w=100,h=50,c=20,r=5,")
+}
+
+test "a large image goes out in portions, and is used when all of it is there" {
+    let editor = iv.Editor.new()
+    let images = Images { waiting: [waiting("a".repeat(PORTION + 10))] }
+    let first = next_portion(mut images, mut editor)
+    assert first.contains("a=t,f=100,") && !first.contains("m=0")
+    assert is_half_sent(images) && images.there.is_empty()
+    let second = next_portion(mut images, mut editor)
+    assert second == "\x1b_Gq=2,m=0;${"a".repeat(10)}\x1b\\"
+    assert !is_half_sent(images) && images.there.len() == 1
+}
+
+test "a picture that stays the same needs no codes" {
+    let picture = window_with(iv.PlacedPiece { piece: 1, x: 0.0, y: 0.0, width: 100.0, height: 60.0 })
+    let images = Images { there: [sent(100, 60)], size: SIZE }
+    assert !place_codes(mut images, picture, .None, false).is_empty()
+    assert place_codes(mut images, picture, .None, false).is_empty()
+}
+
+test "a list without a colour of its own hides the image and brings it back" {
+    let picture = window_with(iv.PlacedPiece { piece: 1, x: 0.0, y: 0.0, width: 100.0, height: 60.0 })
+    let images = Images { there: [sent(100, 60)], size: SIZE }
+    let shown = place_codes(mut images, picture, .None, false)
+    // A small "i" leaves the pixels in the terminal.
+    assert place_codes(mut images, picture, .None, true).contains("a=d,d=i,")
+    assert place_codes(mut images, picture, .None, false) == shown
+}
+
+test "an image that no window shows any more is deleted" {
+    let images = Images { there: [sent(100, 60)], size: SIZE }
+    let nothing = view.Picture { windows: [], last_line: view.LastLine { text: "" }, boxes: [] }
+    assert place_codes(mut images, nothing, .None, false) == delete_code(1)
+    assert images.there.is_empty()
+}
+
+test "a theme puts its background behind the window" {
+    let picture = window_with(iv.PlacedPiece { piece: 1, x: 0.0, y: 0.0, width: 100.0, height: 60.0 })
+    let images = Images { there: [sent(100, 60)], size: SIZE }
+    let codes = place_codes(mut images, picture, .Some(0x191724), false)
+    assert codes.contains("i=$BACKGROUND,p=1,") && codes.contains("c=40,r=10,")
+    // The colour comes again when the theme changes, and only then.
+    assert place_codes(mut images, picture, .Some(0x191724), false).is_empty()
+    assert place_codes(mut images, picture, .Some(0xFFFFFF), false).contains("a=t,f=24,")
+}
