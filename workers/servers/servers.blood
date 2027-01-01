@@ -21,8 +21,10 @@ priv struct Servers {
     replies: Vec<iv.Reply> = []
     /// The list of projects that somebody trusts. Nothing if there is no folder for it.
     trusted_path: Option<str> = .None
-    /// Where programs are: the folders in `PATH`.
-    program_folders: Vec<str> = []
+    /// Where programs are. Nothing until the first server starts, because we may have to ask the shell.
+    programs: Option<ProgramFolders> = .None
+    /// Our own `PATH`, which counts if `programs` has none.
+    path: str = ""
     /// The number of our own process.
     process: u32 = 0
     /// How long this thread runs already. It is the same during one round.
@@ -31,10 +33,11 @@ priv struct Servers {
 
 /// Answers requests until the channel is closed and empty.
 priv fn look_after_servers(
-    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, wake: () -> (),
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
+    programs: std.sync.Mutex<ProgramFolders>, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let servers = Servers {
-        process: std.sys.Process.pid(), trusted_path: folders.trusted_projects.clone(), program_folders: folders.programs.clone()
+        process: std.sys.Process.pid(), trusted_path: folders.trusted_projects.clone(), path: folders.path.clone()
     }
     let processes = Vec.new_linear<ServerProcess>()
     let started = std.time.Timer.start()
@@ -47,6 +50,10 @@ priv fn look_after_servers(
             }
             .Err(.Timeout) => servers.now_ms = started.elapsed_ms()
             .Err(.Closed) => break
+        }
+        if servers.programs is .None && servers.all.any({ server => server.stage == .Wanted }) {
+            // This may wait for the shell, but no server runs yet that could mind.
+            servers.programs = .Some(folders_of_programs(NO_JOB, stopped, programs))
         }
         start_processes(mut servers, mut processes)
         move_bytes(mut servers, mut processes)
@@ -104,6 +111,9 @@ priv fn pause_ms(servers: Servers) -> u64 {
     }
     quiet_ms
 }
+
+/// Nobody can stop our question to the shell alone, only all jobs together.
+priv const NO_JOB: u64 = 0
 
 /// Without servers, only a request can make work.
 priv const NO_SERVERS_MS: u64 = 3_600_000

@@ -116,6 +116,7 @@ All of these are from Blood 0.0.30.
 | Take fields out of a struct with `let edit.Buffer { id, .. } = buffer` | `privacy_violation`, if any other field is `priv` | `buffer.id` |
 | Use `.map` on an `Option` | `convention_mismatch` | `{ move value => .. }`, since it gives the value away |
 | Start a block string with its text on the line of the `"""` | The first character got lost | Start the text on the next line, and test what comes out |
+| Ask with `std.sys.Fs.stat` whether a file can be run | Nothing fails, but it tells about a link and not about its file | `stat(std.sys.Fs.resolve(path)?)` |
 | Search in an `if`: `if list.find { x => .. } is .Some(y)` | `syntax_error` | Parentheses: `list.find({ x => .. })` |
 | Save a file that may not exist yet | `std.sys.Fs.write` makes it readable only for its owner | `write_durable` for a new file, `write` for an old one |
 | Put several items in a list and then `.push` or `.contains` | `no method .push on [T; 2]`: `[a, b]` alone is an array with a fixed size | `let parts: Vec<Part> = [a, b]` |
