@@ -1,0 +1,107 @@
+/// Looks for the match that comes next, or the one before. What counts as next are the rules of Vim.
+namespace vim
+
+/// How to look for a match.
+priv struct Look {
+    pattern: patterns.Pattern
+    around: patterns.Around
+    backward: bool
+    /// What counts is where a match ends, as for `/end/e`.
+    by_end: bool = false
+    /// Goes on at the other end of the text.
+    wraps: bool = true
+    /// How many bytes to look through at most, for searches that should never take long.
+    most: u64 = std.u64.MAX
+}
+
+/// The match that is `count` matches away from `from`.
+priv fn find_nth(text: edit.Text, look: Look, from: u64, count: u64) -> Option<patterns.Found> {
+    let last: Option<patterns.Found> = .None
+    let at = from
+    for _i in 0..count {
+        let found = find_match(text, look, at) ?? { return .None }
+        let next = if look.by_end { end_of_match(text, found) } else { found.start }
+        // There is only one, so it is the same again, however often we look.
+        if last is .Some(before) && before == found { return .Some(found) }
+        at = next
+        last = .Some(found)
+    }
+    last
+}
+
+/// The next match from `from` on, or the one before.
+priv fn find_match(text: edit.Text, look: Look, from: u64) -> Option<patterns.Found> {
+    let place = std.num.min(from, text_end(text))
+    let first = if look.backward { find_before(text, look, place) } else { find_after(text, look, place) }
+    if first is .Some(_) || !look.wraps { return first }
+    if look.backward { last_up_to(text, look, shown_lines(text)) } else { first_from_line(text, look, 0) }
+}
+
+/// The last character of a match. In an empty match, that is where it starts.
+priv fn end_of_match(text: edit.Text, found: patterns.Found) -> u64 {
+    if found.end <= found.start { found.start } else { text.previous(found.end) }
+}
+
+priv fn find_after(text: edit.Text, look: Look, place: u64) -> Option<patterns.Found> {
+    let line = text.line_at(place)
+    // Not the match where the cursor is now.
+    let after = if is_line_end(text, place) { place + 1 } else { text.next(place) }
+    let is_first = true
+    for found in move look.pattern.in_line(text, line, look.around) {
+        // The cursor stands on the last character of a line and not on its end. So for `/$`, it is there already.
+        let start = if is_line_end(text, found.start) { found.start } else { found.start + 1 }
+        let counts = if look.by_end && is_first { end_of_match(text, found) >= after } else { start > after }
+        if counts { return .Some(found) }
+        is_first = false
+    }
+    first_from_line(text, look, line + 1)
+}
+
+priv fn first_from_line(text: edit.Text, look: Look, line: u64) -> Option<patterns.Found> {
+    if line >= shown_lines(text) { return .None }
+    let start = text.line_start(line)
+    let end = std.num.min(text_end(text) + 1, std.u64.saturating_add(start, look.most))
+    look.pattern.next(text, start, end, look.around)
+}
+
+priv fn find_before(text: edit.Text, look: Look, place: u64) -> Option<patterns.Found> {
+    let line = text.line_at(place)
+    let last: Option<patterns.Found> = .None
+    for found in move look.pattern.in_line(text, line, look.around) {
+        if (if look.by_end { found.end > place } else { found.start >= place }) { break }
+        last = .Some(found)
+    }
+    if last is .None { last_up_to(text, look, line) } else { last }
+}
+
+/// The last match that begins above line `line`. Looks through a part of the text, then through a larger one before it, and so on.
+priv fn last_up_to(text: edit.Text, look: Look, line: u64) -> Option<patterns.Found> {
+    let end_line = line
+    let lines: u64 = 32
+    let looked: u64 = 0
+    while end_line > 0 && looked < look.most {
+        let first_line = std.u64.saturating_sub(end_line, lines)
+        if last_line_with_match(text, look, first_line, end_line) is .Some(found) {
+            let all = look.pattern.in_line(text, found, look.around)
+            return if all.is_empty() { .None } else { .Some(all[all.len() - 1].clone()) }
+        }
+        looked += text.line_start(end_line) - text.line_start(first_line)
+        end_line = first_line
+        lines = std.num.min(lines * 2, 16_384)
+    }
+    .None
+}
+
+/// The last line from `first` up to `end` in which a match begins.
+priv fn last_line_with_match(text: edit.Text, look: Look, first: u64, end: u64) -> Option<u64> {
+    let last: Option<u64> = .None
+    let line = first
+    let limit = text.line_end(end - 1) + 1
+    while line < end {
+        let found = look.pattern.next(text, text.line_start(line), limit, look.around) ?? { break }
+        line = text.line_at(found.begin)
+        last = .Some(line)
+        line += 1
+    }
+    last
+}

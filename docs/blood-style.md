@@ -110,6 +110,8 @@ All of these are from Blood 0.0.30.
 | Give a part of a text to a function that stores a clone of it, `Key.new(text[a..b])` | `view_escapes` | Let it take `move name: str`, and write `.clone()` at the call |
 | Keep the answer of a stored function: `.Some(read(options))` | `moved_read_param`: Blood thinks that it borrows | `.Some(read(options).clone())` |
 | Move a value in and out with `std.mem.swap` while it holds stored functions | `type_argument … a closure` | Keep the functions out of it. That's why `iv.commands()` is a function and not a field of `Editor` |
+| Take a value out with `std.mem.take` while it holds stored functions | `linear_copy`, or no `Default` | `std.mem.replace(mut thing, Thing {})`, or keep what makes the function instead of it, such as the keys of a command |
+| Name a package like a variable that many files have, such as `pattern` | `pattern.next(..)` is about the package | Another name: `patterns` |
 | Use a `linear struct` of ours in a `fork` | `worker_violation` | Give the `fork` the channels themselves |
 | Compare with constants in a `match` | `unsupported_pattern`, if the constant comes from another one | A list and a loop, or `if` |
 | Take a pair apart in a closure, `{ (a, b) => .. }` | `syntax_error` | `{ pair => pair.0 }` |

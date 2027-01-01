@@ -164,10 +164,19 @@ priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
     editor.vim.folds = editor.windows[editor.active].folds.hidden.clone()
     editor.vim.options = editor.options.vim
     choose_indentation(mut editor)
+    let was_in_line = editor.vim.mode == .CommandLine
     let outcome = editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
     remember_taken_lines(mut editor, current)
     follow_new_edits(mut editor, edits_before)
+    if was_in_line {
+        if editor.before_line is .Some(view) { go_back_to_view(mut editor, view) }
+    } else if editor.vim.mode == .CommandLine {
+        editor.before_line = .Some(view_now(editor))
+    }
     show_cursor(mut editor)
+    if std.mem.take(mut editor.vim.notice) is .Some(notice) {
+        if notice.is_problem { editor.show_problem(notice.message) } else { editor.message = notice.message.clone() }
+    }
     match outcome {
         .Run { command } => editor.run(command)
         .Window { keys, count } => run_window_key(mut editor, keys, count)
@@ -182,7 +191,8 @@ priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
 priv fn press_in_locked(mut editor: Editor, key: vim.Key) {
     let current = editor.current()
     let before = editor.buffers[current].clone()
-    let selections = editor.windows[editor.active].selections.clone()
+    // Other windows with the same text follow its changes too.
+    let selections = editor.windows.filter({ window => window.buffer == before.id }).map { window => (window.id, window.selections.clone()) }
     editor.buffers[current].locked = false
     press_in_vim(mut editor, key)
     let .Some(index) = editor.index_of(before.id) else { return }
@@ -190,7 +200,9 @@ priv fn press_in_locked(mut editor: Editor, key: vim.Key) {
     if editor.buffers[index].revision == before.revision && !editor.vim.is_typing() { return }
     editor.vim.leave_mode()
     editor.buffers[index] = move before
-    editor.windows[editor.active].selections = move selections
+    for window in mut editor.windows {
+        if selections.find({ old => old.0 == window.id }) is .Some(old) { window.selections = old.1.clone() }
+    }
     let _ = is_locked(mut editor)
 }
 
@@ -208,7 +220,7 @@ priv fn go_to_mark(mut editor: Editor, buffer: u64, mark: str) {
 priv fn paste(mut editor: Editor, text: str) {
     if editor.vim.mode == .CommandLine {
         // The command line has one line.
-        editor.vim.command_line.push(text.replace("\n", " "))
+        editor.vim.type_in_command_line(text.replace("\n", " "))
     } else {
         editor.insert(text)
     }

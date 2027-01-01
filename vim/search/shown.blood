@@ -1,0 +1,96 @@
+/// What people see of a search: the matches in the text that is on the screen, and how many there are.
+namespace vim
+
+/// A match in a line, or the part of one. Both places are positions in the text.
+@derive(Copy, Eq, Show)
+pub struct ShownMatch {
+    pub start: u64
+    pub end: u64
+    /// The cursor is at this one.
+    pub is_current: bool
+}
+
+/// In which match the cursor is, and how many there are.
+@derive(Copy, Eq, Show)
+pub struct MatchCount { pub number: u64, pub all: u64 }
+
+/// Longer lines show no matches, since looking through them would take longer than a picture may.
+priv const LONGEST_LINE: u64 = 200_000
+
+/// How much text and how many matches to count at most. Counting happens at each key of a search.
+priv const COUNTED_BYTES: u64 = 2_000_000
+priv const COUNTED_MATCHES: u64 = 10_000
+
+/// A match over several lines can start this many lines above the first visible one.
+priv const LINES_ABOVE: u64 = 5
+
+/// The matches to colour, for each of these lines. `lines` go from the top down. `cursor` is that of the window.
+pub fn State.shown_matches(state: State, text: edit.Text, lines: Vec<u64>, cursor: u64) -> Vec<Vec<ShownMatch>> {
+    let pattern = pattern_to_show(state) ?? { return [] }
+    if lines.is_empty() { return [] }
+    let around = patterns.Around { cursor, tabstop: state.options.tabstop }
+    let current = state.search.found
+    // The matches that we have seen last. They can go on in the next line.
+    let open: Vec<ShownMatch> = []
+    if pattern.can_cross_lines() {
+        for line in std.u64.saturating_sub(lines[0], LINES_ABOVE)..lines[0] { add_matches(mut open, pattern, text, line, around, cursor, current) }
+    }
+    let all: Vec<Vec<ShownMatch>> = []
+    for line in lines {
+        let start = text.line_start(line)
+        let here = open.filter { found => found.end > start }
+        add_matches(mut here, pattern, text, line, around, cursor, current)
+        all.push(here.clone())
+        open = move here
+    }
+    all
+}
+
+priv fn add_matches(
+    mut all: Vec<ShownMatch>, pattern: patterns.Pattern, text: edit.Text, line: u64, around: patterns.Around, cursor: u64, current: Option<(u64, u64)>,
+) {
+    if text.line_end(line) - text.line_start(line) > LONGEST_LINE { return }
+    for patterns.Found { start, end, .. } in pattern.in_line(text, line, around) {
+        // While somebody types a pattern, the cursor may be a part of a selection that started elsewhere.
+        let is_current = if current is .Some(found) { found.0 == start } else { start <= cursor && cursor < end }
+        all.push(ShownMatch { start, end, is_current })
+    }
+}
+
+/// What somebody types comes before what was searched for last.
+priv fn pattern_to_show(state: State) -> Option<patterns.Pattern> {
+    if !state.options.hlsearch { return .None }
+    let search = if state.search.typed is .Some(typed) {
+        LastSearch { pattern: typed.clone() }
+    } else {
+        if !state.search.is_shown { return .None }
+        last_pattern(state.search) ?? { return .None }
+    }
+    let pattern = patterns.Pattern.new(search.pattern, pattern_options(state, search.is_word)) catch { patterns.Problem { .. } => return .None }
+    .Some(pattern)
+}
+
+/// `:noh`: takes the colour away until the next search.
+pub fn State.hide_matches(mut state: State) {
+    state.search.is_shown = false
+    state.search.count = .None
+}
+
+/// Counts the matches, if that is quick. `at` is where the match starts that the cursor is at.
+priv fn count_matches(mut state: State, text: edit.Text, pattern: patterns.Pattern, at: u64) {
+    state.search.count = .None
+    // Nobody sees what happens in the middle of a macro.
+    if text.len() > COUNTED_BYTES || !state.playing.is_empty() || state.repeat.is_running { return }
+    let around = patterns.Around { cursor: at, tabstop: state.options.tabstop }
+    let count = MatchCount { number: 0, all: 0 }
+    let from: u64 = 0
+    while pattern.next(text, from, text.len(), around) is .Some(found) {
+        count.all += 1
+        if count.all > COUNTED_MATCHES { return }
+        if found.start <= at { count.number = count.all }
+        let goes_on = std.num.max(found.end, found.begin)
+        from = if goes_on > found.begin { goes_on } else { text.next(goes_on) }
+        if from >= text.len() { break }
+    }
+    state.search.count = .Some(count)
+}

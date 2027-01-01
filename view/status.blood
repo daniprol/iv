@@ -35,7 +35,7 @@ pub fn status_line(editor: iv.Editor, window: iv.Window, column_width: f64, meas
     if is_active && editor.vim.recording is .Some(register) { mark.push(" [recording @$register]") }
     // After the first `Q`, there is nothing to see yet but this.
     if vim.has_many(window.selections) { mark.push(" [${counted(window.selections.all.len(), "cursor")}]") }
-    let mode = if is_active { " ${mode_name(editor.vim.mode)} " } else { "" }
+    let mode = if is_active { " ${mode_name(editor.vim)} " } else { "" }
     let (position, percent) = place_texts(editor, window, buffer.text)
     let right = "$position  $percent "
     if measure("$mode $name$mark $right") > width { right = shortened("$position ", width, measure) }
@@ -156,8 +156,8 @@ priv fn without_hidden(text: str) -> str {
     shown
 }
 
-priv fn mode_name(mode: vim.Mode) -> str {
-    match mode {
+priv fn mode_name(state: vim.State) -> str {
+    match state.mode {
         .Normal => "NORMAL"
         .Insert => "INSERT"
         .Replace => "REPLACE"
@@ -165,7 +165,7 @@ priv fn mode_name(mode: vim.Mode) -> str {
         .VisualLine => "V-LINE"
         .VisualBlock => "V-BLOCK"
         .OperatorPending => "PENDING"
-        .CommandLine => "COMMAND"
+        .CommandLine => if state.command_line.kind == .Command { "COMMAND" } else { "SEARCH" }
     }
 }
 
@@ -185,21 +185,34 @@ pub struct LastLine {
 pub fn last_line(editor: iv.Editor, column_width: f64, measure: str -> f64) -> LastLine {
     let width = editor.columns.to_f64() * column_width
     if editor.vim.mode == .CommandLine {
-        // One column stays free for the cursor.
-        let text = shortened(":${editor.vim.command_line}", width - column_width, measure)
-        return LastLine { cursor_x: .Some(measure(text)), text: move text }
+        let typed = typed_line(editor.vim.command_line, width, column_width, measure)
+        add_aside(mut typed, match_count_text(editor.vim.search), width, column_width, measure)
+        return typed
     }
     let fits = editor.message.lines().len() <= 1 && measure(without_hidden(editor.message)) <= width
     let line = LastLine { text: if fits { start_of(editor.message, width, measure) } else { "" } }
     if editor.has_problem() { line.tone = .Problem }
-    let aside = aside_text(editor)
-    let x = width - measure(aside) - column_width
-    if !aside.is_empty() && measure(line.text) + column_width <= x { line.aside = .Some(StatusPart { x, text: aside }) }
+    add_aside(mut line, aside_text(editor), width, column_width, measure)
     line
+}
+
+/// Puts a text at the right edge, if there is room for it.
+priv fn add_aside(mut line: LastLine, aside: str, width: f64, column_width: f64, measure: str -> f64) {
+    let x = width - measure(aside) - column_width
+    if !aside.is_empty() && measure(line.text) + column_width <= x { line.aside = .Some(StatusPart { x, text: aside.clone() }) }
+}
+
+/// What somebody types, with the part that the cursor is in.
+priv fn typed_line(line: vim.CommandLine, width: f64, column_width: f64, measure: str -> f64) -> LastLine {
+    // One column stays free for the cursor.
+    let before = shortened("${line.kind.prompt()}${line.text[0..line.cursor]}", width - column_width, measure)
+    let after = start_of(line.text[line.cursor..line.text.len()].clone(), width - measure(before), measure)
+    LastLine { cursor_x: .Some(measure(before)), text: "$before$after" }
 }
 
 priv fn aside_text(editor: iv.Editor) -> str {
     if !editor.vim.pending.is_empty() { return vim.written(editor.vim.pending) }
+    if editor.vim.search.count is .Some(_) { return match_count_text(editor.vim.search) }
     match editor.vim.mode {
         .Visual | .VisualLine | .VisualBlock => {
             let selections = editor.windows[editor.active].selections
@@ -210,6 +223,11 @@ priv fn aside_text(editor: iv.Editor) -> str {
         }
         .Normal | .Insert | .Replace | .OperatorPending | .CommandLine => busy_server(editor)
     }
+}
+
+/// `3 of 14`, after a search.
+priv fn match_count_text(search: vim.Search) -> str {
+    if search.count is .Some(vim.MatchCount { number, all }) { "$number of $all" } else { "" }
 }
 
 /// A language server that reads the whole project can take a minute. Until then it knows little, so people should see it:
