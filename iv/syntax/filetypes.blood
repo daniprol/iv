@@ -1,0 +1,94 @@
+/// Which language a file is in. Most say it with their name, and scripts with their first line.
+namespace iv
+
+/// A language, and how its files are called.
+priv struct Filetype {
+    name: str
+    /// What stands after the last dot, separated by spaces.
+    endings: str
+    /// Whole names of files, separated by spaces.
+    files: str = ""
+    /// Programs in a first line such as `#!/usr/bin/env python3`.
+    programs: str = ""
+}
+
+/// The names are those that Neovim uses, where it has one. Languages without a grammar get simple colours or none.
+priv fn filetypes() -> Vec<Filetype> {
+    [
+        Filetype {
+            name: "bash", endings: "sh bash zsh ksh ebuild", programs: "sh bash zsh ksh dash"
+            files: ".bashrc .bash_profile .bash_aliases .bash_logout .profile .zshrc .zshenv .zprofile .envrc PKGBUILD APKBUILD"
+        }
+        Filetype { name: "blood", endings: "blood" }
+        Filetype { name: "c", endings: "c h" }
+        Filetype { name: "cpp", endings: "cc cpp cxx c++ hh hpp hxx h++ ino ipp" }
+        Filetype { name: "css", endings: "css" }
+        Filetype { name: "diff", endings: "diff patch rej" }
+        Filetype { name: "go", endings: "go" }
+        Filetype { name: "html", endings: "html htm xhtml vue svelte" }
+        Filetype { name: "java", endings: "java jav" }
+        Filetype { name: "javascript", endings: "js mjs cjs jsx", programs: "node bun" }
+        Filetype {
+            name: "json", endings: "json jsonc json5 geojson webmanifest ipynb code-workspace"
+            files: ".babelrc .eslintrc .prettierrc composer.lock flake.lock Pipfile.lock bun.lock"
+        }
+        Filetype { name: "kotlin", endings: "kt kts" }
+        Filetype { name: "lua", endings: "lua rockspec", files: ".luacheckrc", programs: "lua luajit lua5.1 lua5.4" }
+        Filetype { name: "markdown", endings: "md markdown mkd mdx" }
+        Filetype { name: "php", endings: "php phtml", programs: "php" }
+        Filetype { name: "python", endings: "py pyi pyw", files: "SConstruct SConscript", programs: "python python2 python3 uv" }
+        Filetype {
+            name: "ruby", endings: "rb rake gemspec ru", programs: "ruby"
+            files: "Gemfile Rakefile Vagrantfile Podfile Fastfile Brewfile Guardfile"
+        }
+        Filetype { name: "rust", endings: "rs" }
+        Filetype { name: "sql", endings: "sql" }
+        Filetype { name: "swift", endings: "swift", programs: "swift" }
+        Filetype { name: "toml", endings: "toml", files: "Cargo.lock poetry.lock uv.lock Pipfile" }
+        Filetype { name: "tsx", endings: "tsx" }
+        Filetype { name: "typescript", endings: "ts mts cts", programs: "deno ts-node tsx" }
+        Filetype { name: "yaml", endings: "yaml yml", files: ".clang-format .clang-tidy .clangd .yamllint" }
+    ]
+}
+
+/// The language of a file, or nothing if we don't know it.
+pub fn filetype_of(path: str, first_line: str) -> Option<str> {
+    let name = short_name(path)
+    let ending = ending_of(name)
+    let program = program_of(first_line)
+    for filetype in filetypes() {
+        if has_word(filetype.files, name) || has_word(filetype.endings, ending) { return .Some(filetype.name.clone()) }
+    }
+    for filetype in filetypes() { if has_word(filetype.programs, program) { return .Some(filetype.name.clone()) } }
+    .None
+}
+
+/// The language of a buffer: what somebody has said with `:filetype`, or what its file looks like.
+pub fn Editor.filetype(editor: Editor, buffer: u64) -> Option<str> {
+    let .Some(index) = editor.index_of(buffer) else { return .None }
+    if editor.buffers[index].filetype is .Some(chosen) { return .Some(chosen.clone()) }
+    let .Some(path) = editor.buffers[index].path else { return .None }
+    // A file can be one long line, and its first letters are enough.
+    let text = editor.buffers[index].text
+    let end = std.num.min(text.line_end(0), text.boundary_before(std.num.min(text.len(), 200)))
+    filetype_of(path, text.slice(0, end))
+}
+
+priv fn has_word(words: str, word: str) -> bool { !word.is_empty() && words.split(" ").contains(word) }
+
+/// `rs` for `main.rs`. A name that only starts with a dot, such as `.bashrc`, has no ending.
+priv fn ending_of(name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() < 2 || parts.len() == 2 && parts[0].is_empty() { return "" }
+    std.text.ascii_lower_str(parts[parts.len() - 1])
+}
+
+/// `python3` for `#!/usr/bin/env -S python3 -u`, and nothing for other lines.
+priv fn program_of(first_line: str) -> str {
+    if !first_line.starts_with("#!") { return "" }
+    for word in first_line[2..first_line.len()].trim().split(" ") {
+        let program = short_name(word)
+        if program != "env" && !program.starts_with("-") && !program.contains("=") { return program }
+    }
+    ""
+}

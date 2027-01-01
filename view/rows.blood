@@ -45,9 +45,11 @@ priv fn rows_with(
     let most = window.rows + extra_rows
     let rows: Vec<Row> = []
     let line = window.top_line
+    let code = editor.code_highlights(window, line, std.num.min(line + most, vim.shown_lines(text)))
     let first_row = window.top_row
     while rows.len() < most && line < vim.shown_lines(text) {
-        let shown = Line.read(editor, window, text, line, mut ruler, measure)
+        let highlights = code.get_cloned(line - window.top_line) ?? []
+        let shown = Line.read(editor, window, text, line, move highlights, mut ruler, measure)
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
@@ -67,10 +69,13 @@ priv struct Line {
     content: str
     starts: Vec<iv.RowStart>
     selected: Vec<Selected>
+    /// What its parts mean, for the colours.
+    highlights: Vec<iv.Highlight>
 }
 
 priv fn Line.read(
-    editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, mut ruler: iv.Ruler, measure: str -> f64,
+    editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, move highlights: Vec<iv.Highlight>,
+    mut ruler: iv.Ruler, measure: str -> f64,
 ) -> Line {
     let content = text.line(number)
     let starts = window.row_starts(text, number, mut ruler, measure)
@@ -79,7 +84,7 @@ priv fn Line.read(
     } else {
         []
     }
-    Line { number, position: text.line_start(number), content, starts, selected }
+    Line { number, position: text.line_start(number), content, starts, selected, highlights }
 }
 
 /// Only the active window shows cursors and selections.
@@ -111,7 +116,7 @@ priv fn Line.row(
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
     let characters = place_characters(line.content, start, end, hidden, edges, ruler, measure)
-    add_spans(mut row, line.content, line.selected, [], characters, ruler)
+    add_spans(mut row, line.content, line.selected, line.highlights, characters, ruler)
     let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
     if is_last && is_selected(line.selected, end) && after < edges.right {
         // The newline is selected too.
@@ -160,17 +165,20 @@ priv fn place_characters(
     all
 }
 
-/// Joins characters that look the same.
+/// Joins characters that look the same. The highlights are in the order of the line, and don't overlap.
 priv fn add_spans(
     mut row: Row, line: str, selected: Vec<Selected>, highlights: Vec<iv.Highlight>, characters: Vec<Placed>,
     ruler: iv.Ruler,
 ) {
     // Where the next character would be if it simply followed the text of the last span.
     let next_x: Option<f64> = .None
+    // Both lists go from left to right, so the search for a tone goes on where it has stopped.
+    let next_highlight: u64 = 0
     for character in characters {
         let original = line[character.at..character.end].clone()
+        while next_highlight < highlights.len() && highlights[next_highlight].end <= character.at { next_highlight += 1 }
         let (text, tone) = match character.kind {
-            .Plain => (original, tone_at(highlights, character.at))
+            .Plain => (original, tone_of(highlights, next_highlight, character.at))
             .Tab => (" ".repeat((character.width / ruler.column()).round().to_u64()), iv.Tone.Plain)
             .Hidden => (iv.hidden_text(original), iv.Tone.Control)
         }
@@ -188,12 +196,9 @@ priv fn add_spans(
     }
 }
 
-/// The tone of the byte `at` of a line that has these highlights.
-priv fn tone_at(highlights: Vec<iv.Highlight>, at: u64) -> iv.Tone {
-    for highlight in highlights {
-        if highlight.start <= at && at < highlight.end { return highlight.tone }
-    }
-    .Plain
+/// The tone of the byte `at`, if highlight number `next` has begun there.
+priv fn tone_of(highlights: Vec<iv.Highlight>, next: u64, at: u64) -> iv.Tone {
+    if next < highlights.len() && highlights[next].start <= at { highlights[next].tone } else { .Plain }
 }
 
 /// `end_x` is where a cursor after the last character is, if this row has the end of the line.

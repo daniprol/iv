@@ -1,0 +1,114 @@
+/// The languages that we have needed so far, with their queries. Making a query takes a few milliseconds for large
+/// languages, so we do it once, and only for languages that somebody uses.
+namespace workers
+
+priv struct OpenLanguage {
+    name: str
+    grammar: parser.Grammar
+    /// Nothing if the language has no colours of its own.
+    colours: Option<Colours>
+    /// Finds other languages in it.
+    inside: Option<parser.Query>
+    /// Whether the pieces of another language are spread over the whole file and belong together.
+    inside_is_spread: bool
+}
+
+priv struct Colours {
+    query: parser.Query
+    /// What each name in the query looks like. The same order as `query.names`.
+    tones: Vec<Option<iv.Tone>>
+}
+
+/// The index of a language in `open`, or nothing if we don't know it. The name can also be one that people use in
+/// Markdown, such as `js`.
+priv fn open_language(mut open: Vec<OpenLanguage>, name: str) -> Option<u64> needs { parser.TreeSitter } {
+    let full_name = full_name(std.text.ascii_lower_str(name))
+    if open.find_index({ language => language.name == full_name }) is .Some(index) { return .Some(index) }
+    let .Some(language) = parser.language(full_name) else { return .None }
+    let colours: Option<Colours> = .None
+    if open_query(language.grammar, language.colours) is .Some(query) {
+        let tones = query.names.map { name => tone_of(name) }
+        colours = .Some(Colours { query, tones })
+    }
+    open.push(OpenLanguage {
+        name: full_name, grammar: language.grammar, colours: move colours
+        inside: open_query(language.grammar, language.inside)
+        inside_is_spread: language.inside.contains("injection.combined")
+    })
+    .Some(open.len() - 1)
+}
+
+priv fn close_language(move language: OpenLanguage) needs { parser.TreeSitter } {
+    let OpenLanguage { colours, inside, .. } = move language
+    if move colours is .Some(found) { parser.Query.close(move found.query) }
+    if move inside is .Some(query) { parser.Query.close(move query) }
+}
+
+priv fn open_query(grammar: parser.Grammar, source: str) -> Option<parser.Query> needs { parser.TreeSitter } {
+    if source.is_empty() { return .None }
+    // A test makes sure that our own queries are right. So a bad one only means a text without colours.
+    try { .Some(parser.Query.new(grammar, source)?) } catch { parser.BadQuery { .. } => .None }
+}
+
+/// What people write after ``` and in `:filetype`.
+priv fn full_name(name: str) -> str {
+    match name {
+        "sh" | "shell" | "zsh" | "console" | "shellsession" => "bash"
+        "h" => "c"
+        "c++" | "cc" | "cxx" | "hpp" => "cpp"
+        "patch" => "diff"
+        "golang" => "go"
+        "htm" | "xml" | "svg" | "vue" => "html"
+        "js" | "jsx" | "mjs" | "node" => "javascript"
+        "jsonc" | "json5" => "json"
+        "md" => "markdown"
+        "py" | "python3" => "python"
+        "rb" => "ruby"
+        "rs" => "rust"
+        "ts" => "typescript"
+        "yml" => "yaml"
+        other => other.clone()
+    }
+}
+
+/// The tone for a name in a query. `string.escape` has one of its own, and `string.special` looks like `string`.
+priv fn tone_of(name: str) -> Option<iv.Tone> {
+    let part = name.clone()
+    loop {
+        if exact_tone_of(part) is .Some(tone) { return .Some(tone) }
+        let parts = part.split(".")
+        if parts.len() < 2 { return .None }
+        part = std.text.join(parts.slice(0, parts.len() - 1), ".")
+    }
+}
+
+priv fn exact_tone_of(name: str) -> Option<iv.Tone> {
+    .Some(match name {
+        "variable" => .Plain
+        "keyword" => .Keyword
+        "string" | "markup.raw" | "character" => .Text
+        "string.escape" | "escape" => .Escape
+        "comment" => .Comment
+        "number" => .Number
+        "constant" | "boolean" => .Constant
+        "type" | "constructor" => .Type
+        "function" => .Function
+        "property" => .Property
+        "variable.parameter" => .Parameter
+        "variable.builtin" => .Builtin
+        "module" | "namespace" => .Module
+        "operator" => .Operator
+        "punctuation" => .Punctuation
+        "tag" => .Tag
+        "attribute" => .Attribute
+        "label" => .Label
+        "markup.heading" => .Heading
+        "markup.bold" => .Bold
+        "markup.italic" => .Italic
+        "markup.link" => .Link
+        "markup.quote" => .Quote
+        "diff.plus" => .Added
+        "diff.minus" => .Removed
+        _ => return .None
+    })
+}
