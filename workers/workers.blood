@@ -113,7 +113,7 @@ pub fn work(
                 if has_terminals { continue }
                 has_terminals = true
             }
-            if request is .StartTerminal { .. } | .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent | .FindFile { .. } | .EndPause { .. } | .ShowNotification { .. } | .CheckSteps { .. } | .DoSteps { .. } {
+            if request is .StartTerminal { .. } | .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent | .FindFile { .. } | .EndPause { .. } | .ShowNotification { .. } | .CheckSteps { .. } | .DoSteps { .. } || is_about_plugins(request) {
                 if request is .EndPause { .. } { pause_end = .None }
                 let _ = waiting.try_send(move request)
                 forget_ended_tasks(mut jobs)
@@ -172,7 +172,7 @@ pub fn work(
 priv fn do_waiting_job(
     waiting: std.sync.Channel<iv.Request>, for_terminals: std.sync.Channel<iv.Request>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
     programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, pty.PtySys } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.tasks.Tasks, pty.PtySys } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     if request is .StartJob { job, work } {
@@ -199,7 +199,13 @@ priv fn do_waiting_job(
         reply(.RecentFound { recent: find_recent(folders) }, from_workers, wake)
     } else if request is .FindFile { paths } {
         reply(.FileFound { path: paths.find { path => is_file(path) } }, from_workers, wake)
+    } else if is_about_plugins(request) {
+        look_after_plugins(request, stopped, programs, from_workers, wake)
     }
+}
+
+priv fn is_about_plugins(request: iv.Request) -> bool {
+    request is .CheckPlugins { .. } | .FindPluginUpdates { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. }
 }
 
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {

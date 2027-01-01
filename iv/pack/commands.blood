@@ -1,0 +1,104 @@
+/// Looking after plugins: `:plugins`, and the commands that update and delete them.
+///
+/// Both look first and say what they would do. With `!` they do it.
+namespace iv
+
+/// A newer version of a plugin. `changes` are the first lines of what its authors wrote about each commit, the newest first.
+@derive(Eq, Show)
+pub struct PluginUpdate { pub name: str, pub commit: str, pub changes: Vec<str> }
+
+priv fn plugin_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "plugins", short: "plugins", run: plugins_command
+            description: "Shows your plugins: whether they are loaded, what they wait for, and what is new."
+        }
+        Command {
+            name: "pluginupdate", short: "pluginupdate", run: update_command
+            description: "Looks for newer versions of your plugins, or of the one with this name. With !, takes them."
+        }
+        Command {
+            name: "pluginclean", short: "pluginclean", run: clean_command
+            description: "Finds plugins that aren't in your settings any more. With !, deletes them."
+        }
+    ]
+}
+
+priv fn plugins_command(mut editor: Editor, _: Arguments) {
+    refresh_page(mut editor, PLUGINS_PAGE)
+    editor.open_help(PLUGINS_PAGE)
+}
+
+// ---- Updates ----
+
+priv fn update_command(mut editor: Editor, arguments: Arguments) {
+    if arguments.force {
+        // People get what they have seen, also if there is something newer by now.
+        let seen = (editor.pack.updates.clone() ?? []).filter { update => is_named(arguments, update.name) }
+        if !seen.is_empty() { return ask_to_check(mut editor, seen) }
+    }
+    let wanted = wanted_plugins(editor.pack).filter { plugin => plugin.source is .Some(_) && is_named(arguments, plugin.name) }
+    if wanted.is_empty() {
+        editor.show_problem(if arguments.text.is_empty() { "You have no plugins from Git." } else { "You have no plugin ${arguments.text} from Git." })
+        return
+    }
+    editor.pack.takes_updates = arguments.force
+    editor.message = "Looking for updates…"
+    editor.requests.push(.FindPluginUpdates { wanted, folder: editor.pack.folder.clone() })
+}
+
+/// Without a name, a command is for all plugins.
+priv fn is_named(arguments: Arguments, name: str) -> bool { arguments.text.is_empty() || arguments.text == name }
+
+/// The answer may come while somebody types, so it doesn't open anything.
+priv fn take_updates(mut editor: Editor, move updates: Vec<PluginUpdate>, problems: Vec<str>) {
+    let names = updates.map { update => update.name.clone() }
+    if names.is_empty() {
+        editor.message = "Your plugins are up to date."
+    } else if editor.pack.takes_updates {
+        ask_to_check(mut editor, updates.clone())
+    } else {
+        editor.message = "New: ${names_in_words(names)}. :plugins shows it, :pluginupdate! takes it."
+    }
+    editor.pack.takes_updates = false
+    editor.pack.updates = .Some(updates)
+    refresh_page(mut editor, PLUGINS_PAGE)
+    if !problems.is_empty() { editor.show_problem(std.text.join(problems, " ")) }
+}
+
+// ---- Cleaning up ----
+
+/// The `!` only deletes what people have seen. A plugin may look unused because the settings have a mistake, or because only
+/// another project needs it.
+priv fn clean_command(mut editor: Editor, arguments: Arguments) {
+    let Pack { folder, lock_file, .. } = editor.pack
+    let (folder, lock_file) = (folder.clone(), lock_file.clone())
+    if arguments.force && !editor.pack.unused.is_empty() {
+        editor.requests.push(.DeletePlugins { names: std.mem.take(mut editor.pack.unused), folder, lock_file })
+        return
+    }
+    let used = editor.pack.plugins.map { plugin => plugin.name.clone() }
+    editor.requests.push(.FindUnusedPlugins { used, folder })
+}
+
+priv fn take_unused(mut editor: Editor, names: Vec<str>) {
+    editor.pack.unused = names.clone()
+    editor.message = if names.is_empty() {
+        "All plugins are in your settings."
+    } else {
+        "Not in your settings: ${std.text.join(names, ", ")}. Delete with :pluginclean!"
+    }
+}
+
+priv fn tell_deleted(mut editor: Editor, names: Vec<str>, problems: Vec<str>) {
+    editor.message = if names.is_empty() { "" } else { "Deleted ${names_in_words(names)}." }
+    if !problems.is_empty() { editor.show_problem(std.text.join(problems, " ")) }
+}
+
+/// `a, b and c`, or `7 plugins` if there are many.
+priv fn names_in_words(names: Vec<str>) -> str {
+    if names.len() > 4 { return "${names.len()} plugins" }
+    if names.len() < 2 { return std.text.join(names, "") }
+    let last = names.len() - 1
+    "${std.text.join(names.slice(0, last), ", ")} and ${names[last]}"
+}

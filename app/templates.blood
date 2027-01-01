@@ -1,0 +1,128 @@
+/// The files that `iv new-plugin` makes. Both plugins do the same small thing, so that people can compare the languages: a command that says
+/// how many words the text has.
+namespace app
+
+/// Each file with its path and its text. `NAME`, `COMMAND` and `PACKAGE` are replaced.
+priv fn lua_template(name: str) -> Vec<(str, str)> {
+    [
+        ("init.lua", filled(LUA_START, name)), ("lua/$name/words.lua", filled(LUA_MODULE, name)), ("README.md", filled(LUA_README, name))
+    ]
+}
+
+priv fn blood_template(name: str) -> Vec<(str, str)> {
+    [("package.blood", filled(BLOOD_PACKAGE, name)), ("plugin.blood", filled(BLOOD_PLUGIN, name)), ("README.md", filled(BLOOD_README, name))]
+}
+
+priv fn filled(text: str, name: str) -> str {
+    text.replace("NAME", name).replace("COMMAND", command_name(name)).replace("PACKAGE", name.replace("-", "_"))
+}
+
+priv const LUA_START: str = r#"-- Runs when iv loads the plugin.
+
+-- What stands in `options = { .. }` in the settings. It is always a table.
+local options = ...
+local words = require("NAME.words")
+
+iv.command("COMMAND", function()
+  local buffer = iv.api.buffer()
+  local count = words.count(buffer:text(0, buffer:length()))
+  print(count .. " " .. (options.noun or "words"))
+end, { desc = "Says how many words the text has." })
+
+-- A key that does the same. `<leader>` is the space bar.
+iv.keymap.set("n", "<leader>w", ":COMMAND<CR>", { desc = "Count words" })
+"#
+
+priv const LUA_MODULE: str = r#"-- A module. `require("NAME.words")` answers the table at the end.
+local words = {}
+
+function words.count(text)
+  local count = 0
+  for _ in text:gmatch("%S+") do count = count + 1 end
+  return count
+end
+
+return words
+"#
+
+priv const LUA_README: str = r#"# NAME
+
+A plugin for [iv](https://github.com/daniprol/iv). `:COMMAND` says how many words the text has.
+
+Add it to your settings:
+
+```lua
+iv.pack.add("~/path/to/NAME")
+iv.pack.add("your-name/NAME")  -- when it is on GitHub
+```
+
+| Option | What it does |
+|:--|:--|
+| `noun` | What it counts, such as `options = { noun = "mots" }` |
+"#
+
+priv const BLOOD_PACKAGE: str = r#"/// Says how many words the text has.
+///
+/// `caps` is what the plugin may touch. With `[]`, it can't open files or start programs, and Blood makes sure of that.
+Package { name: "PACKAGE", caps: [], deps: [Dep { name: "iv" }, Dep { name: "vim" }] }
+"#
+
+priv const BLOOD_PLUGIN: str = r#"/// The plugin. iv calls `on_key` for each key, and `on_event` when something has happened.
+///
+/// A plugin is a layer around the other plugins. So each function ends by calling the same one of `iv.Plugins`: that is the next plugin.
+namespace PACKAGE
+
+pub layer Plugin: iv.Plugins needs { iv.Plugins } {
+    /// Answers true if the key was for this plugin. Then nobody else gets it.
+    fn on_key(mut editor: iv.Editor, key: vim.Key) -> bool { iv.Plugins.on_key(mut editor, key) }
+
+    fn on_event(mut editor: iv.Editor, event: iv.Event) -> () {
+        match event {
+            .Started => editor.add_command("COMMAND", "Says how many words the text has.")
+            .Command { name, .. } if name == "COMMAND" => {
+                let text = editor.buffers[editor.current()].text.to_str()
+                // What stands in `options = { noun = ".." }` in the settings.
+                let noun = if editor.plugin_option("NAME", "noun") is .Some(.Text { text: word }) { word.clone() } else { "words" }
+                editor.message = "${count_words(text)} $noun"
+            }
+            _ => {}
+        }
+        iv.Plugins.on_event(mut editor, event)
+    }
+}
+
+/// A word ends at a space, a tab or the end of a line.
+priv fn count_words(text: str) -> u64 {
+    let count: u64 = 0
+    let in_word = false
+    for byte in std.bytes.of_str(text) {
+        let is_space = byte == ' ' || byte == '\t' || byte == '\n'
+        if !is_space && !in_word { count += 1 }
+        in_word = !is_space
+    }
+    count
+}
+
+test "counts words" {
+    assert count_words("") == 0
+    assert count_words("  one two\nthree\n") == 3
+}
+"#
+
+priv const BLOOD_README: str = r#"# NAME
+
+A plugin for [iv](https://github.com/daniprol/iv), written in Blood. `:COMMAND` says how many words the text has.
+
+Add it to your settings:
+
+```lua
+iv.pack.add("~/path/to/NAME")
+iv.pack.add("your-name/NAME")  -- when it is on GitHub
+```
+
+Then leave iv, and type `iv build` in the terminal. It makes an iv that has this plugin.
+
+| Option | What it does |
+|:--|:--|
+| `noun` | What it counts, such as `options = { noun = "mots" }` |
+"#

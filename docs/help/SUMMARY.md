@@ -43,6 +43,7 @@
 
 ## Plugins
 
+- [Adding plugins](guides/plugins.md)
 - [Writing a Lua plugin](guides/lua-plugin.md)
 - [Writing a plugin in Blood](guides/blood-plugins.md)
 - [Building your own picker](guides/own-picker.md)

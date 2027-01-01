@@ -1,0 +1,146 @@
+/// Getting plugins with the real program `git`, from a repository on this computer.
+namespace workers
+
+/// Makes `comment.git` with two commits, and the tag `v1` on the first one.
+priv const MAKE_REPOSITORY: str = r#"
+set -e
+export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=Ada GIT_AUTHOR_EMAIL=ada@example.com GIT_COMMITTER_NAME=Ada GIT_COMMITTER_EMAIL=ada@example.com
+git init -q comment.git
+cd comment.git
+echo one > init.lua
+git add .
+git commit -qm "First"
+git tag v1
+echo two > init.lua
+git commit -qam "Second"
+"#
+
+/// Runs a script in a folder, and answers what it wrote.
+priv fn shell_in(folder: str, script: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let program = iv.Program { name: "sh", arguments: ["-c", script.clone()], folder: .Some(folder.clone()) }
+    let assert .Ran { exit_code: 0, output, .. } = result_of(.Run { program })
+    output.trim()
+}
+
+/// The plugin `comment` from the repository in `folder`.
+priv fn comment(folder: str, version: Option<str> = .None) -> iv.WantedPlugin {
+    iv.WantedPlugin { name: "comment", folder: "$folder/plugins/comment", source: .Some("file://$folder/comment.git"), version: version.clone() }
+}
+
+/// What `check_plugins` tells the editor.
+@derive(Eq, Show)
+priv struct Checked { missing: Vec<str> = [], changed: Vec<str> = [], problems: Vec<str> = [] }
+
+priv fn check(folder: str, wanted: Vec<iv.WantedPlugin>, updates: Vec<iv.PluginUpdate> = []) -> Checked
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let stopped = std.sync.Mutex.new(Stopped {})
+    defer { let _ = std.sync.Mutex.into_inner(move stopped) }
+    let programs = std.sync.Mutex.new(ProgramFolders {})
+    defer { let _ = std.sync.Mutex.into_inner(move programs) }
+    let replies = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(replies)
+    check_plugins(wanted, updates, "$folder/plugins", "$folder/plugins.lock", stopped, programs, replies, { => })
+    let checked = Checked {}
+    while next_reply(replies) is .Some(reply) {
+        match move reply {
+            .PluginsMissing { names } => checked.missing = move names
+            .PluginsChecked { changed, failed, problem, .. } => {
+                checked.changed = move changed
+                checked.problems = failed.map { plugin => plugin.problem.clone() }
+                if problem is .Some(text) { checked.problems.push(text.clone()) }
+            }
+            _ => assert false
+        }
+    }
+    checked
+}
+
+test "a plugin that is missing is there afterwards, in its newest version" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let place = std.r#test.TempDir.with_prefix("iv-pack")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let folder = place.path()
+        let _ = shell_in(folder, MAKE_REPOSITORY)
+        assert check(folder, [comment(folder)]) == Checked { missing: ["comment"], changed: ["comment"] }
+        assert std.sys.Fs.read_text("$folder/plugins/comment/init.lua")? == "two\n"
+        let newest = shell_in(folder, "git -C comment.git rev-parse HEAD")
+        assert std.sys.Fs.read_text("$folder/plugins.lock")?.contains("comment $newest * file://$folder/comment.git")
+        // The next time, there is nothing to do.
+        assert check(folder, [comment(folder)]) == Checked {}
+    }
+}
+
+test "the lock file decides which commit it is, and another version in the settings changes that" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let place = std.r#test.TempDir.with_prefix("iv-pack")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let folder = place.path()
+        let _ = shell_in(folder, MAKE_REPOSITORY)
+        // As if the settings came from another computer.
+        let first = shell_in(folder, "git -C comment.git rev-parse v1")
+        std.sys.Fs.write_atomic("$folder/plugins.lock", "comment $first * file://$folder/comment.git\n")?
+        assert check(folder, [comment(folder)]).problems.is_empty()
+        assert std.sys.Fs.read_text("$folder/plugins/comment/init.lua")? == "one\n"
+        assert check(folder, [comment(folder, .Some("v1"))]) == Checked { missing: ["comment"] }
+        assert check(folder, [comment(folder, .Some("HEAD"))]) == Checked { missing: ["comment"], changed: ["comment"] }
+        assert std.sys.Fs.read_text("$folder/plugins/comment/init.lua")? == "two\n"
+    }
+}
+
+test "what somebody has changed in a plugin stays" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let place = std.r#test.TempDir.with_prefix("iv-pack")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let folder = place.path()
+        let _ = shell_in(folder, MAKE_REPOSITORY)
+        let _ = check(folder, [comment(folder)])
+        std.sys.Fs.write_atomic("$folder/plugins/comment/init.lua", "mine\n")?
+        let checked = check(folder, [comment(folder, .Some("v1"))])
+        assert checked.changed.is_empty() && checked.problems.len() == 1
+        assert checked.problems[0].contains("you have changed its files")
+        assert std.sys.Fs.read_text("$folder/plugins/comment/init.lua")? == "mine\n"
+    }
+}
+
+test "one plugin that can't be had doesn't hold up the others" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let place = std.r#test.TempDir.with_prefix("iv-pack")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let folder = place.path()
+        let _ = shell_in(folder, MAKE_REPOSITORY)
+        let missing = iv.WantedPlugin { name: "gone", folder: "$folder/plugins/gone", source: .Some("file://$folder/gone.git"), version: .None }
+        let own = iv.WantedPlugin { name: "own", folder: "$folder/own", source: .None, version: .None }
+        let checked = check(folder, [missing, comment(folder), own])
+        assert checked.changed == ["comment"] && checked.problems.len() == 2
+        assert checked.problems[0].starts_with("There is no folder ")
+        assert checked.problems[1].starts_with("Can't get the plugin gone: ")
+        assert !exists("$folder/plugins/gone")
+        let nothing = check(folder, [comment(folder, .Some("v9"))])
+        assert nothing.problems.len() == 1 && nothing.problems[0].contains("v9")
+    }
+}
+
+test "a lock file that can't be read stays as it is" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let place = std.r#test.TempDir.with_prefix("iv-pack")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let folder = place.path()
+        std.sys.Fs.make_dir_all("$folder/plugins.lock")?
+        let checked = check(folder, [comment(folder)])
+        assert checked.missing.is_empty() && checked.problems.len() == 1
+    }
+}
+
+test "a plugin with another source replaces the old one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let place = std.r#test.TempDir.with_prefix("iv-pack")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let folder = place.path()
+        let _ = shell_in(folder, MAKE_REPOSITORY)
+        let _ = check(folder, [comment(folder)])
+        let _ = shell_in(folder, "mkdir bob && git clone -q comment.git bob/comment.git && cd bob/comment.git && git checkout -q v1")
+        let other = iv.WantedPlugin { source: .Some("file://$folder/bob/comment.git"), ..comment(folder) }
+        assert check(folder, [other]).changed == ["comment"]
+        assert std.sys.Fs.read_text("$folder/plugins/comment/init.lua")? == "one\n"
+    }
+}

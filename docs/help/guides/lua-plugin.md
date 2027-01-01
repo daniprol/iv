@@ -90,6 +90,27 @@ iv.keymap.set({ "n", "v" }, "<leader>u", shout, { desc = "Upper case" })
 
 After Escape it answers `nil`.
 
+## Giving it to others
+
+`iv new-plugin shout` in a terminal makes a folder with a small plugin that works. Put the folder in a repository of Git, and everybody can [add it](plugins.md) with one line. It has this shape:
+
+```text
+shout/
+  init.lua              runs when iv loads the plugin
+  lua/shout/words.lua   a module, for require("shout.words")
+```
+
+`init.lua` gets the options of the user, which are always a table:
+
+```lua
+local options = ...
+iv.command("shout", function() print(options.text or "HEY") end, { desc = "Shouts." })
+```
+
+While you write it, add your own folder: `iv.pack.add("~/code/shout")`. After a change, type `:reload`.
+
+Name your modules after the plugin, because all plugins share one list of names. If your plugin needs another one, it can call `iv.pack.add` itself.
+
 ## What you can count on
 
 - **One function is one step of undo.**
@@ -97,4 +118,4 @@ After Escape it answers `nil`.
 - **A mistake** stops only the function where it is. iv shows the file and the line, and `:messages` shows it again.
 - It is Lua 5.1. `iv.run` and `iv.fs` take the place of `os` and `io`, because those would make you wait.
 
-See also: [Your settings](settings.md)
+See also: [Adding plugins](plugins.md), [Your settings](settings.md)

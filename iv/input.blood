@@ -80,15 +80,26 @@ pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
         }
         editor.vim.stop_playing()
     }
+    // What came before is about to be handled.
+    if !editor.waiting.is_empty() && !editor.has_to_wait() { editor.waiting.push(move input) } else { record_and_take_in(mut editor, move input) }
+}
+
+priv fn record_and_take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     // What has to wait comes here again.
     if input is .Key { key } && !editor.has_to_wait() { editor.vim.record(key) }
     take_in(mut editor, move input)
 }
 
-/// Presses the next key of a macro, or what somebody has typed while it played. Answers false if there is nothing.
+/// Presses the next key of a macro, or what somebody has typed while it played or while something loaded. Answers false if there is
+/// nothing. It's one key and not all, because a script may have to run for it, and may want the next one.
 pub fn Editor.play_next_key(mut editor: Editor) -> bool needs { Plugins } {
     if !editor.has_keys_to_play() { return false }
-    if editor.vim.next_key() is .Some(key) { take_in(mut editor, .Key { key }) } else { handle_waiting(mut editor) }
+    if editor.vim.next_key() is .Some(key) {
+        take_in(mut editor, .Key { key })
+        return true
+    }
+    let .Ok(input) = try editor.waiting.remove(0) else { return false }
+    record_and_take_in(mut editor, input)
     true
 }
 
@@ -96,11 +107,11 @@ pub fn Editor.has_keys_to_play(editor: Editor) -> bool {
     (editor.vim.is_playing() || !editor.waiting.is_empty()) && !editor.has_to_wait()
 }
 
-/// Keys are for a text that is still loading, for what the picker or `gf` is about to open, or for what `daf` will leave.
+/// Keys are for a text that is still loading, for what the picker or `gf` is about to open, for what `daf` will leave, or for a plugin.
 priv fn Editor.has_to_wait(editor: Editor) -> bool { editor.waits_for_worker() || editor.picker.choosing is .Some(_) }
 
 priv fn Editor.waits_for_worker(editor: Editor) -> bool {
-    editor.buffers[editor.current()].loading || editor.wanted_file is .Some(_) || editor.question is .Some(_)
+    editor.buffers[editor.current()].loading || editor.wanted_file is .Some(_) || editor.question is .Some(_) || is_loading_for_key(editor)
 }
 
 priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
@@ -118,6 +129,10 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     // Not Escape, because that is a part of `cifnew text<Esc>`, and somebody can type faster than the worker answers.
     if input is .Key { key } && editor.question is .Some(_) && key.written() == "<C-c>" {
         stop_question(mut editor)
+    }
+    if input is .Key { key } && is_loading_for_key(editor) && key.written() == "<C-c>" {
+        editor.pack.first_uses = []
+        editor.waiting = []
     }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.waits_for_worker() {
@@ -176,15 +191,10 @@ priv fn typed_character(editor: Editor, key: Option<vim.Key>, revision: u64) -> 
     if is_there { .Some(character) } else { .None }
 }
 
-/// Handles what came in while a file was loading.
-priv fn handle_waiting(mut editor: Editor) needs { Plugins } {
-    for input in move std.mem.take(mut editor.waiting) { editor.handle(input) }
-}
-
 /// A key goes to the keymaps first, and then to Vim.
 priv fn press(mut editor: Editor, key: vim.Key) {
     match editor.keymaps.press(editor.vim.mode, key) {
-        .Found { target } => run_target(mut editor, target)
+        .Found { target, keys } => run_target(mut editor, target, keys)
         .Waiting => {}
         .Nothing { keys } => for unused in keys {
             if press_in_completion(mut editor, unused) || press_in_snippet(mut editor, unused) { continue }

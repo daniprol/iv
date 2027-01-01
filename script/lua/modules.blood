@@ -1,0 +1,158 @@
+/// Running the files of modules and plugins. This is easier to write in Lua, because reading a file takes time, and a function in Lua can
+/// wait for that.
+namespace script
+
+/// The first lines take functions out of `iv` that only this text may use, so that no other script sees them.
+priv const MODULES: str = r#"
+local module_files, read_first = iv.module_files, iv.read_first
+local start_plugin, finish_plugin = iv.start_plugin, iv.finish_plugin
+iv.module_files, iv.read_first, iv.start_plugin, iv.finish_plugin = nil, nil, nil, nil
+
+-- What `iv.pack.add` got as the options of each plugin, by its name.
+local options_of = {}
+
+-- Runs the init.lua of a plugin, unless that was done before. A plugin that fails doesn't stop who has added it.
+local function load_plugin(name)
+  local file, first_handler = start_plugin(name)
+  if not file then return end
+  local source, problem = iv.fs.read(file), nil
+  if source then
+    local run
+    run, problem = loadstring(source, "@" .. file)
+    if run then
+      local ok, mistake = pcall(run, options_of[name])
+      if not ok then problem = tostring(mistake) end
+    end
+  end
+  finish_plugin(name, first_handler, problem)
+end
+
+iv.keep_loader(load_plugin, function(name, load_now, options)
+  if options_of[name] == nil then options_of[name] = options or {} end
+  if load_now then load_plugin(name) end
+end)
+iv.keep_loader = nil
+
+-- The `require` that comes with Lua can't wait for a file.
+local loading = {}
+
+function require(name)
+  if package.loaded[name] ~= nil then return package.loaded[name] end
+  if loading[name] then error("the modules '" .. name .. "' and '" .. loading[name] .. "' wait for each other", 2) end
+  local make, problem = package.preload[name], nil
+  if not make then
+    local files, plugins = module_files(name)
+    local place, source = read_first(files)
+    if not place then
+      error("there is no module '" .. name .. "'. iv looked for " .. files[1] .. ", and in your plugins", 2)
+    end
+    -- The plugin may still wait. Its modules can need what its init.lua does.
+    if plugins[place] ~= "" then load_plugin(plugins[place]) end
+    if package.loaded[name] ~= nil then return package.loaded[name] end
+    make, problem = loadstring(source, "@" .. files[place])
+    if not make then error(problem, 0) end
+  end
+  for other in pairs(loading) do loading[other] = name end
+  loading[name] = name
+  local ok, module = pcall(make, name)
+  loading[name] = nil
+  if not ok then error(module, 0) end
+  if module == nil then module = package.loaded[name] end
+  if module == nil then module = true end
+  package.loaded[name] = module
+  return module
+end
+"#
+
+/// The functions behind it. All but `iv.pack.add` are only for the script above.
+priv fn add_plugin_functions(mut vm: luna.Vm<World>) {
+    add(
+        mut vm, "iv.pack.add", "(source, { keys = { .. }, commands = { .. }, filetypes = { .. }, version = text, options = table })"
+        "Adds a plugin, and gets it if it isn't there yet. The source is owner/name for GitHub, another address, or a folder of yours. With keys, commands or file types, iv loads it when you use one of them. Without, it loads at once."
+    ) { mut vm => try {
+        check_can_wait(mut vm)?
+        let source: str = vm.arg(1)?
+        let given: Option<PluginTable> = vm.arg(2)?
+        let table = given ?? PluginTable { settings: PluginSettings {}, options: .Nil }
+        let added: Result<AddedPlugin, Mistake> = try add_plugin(mut vm.world.editor, vm.world.folders, vm.world.leader, source, table.settings)
+        match added {
+            .Ok(plugin) => vm.give((plugin.name.clone(), plugin.load_now, table.options))?
+            .Err(mistake) => fail vm.fault(mistake.text)
+        }
+        // It gets these three values, and may wait for files.
+        vm.then_call(vm.pinned(vm.world.functions[vm.world.after_add]))
+    } }
+
+    vm.register("iv.keep_loader") { mut vm => try {
+        vm.world.loader = keep_function(mut vm, 1)?
+        vm.world.after_add = keep_function(mut vm, 2)?
+    } }
+
+    vm.register("iv.start_plugin") { mut vm => try {
+        let name: str = vm.arg(1)?
+        if vm.world.editor.start_plugin(name) && vm.world.editor.pack.find(name) is .Some(plugin) {
+            vm.give(("${vm.world.folders.short_path(plugin.folder)}/init.lua", vm.world.handlers.len()))?
+        }
+    } }
+
+    vm.register("iv.finish_plugin") { mut vm => try {
+        let (name, first_handler): (str, u64) = (vm.arg(1)?, vm.arg(2)?)
+        let problem: Option<str> = vm.arg(3)?
+        vm.world.editor.finish_plugin(name, problem)
+        vm.world.editor.tell_of_open_files(first_handler)
+        if problem is .Some(text) { tell(mut vm.world.editor, text) }
+    } }
+
+    vm.register("iv.module_files") { mut vm => try {
+        let name: str = vm.arg(1)?
+        let files = module_files(vm.world.editor, vm.world.folders, name)
+        vm.give((files.map { file => file.path.clone() }, files.map { file => file.plugin.clone() }))?
+    } }
+
+    vm.register("iv.read_first") { mut vm => try {
+        let paths: Vec<str> = vm.arg(1)?
+        wait_for_job(mut vm, .ReadFirstText { paths: paths.map { path => vm.world.folders.whole_path(path) } })?
+    } }
+}
+
+/// The second argument of `iv.pack.add`, with the options as they are.
+priv struct PluginTable { settings: PluginSettings, options: luna.Value }
+
+impl luna.FromLua for PluginTable {
+    fn from_lua(v: luna.Value, heap: luna.Heap) -> PluginTable fails { luna.Wrong } {
+        let all = PluginTable { settings: PluginSettings {}, options: .Nil }
+        let table: Map<str, luna.Value> = luna.FromLua.from_lua(v, heap)?
+        for (name, value) in table.entries() {
+            match name {
+                "version" => all.settings.version = .Some(luna.FromLua.from_lua(value, heap)?)
+                "keys" => all.settings.keys = luna.FromLua.from_lua(value, heap)?
+                "commands" => all.settings.commands = luna.FromLua.from_lua(value, heap)?
+                "filetypes" => all.settings.filetypes = luna.FromLua.from_lua(value, heap)?
+                "options" => {
+                    all.options = value
+                    all.settings.options = options_for_blood(value, heap)
+                }
+                _ => fail luna.Wrong { text: "there is no '$name' for a plugin. Use keys, commands, filetypes, version or options" }
+            }
+        }
+        all
+    }
+}
+
+/// Plugins in Blood only know switches, whole numbers and texts. We leave out the rest, which may be for the `init.lua` of the plugin.
+priv fn options_for_blood(given: luna.Value, heap: luna.Heap) -> Vec<iv.PluginOption> {
+    let options: Vec<iv.PluginOption> = []
+    let table: Map<str, luna.Value> = luna.FromLua.from_lua(given, heap) catch { luna.Wrong { .. } => return options }
+    for (name, value) in table.entries() {
+        let known: Option<iv.Value> = try {
+            match value {
+                .Bool(on) => .Some(.Switch { on })
+                .Number(_) => .Some(.Number { number: luna.FromLua.from_lua(value, heap)? })
+                .Text(_) => .Some(.Text { text: luna.FromLua.from_lua(value, heap)? })
+                _ => .None
+            }
+        } catch { luna.Wrong { .. } => .None }
+        if known is .Some(simple) { options.push(iv.PluginOption { name: name.clone(), value: simple.clone() }) }
+    }
+    options
+}

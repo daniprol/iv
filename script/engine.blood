@@ -16,8 +16,8 @@ pub struct Engine {
     priv project_source: Option<str> = .None
     /// Jobs of scripts that were forgotten. Nobody wants their results any more.
     priv forgotten: Vec<u64> = []
-    /// Somebody has typed `:reload`, and wants to know when it's done.
-    priv reloading: bool = false
+    /// The settings are running again. This is what to say when they are done.
+    priv reloading: Option<str> = .None
 }
 
 @derive(Copy)
@@ -69,6 +69,9 @@ pub fn ask_for_settings(folders: Folders, mut editor: iv.Editor) -> SettingsJobs
 pub fn Engine.start(move folders: Folders, jobs: SettingsJobs, mut editor: iv.Editor) -> Engine {
     let engine = Engine { machine: new_machine(folders), folders: move folders }
     editor.script_functions = engine.machine.vm.world.described.clone()
+    editor.pack.loader = engine.machine.vm.world.loader
+    editor.pack.folder = engine.folders.plugins.clone() ?? ""
+    editor.pack.lock_file = "${engine.folders.settings}/plugins.lock"
     engine.files = [
         FileJob { job: jobs.yours, next: .RunSettings }
         FileJob { job: jobs.project, next: .LookAtProject }
@@ -102,7 +105,7 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
         let key = editor.key_for_script.take()
         let has_motion = is_motion_over(engine, editor)
         let is_quiet = calls.is_empty() && events.is_empty() && lines.is_empty() && jobs.is_empty() && pickers.is_empty()
-        if is_quiet && key is .None && !has_motion { return finish_reload(mut engine, mut editor) }
+        if is_quiet && key is .None && !has_motion { return finish_settling(mut engine, mut editor) }
         for call in calls { do_call(mut engine, mut editor, call) }
         for event in events {
             for function in handlers_of(engine.machine, event) { call_function(mut engine, mut editor, function, .Event { event: event.clone() }) }
@@ -132,7 +135,10 @@ priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) 
         .RunFile { path } => {
             read_file(mut engine, mut editor, engine.folders.whole_path(path), .RunFile { name: engine.folders.short_path(path) })
         }
-        .Reload => reload(mut engine, mut editor)
+        .Reload { done } => {
+            start_again(mut engine, mut editor)
+            engine.reloading = .Some(done.clone())
+        }
         .Trust { may_be_missing } => read_file(mut engine, mut editor, PROJECT_FILE, .TrustProject { may_be_missing })
         .EnterFolder => enter_project(mut engine, mut editor)
         .OpenSettings => {
@@ -141,11 +147,6 @@ priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) 
             editor.open(settings_file(engine.folders))
         }
     }
-}
-
-priv fn reload(mut engine: Engine, mut editor: iv.Editor) {
-    start_again(mut engine, mut editor)
-    engine.reloading = true
 }
 
 /// iv works in another project now. Its settings run after yours, and nothing stays of those of the last project.
@@ -168,10 +169,17 @@ priv fn start_again(mut engine: Engine, mut editor: iv.Editor) {
     engine.forgotten = move forgotten
 }
 
+/// Nothing is due any more.
+priv fn finish_settling(mut engine: Engine, mut editor: iv.Editor) {
+    // Before that, more plugins may come.
+    if engine.is_starting() { return }
+    finish_reload(mut engine, mut editor)
+    editor.check_plugins()
+}
+
 priv fn finish_reload(mut engine: Engine, mut editor: iv.Editor) {
-    if !engine.reloading || engine.is_starting() { return }
-    engine.reloading = false
-    if editor.message.is_empty() { editor.message = "Your settings ran again." }
+    let .Some(done) = engine.reloading.take() else { return }
+    if editor.message.is_empty() { editor.message = move done }
 }
 
 priv fn call_function(mut engine: Engine, mut editor: iv.Editor, function: u64, given: Given) {
@@ -320,7 +328,7 @@ priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, resul
     match result {
         .Failed { problem } => tell(mut editor, problem)
         .Missing { problem } => if !may_be_missing(next) { tell(mut editor, problem) }
-        .Text { .. } | .Written | .Ran { .. } => {}
+        .Text { .. } | .FirstText { .. } | .Written | .Ran { .. } => {}
     }
     let is_there = result is .Text { .. }
     match next {

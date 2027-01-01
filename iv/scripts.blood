@@ -12,8 +12,8 @@ pub enum ScriptCall {
     /// Runs a script that somebody has open. `name` is for messages.
     Run { source: str, name: str }
     RunFile { path: str }
-    /// Forgets all scripts, and runs the settings again.
-    Reload
+    /// Forgets all scripts, and runs the settings again. `done` is what iv says after that, if nothing went wrong.
+    Reload { done: str }
     /// Allows the settings of the project in this folder, and runs them. `may_be_missing` if it is fine that there are none.
     Trust { may_be_missing: bool }
     /// iv works in another folder, which may have settings of its own.
@@ -27,7 +27,8 @@ pub enum ScriptCall {
 pub struct ScriptCommand {
     pub name: str
     pub description: str
-    pub function: u64
+    /// A function of the script, or the plugin that will have this command.
+    pub target: Target
     pub set_at: Option<ScriptLine> = .None
 }
 
@@ -41,7 +42,12 @@ pub struct ScriptFunction { pub name: str, pub arguments: str, pub description: 
 
 /// Something that has happened to a buffer, for `iv.on` in Lua. `name` is the one that scripts use.
 @derive(Eq, Show)
-pub struct ScriptEvent { pub name: str, pub buffer: u64 }
+pub struct ScriptEvent {
+    pub name: str
+    pub buffer: u64
+    /// Only functions that `iv.on` got after this many others hear of it.
+    pub first_handler: u64 = 0
+}
 
 /// Scripts hear of fewer events than plugins do.
 priv fn event_for_scripts(event: Event) -> Option<ScriptEvent> {
@@ -60,7 +66,7 @@ priv fn script_commands() -> Vec<Command> {
             description: "Runs the text of this window as a Lua script. With a name, runs that file."
         }
         Command {
-            name: "reload", short: "reload", run: { mut editor, _ => editor.script_calls.push(.Reload) }
+            name: "reload", short: "reload", run: { mut editor, _ => editor.script_calls.push(.Reload { done: "Your settings ran again." }) }
             description: "Runs your settings again. Everything that scripts have set before is forgotten."
         }
         Command {
@@ -111,7 +117,8 @@ pub fn Editor.forget_scripts(mut editor: Editor) {
         editor.language.own_servers.clear()
         editor.language.setup += 1
     }
-    editor.keymaps.all.retain { keymap => keymap.set_at is .None }
+    forget_plugins(mut editor.pack)
+    editor.keymaps.all.retain { keymap => keymap.set_at is .None && !(keymap.target is .Plugin { .. }) }
     editor.keymaps.changes += 1
     // A keymap of the settings may have taken the place of one of these.
     let first = first_keymaps()
