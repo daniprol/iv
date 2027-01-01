@@ -24,8 +24,8 @@ For everybody who adds something that people see. The code is in `view/` (what i
 | Status line | `bar`, `active_bar` | 9 %, active 17 % | underlined |
 | Mode | `mode`, `mode_text` | the terminal's blue, reversed | the same |
 | Selection, selected row | `selection` | 32 % towards blue | reversed |
-| What a search has found | `match_colours()`: `foreground` on 30 % towards `matched` | 32 % towards yellow | black on yellow |
-| The match at the cursor | on `matched` | black on yellow | the same, and bold |
+| What a search has found | `match_colours()`: `foreground` on 30 % towards `matched` | 32 % towards yellow | yellow and underlined |
+| The match at the cursor | on `matched` | black on yellow | the same |
 | Frames | `frame` | 30 % | the colour of line numbers |
 
 Selected text keeps the colours of its letters. Only the active window shows a mode, a line of the cursor and a bright line number, so one look is
