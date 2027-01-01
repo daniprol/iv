@@ -9,7 +9,7 @@ namespace parser
 pub struct Grammar { priv raw: u64 }
 
 /// A text as a tree. Lives in the memory of Tree-sitter, so somebody has to `close` it.
-pub struct Tree { priv raw: CTree }
+pub struct Tree { priv raw: CTree, priv grammar: Grammar }
 
 /// A place in a text. Counts from 0, and columns in bytes.
 @repr(C) @derive(Copy, Eq, Show)
@@ -26,25 +26,34 @@ pub struct TreeEdit {
     pub start_point: Point, pub old_end_point: Point, pub new_end_point: Point
 }
 
-/// Reads a text. `old` is the tree from before the last edits, and makes it much faster. Before that, tell it about them
-/// with `edit`.
+/// Reads a text. Answers nothing if Tree-sitter can't: the text is too long, or the grammar too old or too new.
 ///
 /// If `parts` isn't empty, only these parts of the text are read, as if there was nothing between them. That's for a
 /// language inside another one, such as JavaScript in HTML.
-pub fn Tree.read(grammar: Grammar, text: str, old: Option<Tree> = .None, parts: Vec<Part> = []) -> Option<Tree>
-    needs { TreeSitter } {
+pub fn Tree.read(grammar: Grammar, text: str, parts: Vec<Part> = []) -> Option<Tree> needs { TreeSitter } {
+    let .Some(raw) = read(grammar, text, .None, parts) else { return .None }
+    .Some(Tree { raw, grammar })
+}
+
+/// Reads the text again after edits. Tell the tree about each of them first, with `edit`. Then this is much faster than
+/// `read`. Answers whether it was possible. If not, the tree is of no use any more.
+pub fn Tree.read_again(mut tree: Tree, text: str) -> bool needs { TreeSitter } {
+    let .Some(raw) = read(tree.grammar, text, .Some(tree.raw), []) else { return false }
+    TreeSitter.delete_tree(tree.raw)
+    tree.raw = raw
+    true
+}
+
+priv fn read(grammar: Grammar, text: str, old: Option<CTree>, parts: Vec<Part>) -> Option<CTree> needs { TreeSitter } {
     if text.len() > MAX_TEXT { return .None }
     let parser = TreeSitter.new_parser()
     defer TreeSitter.delete_parser(parser)
-    // It says no to a grammar that is too old or too new, and to parts that aren't sorted.
     if !TreeSitter.set_grammar(parser, grammar) { return .None }
     if !parts.is_empty() && !TreeSitter.set_parts(parser, parts, parts.len().to_u32()) { return .None }
-    let old_tree: Option<CTree> = if old is .Some(tree) { .Some(tree.raw) } else { .None }
-    let .Some(raw) = TreeSitter.parse(parser, old_tree, text, text.len().to_u32()) else { return .None }
-    .Some(Tree { raw })
+    TreeSitter.parse(parser, old, text, text.len().to_u32())
 }
 
-/// Tells the tree what has changed in its text. Then it is only good for `read`.
+/// Tells the tree what has changed in its text. After that, only `read_again` makes it useful again.
 pub fn Tree.edit(tree: Tree, edit: TreeEdit) needs { TreeSitter } { TreeSitter.edit_tree(tree.raw, edit) }
 
 pub fn Tree.close(move tree: Tree) needs { TreeSitter } { TreeSitter.delete_tree(tree.raw) }
