@@ -1,0 +1,81 @@
+/// Text objects that are made of lines: paragraphs, the line, the whole text.
+namespace vim
+
+priv fn line_objects() -> Vec<Word> {
+    [
+        object("ip", "The paragraph, or the empty lines between two.", { text, selection, ask => paragraphs(text, selection, ask, false) })
+        object("ap", "The paragraph and the empty lines after it.", { text, selection, ask => paragraphs(text, selection, ask, true) })
+        object("il", "The text of the line, without the blanks around it.", { text, selection, _ask =>
+            let line = text.line_at(selection.head)
+            let content = text.line(line)
+            let start = indent_length(content)
+            let end = content.trim_end().len()
+            if start >= end { return .None }
+            .Some(characters(text.line_start(line) + start, text.line_start(line) + end))
+        })
+        object("al", "The whole text.", { text, _selection, _ask => .Some(whole_lines(text, 0, text_end(text))) })
+    ]
+}
+
+/// Here, lines with nothing but blanks separate paragraphs, unlike for `}`.
+priv fn is_blank_line(text: edit.Text, line: u64) -> bool {
+    let content = text.line(line)
+    indent_length(content) == content.len()
+}
+
+/// The last line of the lines from `line` on that are all blank, or all not.
+priv fn end_of_lines(text: edit.Text, line: u64) -> u64 {
+    let is_blank = is_blank_line(text, line)
+    let last = shown_lines(text) - 1
+    let at = line
+    while at < last && is_blank_line(text, at + 1) == is_blank { at += 1 }
+    at
+}
+
+priv fn start_of_lines(text: edit.Text, line: u64) -> u64 {
+    let is_blank = is_blank_line(text, line)
+    let at = line
+    while at > 0 && is_blank_line(text, at - 1) == is_blank { at -= 1 }
+    at
+}
+
+priv fn paragraphs(text: edit.Text, selection: edit.Selection, ask: Ask, outer: bool) -> Option<Area> {
+    let head = text.line_at(selection.head)
+    let anchor = text.line_at(selection.anchor)
+    if ask.in_visual && head < anchor {
+        let start = lines_before(text, head, ask.times, outer) ?? { return .None }
+        return .Some(whole_lines(text, text.line_start(start), selection.anchor))
+    }
+    let is_fresh = !ask.in_visual || head == anchor
+    let start = if is_fresh { start_of_lines(text, head) } else { anchor }
+    let line = if is_fresh { start } else { head + 1 }
+    let last = shown_lines(text) - 1
+    let end = start
+    let ends_blank = false
+    for _i in 0..ask.times {
+        if line > last { return .None }
+        end = end_of_lines(text, line)
+        ends_blank = is_blank_line(text, line)
+        if outer {
+            if end < last {
+                end = end_of_lines(text, end + 1)
+                ends_blank = !ends_blank
+            } else if ends_blank {
+                return .None
+            }
+        }
+        line = end + 1
+    }
+    // Without empty lines after the paragraph, those before it go along.
+    if outer && is_fresh && !ends_blank && !is_blank_line(text, start) && start > 0 { start = start_of_lines(text, start - 1) }
+    .Some(whole_lines(text, text.line_start(start), text.line_start(end)))
+}
+
+priv fn lines_before(text: edit.Text, line: u64, count: u64, outer: bool) -> Option<u64> {
+    let at = line
+    for _i in 0..(if outer { 2 * count } else { count }) {
+        if at == 0 { return .None }
+        at = start_of_lines(text, at - 1)
+    }
+    .Some(at)
+}

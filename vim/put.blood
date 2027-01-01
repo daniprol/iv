@@ -7,12 +7,13 @@ priv enum Side { Before, After }
 
 /// `cursor_after` is for `gp` and `gP`: the cursor goes behind the new text.
 priv fn put(mut state: State, mut buffer: edit.Buffer, command: Command, side: Side, cursor_after: bool) -> Outcome {
-    let .Some((text, shape)) = read_register(state.registers, command.register ?? "\"") else { return .Failed }
+    let content = read_register(state.registers, command.register ?? "\"") ?? { return .Failed }
+    let text = content.text.clone()
     let count = command.count ?? 1
-    match shape {
+    match content.shape {
         .Characters => put_characters(mut state, mut buffer, text.repeat(count), side, cursor_after)
         .Lines => put_lines(mut state, mut buffer, std.text.join(Vec.filled(count, text), "\n"), side, cursor_after)
-        .Block => put_block(mut state, mut buffer, text, count, side, cursor_after)
+        .Block => put_block(mut state, mut buffer, content, count, side, cursor_after)
     }
     .Done
 }
@@ -56,20 +57,18 @@ priv fn insert_lines(mut state: State, mut buffer: edit.Buffer, line: u64, text:
 }
 
 /// Each row goes into the next line, all in the same column. Short lines get spaces first.
-priv fn put_block(mut state: State, mut buffer: edit.Buffer, text: str, count: u64, side: Side, cursor_after: bool) {
+priv fn put_block(mut state: State, mut buffer: edit.Buffer, block: Content, count: u64, side: Side, cursor_after: bool) {
     let tabstop = state.options.tabstop
     let head = cursor(state)
     let first = buffer.text.line_at(head)
     let (left, right) = cells_at(buffer.text, head, tabstop)
     let column = if side == .After && !is_line_end(buffer.text, head) { right } else { left }
-    let rows = text.split("\n")
+    let rows = block.text.split("\n")
     let missing = first + rows.len()
     if missing > shown_lines(buffer.text) {
         let empty = "\n".repeat(missing - shown_lines(buffer.text) - 1)
         insert_lines(mut state, mut buffer, shown_lines(buffer.text), empty)
     }
-    let width = block_width(text, tabstop)
-
     let changes: Vec<edit.Change> = []
     let end: u64 = 0
     for i in 0..rows.len() {
@@ -80,7 +79,7 @@ priv fn put_block(mut state: State, mut buffer: edit.Buffer, text: str, count: u
         for n in 0..count {
             added.push(rows[i])
             // Nothing stands behind it in the last line, so spaces there would be at the end of the line.
-            if n + 1 < count || at < line.len() { added.push(" ".repeat(width - cells(rows[i], tabstop))) }
+            if n + 1 < count || at < line.len() { added.push(" ".repeat(block.width - std.num.min(block.width, cells(rows[i], tabstop)))) }
         }
         let start = buffer.text.line_start(first + i) + at
         end = start + added.len()
