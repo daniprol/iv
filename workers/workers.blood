@@ -25,7 +25,7 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 /// loop looks for it.
 ///
 /// This thread only hands the work out. One other thread deals with the files of all buffers, in the order of the
-/// requests, so that nothing overtakes a save. Each job gets a thread of its own, since a program may run for a
+/// requests, so that nothing overtakes a save. A third compares texts, and only hears of what it needs. Each job gets a thread of its own, since a program may run for a
 /// long time. At the end, we wait for the files, and stop programs that still run.
 ///
 /// Recovery files go to the folder `recovery_folder`. Without one, there are none.
@@ -35,6 +35,8 @@ pub fn work(
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let for_files = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_files)
+    let for_comparing = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_comparing)
     // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
     // and each task takes one.
     let waiting = std.sync.Channel.unbounded<WaitingJob>()
@@ -43,6 +45,7 @@ pub fn work(
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
     scope {
         let files = fork { look_after_files(for_files, from_workers, recovery_folder, wake) }
+        let comparing = fork { compare_texts(for_comparing, from_workers, wake) }
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         while next_request(to_workers) is .Some(request) {
@@ -52,11 +55,17 @@ pub fn work(
                 jobs.push_linear(fork { do_waiting_job(waiting, stopped, from_workers, wake) })
             } else if request is .StopJob { job } {
                 stopped.with { mut stopped => { let _ = stopped.jobs.insert(job) } }
+            } else if request is .Compare { .. } | .StopComparing { .. } {
+                let _ = for_comparing.try_send(move request)
             } else {
+                // Who follows a text has to hear of its edits, and of its end.
+                if request is .Edited { .. } | .Closed { .. } { let _ = for_comparing.try_send(request.clone()) }
                 let _ = for_files.try_send(move request)
             }
         }
         std.sync.Channel.close(for_files)
+        std.sync.Channel.close(for_comparing)
+        std.tasks.Task.join_ok(move comparing)
         std.tasks.Task.join_ok(move files)
         stopped.with { mut stopped => stopped.everything = true }
         jobs.drain_with { move job => std.tasks.Task.join_ok(move job) }

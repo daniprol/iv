@@ -10,7 +10,14 @@ priv const FIRST_PART: u64 = 65_536
 priv const PART: u64 = 1_000_000
 
 /// What the thread for files remembers from one request to the next.
-priv struct Files { known: Vec<KnownFile> = [] }
+priv struct Files {
+    known: Vec<KnownFile> = []
+    watched: Vec<WatchedFile> = []
+}
+
+/// A file that a plugin watches. There is one of these for each call of `Editor.watch`. Nothing as the state means
+/// that there is no file.
+priv struct WatchedFile { path: str, state: Option<FileState> }
 
 /// The file of an open buffer.
 priv struct KnownFile {
@@ -160,6 +167,29 @@ priv fn is_protected(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoE
         std.sys.IoError { kind: .Denied, .. } => true
         other => fail other
     }
+}
+
+priv fn watch(mut files: Files, path: str) needs { std.sys.Fs } {
+    // If we can't look at it now, it counts as a file that doesn't exist yet.
+    files.watched.push(WatchedFile { path: path.clone(), state: state_of(path) ?? .None })
+}
+
+priv fn unwatch(mut files: Files, path: str) {
+    let .Some(i) = files.watched.find_index { file => file.path == path } else { return }
+    let _ = files.watched.remove(i) catch { std.NotFound { .. } => return }
+}
+
+/// The watched files that have changed since we last looked.
+priv fn changed_watched_files(mut files: Files) -> Vec<iv.Reply> needs { std.sys.Fs } {
+    let replies: Vec<iv.Reply> = []
+    for file in mut files.watched {
+        // We can't look at it now, for example because a network is down. We try again next time.
+        let state = state_of(file.path) catch { std.sys.IoError { .. } => continue }
+        if state == file.state { continue }
+        file.state = state
+        replies.push(.WatchedFileChanged { path: file.path.clone() })
+    }
+    replies
 }
 
 /// The buffers whose file another program has changed since we last looked. Each change is told once.
