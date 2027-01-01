@@ -12,7 +12,7 @@ case "$(uname -s) $(uname -m)" in
     "Darwin arm64")
         system=macos-arm64
         blood build app.main --release -o "$folder/bin/iv"
-        [ ! -d app_window ] || blood build app_window.main --release -o "$folder/bin/iv-window" ;;
+        blood build app_window.main --release -o "$folder/bin/iv-window" ;;
     # With musl, everything is inside the program, so it runs on every Linux, old or new. Without BLOOD_CPU=generic, it
     # would need a processor from about 2013 or later. There is no iv-window: it needs libraries that few computers have.
     "Linux x86_64")

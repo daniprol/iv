@@ -122,7 +122,7 @@ def test_shows_the_logo_once(_iv, folder):
     _, on_a_terminal = computer.install(answers=["n"])
     assert "\033[31m  ▄█▄" in on_a_terminal, on_a_terminal
     _, in_a_file = computer.install("--yes")
-    assert "  ▄█▄" in in_a_file and "\033" not in in_a_file, in_a_file
+    assert (INSTALLER.parent / "art/logo.txt").read_text() in in_a_file and "\033" not in in_a_file, in_a_file
     computer.release("2.0.0", fake("2.0.0"))
     _, update = computer.install("--yes")
     assert "2.0.0 is installed" in update and "▄█▄" not in update, update

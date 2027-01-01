@@ -96,7 +96,7 @@ choose_folder() {
     current=$("$folder/iv" --version 2>/dev/null </dev/null) || current="iv that doesn't start"
 }
 
-# The same as art/logo.txt. This script has to be a single file.
+# The same as art/logo.txt, since this script has to be a single file. A test compares them.
 show_logo() {
     case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in
         *UTF-8* | *utf-8* | *UTF8* | *utf8*) ;;

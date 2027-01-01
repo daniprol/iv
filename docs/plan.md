@@ -62,6 +62,15 @@ first. It shows in 80 lines how the parts work together.
 **Changing a shared type** is allowed. Do it in a small pull request of its own, with every use in it, and say so in the workstreams that
 use the type. Adding a variant to `Request` or `Reply`, or a field with a default, needs nobody's permission.
 
+### The logo
+
+Everything that shows iv's logo takes it from [`art/`](../art/README.md), and nobody draws another one: the start screen and the installer use
+`logo.txt`, the app on the desktop `icon.png`, and the README `banner.webp`. What doesn't exist yet should use these:
+
+- **The help in iv (N):** the first page starts with the rows of `view/start_screen.blood`, and the start screen gets a line for `:help`.
+- **The website (Q):** `icon.svg` and `icon.png` are its favicons (`theme/favicon.svg` and `theme/favicon.png` for mdBook), `logo.svg` stands
+  at the top of the first page, and a JPEG made of `banner.webp` is the picture that other sites show with a link.
+
 ### How several threads stay out of each other's way
 
 - **A feature is a folder.** `iv/git_signs/`, with its state in one struct and its commands in one list. It touches shared files in two
