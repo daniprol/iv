@@ -9,15 +9,14 @@ set -eu
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" != --inside ]; then
-    docker run --rm -v "$PWD:/iv" -v "$HOME/.blood:/root/.blood" -v "$HOME/.cache/blood:/root/.cache/blood" \
-        almalinux:9 /iv/tools/build_linux_window.sh --inside "$1" "$(id -u):$(id -g)"
+    docker run --rm -v "$PWD:/iv" -v "$HOME/.blood:/root/.blood:ro" almalinux:9 /iv/tools/build_linux_window.sh --inside "$1" "$(id -u):$(id -g)"
     exit
 fi
 
 # From here on, we are inside the container.
 output=$2
 owner=$3
-dnf install -y -q clang lld unzip wayland-devel libxkbcommon-devel libxcb-devel freetype-devel harfbuzz-devel fontconfig-devel
+dnf install -y -q clang lld git unzip wayland-devel libxkbcommon-devel libxcb-devel freetype-devel harfbuzz-devel fontconfig-devel
 
 case $(uname -m) in
     x86_64) checksum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
@@ -33,5 +32,5 @@ cp "$wgpu"/include/webgpu/*.h /usr/local/include/webgpu/
 cp "$wgpu/lib/libwgpu_native.a" /usr/local/lib/
 
 BLOOD_CPU=generic /root/.blood/bin/blood build app_window.main --release -o "$output"
-# Everything that we have written here belongs to the user outside, and not to root.
-chown -R "$owner" target /root/.cache/blood
+# What we have written belongs to the user outside, and not to root.
+chown -R "$owner" target
