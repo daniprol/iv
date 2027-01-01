@@ -39,13 +39,14 @@ iv.keymap.set("n", "<Space>hb", function() iv.cmd("gitblame") end, { desc = "Who
 
 ## The column for signs
 
-It only appears in files that Git knows. The option `signcolumn` changes that:
+With line numbers, signs stand in front of them and need no room of their own. Without line numbers, a column for signs appears in files that Git knows.
+The option `signcolumn` changes that:
 
 ```lua
 iv.opt.signcolumn = "yes"
 ```
 
-With `"yes"` it is always there, and with `"no"` never.
+With `"yes"` the column is always there, and with `"no"` there are no signs.
 
 ## When there are no signs
 
