@@ -1,0 +1,112 @@
+/// Errors and warnings that a server has found in a text.
+///
+/// Most servers send them on their own, some time after an edit. Newer ones wait until we ask.
+namespace lsp
+
+/// The worst one comes first.
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning, Information, Hint }
+
+pub struct Problem {
+    pub range: Range
+    pub severity: Severity
+    pub message: str
+    /// The tool that says so, such as `compiler`, and its short name for this kind of problem. Both can be "".
+    pub source: str
+    pub code: str
+    /// Nothing uses this code. Many editors make it pale.
+    pub is_unused: bool
+    /// As the server has written it. It wants this back when we ask for actions.
+    pub json: str
+}
+
+/// What a server says about one file. It takes the place of everything that it has said before.
+pub struct FileProblems {
+    pub uri: str
+    /// Which version of the text it has looked at, if it says so.
+    pub version: Option<u64>
+    pub problems: Vec<Problem>
+}
+
+@derive(std.Json)
+priv struct Published { uri: str, version: Option<u64>, diagnostics: Vec<Json> }
+
+/// A part of a message that we keep as it is, for later.
+@derive(std.Json)
+@std.Json(transparent)
+priv struct Json { @std.Json(raw: true) text: str }
+
+@derive(std.Json)
+priv struct Diagnostic {
+    range: Range
+    severity: Option<u64>
+    message: std.json.Value
+    source: Option<str>
+    /// A number or a text.
+    code: Option<std.json.Value>
+    tags: Option<Vec<u64>>
+}
+
+pub fn read_problems(params: str) -> FileProblems fails { std.json.Bad } {
+    let Published { uri, version, diagnostics } = std.json.decode<Published>(params)?
+    FileProblems { uri: uri.clone(), version, problems: problems_from(diagnostics) }
+}
+
+/// One that we don't understand doesn't hide the others.
+priv fn problems_from(diagnostics: Vec<Json>) -> Vec<Problem> {
+    let all: Vec<Problem> = []
+    for Json { text: json } in diagnostics {
+        let found = std.json.decode<Diagnostic>(json) catch { std.json.Bad { .. } => continue }
+        all.push(Problem {
+            range: found.range, severity: severity_of(found.severity ?? 1), json: json.clone()
+            message: text_in(found.message), source: found.source.clone() ?? ""
+            code: if found.code is .Some(code) { short_text(code) } else { "" }
+            is_unused: (found.tags.clone() ?? []).contains(1)
+        })
+    }
+    all
+}
+
+priv fn severity_of(number: u64) -> Severity {
+    match number {
+        2 => .Warning
+        3 => .Information
+        4 => .Hint
+        // Also if the server leaves it out.
+        _ => .Error
+    }
+}
+
+/// `"E0308"` and `2304` both become text.
+priv fn short_text(value: std.json.Value) -> str {
+    if value.as_str() is .Some(text) { text.clone() } else { value.encode() }
+}
+
+/// Asks for the problems of a text. `last` is what the last answer said as its `result`, so that the server can say "the same as
+/// before".
+pub fn ask_for_problems(id: u64, uri: str, last: Option<str>) -> str {
+    let question_ = AskForProblems { text_document: TextName { uri: uri.clone() }, previous_result_id: last.clone() }
+    question(id, "textDocument/diagnostic", std.json.encode(question_))
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AskForProblems {
+    text_document: TextName
+    @std.Json(omit_empty: true) previous_result_id: Option<str>
+}
+
+pub enum AskedProblems {
+    Same
+    Found { problems: Vec<Problem>, result: Option<str> }
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Report { kind: str = "full", result_id: Option<str>, items: Vec<Json> = [] }
+
+pub fn read_asked_problems(result: str) -> AskedProblems fails { std.json.Bad } {
+    let report = std.json.decode<Report>(result)?
+    if report.kind == "unchanged" { return .Same }
+    .Found { problems: problems_from(report.items), result: report.result_id.clone() }
+}

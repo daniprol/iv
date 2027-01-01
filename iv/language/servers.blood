@@ -1,0 +1,202 @@
+/// Language servers: programs that know a language, and tell iv where a name is defined or what is wrong in a text.
+///
+/// This file has what the editor knows about them. `questions.blood` has what it asks. The servers themselves run in
+/// `workers/servers`, which also speaks their protocol, so that a slow server or a long answer never holds up a key.
+namespace iv
+
+/// How to start a language server, and for which files.
+@derive(Eq, Show)
+pub struct LanguageServer {
+    /// What people call it in their settings and see in messages, such as `gopls`.
+    pub name: str
+    /// Programs, each with its arguments. The first one that is installed and doesn't end at once is used.
+    pub commands: Vec<Vec<str>>
+    /// The languages that it knows, with the names that `:filetype` uses.
+    pub filetypes: Vec<str>
+    /// Files that tell where a project starts, the most certain one first. iv looks for the first one in every folder above the
+    /// file, then for the second one. There is one server for each project.
+    pub project_files: Vec<str> = []
+    /// Settings that only this server understands, as JSON.
+    pub settings: str = ""
+    /// The same, but sent once at the start. What goes where is up to the server.
+    pub start_options: str = ""
+    /// What people can type in a shell to get it.
+    pub install: str = ""
+    pub is_on: bool = true
+}
+
+/// What the editor knows about language servers and has from them.
+pub struct Language {
+    /// Servers that the settings have added or changed. They take the place of those with the same name that iv knows.
+    pub own_servers: Vec<LanguageServer> = []
+    /// Goes up when `own_servers` changes. Then all texts look for their servers again.
+    priv setup: u64 = 0
+    /// What the workers have told about each server.
+    pub servers: Vec<ServerStatus> = []
+    /// Texts that the workers have a copy of for their servers, or that have no server.
+    priv followed: Vec<ServedText> = []
+    /// What is wrong in each file, for each server.
+    priv problems: Vec<ProblemList> = []
+    /// Questions without an answer yet.
+    priv asked: Vec<AskedServer> = []
+    priv next_question: u64 = 1
+    /// For files that were not open when a server wanted to change them.
+    priv waiting_changes: Vec<WaitingChange> = []
+    /// What to say when the last of them is done.
+    priv change_message: str = ""
+}
+
+@derive(Eq, Show)
+pub struct ServerStatus {
+    pub name: str
+    /// The folder of the project, as a whole path.
+    pub folder: str
+    pub state: ServerState
+    pub typing: TypingHelp = TypingHelp {}
+}
+
+/// What a server can say while somebody types.
+@derive(Eq, Show)
+pub struct TypingHelp {
+    /// Whether it knows what could stand somewhere. Then it does so for every name that somebody begins.
+    pub completes: bool = false
+    /// Characters after which it also has something to offer, such as `.`.
+    pub completion_starts: Vec<str> = []
+    /// Characters after which the parameters of a call are interesting, such as `(`. Nothing if it doesn't know parameters.
+    pub parameter_starts: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub enum ServerState {
+    Starting
+    Ready
+    /// It is busy with something large, such as reading the whole project.
+    Busy { percentage: Option<u64> }
+    /// It could run code of the project, and waits until somebody trusts that.
+    Untrusted
+    /// None of its programs is installed.
+    Missing
+    /// It has ended several times by itself, and we don't start it again. `problem` is the last thing that it said.
+    Failed { problem: str }
+}
+
+/// Whether a server is there and answers.
+pub fn ServerState.is_running(state: ServerState) -> bool { state is .Ready | .Busy { .. } }
+
+/// A text, as the workers know it.
+/// `filetype` is what somebody has chosen, if they have. `servers` are the names of its servers, and `setup` says which settings
+/// they have.
+priv struct ServedText { buffer: u64, path: str, filetype: Option<str>, servers: Vec<str>, setup: u64 }
+
+/// Servers that want to hear of every letter of a text that is longer than this only make a computer hot.
+priv const LONGEST_SERVED: u64 = 10_000_000
+
+/// Starts the servers for texts that have just been opened, or that have another name or language now. This runs after every key.
+priv fn follow_new_texts(mut editor: Editor) {
+    for i in 0..editor.buffers.len() {
+        if editor.buffers[i].loading || editor.is_followed(editor.buffers[i]) { continue }
+        let .Some(path) = editor.buffers[i].path.clone() else { continue }
+        let buffer = editor.buffers[i].id
+        if editor.has_server(buffer) { editor.requests.push(.LeaveServers { buffer }) }
+        forget_served_text(mut editor, buffer)
+        let language = editor.filetype(buffer) ?? ""
+        let servers = if editor.buffers[i].text.len() > LONGEST_SERVED { [] } else { editor.servers_for(language) }
+        let filetype = editor.buffers[i].filetype.clone()
+        let names = servers.map { server => server.name.clone() }
+        editor.language.followed.push(ServedText { buffer, path: path.clone(), filetype, servers: names, setup: editor.language.setup })
+        if servers.is_empty() { continue }
+        let revision = editor.buffers[i].revision
+        let text = editor.buffers[i].text.clone()
+        editor.requests.push(.StartServers { buffer, path, language, revision, text, servers })
+    }
+}
+
+priv fn Editor.is_followed(editor: Editor, buffer: edit.Buffer) -> bool {
+    for text in editor.language.followed {
+        if text.buffer != buffer.id { continue }
+        return text.setup == editor.language.setup && text.path == (buffer.path.clone() ?? "") && text.filetype == buffer.filetype
+    }
+    false
+}
+
+/// The buffer is closed, or belongs to other servers now.
+priv fn forget_served_text(mut editor: Editor, buffer: u64) {
+    editor.language.followed.retain { text => text.buffer != buffer }
+    editor.language.asked.retain { asked => asked.buffer != buffer }
+    editor.language.problems.retain { list => list.buffer != .Some(buffer) }
+    for window in mut editor.windows { if window.buffer == buffer { window.hints = Hints {} } }
+}
+
+/// The servers that know a language. Those of the settings come first.
+priv fn Editor.servers_for(editor: Editor, language: str) -> Vec<LanguageServer> {
+    if language.is_empty() { return [] }
+    editor.language_servers().filter { server => server.is_on && server.filetypes.contains(language) }
+}
+
+/// Adds a server, or changes how one starts. Servers that run already start again, if this is new for them.
+pub fn Editor.set_server(mut editor: Editor, server: LanguageServer) {
+    editor.language.own_servers.retain { old => old.name != server.name }
+    editor.language.own_servers.push(server.clone())
+    editor.language.setup += 1
+}
+
+/// All servers that iv could start.
+pub fn Editor.language_servers(editor: Editor) -> Vec<LanguageServer> {
+    let all = editor.language.own_servers.clone()
+    for known in move known_servers() {
+        if !all.any({ own => own.name == known.name }) { all.push(known) }
+    }
+    all
+}
+
+/// Whether somebody can ask a server about this buffer. It may still be starting.
+pub fn Editor.has_server(editor: Editor, buffer: u64) -> bool {
+    editor.language.followed.any { text => text.buffer == buffer && !text.servers.is_empty() }
+}
+
+/// Whether a server of this buffer waits until somebody trusts its project.
+priv fn waits_for_trust(editor: Editor, buffer: u64) -> bool {
+    let .Some(text) = editor.language.followed.find({ text => text.buffer == buffer }) else { return false }
+    editor.language.servers.any { server => server.state is .Untrusted && text.servers.contains(server.name) }
+}
+
+/// What the servers of a buffer can say while somebody types. Empty until they are ready.
+priv fn typing_help(editor: Editor, buffer: u64) -> TypingHelp {
+    let all = TypingHelp {}
+    let .Some(text) = editor.language.followed.find { text => text.buffer == buffer } else { return all }
+    for status in editor.language.servers {
+        if !status.state.is_running() || !text.servers.contains(status.name) { continue }
+        // The first one that can do it gets the questions.
+        if status.typing.completes && !all.completes {
+            all.completes = true
+            all.completion_starts = status.typing.completion_starts.clone()
+        }
+        if all.parameter_starts.is_empty() { all.parameter_starts = status.typing.parameter_starts.clone() }
+    }
+    all
+}
+
+/// Whether a server looks at this buffer, or is about to. Then there is room for signs of problems before the first one comes.
+priv fn can_have_problems(editor: Editor, buffer: u64) -> bool {
+    let .Some(text) = editor.language.followed.find({ text => text.buffer == buffer }) else { return false }
+    editor.language.servers.any { server => !(server.state is .Missing | .Untrusted) && text.servers.contains(server.name) }
+}
+
+/// A worker has news about a server.
+priv fn take_server_state(mut editor: Editor, move news: ServerStatus) {
+    if news.state is .Failed { problem } {
+        editor.show_problem("${news.name} has stopped. $problem".trim())
+    }
+    if news.state is .Untrusted {
+        editor.show_problem("${news.name} can run code of this project. If you trust the project, start it with :trust")
+    }
+    if news.state == .Ready { ask_hints_again(mut editor) }
+    for status in mut editor.language.servers {
+        if status.name == news.name && status.folder == news.folder {
+            status.state = news.state.clone()
+            status.typing = news.typing.clone()
+            return
+        }
+    }
+    editor.language.servers.push(news)
+}

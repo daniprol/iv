@@ -1,0 +1,119 @@
+/// The thread that talks to language servers.
+///
+/// A server is a program that iv starts. It gets messages on its standard input and answers on its standard output. All
+/// servers share this thread, and it never waits for one of them: a server that is slow or hangs costs nobody else anything.
+///
+/// - `processes.blood` starts the programs, and moves bytes between them and us.
+/// - `server.blood` has what we know of one server, and `texts.blood` the texts that they follow.
+/// - `trust.blood` holds back servers that run code of a project, until somebody trusts it.
+/// - `questions.blood` passes on what the editor asks, and `answers.blood` makes something of the answer that the editor understands.
+/// - `messages.blood` has what servers tell and ask on their own, and `problems.blood` the errors and warnings that they find.
+///
+/// Apart from `processes.blood`, all of this only changes `Servers`. What the editor should hear waits there in `replies`.
+namespace workers
+
+priv struct Servers {
+    /// In the order in which we have started them. None ever leaves, so a place in this list stays the same.
+    all: Vec<Server> = []
+    texts: Vec<OpenText> = []
+    /// Questions for servers that are still starting.
+    waiting: Vec<WaitingQuestion> = []
+    replies: Vec<iv.Reply> = []
+    /// The list of projects that somebody trusts. Nothing if there is no folder for it.
+    trusted_path: Option<str> = .None
+    /// Where programs are. Nothing until the first server starts, because we may have to ask the shell.
+    programs: Option<ProgramFolders> = .None
+    /// Our own `PATH`, which counts if `programs` has none.
+    path: str = ""
+    /// The number of our own process.
+    process: u32 = 0
+    /// How long this thread runs already. It is the same during one round.
+    now_ms: u64 = 0
+}
+
+/// Answers requests until the channel is closed and empty.
+priv fn look_after_servers(
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
+    programs: std.sync.Mutex<ProgramFolders>, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let servers = Servers {
+        process: std.sys.Process.pid(), trusted_path: folders.trusted_projects.clone(), path: folders.path.clone()
+    }
+    let processes = Vec.new_linear<ServerProcess>()
+    let started = std.time.Timer.start()
+    while true {
+        match requests.recv_timeout(pause_ms(servers) * 1_000_000) {
+            .Ok(request) => {
+                servers.now_ms = started.elapsed_ms()
+                take_request(mut servers, request)
+                while requests.try_recv().ok() is .Some(next) { take_request(mut servers, next) }
+            }
+            .Err(.Timeout) => servers.now_ms = started.elapsed_ms()
+            .Err(.Closed) => break
+        }
+        if servers.programs is .None && servers.all.any({ server => server.stage == .Wanted }) {
+            // This may wait for the shell, but no server runs yet that could mind.
+            servers.programs = .Some(folders_of_programs(NO_JOB, stopped, programs))
+        }
+        start_processes(mut servers, mut processes)
+        move_bytes(mut servers, mut processes)
+        make_servers_work(mut servers)
+        // What we have just decided to send shouldn't wait for the next round.
+        move_bytes(mut servers, mut processes)
+        for told in move std.mem.take(mut servers.replies) { reply(told, from_workers, wake) }
+    }
+    end_servers(mut servers, move processes)
+}
+
+priv fn take_request(mut servers: Servers, request: iv.Request) needs { std.sys.Fs } {
+    match request {
+        .StartServers { buffer, path, language, revision, text, servers: wanted } => {
+            follow_text(mut servers, buffer, path, language, revision, text, wanted)
+        }
+        .Edited { buffer, revision, edit } => edit_text(mut servers, buffer, revision, edit)
+        .TellSaved { buffer } => tell_saved(mut servers, buffer)
+        .LeaveServers { buffer } | .Closed { buffer } => close_text(mut servers, buffer)
+        .AskServers { question, buffer, what } => {
+            take_question_of_editor(mut servers, WaitingQuestion { question, buffer, what: what.clone(), asked_ms: servers.now_ms })
+        }
+        .RestartServers { buffer } => restart(mut servers, buffer)
+        .TrustProject { buffer } => trust_projects(mut servers, buffer)
+        // `work` gives us only those above.
+        _ => {}
+    }
+}
+
+/// Everything that there is to do now. None of it waits.
+priv fn make_servers_work(mut servers: Servers) needs { std.sys.Fs } {
+    for server in 0..servers.all.len() {
+        while servers.all[server].inbox.next() is .Some(message) { take_message(mut servers, server, message) }
+    }
+    send_whole_texts(mut servers)
+    ask_waiting(mut servers)
+    ask_for_all_problems(mut servers)
+    tell_problems(mut servers)
+    give_up_late(mut servers)
+    tell_states(mut servers)
+}
+
+/// How long to wait for a request before we look at the servers again. Blood can't wait for several programs and a channel at the
+/// same time. So we look often while something is going on, and rarely if not.
+priv fn pause_ms(servers: Servers) -> u64 {
+    // A question can wait for its pause to end, or for a server to start.
+    let quiet_ms: u64 = if servers.waiting.is_empty() { NO_SERVERS_MS } else { 20 }
+    for server in servers.all {
+        // It has just ended, and starts again in the next round.
+        if server.stage == .Wanted { return 0 }
+        if !has_process(server) { continue }
+        let since = servers.now_ms - server.active_ms
+        let pause = if !server.asked.is_empty() || since < 1_000 { 2 } else if since < 20_000 { 20 } else { 200 }
+        quiet_ms = std.num.min(quiet_ms, pause)
+    }
+    quiet_ms
+}
+
+/// Nobody can stop our question to the shell alone, only all jobs together.
+priv const NO_JOB: u64 = 0
+
+/// Without servers, only a request can make work.
+priv const NO_SERVERS_MS: u64 = 3_600_000

@@ -1,0 +1,165 @@
+/// What could stand where somebody is typing.
+namespace lsp
+
+pub struct Completion {
+    /// What people see.
+    pub label: str
+    /// More of the same line, such as the parameters of a function or the module that a name comes from. Can be "".
+    pub detail: str
+    /// A word such as `function`.
+    pub kind: str
+    /// What people type to find it, if that isn't the label.
+    pub filter: str
+    /// The server wants the list in the order of these texts.
+    pub order: str
+    /// What goes into the text.
+    pub added: str
+    /// What it replaces. Nothing means the word before the cursor.
+    pub replaced: Option<Range>
+    /// Changes elsewhere, such as an import.
+    pub more_edits: Vec<TextEdit>
+    /// Markdown, or "".
+    pub explanation: str
+    pub is_deprecated: bool
+    /// As the server has written it, for `ask_completion`.
+    pub json: str
+}
+
+pub struct Completions {
+    pub items: Vec<Completion>
+    /// With more letters, the server would find others. Otherwise we can filter the list ourselves.
+    pub is_incomplete: bool
+}
+
+/// `typed` is the character that starts completions, such as `.`, if somebody has just typed one.
+pub fn ask_completions(id: u64, uri: str, position: Position, typed: Option<str>) -> str {
+    let context = CompletionContext { trigger_kind: if typed is .Some(_) { 2 } else { 1 }, trigger_character: typed.clone() }
+    let params = AskCompletions { text_document: TextName { uri: uri.clone() }, position, context }
+    question(id, "textDocument/completion", std.json.encode(params))
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AskCompletions { text_document: TextName, position: Position, context: CompletionContext }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CompletionContext {
+    trigger_kind: u64
+    @std.Json(omit_empty: true) trigger_character: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct CompletionList { is_incomplete: bool = false, items: Vec<Json> = [], item_defaults: Option<ItemDefaults> }
+
+/// What holds for all items that don't say something else.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ItemDefaults { edit_range: Option<AnyRange>, data: Option<Json> }
+
+/// Servers can send two ranges: one that ends at the cursor, and one that also replaces the rest of the word. We take the first.
+@derive(std.Json)
+priv struct AnyRange { start: Option<Position>, end: Option<Position>, insert: Option<Range> }
+
+priv fn AnyRange.range(any: AnyRange) -> Option<Range> {
+    if any.insert is .Some(range) { return .Some(range) }
+    let .Some(start) = any.start else { return .None }
+    let .Some(end) = any.end else { return .None }
+    .Some(Range { start, end })
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AnyItem {
+    label: str
+    label_details: Option<LabelDetails>
+    kind: Option<u64>
+    detail: Option<str>
+    documentation: Option<std.json.Value>
+    deprecated: Option<bool>
+    tags: Option<Vec<u64>>
+    sort_text: Option<str>
+    filter_text: Option<str>
+    insert_text: Option<str>
+    text_edit_text: Option<str>
+    text_edit: Option<ItemEdit>
+    additional_text_edits: Option<Vec<TextEdit>>
+    data: Option<Json>
+}
+
+@derive(std.Json)
+priv struct LabelDetails { detail: Option<str>, description: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ItemEdit { new_text: str, range: Option<Range>, insert: Option<Range> }
+
+priv fn ItemEdit.replaced(edit: ItemEdit) -> Option<Range> { if edit.insert is .Some(range) { .Some(range) } else { edit.range } }
+
+pub fn read_completions(result: str) -> Completions fails { std.json.Bad } {
+    let list = if result.trim().starts_with("[") {
+        CompletionList { items: std.json.decode<Vec<Json>>(result)?, item_defaults: .None }
+    } else {
+        std.json.decode<Option<CompletionList>>(result)? ?? CompletionList { item_defaults: .None }
+    }
+    let range: Option<Range> = if list.item_defaults is .Some(defaults) && defaults.edit_range is .Some(any) { any.range() } else { .None }
+    let data: Option<Json> = if list.item_defaults is .Some(defaults) { defaults.data.clone() } else { .None }
+    let items: Vec<Completion> = []
+    for Json { text: json } in list.items {
+        let item = read_completion(json) catch { std.json.Bad { .. } => continue }
+        if item.replaced is .None { item.replaced = range }
+        if data is .Some(common) { item.json = with_data(item.json, common.text) }
+        items.push(item)
+    }
+    Completions { items, is_incomplete: list.is_incomplete }
+}
+
+/// Adds the data that all items have in common, because the server needs it when it gets a single one back.
+priv fn with_data(item: str, data: str) -> str {
+    let has_data = std.json.Cursor.new(item).get_field("data") ?? .None
+    if has_data is .Some(_) { return item.clone() }
+    let end = item.rfind("}") ?? { return item.clone() }
+    "${item[0..end]},\"data\":$data}"
+}
+
+/// One completion, also as the answer to `ask_completion`.
+pub fn read_completion(json: str) -> Completion fails { std.json.Bad } {
+    let item = std.json.decode<AnyItem>(json)?
+    let edit_text: Option<str> = if item.text_edit is .Some(edit) { .Some(edit.new_text.clone()) } else { item.text_edit_text.clone() }
+    let replaced: Option<Range> = if item.text_edit is .Some(edit) { edit.replaced() } else { .None }
+    Completion {
+        label: item.label.clone(), detail: detail_of(item), kind: completion_kind(item.kind ?? 0)
+        filter: item.filter_text.clone() ?? item.label.clone(), order: item.sort_text.clone() ?? item.label.clone()
+        added: edit_text.clone() ?? item.insert_text.clone() ?? item.label.clone(), replaced
+        more_edits: item.additional_text_edits.clone() ?? [], explanation: explanation_of(item)
+        is_deprecated: (item.deprecated ?? false) || (item.tags.clone() ?? []).contains(1), json: json.clone()
+    }
+}
+
+priv fn detail_of(item: AnyItem) -> str {
+    let .Some(details) = item.label_details else { return "" }
+    let detail = details.detail.clone() ?? ""
+    if details.description is .Some(from) { "$detail  $from".trim() } else { detail }
+}
+
+/// The type or the signature as code, and then the text about it.
+priv fn explanation_of(item: AnyItem) -> str {
+    let text = optional_text(item.documentation).trim()
+    let code = (item.detail.clone() ?? "").trim()
+    if code.is_empty() || text.contains(code) { return text }
+    "```\n$code\n```\n\n$text".trim()
+}
+
+/// Asks for the rest of a completion, which many servers only tell about one at a time.
+pub fn ask_completion(id: u64, json: str) -> str { question(id, "completionItem/resolve", json) }
+
+priv const COMPLETION_KINDS: [str; 25] = [
+    "text", "method", "function", "constructor", "field", "variable", "class", "interface", "module", "property", "unit", "value"
+    "enum", "keyword", "snippet", "color", "file", "reference", "folder", "member", "constant", "struct", "event", "operator"
+    "type parameter"
+]
+
+priv fn completion_kind(number: u64) -> str {
+    if number >= 1 && number <= COMPLETION_KINDS.len() { COMPLETION_KINDS[number - 1].clone() } else { "" }
+}

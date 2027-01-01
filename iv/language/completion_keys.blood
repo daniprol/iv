@@ -1,0 +1,124 @@
+/// Choosing from the list of completions, and what that does to the text.
+namespace iv
+
+/// Keys that mean something else than usual while the list is open. They are those of Neovim. Answers false for all others.
+///
+/// Enter and Escape do what they always do, unless somebody has chosen a row and wants it with Enter. So iv never types something
+/// that nobody asked for.
+priv fn press_in_completion(mut editor: Editor, key: vim.Key) -> bool {
+    // After `<C-v>` or `<C-r>`, the next key belongs to that.
+    if editor.vim.mode != .Insert || !editor.vim.pending.is_empty() { return false }
+    if editor.completion.word is .Some(word) && !is_unchanged(editor, word) { close_completion(mut editor) }
+    let is_open = editor.completion.is_open()
+    match key.written() {
+        "<C-n>" | "<C-p>" if !is_open => begin_words(mut editor)
+        "<C-n>" | "<Down>" if is_open => choose_next(mut editor)
+        "<C-p>" | "<Up>" if is_open => choose_previous(mut editor)
+        "<C-y>" if is_open => take_completion(mut editor)
+        "<C-e>" if is_open => dismiss_completion(mut editor)
+        "<Tab>" if is_open && would_change(editor) => take_completion(mut editor)
+        "<CR>" if is_open && editor.completion.chosen is .Some(_) => take_completion(mut editor)
+        _ => return false
+    }
+    true
+}
+
+/// `Ctrl-N` without a list: words of this text, as in Vim, and the closest one is chosen already.
+priv fn begin_words(mut editor: Editor) {
+    let text = editor.buffers[editor.current()].text
+    let start = start_of_name(text, editor.windows[editor.active].selections.head())
+    begin_list(mut editor, start, .Key)
+    offer_words(mut editor)
+    if editor.completion.is_open() { choose_row(mut editor, .Some(0)) }
+}
+
+/// From the last row, `Ctrl-N` goes to none at all, and then to the first one. That shows where the end is.
+priv fn choose_next(mut editor: Editor) {
+    let next = if editor.completion.chosen is .Some(row) { row + 1 } else { 0 }
+    choose_row(mut editor, if next < editor.completion.found.len() { .Some(next) } else { .None })
+}
+
+priv fn choose_previous(mut editor: Editor) {
+    let row = editor.completion.chosen ?? editor.completion.found.len()
+    choose_row(mut editor, if row > 0 { .Some(row - 1) } else { .None })
+}
+
+priv fn choose_row(mut editor: Editor, row: Option<u64>) {
+    editor.completion.chosen = row
+    show_completions(mut editor)
+    if row is .Some(chosen) { let _ = ask_to_explain(mut editor, editor.completion.found[chosen], false) }
+}
+
+/// The item that `Ctrl-Y` and Tab take: the chosen one, or else the first one.
+priv fn item_to_take(editor: Editor) -> u64 { editor.completion.found[editor.completion.chosen ?? 0] }
+
+/// Whether taking a completion does something. If somebody has typed all of it already, a Tab is a Tab, as in `x int<Tab>// how many`.
+priv fn would_change(editor: Editor) -> bool {
+    let typed = text_to_complete(editor)
+    editor.completion.chosen is .Some(_) || !is_there_already(editor.completion.items[item_to_take(editor)], typed)
+}
+
+/// Asks the server for all that it knows about an item. Words of the text have nothing more to say.
+priv fn ask_to_explain(mut editor: Editor, item: u64, at_once: bool) -> Option<u64> {
+    let .Some(answered) = editor.completion.answered else { return .None }
+    ask_question(mut editor, .ExplainCompletion { list: answered.question, completion: item, at_once })
+}
+
+/// Puts the completion in the place of what was typed. It is a part of the same step for undo.
+priv fn take_completion(mut editor: Editor) {
+    let .Some(word) = editor.completion.word else { return }
+    let place = item_to_take(editor)
+    let item = editor.completion.items[place].clone()
+    let start = replaced_from(editor, item, word.start)
+    let revision = if editor.completion.answered is .Some(answered) { answered.revision } else { 0 }
+    // Many servers only tell now that the name needs an import. They want to hear the question before the text changes.
+    if item.more_edits.changes.is_empty() { let _ = ask_to_explain(mut editor, place, true) }
+    type_instead(mut editor, start, item.added)
+    add_more_edits(mut editor, word.buffer, item, revision)
+    // Somebody who types on in the same word has what they wanted.
+    let text = editor.buffers[editor.current()].text
+    begin_list(mut editor, start_of_name(text, editor.windows[editor.active].selections.head()), .Key)
+    editor.completion.is_over = true
+}
+
+/// Puts a text in the place of what is between `start` and the cursor.
+priv fn type_instead(mut editor: Editor, start: u64, added: str) {
+    let current = editor.current()
+    let length = editor.windows[editor.active].selections.head() - start
+    let edits_before = editor.buffers[current].new_edits.len()
+    editor.vim.type_instead(length, added, mut editor.buffers[current], mut editor.windows[editor.active].selections)
+    follow_new_edits(mut editor, edits_before)
+}
+
+/// Makes the changes that belong to a completion but are somewhere else, such as an import.
+priv fn add_more_edits(mut editor: Editor, buffer: u64, item: Completion, revision: u64) {
+    if item.more_edits.changes.is_empty() { return }
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let moved = edit_now(editor.buffers[index], item.more_edits, revision)
+    let is_done = if moved is .Some(edit) { editor.change(buffer, edit) } else { false }
+    if !is_done { editor.show_problem("${item.label} needs another change, such as an import, but the text has changed too much for it.") }
+}
+
+/// An edit for the text of an older revision, as it would be for the text of now. Nothing if that was too long ago.
+priv fn edit_now(buffer: edit.Buffer, old: edit.Edit, revision: u64) -> Option<edit.Edit> {
+    let changes: Vec<edit.Change> = []
+    for change in old.changes {
+        let .Some(start) = buffer.position_now(change.start, revision, .After) else { return .None }
+        let .Some(end) = buffer.position_now(change.end, revision, .Before) else { return .None }
+        changes.push(edit.Change { start, end: std.num.max(start, end), added: change.added.clone() })
+    }
+    .Some(edit.Edit { changes })
+}
+
+/// The server has said more about a completion.
+priv fn take_explanation(mut editor: Editor, asked: AskedServer, revision: u64, answer: Answer) {
+    let .Completion { completion } = answer else { return }
+    let .ExplainCompletion { list, completion: place, at_once } = asked.what else { return }
+    if at_once {
+        add_more_edits(mut editor, asked.buffer, completion, revision)
+        return
+    }
+    let .Some(chosen) = editor.completion.chosen else { return }
+    let is_same_list = if editor.completion.answered is .Some(answered) { answered.question == list } else { false }
+    if is_same_list && editor.completion.found[chosen] == place { show_explanation(mut editor, completion.explanation) }
+}

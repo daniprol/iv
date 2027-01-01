@@ -54,10 +54,15 @@ pub struct Editor {
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
     /// What waits for a worker that reads code.
-    priv question: Option<Question> = .None
+    priv question: Option<KeyQuestion> = .None
     priv next_question: u64 = 1
     /// The text for which Vim's keys know the indentation.
     priv indented: Option<IndentedText> = .None
+    /// What language servers have told us.
+    pub language: Language = Language {}
+    /// What could stand where somebody is typing, and the parameters of the call there.
+    pub completion: CompletionList = CompletionList {}
+    pub parameters: ParameterHint = ParameterHint {}
     /// Nobody has typed a text or opened a file yet. Then `view` shows the logo and the first steps.
     pub is_untouched: bool
     /// What floats over the windows. The last one is on top.
@@ -168,6 +173,7 @@ priv const MOST_RECENT_FILES: u64 = 200
 /// marks, for `Ctrl-O`.
 priv fn close_unused_buffers(mut editor: Editor) {
     let shown = editor.windows.map { window => window.buffer }
+    for change in editor.language.waiting_changes { shown.push(change.buffer) }
     let unused = editor.buffers.filter { buffer => !is_needed(buffer, shown) }.map { buffer => buffer.id }
     for buffer in unused { close_buffer(mut editor, buffer) }
 }
@@ -178,6 +184,7 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     editor.events.push(.Closed { buffer })
     editor.sign_lists.retain { list => list.buffer != buffer }
     forget_code(mut editor, buffer)
+    forget_served_text(mut editor, buffer)
     editor.buffers.retain { open => open.id != buffer }
 }
 
@@ -217,6 +224,7 @@ pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> b
         window.selections.merge()
         move_folds(mut window, edit)
     }
+    if editor.windows[editor.active].buffer == buffer { editor.vim.follow(edit) }
     editor.buffers[index].apply(move edit, mut cursors)
     for window in mut editor.windows {
         if window.buffer != buffer { continue }
@@ -267,7 +275,11 @@ priv fn send_edits(mut editor: Editor) {
         for edit in move edits {
             revision += 1
             let moves = edit.moves()
-            for window in mut editor.windows { if window.buffer == buffer { move_colours(mut window.colours, moves) } }
+            for window in mut editor.windows {
+                if window.buffer != buffer { continue }
+                move_colours(mut window.colours, moves)
+                move_hints(mut window.hints, moves)
+            }
             editor.requests.push(.Edited { buffer, revision, edit })
         }
         if !editor.edited.contains(buffer) { editor.edited.push(buffer) }

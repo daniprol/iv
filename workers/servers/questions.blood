@@ -1,0 +1,265 @@
+/// Passes on what the editor asks, to the first server that can answer it.
+namespace workers
+
+/// A question of the editor that no server has got yet.
+@derive(Eq)
+priv struct WaitingQuestion { question: u64, buffer: u64, what: iv.Question, asked_ms: u64 }
+
+/// A question that a server has got.
+priv struct AskedQuestion {
+    id: u64
+    asked_ms: u64
+    /// How many edits the server had heard of.
+    edits: u64
+    purpose: Purpose
+}
+
+/// Why we have asked.
+priv enum Purpose {
+    /// Our first message.
+    Start
+    Problems { uri: str }
+    /// The editor wants to know it.
+    Editor { question: u64, buffer: u64, what: iv.Question }
+    /// Somebody has chosen an action, and the server hadn't said yet what it changes.
+    ActionEdit { question: u64 }
+    /// A command of the server, which is the last part of an action.
+    Command { question: u64 }
+}
+
+/// Somebody who goes through a list of completions only wants to read about the one where they stop.
+priv const EXPLAIN_PAUSE_MS: u64 = 120
+/// Nobody waits longer for an answer.
+priv const ANSWER_LIMIT_MS: u64 = 15_000
+
+/// Sends a question, and remembers why. Its number has to be `next_id`.
+priv fn ask_question(mut server: Server, purpose: Purpose, now_ms: u64, message: str) {
+    let id = server.next_id
+    server.next_id += 1
+    send_message(mut server, message)
+    server.asked.push(AskedQuestion { id, asked_ms: now_ms, edits: server.edits, purpose: purpose.clone() })
+}
+
+priv fn answer_editor(mut servers: Servers, question: u64, answer: iv.Answer, revision: u64 = 0) {
+    servers.replies.push(.ServerAnswered { question, revision, answer: answer.clone() })
+}
+
+/// The editor wants to know something. We ask at once if we can, since the next request may be an edit, and the positions are for the
+/// text before it.
+priv fn take_question_of_editor(mut servers: Servers, move question: WaitingQuestion) needs { std.sys.Fs } {
+    let forgotten = servers.waiting.filter { older => is_replaced_by(older.what, question.what) }
+    for older in forgotten { answer_editor(mut servers, older.question, .Nothing) }
+    servers.waiting.retain { older => !is_replaced_by(older.what, question.what) }
+    servers.waiting.push(question)
+    send_whole_texts(mut servers)
+    ask_waiting(mut servers)
+}
+
+/// Asks what the editor wants to know, as soon as a server is ready.
+priv fn ask_waiting(mut servers: Servers) needs { std.sys.Fs } {
+    for waiting in move std.mem.take(mut servers.waiting) {
+        let can_wait = waiting.what is .ExplainCompletion { at_once: false, .. }
+        if can_wait && servers.now_ms - waiting.asked_ms < EXPLAIN_PAUSE_MS {
+            servers.waiting.push(waiting)
+            continue
+        }
+        let .Some(text) = text_of(servers, waiting.buffer) else {
+            answer_editor(mut servers, waiting.question, .Nothing)
+            continue
+        }
+        if waiting.what is .Hints { .. } && servers.now_ms - servers.texts[text].edited_ms < QUIET_MS {
+            // They would jump with each letter.
+            servers.waiting.push(waiting)
+            continue
+        }
+        match who_answers(servers, text, waiting.what) {
+            .Server { server } => ask_server(mut servers, server, text, waiting)
+            .Later => servers.waiting.push(waiting)
+            .Nobody { problem } => answer_editor(mut servers, waiting.question, .Failed { problem })
+        }
+    }
+}
+
+priv enum WhoAnswers { Server { server: u64 }, Later, Nobody { problem: str } }
+
+priv fn who_answers(servers: Servers, text: u64, what: iv.Question) -> WhoAnswers {
+    let names: Vec<str> = []
+    let somebody_is_coming = false
+    let untrusted = ""
+    for i in servers.texts[text].servers {
+        let server = servers.all[i]
+        if server.stage == .Ready && server.abilities.can_answer(what) { return .Server { server: i } }
+        if server.stage == .Untrusted { untrusted = server.setup.name.clone() }
+        if is_coming(server) { somebody_is_coming = true }
+        if server.stage == .Ready { names.push(server.setup.name.clone()) }
+    }
+    if somebody_is_coming { return .Later }
+    if names.is_empty() && !untrusted.is_empty() { return .Nobody { problem: "$untrusted waits until you trust this project with :trust." } }
+    if names.is_empty() { return .Nobody { problem: "No language server runs for this text. :servers says why." } }
+    .Nobody { problem: "${std.text.join(names, " and ")} can't do this." }
+}
+
+priv fn lsp.Abilities.can_answer(can: lsp.Abilities, what: iv.Question) -> bool {
+    match what {
+        .Hover { .. } => can.hover
+        .Places { kind: .Definition, .. } => can.definition
+        .Places { kind: .TypeDefinition, .. } => can.type_definition
+        .Places { kind: .Implementation, .. } => can.implementation
+        .Places { kind: .References, .. } => can.references
+        .Symbols => can.symbols
+        .ProjectSymbols { .. } => can.project_symbols
+        .Rename { .. } => can.rename
+        .Actions { .. } | .RunAction { .. } => can.actions
+        .Format => can.format
+        .Completions { .. } | .ExplainCompletion { .. } => can.completion
+        .Parameters { .. } => can.parameters
+        .Hints { .. } => can.hints
+    }
+}
+
+priv fn ask_server(mut servers: Servers, server: u64, text: u64, waiting: WaitingQuestion) needs { std.sys.Fs } {
+    let WaitingQuestion { question, buffer, what, .. } = waiting
+    take_back_older(mut servers, server, what)
+    if what is .RunAction { action } {
+        run_action(mut servers, server, question, action)
+        return
+    }
+    if what is .ExplainCompletion { list, completion, .. } && known_completion(servers, server, text, list, completion) is .Some(known) {
+        answer_editor(mut servers, question, known, servers.texts[text].revision)
+        return
+    }
+    let message = message_for(servers.all[server], servers.texts[text], what)
+    let now_ms = servers.now_ms
+    ask_question(mut servers.all[server], .Editor { question, buffer, what: what.clone() }, now_ms, message)
+}
+
+/// The completions in the answer to a question of the editor.
+priv struct OfferedCompletions { question: u64, items: Vec<lsp.Completion> }
+
+/// Somebody may choose from a list while the next one is on its way, so we keep a few.
+priv const KEPT_LISTS: u64 = 3
+
+priv fn remember_completions(mut server: Server, move offered: OfferedCompletions) {
+    server.completions.push(offered)
+    if server.completions.len() > KEPT_LISTS { server.completions.drop_front(1) }
+}
+
+/// What we can answer about a completion without asking the server, because it has told everything already, or because we have
+/// forgotten the list.
+priv fn known_completion(servers: Servers, server: u64, text: u64, list: u64, completion: u64) -> Option<iv.Answer> {
+    let .Some(item) = offered_completion(servers.all[server], list, completion) else { return .Some(.Nothing) }
+    if servers.all[server].abilities.resolves_completions { return .None }
+    .Some(.Completion { completion: completion_from(item, servers.texts[text].text, servers.all[server].abilities.counting) })
+}
+
+priv fn offered_completion(server: Server, list: u64, completion: u64) -> Option<lsp.Completion> {
+    let .Some(offered) = server.completions.find { offered => offered.question == list } else { return .None }
+    offered.items.get_cloned(completion)
+}
+
+priv fn message_for(server: Server, text: OpenText, what: iv.Question) -> str {
+    let id = server.next_id
+    let counting = server.abilities.counting
+    match what {
+        .Hover { position } => lsp.ask_hover(id, text.uri, place_in(text, position, counting))
+        .Places { position, kind } => lsp.ask_places(id, text.uri, place_in(text, position, counting), target_of(kind))
+        .Symbols => lsp.ask_symbols(id, text.uri)
+        .ProjectSymbols { query } => lsp.ask_project_symbols(id, query)
+        .Rename { position, name } => lsp.ask_rename(id, text.uri, place_in(text, position, counting), name)
+        .Actions { start, end } => {
+            let range = lsp.Range { start: place_in(text, start, counting), end: place_in(text, end, counting) }
+            lsp.ask_actions(id, text.uri, range, problems_in(server, text.uri, range))
+        }
+        .Format => lsp.ask_format(id, text.uri, 4, false)
+        .Completions { position, typed } => lsp.ask_completions(id, text.uri, place_in(text, position, counting), typed)
+        .ExplainCompletion { list, completion, .. } => {
+            lsp.ask_completion(id, if offered_completion(server, list, completion) is .Some(item) { item.json } else { "{}" })
+        }
+        .Parameters { position } => lsp.ask_parameters(id, text.uri, place_in(text, position, counting))
+        .Hints { start, end } => lsp.ask_hints(id, text.uri, lsp.Range { start: place_in(text, start, counting), end: place_in(text, end, counting) })
+        // This isn't always a question: see `run_action`.
+        .RunAction { .. } => ""
+    }
+}
+
+/// The editor may have asked just before the text got shorter.
+priv fn place_in(text: OpenText, position: u64, counting: lsp.Counting) -> lsp.Position {
+    lsp.to_lsp(text.text, std.num.min(position, text.text.len()), counting)
+}
+
+priv fn target_of(kind: iv.PlaceKind) -> lsp.Target {
+    match kind {
+        .Definition => .Definition
+        .TypeDefinition => .TypeDefinition
+        .Implementation => .Implementation
+        .References => .References
+    }
+}
+
+/// Somebody who asks the same again, maybe at another place, doesn't need the older answer. The server can stop looking for it.
+priv fn take_back_older(mut servers: Servers, server: u64, what: iv.Question) {
+    let old: Vec<(u64, u64)> = []
+    for asked in servers.all[server].asked {
+        if asked.purpose is .Editor { question, what: other, .. } && is_replaced_by(other, what) { old.push((asked.id, question)) }
+    }
+    for (id, question) in old {
+        servers.all[server].take_back(id)
+        answer_editor(mut servers, question, .Nothing)
+    }
+}
+
+priv fn is_replaced_by(older: iv.Question, newer: iv.Question) -> bool {
+    match (older, newer) {
+        (.Hover { .. }, .Hover { .. }) | (.Places { .. }, .Places { .. }) | (.Symbols, .Symbols) => true
+        (.ProjectSymbols { .. }, .ProjectSymbols { .. }) | (.Actions { .. }, .Actions { .. }) => true
+        // With `at_once`, somebody has taken the completion, and may still need its import.
+        (.Completions { .. }, .Completions { .. }) | (.ExplainCompletion { at_once: false, .. }, .ExplainCompletion { .. }) => true
+        (.Parameters { .. }, .Parameters { .. }) | (.Hints { .. }, .Hints { .. }) => true
+        // What changes a text happens as often as somebody wants it.
+        _ => false
+    }
+}
+
+/// Doesn't want the answer any more.
+priv fn Server.take_back(mut server: Server, id: u64) {
+    server.asked.retain { asked => asked.id != id }
+    send_message(mut server, lsp.news("$/cancelRequest", "{\"id\":$id}"))
+}
+
+/// Takes back everything that has waited too long, so that a server that hangs doesn't let somebody wait for ever.
+priv fn give_up_late(mut servers: Servers) {
+    let now_ms = servers.now_ms
+    for server in 0..servers.all.len() {
+        let late: Vec<(u64, Option<u64>)> = []
+        for asked in servers.all[server].asked {
+            if asked.purpose is .Start {
+                if now_ms - asked.asked_ms < START_LIMIT_MS { continue }
+                servers.all[server].stage = .Failed { problem: "It hasn't answered for a minute." }
+                continue
+            }
+            if now_ms - asked.asked_ms >= ANSWER_LIMIT_MS { late.push((asked.id, question_number(asked.purpose))) }
+        }
+        let name = servers.all[server].setup.name.clone()
+        for (id, question) in late {
+            servers.all[server].take_back(id)
+            if question is .Some(number) {
+                answer_editor(mut servers, number, .Failed { problem: "$name hasn't answered for ${ANSWER_LIMIT_MS / 1_000} seconds." })
+            }
+        }
+    }
+}
+
+/// The number that the editor has for it, if it has asked.
+priv fn question_number(purpose: Purpose) -> Option<u64> {
+    match purpose {
+        .Editor { question, .. } | .ActionEdit { question } | .Command { question } => .Some(question)
+        .Start | .Problems { .. } => .None
+    }
+}
+
+/// The server is gone, and its answers with it.
+priv fn forget_questions(mut servers: Servers, server: u64, problem: str) {
+    for asked in move std.mem.take(mut servers.all[server].asked) {
+        if question_number(asked.purpose) is .Some(question) { answer_editor(mut servers, question, .Failed { problem: problem.clone() }) }
+    }
+}

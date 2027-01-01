@@ -1,0 +1,57 @@
+/// Completions without a server: words that are in the text already, as `Ctrl-N` finds them in Vim.
+namespace iv
+
+/// How much of the text we look at, before the cursor and after it. Words that are close are the ones that people want, and a file can
+/// have 100 MB.
+priv const LOOKED_AT: u64 = 50_000
+
+/// Puts the words around the cursor into the list. Says so if there are none.
+priv fn offer_words(mut editor: Editor) {
+    let text = editor.buffers[editor.current()].text
+    let cursor = editor.windows[editor.active].selections.head()
+    let .Some(word) = editor.completion.word else { return }
+    editor.completion.question = .None
+    editor.completion.answered = .None
+    editor.completion.items = words_around(text, word.start, cursor).map { found => completion_of_word(found) }
+    find_completions(mut editor)
+    if !editor.completion.is_open() { editor.message = "There is nothing to complete here." }
+}
+
+priv fn completion_of_word(word: str) -> Completion {
+    Completion {
+        label: word.clone(), detail: "", kind: "", filter: word.clone(), added: word.clone(), start: .None
+        more_edits: edit.Edit { changes: [] }, explanation: "", is_deprecated: false
+    }
+}
+
+/// All names near the word from `start` to `end`, each one once. First those before it, the closest one first, and then those after it.
+priv fn words_around(text: edit.Text, start: u64, end: u64) -> Vec<str> {
+    let first = text.boundary_before(std.u64.saturating_sub(start, LOOKED_AT))
+    let last = text.boundary_before(std.num.min(end + LOOKED_AT, text.len()))
+    // Only whole names count, and we may have cut one in two.
+    while first > 0 && first < start && is_in_name(text.byte(first - 1)) { first += 1 }
+    while last < text.len() && last > end && is_in_name(text.byte(last)) { last -= 1 }
+    let before = names_in(text.slice(first, start))
+    let known: Set<str> = Set.new()
+    let all: Vec<str> = []
+    for i in 0..before.len() {
+        let name = before[before.len() - 1 - i].clone()
+        if known.insert(name.clone()) { all.push(name) }
+    }
+    for name in names_in(text.slice(end, last)) {
+        if known.insert(name.clone()) { all.push(name.clone()) }
+    }
+    all
+}
+
+/// The names in a text, in their order. Numbers and single letters are quicker to type than to choose.
+priv fn names_in(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i < text.len() && is_in_name(text.byte(i)) { continue }
+        if i > start + 1 && !std.text.is_ascii_digit(text.byte(start)) { all.push(text[start..i].clone()) }
+        start = i + 1
+    }
+    all
+}

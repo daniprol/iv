@@ -1,0 +1,264 @@
+/// What we send to language servers and what we make of their answers, without a program. `tests/whole/language_servers.py` starts one.
+namespace workers
+
+/// Servers with one server for `text`, which has just said what it can.
+priv fn servers_for(text: str, abilities: str) -> Servers needs { std.sys.Fs } {
+    let setup = iv.LanguageServer { name: "gopls", commands: [["gopls"]], filetypes: ["go"], project_files: ["go.mod"] }
+    let servers = Servers {}
+    take_request(mut servers, .StartServers {
+        buffer: 2, path: "/work/main.go", language: "go", revision: 0, text: edit.Text.from_str(text), servers: [setup]
+    })
+    greet(mut servers.all[0], 7, 0)
+    say(mut servers, "{\"id\":1,\"result\":{\"capabilities\":$abilities}}")
+    servers
+}
+
+/// The server writes a message, and we do everything that there is to do then.
+priv fn say(mut servers: Servers, json: str) needs { std.sys.Fs } {
+    servers.all[0].inbox.add(std.bytes.of_str(lsp.with_length(json)))
+    make_servers_work(mut servers)
+}
+
+/// The methods of everything that we have sent since the last time, and the whole text of it.
+priv fn sent(mut servers: Servers) -> (Vec<str>, str) {
+    let text = std.text.from_utf8_lossy(servers.all[0].outbox.view_of())
+    servers.all[0].outbox.clear()
+    let methods: Vec<str> = []
+    for part in text.split("\"method\":\"") {
+        let end = part.find("\"") ?? continue
+        if end > 0 && !part.starts_with("Content-Length") { methods.push(part[0..end].clone()) }
+    }
+    (methods, text)
+}
+
+priv fn answers(mut servers: Servers) -> Vec<iv.Answer> {
+    let all: Vec<iv.Answer> = []
+    for reply in move std.mem.take(mut servers.replies) { if reply is .ServerAnswered { answer, .. } { all.push(answer.clone()) } }
+    all
+}
+
+priv const EVERYTHING: str = "{\"textDocumentSync\":2,\"hoverProvider\":true,\"definitionProvider\":true,\"renameProvider\":true}"
+
+test "tells a server about a text, its edits and its end" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one\n", EVERYTHING)
+        let (methods, _) = sent(mut servers)
+        assert methods == ["initialize", "initialized", "textDocument/didOpen"]
+        take_request(mut servers, .Edited { buffer: 2, revision: 1, edit: edit.Edit.insert(3, " two") })
+        // An edit that the text had already when it came.
+        take_request(mut servers, .Edited { buffer: 2, revision: 1, edit: edit.Edit.insert(3, " two") })
+        take_request(mut servers, .Closed { buffer: 2 })
+        let (later, text) = sent(mut servers)
+        assert later == ["textDocument/didChange", "textDocument/didClose"]
+        assert text.contains("\"version\":1") && text.contains("\"text\":\" two\"")
+    }
+}
+
+test "sends the whole text once, if a server wants it" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("", "{\"textDocumentSync\":1}")
+        let _ = sent(mut servers)
+        for i in 0..3 { take_request(mut servers, .Edited { buffer: 2, revision: i + 1, edit: edit.Edit.insert(i, "x") }) }
+        make_servers_work(mut servers)
+        let (methods, text) = sent(mut servers)
+        assert methods == ["textDocument/didChange"] && text.contains("\"text\":\"xxx\"")
+    }
+}
+
+test "answers in positions, also for files that aren't open" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/lib")?
+        std.sys.write_text("/work/lib/a.go", "// é\nfunc 日本() {}\n")?
+        let servers = servers_for("a.日本()\n", EVERYTHING)
+        take_request(mut servers, .AskServers { question: 5, buffer: 2, what: .Places { position: 2, kind: .Definition } })
+        make_servers_work(mut servers)
+        let place = "{\"uri\":\"file:///work/lib/a.go\",\"range\":{\"start\":{\"line\":1,\"character\":6},\"end\":{\"line\":1,\"character\":7}}}"
+        say(mut servers, "{\"id\":2,\"result\":[$place]}")
+        // `日` is one unit for the server, and three bytes for us.
+        let .Places { places } = answers(mut servers)[0] else { assert false }
+        assert places == [iv.FoundPlace { path: "/work/lib/a.go", line: 1, column: 8, content: "func 日本() {}" }]
+    }
+}
+
+test "a server answers for the library that it has sent somebody to" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/usr/go/fmt")?
+        std.sys.write_text("/usr/go/fmt/go.mod", "")?
+        let servers = servers_for("fmt", EVERYTHING)
+        take_request(mut servers, .AskServers { question: 5, buffer: 2, what: .Places { position: 0, kind: .Definition } })
+        make_servers_work(mut servers)
+        say(mut servers, "{\"id\":2,\"result\":{\"uri\":\"file:///usr/go/fmt/print.go\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}}}}")
+        let setup = servers.all[0].setup.clone()
+        for path in ["/usr/go/fmt/print.go", "/usr/go/fmt/scan.go"] {
+            take_request(mut servers, .StartServers {
+                buffer: servers.texts.len() + 2, path: path.clone(), language: "go", revision: 0, text: edit.Text.from_str(""), servers: [setup.clone()]
+            })
+        }
+        // Somebody who opens a file there without the server works on that other project.
+        assert servers.texts[1].servers == [0] && servers.texts[2].servers == [1]
+        assert servers.all[1].folder == "/usr/go/fmt"
+    }
+}
+
+test "waits with problems until nobody is typing" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one two\n", EVERYTHING)
+        servers.replies.clear()
+        servers.now_ms = 1_000
+        take_request(mut servers, .Edited { buffer: 2, revision: 1, edit: edit.Edit.insert(0, "x") })
+        let range = "{\"start\":{\"line\":0,\"character\":5},\"end\":{\"line\":0,\"character\":8}}"
+        say(mut servers, "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///work/m%61in.go\",\"diagnostics\":[{\"range\":$range,\"message\":\"no\",\"source\":\"go\"}]}}")
+        assert servers.replies.is_empty()
+        servers.now_ms = 2_000
+        make_servers_work(mut servers)
+        let .ProblemsFound { buffer, revision, problems, .. } = servers.replies[0] else { assert false }
+        assert buffer == .Some(2) && revision == 1 && problems.len() == 1
+        assert problems[0].start == 5 && problems[0].end == 8 && problems[0].source == "go"
+    }
+}
+
+test "asks for problems, and asks again after an edit" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one\n", "{\"textDocumentSync\":2,\"diagnosticProvider\":{}}")
+        servers.now_ms = 1_000
+        let _ = sent(mut servers)
+        make_servers_work(mut servers)
+        make_servers_work(mut servers)
+        let (methods, _) = sent(mut servers)
+        assert methods == ["textDocument/diagnostic"]
+        say(mut servers, "{\"id\":2,\"result\":{\"kind\":\"full\",\"resultId\":\"a\",\"items\":[]}}")
+        take_request(mut servers, .Edited { buffer: 2, revision: 1, edit: edit.Edit.insert(0, "x") })
+        servers.now_ms = 2_000
+        make_servers_work(mut servers)
+        let (_, text) = sent(mut servers)
+        assert text.contains("\"previousResultId\":\"a\"")
+    }
+}
+
+test "nobody waits for a server that hangs or has ended" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one\n", EVERYTHING)
+        take_request(mut servers, .AskServers { question: 5, buffer: 2, what: .Hover { position: 0 } })
+        make_servers_work(mut servers)
+        assert answers(mut servers).is_empty()
+        servers.now_ms = ANSWER_LIMIT_MS
+        make_servers_work(mut servers)
+        let .Failed { problem } = answers(mut servers)[0] else { assert false }
+        assert problem == "gopls hasn't answered for 15 seconds."
+        // The late answer is nobody's any more.
+        say(mut servers, "{\"id\":2,\"result\":null}")
+        assert answers(mut servers).is_empty()
+        take_request(mut servers, .AskServers { question: 6, buffer: 2, what: .Hover { position: 0 } })
+        make_servers_work(mut servers)
+        take_end(mut servers, 0)
+        assert answers(mut servers).len() == 1 && servers.all[0].stage == .Wanted
+    }
+}
+
+test "starts a server again, but not for ever" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("", EVERYTHING)
+        for _ in 0..MOST_CRASHES {
+            servers.all[0].stage = .Ready
+            take_end(mut servers, 0)
+            assert servers.all[0].stage == .Wanted
+        }
+        servers.all[0].stage = .Ready
+        servers.all[0].last_words.push_str("panic: no\n\nexit status 2\n")
+        take_end(mut servers, 0)
+        assert servers.all[0].stage == .Failed { problem: "exit status 2" }
+        take_request(mut servers, .RestartServers { buffer: 2 })
+        assert servers.all[0].stage == .Wanted
+    }
+}
+
+test "an edit for a text that has changed since is none" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one\n", EVERYTHING)
+        take_request(mut servers, .AskServers { question: 5, buffer: 2, what: .Rename { position: 0, name: "two" } })
+        make_servers_work(mut servers)
+        take_request(mut servers, .Edited { buffer: 2, revision: 1, edit: edit.Edit.insert(0, "x") })
+        say(mut servers, "{\"id\":2,\"result\":{\"changes\":{}}}")
+        let .Failed { problem } = answers(mut servers)[0] else { assert false }
+        assert problem == "The text has changed in the meantime. Try again."
+    }
+}
+
+test "a newer question takes back the older one" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one\n", EVERYTHING)
+        let _ = sent(mut servers)
+        for question in 5..7 { take_request(mut servers, .AskServers { question, buffer: 2, what: .Hover { position: 0 } }) }
+        make_servers_work(mut servers)
+        let (methods, _) = sent(mut servers)
+        assert methods == ["textDocument/hover", "$/cancelRequest", "textDocument/hover"]
+        assert answers(mut servers).len() == 1
+    }
+}
+
+priv const COMPLETES: str = "{\"completionProvider\":{\"resolveProvider\":true,\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\"]}}"
+
+/// Servers that have answered question 5 of the editor with two completions.
+priv fn servers_with_completions(abilities: str) -> Servers needs { std.sys.Fs } {
+    let servers = servers_for("one\nre\n", abilities)
+    take_request(mut servers, .AskServers { question: 5, buffer: 2, what: .Completions { position: 6, typed: .None } })
+    say(mut servers, "{\"id\":2,\"result\":[{\"label\":\"return\",\"sortText\":\"b\"},{\"label\":\"read\",\"sortText\":\"a\"}]}")
+    servers
+}
+
+test "says what starts completions as soon as a server is ready" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("", COMPLETES)
+        let states = servers.replies.filter { reply => reply is .ServerChanged { .. } }
+        let .ServerChanged { state, typing, .. } = states[states.len() - 1] else { assert false }
+        assert state == .Ready
+        assert typing == iv.TypingHelp { completes: true, completion_starts: ["."], parameter_starts: ["("] }
+    }
+}
+
+test "explains a completion after a pause, and only the last one" {
+    provide { std.sys.MemFs } {
+        let servers = servers_with_completions(COMPLETES)
+        let .Completions { completions, .. } = answers(mut servers)[0] else { assert false }
+        assert completions.map({ item => item.label.clone() }) == ["read", "return"]
+        let _ = sent(mut servers)
+        for completion in 0..2u64 {
+            take_request(mut servers, .AskServers { question: 6 + completion, buffer: 2, what: .ExplainCompletion { list: 5, completion, at_once: false } })
+        }
+        make_servers_work(mut servers)
+        assert sent(mut servers).0.is_empty()
+        servers.now_ms = EXPLAIN_PAUSE_MS
+        make_servers_work(mut servers)
+        let (methods, text) = sent(mut servers)
+        assert methods == ["completionItem/resolve"] && text.contains("\"label\":\"return\"")
+        // The first one has got an answer too, since everybody gets one.
+        assert answers(mut servers).len() == 1
+    }
+}
+
+test "asks for the rest of a completion before the edit that it makes" {
+    provide { std.sys.MemFs } {
+        let servers = servers_with_completions("{\"textDocumentSync\":2,${COMPLETES[1..COMPLETES.len()]}")
+        let _ = sent(mut servers)
+        take_request(mut servers, .AskServers { question: 6, buffer: 2, what: .ExplainCompletion { list: 5, completion: 1, at_once: true } })
+        take_request(mut servers, .Edited { buffer: 2, revision: 1, edit: edit.Edit.insert(6, "turn") })
+        // The next word doesn't take it back.
+        take_request(mut servers, .AskServers { question: 7, buffer: 2, what: .ExplainCompletion { list: 5, completion: 0, at_once: true } })
+        let (methods, _) = sent(mut servers)
+        assert methods == ["completionItem/resolve", "textDocument/didChange", "completionItem/resolve"]
+    }
+}
+
+test "answers itself if a server has told everything already" {
+    provide { std.sys.MemFs } {
+        let servers = servers_with_completions("{\"completionProvider\":{}}")
+        let _ = answers(mut servers)
+        for list in 4..6u64 {
+            take_request(mut servers, .AskServers { question: 6, buffer: 2, what: .ExplainCompletion { list, completion: 1, at_once: true } })
+        }
+        let all = answers(mut servers)
+        // Nobody knows a list with the number 4.
+        assert all[0] is .Nothing
+        assert all[1] is .Completion { completion } && completion.label == "return"
+    }
+}

@@ -13,7 +13,13 @@ pub struct BoxPicture {
     /// Which of the rows is empty, with a line from one side of the frame to the other.
     pub line_at: Option<u64> = .None
     pub shares: SharedEdge = SharedEdge.Nothing
+    /// Rows where the right line of the frame is thick. They say which part of a longer list this is.
+    pub mark: Option<ScrollMark> = .None
 }
+
+/// Counts from the first row inside of the frame.
+@derive(Copy, Eq, Show)
+pub struct ScrollMark { pub row: u64, pub rows: u64 }
 
 /// The edge of a box that is also one of the box before it. So two boxes next to each other have one line between them.
 @derive(Copy, Eq, Show)
@@ -33,7 +39,7 @@ priv fn box_pictures(editor: iv.Editor, windows: Vec<WindowPicture>, last: LastL
     -> Vec<BoxPicture> {
     let all: Vec<BoxPicture> = []
     for box in editor.boxes {
-        if box_picture(editor, box, windows, column_width, measure) is .Some(picture) { all.push(move picture) }
+        if box_picture(editor, box, all, windows, column_width, measure) is .Some(picture) { all.push(move picture) }
     }
     let is_missing = editor.vim.mode != .CommandLine && !editor.message.is_empty() && last.text.is_empty()
     if is_missing {
@@ -44,22 +50,23 @@ priv fn box_pictures(editor: iv.Editor, windows: Vec<WindowPicture>, last: LastL
                 box.highlights.push(iv.Highlight { line, start: 0, end: box.lines[line].len(), tone: .Problem })
             }
         }
-        if box_picture(editor, box, windows, column_width, measure) is .Some(picture) { all.push(move picture) }
+        if box_picture(editor, box, all, windows, column_width, measure) is .Some(picture) { all.push(move picture) }
     }
     all
 }
 
-/// Nothing if the screen is too small for a box.
+/// Nothing if there is no room for the box. `before` are the boxes that have their place already.
 priv fn box_picture(
-    editor: iv.Editor, box: iv.FloatingBox, windows: Vec<WindowPicture>, column_width: f64, measure: str -> f64,
+    editor: iv.Editor, box: iv.FloatingBox, before: Vec<BoxPicture>, windows: Vec<WindowPicture>, column_width: f64, measure: str -> f64,
 ) -> Option<BoxPicture> {
-    let screen_rows = std.u64.saturating_sub(editor.rows, 1)
-    let most_columns = std.num.min(box.columns, editor.columns)
-    let most_rows = std.num.min(box.rows, screen_rows)
+    let room = room_for(editor, box, before, windows, column_width, measure)
+    let most_columns = std.num.min(box.columns, room.columns)
+    let most_rows = std.num.min(box.rows, room.rows)
     if most_columns <= SIDES || most_rows <= ENDS { return .None }
     let widest = measure(box.title)
-    for line in box.lines { widest = std.num.max(widest, measure(without_hidden(line))) }
-    let columns = std.num.min((widest / column_width).ceil().to_u64() + SIDES, most_columns)
+    for i in 0..box.lines.len() { widest = std.num.max(widest, line_width(box, i, column_width, measure)) }
+    let wanted = std.num.max((widest / column_width).ceil().to_u64() + SIDES, box.least_columns)
+    let columns = std.num.min(wanted, most_columns)
     let rows = box_rows(box, (columns - SIDES).to_f64() * column_width, column_width, measure)
     let count = std.num.min(rows.len(), most_rows - ENDS)
     let selected: Option<u64> = if box.selected is .Some(line) { .Some(std.num.min(line, rows.len() - 1)) } else { .None }
@@ -67,28 +74,52 @@ priv fn box_picture(
     let first = std.u64.saturating_sub((selected ?? 0) + 1, count)
     let place = BoxPlace { column: 0, row: 0, columns, rows: count + ENDS }
     .Some(BoxPicture {
-        place: placed(place, box.anchor, editor.columns, screen_rows, cursor_cell(windows, column_width))
+        place: placed(place, box.anchor, room, cursor_cell(windows, column_width))
         title: start_of(box.title, (columns - SIDES).to_f64() * column_width, measure)
         rows: rows.slice(first, first + count)
         selected_row: selected.map { move line => line - first }
+        mark: if box.part_of is .Some(part) { mark_for(iv.ListPart { first: part.first + first, ..part }, count) } else { .None }
     })
+}
+
+/// How wide a line is, with its detail and a gap of two columns between them.
+priv fn line_width(box: iv.FloatingBox, line: u64, column_width: f64, measure: str -> f64) -> f64 {
+    let detail = box.details.get_cloned(line) ?? ""
+    let width = measure(without_hidden(box.lines[line]))
+    if detail.is_empty() { width } else { width + 2.0 * column_width + measure(detail) }
+}
+
+/// The rows of the mark, if `rows` of them don't show the whole list. It has the same place and length in the frame as they have in the
+/// list, as far as whole rows allow.
+priv fn mark_for(part: iv.ListPart, rows: u64) -> Option<ScrollMark> {
+    if part.total <= rows || rows == 0 { return .None }
+    let length = std.num.max(rows * rows / part.total, 1)
+    // The last row of the list and that of the frame belong together.
+    let last = part.total - rows
+    .Some(ScrollMark { row: std.num.min(part.first, last) * (rows - length) / last, rows: length })
 }
 
 /// The content of a box as rows. Text wraps between words. In a list, each line has one row.
 priv fn box_rows(box: iv.FloatingBox, width: f64, column_width: f64, measure: str -> f64) -> Vec<Row> {
-    let options = vim.Options { wrap: box.selected is .None, linebreak: true, breakindent: true }
+    let options = vim.Options { wrap: !box.is_list && box.selected is .None, linebreak: true, breakindent: true }
     let ruler = vim.Ruler.new(width, options, measure)
     let rows: Vec<Row> = []
     for number in 0..box.lines.len() {
         let highlights = without_overlaps(box.highlights.filter { highlight => highlight.line == number })
+        let detail = start_of(box.details.get_cloned(number) ?? "", width, measure)
+        let detail_x = width - measure(detail)
         let content = box.lines[number].clone()
-        let starts = ruler.row_starts(content, false, measure)
+        // Other lists cut their lines themselves, because they know which end says the most.
+        if box.is_list { content = start_of(content, if detail.is_empty() { width } else { detail_x - 2.0 * column_width }, measure) }
+        let shown = vim.ShownLine { content }
+        let starts = ruler.row_starts(shown, false, measure)
         for i in 0..starts.len() {
-            let end = if i + 1 < starts.len() { starts[i + 1].at } else { content.len() }
-            let indent = if i == 0 { 0.0 } else { ruler.indent(content, measure) }
+            let end = if i + 1 < starts.len() { starts[i + 1].at } else { shown.content.len() }
+            let indent = if i == 0 { 0.0 } else { ruler.indent(shown, measure) }
             let row = Row { line: number, start: starts[i].at, spans: [], is_continued: i > 0 }
-            let characters = place_characters(content, starts[i], end, 0.0, Edges { left: indent, right: width }, ruler, measure)
-            add_spans(mut row, content, [], highlights, characters, ruler)
+            let characters = place_characters(shown, starts[i], end, 0.0, Edges { left: indent, right: width }, ruler, measure)
+            add_spans(mut row, shown.content, [], highlights, [], characters, ruler)
+            if !detail.is_empty() { row.spans.push(Span { x: detail_x, text: detail.clone(), tone: .Comment }) }
             rows.push(move row)
         }
     }
@@ -111,36 +142,4 @@ priv fn without_overlaps(highlights: Vec<iv.Highlight>) -> Vec<iv.Highlight> {
         all.sort_by_key { part => part.start }
     }
     all
-}
-
-/// The column and the row of the main cursor on the screen.
-priv fn cursor_cell(windows: Vec<WindowPicture>, column_width: f64) -> (u64, u64) {
-    for window in windows {
-        for i in 0..window.rows.len() {
-            for cursor in window.rows[i].cursors {
-                if cursor.is_main { return (window.place.column + (cursor.x / column_width).to_u64(), window.place.row + i) }
-            }
-        }
-    }
-    (0, 0)
-}
-
-/// The place of a box on a screen that is large enough for it.
-priv fn placed(box: BoxPlace, anchor: iv.Anchor, columns: u64, rows: u64, cursor: (u64, u64)) -> BoxPlace {
-    let last_column = columns - box.columns
-    let last_row = rows - box.rows
-    match anchor {
-        .Middle => BoxPlace { column: last_column / 2, row: last_row / 2, ..box }
-        // The status line stays visible, if there is room.
-        .Bottom => BoxPlace { column: 0, row: std.u64.saturating_sub(last_row, 1), ..box }
-        .Cursor => {
-            let (x, y) = cursor
-            let column = std.num.min(x, last_column)
-            let below = rows - std.num.min(y + 1, rows)
-            if box.rows <= below { return BoxPlace { column, row: y + 1, ..box } }
-            if box.rows <= y { return BoxPlace { column, row: y - box.rows, ..box } }
-            // It fits on neither side, so it has to cover the cursor's row.
-            BoxPlace { column, row: last_row, ..box }
-        }
-    }
 }

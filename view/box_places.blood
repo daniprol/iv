@@ -1,0 +1,97 @@
+/// Where boxes go: which part of the screen is free for one, and where in it the box stands.
+namespace view
+
+/// A part of the screen, and how a box fills it: from its top or from its bottom, and not left of `column` if it can help it.
+@derive(Copy)
+priv struct Room { column: u64, row: u64, columns: u64, rows: u64, from: Edge }
+
+@derive(Copy, Eq)
+priv enum Edge { Top, Bottom }
+
+/// With fewer columns, an explanation is a tower of single words.
+priv const COLUMNS_BESIDE: u64 = 40
+
+/// The part of the screen that a box can use. Its `column` is where the box wants to start.
+priv fn room_for(
+    editor: iv.Editor, box: iv.FloatingBox, before: Vec<BoxPicture>, windows: Vec<WindowPicture>, column_width: f64, measure: str -> f64,
+) -> Room {
+    // The last row is for messages.
+    let screen = Room { column: 0, row: 0, columns: editor.columns, rows: std.u64.saturating_sub(editor.rows, 1), from: .Top }
+    match box.anchor {
+        .Middle | .Bottom | .Cursor => screen
+        .Text { position, side } => {
+            let (x, y) = text_cell(editor, windows, position, column_width, measure) ?? cursor_cell(windows, column_width)
+            // The text in the box starts two columns right of its edge.
+            room_at_line(screen, std.u64.saturating_sub(x, 2), y, side, box.rows, before)
+        }
+        .Beside => {
+            if before.is_empty() { return Room { rows: 0, ..screen } }
+            let place = before[before.len() - 1].place
+            let column = place.column + place.columns
+            let columns = std.u64.saturating_sub(editor.columns, column)
+            Room { column, row: place.row, columns, rows: if columns < COLUMNS_BESIDE { 0 } else { screen.rows - place.row }, from: .Top }
+        }
+    }
+}
+
+/// The room above or below row `line`, without the boxes that stand there already. It is on the other side if `rows` only fit there, or if
+/// there is more room.
+priv fn room_at_line(screen: Room, column: u64, line: u64, side: iv.TextSide, rows: u64, before: Vec<BoxPicture>) -> Room {
+    let end = std.num.min(line, screen.rows)
+    let start = std.num.min(line + 1, screen.rows)
+    for BoxPicture { place, .. } in before {
+        if place.row + place.rows == end { end = place.row }
+        if place.row == start { start = place.row + place.rows }
+    }
+    let above = Room { column, row: 0, rows: end, from: .Bottom, ..screen }
+    let below = Room { column, row: start, rows: std.u64.saturating_sub(screen.rows, start), from: .Top, ..screen }
+    let (wanted, other) = match side { .Above => (above, below), .Below => (below, above) }
+    if wanted.rows >= rows || wanted.rows >= other.rows { wanted } else { other }
+}
+
+/// The place of a box that fits in its room.
+priv fn placed(box: BoxPlace, anchor: iv.Anchor, room: Room, cursor: (u64, u64)) -> BoxPlace {
+    let last_column = std.u64.saturating_sub(room.columns, box.columns)
+    let last_row = room.rows - box.rows
+    match anchor {
+        .Middle => BoxPlace { column: last_column / 2, row: last_row / 2, ..box }
+        // The status line stays visible, if there is room.
+        .Bottom => BoxPlace { column: 0, row: std.u64.saturating_sub(last_row, 1), ..box }
+        .Text { .. } => {
+            BoxPlace { column: std.num.min(room.column, last_column), row: if room.from == .Top { room.row } else { last_row }, ..box }
+        }
+        .Beside => BoxPlace { column: room.column, row: room.row, ..box }
+        .Cursor => {
+            let (x, y) = cursor
+            let column = std.num.min(x, last_column)
+            let below = room.rows - std.num.min(y + 1, room.rows)
+            if box.rows <= below { return BoxPlace { column, row: y + 1, ..box } }
+            if box.rows <= y { return BoxPlace { column, row: y - box.rows, ..box } }
+            // It fits on neither side, so it has to cover the cursor's row.
+            BoxPlace { column, row: last_row, ..box }
+        }
+    }
+}
+
+/// The column and the row of the main cursor on the screen.
+priv fn cursor_cell(windows: Vec<WindowPicture>, column_width: f64) -> (u64, u64) {
+    for window in windows {
+        for i in 0..window.rows.len() {
+            for cursor in window.rows[i].cursors {
+                if cursor.is_main { return (window.place.column + (cursor.x / column_width).to_u64(), window.place.row + i) }
+            }
+        }
+    }
+    (0, 0)
+}
+
+/// The column and the row of a position in the active window. Nothing if it isn't visible.
+priv fn text_cell(editor: iv.Editor, windows: Vec<WindowPicture>, position: u64, column_width: f64, measure: str -> f64) -> Option<(u64, u64)> {
+    let .Some(window) = windows.find { window => window.is_active } else { return .None }
+    for i in 0..window.rows.len() {
+        if x_in_row(window, editor, i, position, column_width, measure) is .Some(x) {
+            return .Some((window.place.column + (x / column_width).to_u64(), window.place.row + i))
+        }
+    }
+    .None
+}

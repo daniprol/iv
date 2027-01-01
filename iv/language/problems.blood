@@ -1,0 +1,267 @@
+/// What language servers have found wrong: errors, warnings and advice, each at its place in a text.
+namespace iv
+
+@derive(Eq, Show)
+pub struct Problem {
+    /// From here up to `end`. In a file that isn't open, both are 0.
+    pub start: u64
+    pub end: u64
+    /// Where it starts, as the server has said it. Both count from 0. For lists.
+    pub line: u64
+    pub column: u64
+    pub severity: Severity
+    pub message: str
+    /// The tool that says so, and its short name for this kind of problem, such as `rustc E0308`. Can be "".
+    pub source: str
+    /// Nothing uses this part of the code.
+    pub is_unused: bool = false
+}
+
+/// The worst one comes first.
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning, Information, Hint }
+
+/// What a server has to say about one file.
+priv struct ProblemList {
+    server: str
+    /// Nothing if the file isn't open.
+    buffer: Option<u64>
+    path: str
+    /// The revision of the text that the positions are for.
+    revision: u64
+    /// In the order of their places. At the same place, the worst one comes first.
+    problems: Vec<Problem>
+    /// Each picture shows the numbers, and a text can have thousands of problems.
+    count: ProblemCount = ProblemCount { errors: 0, warnings: 0 }
+}
+
+/// How many errors and warnings there are in a text, for the status line.
+@derive(Copy, Eq, Show)
+pub struct ProblemCount { pub errors: u64, pub warnings: u64 }
+
+priv fn take_problems(mut editor: Editor, move list: ProblemList) {
+    editor.language.problems.retain { old => old.server != list.server || old.path != list.path }
+    if list.buffer is .Some(buffer) && editor.index_of(buffer) is .None { return }
+    if list.problems.is_empty() { return }
+    sort_problems(mut list.problems)
+    list.count = count_kinds(list.problems)
+    editor.language.problems.push(list)
+    move_problems(mut editor)
+}
+
+/// Moves problems along with the edits since the last time.
+priv fn move_problems(mut editor: Editor) {
+    for list in mut editor.language.problems {
+        let .Some(id) = list.buffer else { continue }
+        for buffer in editor.buffers {
+            if buffer.id == id && buffer.revision != list.revision { list.follow_edits(buffer) }
+        }
+    }
+}
+
+priv fn ProblemList.follow_edits(mut list: ProblemList, buffer: edit.Buffer) {
+    let moved: Vec<Problem> = []
+    for problem in move std.mem.take(mut list.problems) {
+        let .Some(start) = buffer.position_now(problem.start, list.revision, .After) else { continue }
+        let .Some(end) = buffer.position_now(problem.end, list.revision, .Before) else { continue }
+        // All its text is deleted.
+        if end <= start && problem.end != problem.start { continue }
+        problem.start = start
+        problem.end = std.num.max(start, end)
+        moved.push(move problem)
+    }
+    list.problems = move moved
+    list.revision = buffer.revision
+    list.count = count_kinds(list.problems)
+}
+
+/// The problems of a text, in the order of their places. At the same place, the worst one comes first.
+pub fn Editor.problems(editor: Editor, buffer: u64) -> Vec<Problem> {
+    let all: Vec<Problem> = []
+    for list in editor.language.problems {
+        if list.buffer == .Some(buffer) { all.append_cloned(list.problems) }
+    }
+    // Each list is in order, but there can be one from each server.
+    sort_problems(mut all)
+    all
+}
+
+priv fn sort_problems(mut problems: Vec<Problem>) {
+    problems.sort_by { a, b => a.start.cmp(b.start).then(a.severity.rank().cmp(b.severity.rank())) }
+}
+
+/// Low numbers are worse.
+pub fn Severity.rank(severity: Severity) -> u64 {
+    match severity {
+        .Error => 0
+        .Warning => 1
+        .Information => 2
+        .Hint => 3
+    }
+}
+
+pub fn Editor.count_problems(editor: Editor, buffer: u64) -> ProblemCount {
+    let count = ProblemCount { errors: 0, warnings: 0 }
+    for list in editor.language.problems {
+        if list.buffer != .Some(buffer) { continue }
+        count.errors += list.count.errors
+        count.warnings += list.count.warnings
+    }
+    count
+}
+
+priv fn count_kinds(problems: Vec<Problem>) -> ProblemCount {
+    let count = ProblemCount { errors: 0, warnings: 0 }
+    for problem in problems {
+        match problem.severity {
+            .Error => count.errors += 1
+            .Warning => count.warnings += 1
+            .Information | .Hint => {}
+        }
+    }
+    count
+}
+
+/// The problems in the line of the cursor. Those at the cursor come first.
+priv fn problems_at_cursor(editor: Editor) -> Vec<Problem> {
+    let buffer = editor.buffers[editor.current()]
+    let cursor = editor.windows[editor.active].selections.head()
+    let line = buffer.text.line_at(cursor)
+    let in_line = problems_between(editor, buffer.id, buffer.text.line_start(line), buffer.text.line_end(line))
+    let sorted = in_line.filter { problem => problem.start <= cursor && cursor <= problem.end }
+    sorted.append_move(in_line.filter { problem => !(problem.start <= cursor && cursor <= problem.end) })
+    sorted
+}
+
+/// The problems that touch the text from `start` up to `end`.
+priv fn problems_between(editor: Editor, buffer: u64, start: u64, end: u64) -> Vec<Problem> {
+    let found: Vec<Problem> = []
+    for list in editor.language.problems {
+        if list.buffer != .Some(buffer) { continue }
+        for problem in list.problems {
+            if problem.start > end { break }
+            if problem.end >= start { found.push(problem.clone()) }
+        }
+    }
+    sort_problems(mut found)
+    found
+}
+
+/// The problem to show next to the line of the cursor: the worst one at the cursor, or else the worst one that starts in
+/// this line. Of two that are equally bad, the one that starts closer to the cursor says more.
+pub fn Editor.problem_in_line(editor: Editor) -> Option<Problem> {
+    let buffer = editor.buffers[editor.current()]
+    let cursor = editor.windows[editor.active].selections.head()
+    let line = buffer.text.line_at(cursor)
+    let start = buffer.text.line_start(line)
+    let end = buffer.text.line_end(line)
+    let best: Option<(u64, Problem)> = .None
+    for list in editor.language.problems {
+        if list.buffer != .Some(buffer.id) { continue }
+        for problem in list.problems {
+            if problem.start > end { break }
+            if problem.start < start { continue }
+            let is_here = problem.start <= cursor && cursor <= problem.end
+            let rank = problem.severity.rank() + if is_here { 0u64 } else { 10 }
+            let is_better = if best is .Some((best_rank, _)) { rank < best_rank || rank == best_rank && is_here } else { true }
+            if !is_better { continue }
+            best = .Some((rank, problem.clone()))
+        }
+    }
+    let .Some((_, problem)) = move best else { return .None }
+    .Some(move problem)
+}
+
+/// Shows the whole messages for the line of the cursor.
+priv fn show_problems_here(mut editor: Editor) {
+    let problems = problems_at_cursor(editor)
+    if problems.is_empty() {
+        editor.message = "There are no problems in this line."
+        return
+    }
+    let lines: Vec<str> = []
+    let highlights: Vec<Highlight> = []
+    for problem in problems {
+        if !lines.is_empty() { lines.push("") }
+        lines.append_cloned(problem.message.trim().lines())
+        if problem.source.is_empty() { continue }
+        highlights.push(Highlight { line: lines.len(), start: 0, end: problem.source.len(), tone: .Comment })
+        lines.push(problem.source.clone())
+    }
+    editor.show_box(FloatingBox {
+        name: "card", lines, highlights, anchor: .Cursor, closes_on_key: true, columns: CARD_COLUMNS, rows: CARD_ROWS
+    })
+}
+
+/// How much of the screen a box at the cursor takes, such as an explanation.
+priv const CARD_COLUMNS: u64 = 60
+priv const CARD_ROWS: u64 = 15
+
+@derive(Copy, Eq)
+priv enum Way { Forward, Back }
+
+/// Goes to the next or the last problem, and from the end of the text to its start.
+priv fn go_to_problem(mut editor: Editor, way: Way) {
+    let buffer = editor.buffers[editor.current()].id
+    let places = editor.problems(buffer).map { problem => problem.start }
+    if places.is_empty() {
+        editor.message = "There are no problems in this text."
+        return
+    }
+    let cursor = editor.windows[editor.active].selections.head()
+    let next = if way == .Forward {
+        places.find { place => place > cursor } ?? places[0]
+    } else {
+        places.reverse()
+        places.find { place => place < cursor } ?? places[0]
+    }
+    editor.vim.add_jump(editor.windows[editor.active].id, mut editor.buffers[editor.current()], cursor)
+    editor.windows[editor.active].selections = edit.Selections.one(next)
+    show_cursor(mut editor)
+    show_problems_here(mut editor)
+}
+
+/// All problems in all files that servers have told us about, in the picker.
+priv fn pick_problems(mut editor: Editor) {
+    let items: Vec<(u64, PickerItem)> = []
+    for list in editor.language.problems {
+        for problem in list.problems {
+            let message = first_line(problem.message)
+            let (line, column) = place_of(editor, list, problem)
+            let detail = "${problem.severity.word()}  ${short_name(list.path)}:${line + 1}"
+            items.push((problem.severity.rank(), PickerItem { text: message, detail, choice: .GoTo { path: list.path.clone(), line, column } }))
+        }
+    }
+    if items.is_empty() {
+        editor.message = "There are no problems."
+        return
+    }
+    // The worst first, and otherwise in their order.
+    items.sort_by { a, b => a.0.cmp(b.0) }
+    let sorted: Vec<PickerItem> = []
+    for (_, item) in move items { sorted.push(item) }
+    editor.open_picker("Problems", .List { items: sorted })
+}
+
+pub fn first_line(message: str) -> str {
+    let message = message.trim()
+    message[0..message.find("\n") ?? message.len()].trim()
+}
+
+/// Line and column of a problem. In an open text, it may have moved since the server has found it.
+priv fn place_of(editor: Editor, list: ProblemList, problem: Problem) -> (u64, u64) {
+    let .Some(buffer) = list.buffer else { return (problem.line, problem.column) }
+    let .Some(index) = editor.index_of(buffer) else { return (problem.line, problem.column) }
+    let text = editor.buffers[index].text
+    let line = text.line_at(problem.start)
+    (line, problem.start - text.line_start(line))
+}
+
+pub fn Severity.word(severity: Severity) -> str {
+    match severity {
+        .Error => "error"
+        .Warning => "warning"
+        .Information => "note"
+        .Hint => "hint"
+    }
+}

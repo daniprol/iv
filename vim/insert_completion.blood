@@ -1,0 +1,54 @@
+/// A word that somebody chooses from a list instead of typing all of it.
+namespace vim
+
+/// Puts `added` in the place of the last `length` bytes before the cursor. That is one change of the text, but the count of
+/// `3i`, the register `.` and the command `.` see it as if somebody had pressed Backspace and then typed `added`.
+///
+/// Other cursors do the same if the same text stands before them. Everywhere else, `length` bytes could be anything.
+pub fn State.type_instead(
+    mut state: State, length: u64, added: str, mut buffer: edit.Buffer, mut selections: edit.Selections,
+) {
+    std.mem.swap(mut state.cursors, mut selections)
+    start_over_if_moved(mut state, mut buffer)
+    let head = state.cursors.head()
+    let old = buffer.text.slice(head - std.num.min(length, head), head)
+    for key in move keys_instead(old, added) {
+        remember_typed_key(mut state, key)
+        state.insert.keys.push(key)
+    }
+    state.insert.has_fresh_indent = false
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let end = cursor(state)
+        let start = std.u64.saturating_sub(end, old.len())
+        if !buffer.text.is_between_characters(start) || buffer.text.slice(start, end) != old { return .Failed }
+        forget_text(mut state, old.len())
+        remember_text(mut state, added)
+        apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end, added: added.clone() }] })
+        .Done
+    }
+    state.cursors.merge()
+    state.insert.left_at = .Some(state.cursors.head())
+    std.mem.swap(mut state.cursors, mut selections)
+}
+
+/// The keys that make `added` of `old`.
+priv fn keys_instead(old: str, added: str) -> Vec<Key> {
+    let all: Vec<Key> = []
+    let at: u64 = 0
+    while at < old.len() {
+        all.push(Key.new("Backspace"))
+        at = std.text.next_grapheme(old, at)
+    }
+    for character in added.chars() {
+        let name = ""
+        std.text.push_char(mut name, character)
+        all.push(Key.new(name))
+    }
+    all
+}
+
+/// Somebody else has changed the text, such as a language server. If the cursor has moved because of that, the text that was typed
+/// is still before it, so this is no reason to start over.
+pub fn State.follow(mut state: State, edit: edit.Edit) {
+    if state.insert.left_at is .Some(place) { state.insert.left_at = .Some(edit.move_position(place, .After)) }
+}

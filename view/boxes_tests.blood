@@ -30,7 +30,7 @@ test "a box is as large as its content, and where it was asked to be" {
     ]
     for (anchor, typed, expected) in cases {
         let box = iv.FloatingBox { name: "test", lines: ["short", "longer", "longest"], anchor }
-        assert (anchor, picture_with(move box, typed).place) == (anchor, expected)
+        assert "$typed ${std.text.show(picture_with(move box, typed).place)}" == "$typed ${std.text.show(expected)}"
     }
 }
 
@@ -78,7 +78,10 @@ test "a box shows the tones of its highlights" {
 
 test "boxes work on a screen of any size" {
     for size in 0..12u64 {
-        for anchor in [iv.Anchor.Middle, iv.Anchor.Bottom, iv.Anchor.Cursor] {
+        for anchor in [
+            iv.Anchor.Middle, iv.Anchor.Bottom, iv.Anchor.Cursor, iv.Anchor.Beside
+            iv.Anchor.Text { position: 5, side: .Above }, iv.Anchor.Text { position: 99, side: .Below }
+        ] {
             let editor = iv.Editor.new("one\ntwo")
             editor.resize(size, size)
             editor.show_box(iv.FloatingBox { name: "test", title: "A title", lines: numbered(30), anchor })
@@ -87,4 +90,60 @@ test "boxes work on a screen of any size" {
             }
         }
     }
+}
+
+/// A list with `lines` of `total`, at a position of the text, where `typed` stands before the cursor.
+priv fn list_at(position: u64, side: iv.TextSide, count: u64) -> iv.FloatingBox {
+    iv.FloatingBox { name: "list", lines: numbered(count), is_list: true, anchor: .Text { position, side }, rows: 5 }
+}
+
+test "a list stands in the column of a word" {
+    // What is typed, where the word starts, and the place of a box with 10 columns.
+    let cases: Vec<(str, u64, iv.TextSide, u64, BoxPlace)> = [
+        ("    abc", 4, .Below, 3, place(2, 1, 10, 5))
+        ("abc", 0, .Below, 3, place(0, 1, 10, 5))
+        ("日本 abc", 7, .Below, 3, place(3, 1, 10, 5))
+        // No room on the right.
+        ("aaaaaaaaaaaaaaaaaaaaaaaaaaa b", 28, .Below, 3, place(20, 1, 10, 5))
+        // The word is in the second row of a long line.
+        ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b", 33, .Below, 3, place(1, 2, 10, 5))
+        // Below is no room for five rows. So it is above, also now when it has fewer.
+        ("\n\n\n\n\n\n\n\nabc", 8, .Below, 3, place(0, 3, 10, 5))
+        ("\n\n\n\n\n\n\n\nabc", 8, .Below, 1, place(0, 5, 10, 3))
+        ("\n\n\n\n\nabc", 5, .Above, 3, place(0, 0, 10, 5))
+        ("\nabc", 1, .Above, 3, place(0, 2, 10, 5))
+    ]
+    for (typed, position, side, count, expected) in cases {
+        let found = picture_with(list_at(position, side, count), typed).place
+        assert "$typed ${std.text.show(found)}" == "$typed ${std.text.show(expected)}"
+    }
+}
+
+test "two boxes at the same line don't cover each other, and a third stands beside them" {
+    let editor = iv.Editor.new("")
+    editor.resize(80, 12)
+    editor.insert("\n\n\n\n\n\n\n\nabc")
+    editor.show_box(iv.FloatingBox { rows: 3, ..list_at(8, .Above, 1) })
+    editor.show_box(iv.FloatingBox { name: "other", ..list_at(8, .Below, 2) })
+    editor.show_box(iv.FloatingBox { name: "explanation", lines: ["What it means."], anchor: .Beside, rows: 9 })
+    let places = picture(mut editor, 1.0, 0, vim.cells).boxes.map { box => box.place }
+    assert places == [place(0, 5, 10, 3), place(0, 1, 10, 4), place(10, 1, 18, 3)]
+    // With less than 40 columns on the right, nobody could read it.
+    editor.resize(49, 12)
+    assert picture(mut editor, 1.0, 0, vim.cells).boxes.len() == 2
+}
+
+test "a list has details at the right edge, and a mark for the part that is visible" {
+    let box = iv.FloatingBox {
+        name: "list", lines: ["short", "a very long name for a function", "日本"], details: ["type", "function", ""], is_list: true
+        columns: 24, least_columns: 10, part_of: .Some(iv.ListPart { first: 6, total: 9 })
+    }
+    let shown = picture_with(move box, "")
+    assert shown.rows.map({ row => row.spans.map({ span => (span.x, span.text.clone()) }) }) == [
+        [(0.0, "short"), (16.0, "type")], [(0.0, "a very lo…"), (12.0, "function")], [(0.0, "日本")]
+    ]
+    assert shown.mark == .Some(ScrollMark { row: 2, rows: 1 })
+    // All of it is visible.
+    assert mark_for(iv.ListPart { first: 0, total: 3 }, 3) is .None
+    assert mark_for(iv.ListPart { first: 0, total: 12 }, 8) == .Some(ScrollMark { row: 0, rows: 5 })
 }
