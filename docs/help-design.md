@@ -1,7 +1,7 @@
 # Help inside iv
 
-How people read, search and find their way in iv's documentation without leaving the editor. [plan.md](plan.md) says when we build it: workstream N, with small
-parts in C and E.
+How people read, search and find their way in iv's documentation without leaving the editor. All of it is built, except where a line says "not built yet". The code
+is in `iv/help/`, and the drawing in `view/contents.blood`.
 
 This page replaces the proposal "Documentation Architecture & Reader UX" (version 1.1). [What we changed](#what-changed-from-the-proposal) is at the end.
 A claim marked **(tried)** was compiled and run with Blood 0.0.30 on a shared Linux machine with 4 cores.
@@ -18,26 +18,26 @@ A claim marked **(tried)** was compiled and run with Blood 0.0.30 on a shared Li
 ## What it looks like
 
 ```text
- Help › Options › Tabs and indentation                                     2 of 5
- ─────────────────────────────────────────────────────────────────────────────────
- Contents                 │ Tabs and indentation
-                          │
- Start here               │ How wide a tab looks, and what the Tab key types.
-   Your first ten minutes │
-   Coming from Neovim     │ tabstop                                 option, number
- Guides                   │ How wide a tab is, in spaces.
-   Language servers       │
-   Writing a Lua plugin   │   Now 2, set in ~/.config/iv/init.lua line 14
- Reference                │   Normally 8. Can be a number from 1 to 32.
-   Options                │
-     Tabs and indentation │   iv.opt.tabstop = 4
-       tabstop          ◂ │
-       shiftwidth         │ See also: shiftwidth, Editing files with tabs
+ Start here                │ Tabs and indentation
+   Welcome to iv           │
+   Using this help         │ How wide a tab looks.
+   Your settings           │
+ How iv looks              │ tabstop
+   Themes                  │
+   Long lines              │ How wide a tab is, in spaces.
+ Reference                 │
+   Options                 │ Now        2, set in ~/.config/iv/init.lua line 14
+     Tabs and indentation  │ Normally   8
+       tabstop             │ Can be     a number from 1 to 32
+     Mouse                 │
+   Commands                │     iv.opt.tabstop = 4
+   Keys                    │
+ NORMAL  Help › Options › Tabs and indentation                        5:1   38%
 ```
 
-- **The line at the top** is always there. It says where you are, and how far into the page.
+- **The status line** says where you are, and how far into the page. It's there anyway, so a page has no line of its own for that.
 - **The contents** are one tree, with the headings of the open page inside it. They show when the help window has at least 110 columns. In a narrower window,
-  `gO` shows them as a picker.
+  `gO` shows them as a picker. A click opens a page.
 - **Lines of text** are at most 80 columns wide, also in a wide window, because long lines are hard to read. Examples are never wrapped.
 - **No Markdown signs.** You see headings, links, tables and notes, and not `###` or `[text](file.md)`.
 
@@ -49,13 +49,18 @@ A claim marked **(tried)** was compiled and run with Blood 0.0.30 on a shared Li
 | press `F1`, or type `:help` | **the search,** with a preview of the page |
 | type `:help tabstop` | **the page,** if something has exactly that name. Otherwise the search, with your words in it |
 
+If nothing has the name, a close one is suggested: `There is no option tabstpo. Did you mean tabstop?` Commands and options do the same.
+
 `:describe` shows the card for a name: `:describe tabstop`. With keys it says what they do, and which line set them: `:describe <Space>f`. That is one
 command instead of one each for keys, options and commands.
 
-**People have to know that it's there.** An iv without a file shows one line: `F1 for help`. And an error helps too: `There is no option tabstpo. Did you mean tabstop?`
+**If you don't know how a key goes on,** press it and wait. After 0.4 seconds a box shows what can come next: after `Ctrl-W`, `g`, `z`, `di`, or the first key of your own
+keymaps. Who knows the keys never sees it. `iv.opt.keyhints = false` turns it off.
+
+**People have to know that it's there.** An iv without a file shows `F1  finds help`.
 
 **Where a page opens.** Next to your code if both get 80 columns, and otherwise over the whole screen. `q` closes it, and your windows are as they were.
-`:tab help` gives it a tab page.
+A file that you open from there shows in the window where you were before.
 
 ## Search
 
@@ -66,20 +71,21 @@ One box. You type words, in any order.
   no signs such as `@opt` to remember.
 - **Questions work.** `how do I turn off line numbers` drops the small words and finds `number`.
 - **Vim's words work.** Pages list the words that people bring along, such as `noremap` and `vim.keymap.set`. What you type for Vim's help works too: `'tabstop'`, `:w`, `i_CTRL-R`.
-- **What iv doesn't have is an answer too.** Workstream B keeps a list of all of Neovim's keys with "done", "later" or "never, because". The search shows it: `:let` finds
-  "iv has no Vimscript. Use Lua", with a link.
+- **What iv doesn't have is an answer too.** The page [Not in iv, or not yet](help/guides/not-in-iv.md) lists it, and each row of its tables can be found: `:let` finds
+  "Vimscript", and what to use instead.
 - **Typing mistakes** lead to the closest names.
 
-We don't build an index. Looking through everything is fast enough **(tried, with 829 pages, 1 MB, made from the documentation of Blood and iv, much of it repeated)**:
+When the search opens, iv reads all pages and makes a list of their words, with where they are and how much they say there. Nothing of that is kept in files or done at the start.
 
-| | Time |
+| From the key to the picture | Time |
 |:--|--:|
-| Look for a word in the whole text | 0.16 ms |
-| Match all headings, letters with gaps | 0.5 ms |
-| Read the Markdown of all pages, once, when help opens for the first time | 3 to 4.5 ms |
+| `F1`: read all pages and show the search | 4.4 ms |
+| Each letter in the search, with the preview | 1.2 to 1.7 ms |
 
-**We measure whether people find things.** `tests/help/searches.txt` has lines such as `turn off line numbers → reference/options/screen.md#number`. The right page has to be among the
-first three. Whoever looks for something in vain adds a line. This list is the most important test of the help.
+Measured on a shared Linux machine with 4 cores, 50 rows and 160 columns.
+
+**We measure whether people find things.** `tests/help/searches.txt` has about 400 lines such as `turn off line numbers -> option number`. In nine of ten, the right page has to be among the
+first three; now it is in 397 of 409. Whoever looks for something in vain adds a line. This list is the most important test of the help.
 
 ## Reading
 
@@ -112,28 +118,16 @@ and every search.
  options, commands, Lua functions, your keymaps ───────────┘
 ```
 
-```blood
-/// A page, ready to read. `text` has no Markdown signs. All positions are in `text`.
-pub struct Page {
-    pub path: str
-    pub title: str
-    pub text: str
-    pub headings: Vec<Heading>
-    pub links: Vec<Link>
-    pub styles: Vec<Style>
-}
-```
-
 - **It's a folder in `iv`:** `iv/help/`, with `caps: []`, like all features. Blood's package `md` reads the Markdown and has `caps: []` too **(tried: it gives headings, links, tables and quotes
   with their positions)**.
 - **The pages are inside the program,** so `iv` stays one file that you can copy to a server. Blood can't put files into a program yet. So a small tool, `tools/help`, writes each page
   as a Blood file with one string. These files are in the repository, so that a fresh clone builds. `tools/check.sh` fails if they are out of date.
-  1 MB of pages makes the program 1 MB larger and the start 0.15 ms slower: 3.11 ms before, 3.26 ms after **(tried, median of 80 starts each)**.
+  After a change to `docs/help`, run `tools/help/make_pages.py`. 1 MB of pages makes the start 0.15 ms slower **(tried, median of 80 starts each)**.
 - **The reference has no files.** iv makes those pages when you open them, from the lists of options, commands, keymaps and Lua functions. That's why they can show your values, and why they
   can't be out of date. Each option belongs to a group, such as "Tabs and indentation", and a group is a page. So no page lists 300 options.
 - **Lua functions** describe themselves where they are registered: name, arguments, description. The editor gets this as plain data, so help doesn't know which Lua we use.
 - **Who set it.** Options, keymaps and commands from Lua remember the file and the line. We show the last one, not a history.
-- **Plugins** can bring pages too: a folder `docs/` with the same kind of Markdown. A worker reads them when help opens for the first time, and results show the name of the plugin.
+- **Plugins** can bring pages too (not built yet): a folder `docs/` with the same kind of Markdown. A worker reads them when help opens for the first time, and results show the name of the plugin.
 
 ## Writing a page
 
@@ -165,14 +159,15 @@ See also: [Writing a Lua plugin](../guides/lua-plugin.md), [`timeoutlen`](../ref
 ```text
 docs/help/
   SUMMARY.md     the contents, in reading order
-  start/         your first ten minutes, coming from Neovim
+  start/         welcome, how to use the help; later: your first ten minutes, coming from Neovim
   guides/        how to do one thing: language servers, a Lua plugin, a Blood plugin
-  inside/        how iv works, learn Blood with iv
+  inside/        how iv works, learn Blood with iv (not written yet)
 ```
 
 `reference/` isn't there, because iv makes it. Pages for people who build iv, such as this one, stay in `docs/`.
 
-**`tools/help` refuses** a link that leads nowhere, a page that isn't in `SUMMARY.md`, a page without a first sentence, and an option, command or Lua function without a description.
+**`tests/help` refuses** a link that leads nowhere, a page that isn't in `SUMMARY.md`, a page without a first sentence, an example in Lua that doesn't run, and an option, command or Lua function
+without a description.
 
 ## The website
 

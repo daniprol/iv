@@ -1,0 +1,120 @@
+/// The box that shows which keys can come next, when somebody stops after `<C-w>`, `g` or the first key of a keymap.
+namespace iv
+
+priv const NEXT_KEYS: str = "next keys"
+/// Who knows the keys is faster than this, and never sees the box.
+priv const PAUSE_BEFORE_KEYS: u64 = 400
+/// With less room than this, there are fewer keys next to each other.
+priv const COLUMNS_FOR_KEY: u64 = 42
+
+@derive(Eq, Show)
+priv struct NextKey { keys: str, about: str }
+
+/// Call this after each key. Shows the box after a pause, or at once if it was there before the key.
+priv fn suggest_keys(mut editor: Editor, was_open: bool) {
+    editor.help.pause += 1
+    if !editor.options.keyhints || editor.picker.is_open || pending_keys(editor).is_empty() { return }
+    if was_open { return show_next_keys(mut editor) }
+    editor.requests.push(.Pause { pause: editor.help.pause, milliseconds: PAUSE_BEFORE_KEYS })
+}
+
+/// Nobody has pressed a key meanwhile, if this is the newest pause.
+priv fn end_pause(mut editor: Editor, pause: u64) {
+    if pause == editor.help.pause && !editor.picker.is_open { show_next_keys(mut editor) }
+}
+
+priv fn pending_keys(editor: Editor) -> Vec<vim.Key> {
+    if editor.keymaps.pending.is_empty() { editor.vim.pending.clone() } else { editor.keymaps.pending.clone() }
+}
+
+priv fn show_next_keys(mut editor: Editor) {
+    let typed = pending_keys(editor)
+    let found = next_keys(editor, typed)
+    if found.len() < 2 { return }
+    let room = std.u64.saturating_sub(editor.columns, 4)
+    let in_line = std.num.clamp(room / COLUMNS_FOR_KEY, 1, 4)
+    let widest: u64 = 1
+    for key in found { widest = std.num.max(widest, width_of(key.keys)) }
+    let box = FloatingBox { name: NEXT_KEYS, title: vim.written(typed), lines: [], anchor: .Bottom, closes_on_key: true, columns: editor.columns, selected: .None }
+    for line in in_columns(found, in_line) { add_keys(mut box, line, room / in_line, std.num.min(widest, MOST_FOR_KEYS) + 2) }
+    editor.show_box(move box)
+}
+
+/// What can come after these keys.
+priv fn next_keys(editor: Editor, typed: Vec<vim.Key>) -> Vec<NextKey> {
+    let keys = without_count(typed)
+    let all = vim.all_keys()
+    // After `di`, we want what can come after `i`.
+    let operator = all.find { key => key.kind == .Operator && starts_with(keys, vim.keys(key.keys)) }
+    let after_operator = operator is .Some(found) && keys.len() > vim.keys(found.keys).len()
+    if after_operator && operator is .Some(found) { keys = keys.slice(vim.keys(found.keys).len(), keys.len()) }
+    let mode = editor.vim.mode
+    let next: Vec<NextKey> = []
+    for keymap in editor.keymaps.all {
+        if keymap.mode != mode { continue }
+        add_next(mut next, keys, keymap.keys, if keymap.description.is_empty() { target_text(keymap.target) } else { keymap.description.clone() })
+    }
+    for key in all {
+        if key.state != .Done { continue }
+        let fits = if after_operator { key.kind == .Motion || key.kind == .Object } else { key.mode == mode || mode.is_visual() && (key.kind == .Motion || key.kind == .Object) }
+        if fits { add_next(mut next, keys, vim.keys(key.keys), key.about) }
+    }
+    if mode == .Insert || after_operator { return next }
+    for key in window_keys() { add_next(mut next, keys, vim.keys(key.keys), key.description) }
+    next
+}
+
+/// Adds a key if it goes on from `typed`, and if nothing in the list does the same already.
+priv fn add_next(mut next: Vec<NextKey>, typed: Vec<vim.Key>, keys: Vec<vim.Key>, about: str) {
+    if keys.len() <= typed.len() || !starts_with(keys, typed) { return }
+    let rest = vim.written(keys.slice(typed.len(), keys.len())).replace("<lt>", "<")
+    let end = try { about.find(". ")? } catch { std.NotFound { .. } => about.len() }
+    let sentence = about[0..end].clone()
+    // A box shows plain text, without the signs of Markdown.
+    let short = sentence.trim_matches(".").replace("`", "")
+    if next.any({ key => key.keys == rest || key.about == short }) { return }
+    next.push(NextKey { keys: rest, about: short })
+}
+
+/// `3<C-w>` is about `<C-w>`.
+priv fn without_count(typed: Vec<vim.Key>) -> Vec<vim.Key> {
+    let start: u64 = 0
+    while start < typed.len() && typed[start].name.len() == 1 && std.text.is_ascii_digit(typed[start].name.byte(0)) { start += 1 }
+    typed.slice(start, typed.len())
+}
+
+/// The keys as lines, each with one key or several next to each other. People read them from top to bottom.
+priv fn in_columns(keys: Vec<NextKey>, in_line: u64) -> Vec<Vec<NextKey>> {
+    let count = (keys.len() + in_line - 1) / in_line
+    Vec.from_fn(count, { line =>
+        let all: Vec<NextKey> = []
+        for i in 0..in_line { if line + i * count < keys.len() { all.push(keys[line + i * count].clone()) } }
+        all
+    })
+}
+
+priv fn add_keys(mut box: FloatingBox, keys: Vec<NextKey>, columns: u64, about_at: u64) {
+    let number = box.lines.len()
+    let line = ""
+    for i in 0..keys.len() {
+        line.push(" ".repeat(std.u64.saturating_sub(i * columns, width_of(line))))
+        box.highlights.push(Highlight { line: number, start: line.len(), end: line.len() + keys[i].keys.len(), tone: .Keyword })
+        line.push(keys[i].keys)
+        line.push(" ".repeat(std.num.max(std.u64.saturating_sub(about_at, width_of(keys[i].keys)), 1)))
+        line.push(shortened_to(keys[i].about, std.u64.saturating_sub(columns, about_at + 2)))
+    }
+    box.lines.push(line)
+}
+
+/// Longer keys move their description.
+priv const MOST_FOR_KEYS: u64 = 10
+
+/// Descriptions have no wide letters.
+priv fn width_of(text: str) -> u64 { std.text.grapheme_count(text) }
+
+priv fn shortened_to(text: str, columns: u64) -> str {
+    if width_of(text) <= columns { return text.clone() }
+    let end: u64 = 0
+    for _ in 0..columns - 1 { end = std.text.next_grapheme(text, end) }
+    "${text[0..end].trim_end()}…"
+}

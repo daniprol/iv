@@ -1,0 +1,83 @@
+/// What keys and clicks do on a page of the help. Everything else is Vim as usual.
+namespace iv
+
+/// Answers whether the key has a meaning of its own on this page. Vim and the keymaps get the others.
+priv fn press_on_page(mut editor: Editor, key: vim.Key) -> bool {
+    let buffer = editor.windows[editor.active].buffer
+    if editor.vim.mode != .Normal || !editor.is_page(buffer) { return false }
+    // `gO` starts like `gg`, and a plugin may have keymaps that start with `]`.
+    let typed = "${vim.written(editor.keymaps.pending)}${vim.written(editor.vim.pending)}${key.written()}"
+    let is_done = match typed {
+        "<CR>" | "<C-]>" => follow_next_link(mut editor)
+        "]]" => go_to_heading(mut editor, true)
+        "[[" => go_to_heading(mut editor, false)
+        "gO" => show_contents(mut editor)
+        "gy" => copy_example(mut editor)
+        "q" => {
+            editor.close_help()
+            true
+        }
+        _ => false
+    }
+    if is_done {
+        editor.keymaps.pending.clear()
+        editor.vim.pending.clear()
+    }
+    is_done
+}
+
+/// Follows the link under the cursor, or else the next one in this line.
+priv fn follow_next_link(mut editor: Editor) -> bool {
+    let head = editor.windows[editor.active].selections.head()
+    let text = editor.buffers[editor.current()].text
+    let .Some(page) = editor.page_in(editor.windows[editor.active].buffer) else { return false }
+    let found = page.link_at(head) ?? page.link_between(head, text.line_end(text.line_at(head))) ?? { return false }
+    follow_link(mut editor, found.target)
+    true
+}
+
+/// Opens a page. Addresses on the web are for a browser, which may be on another computer than iv.
+priv fn follow_link(mut editor: Editor, target: str) {
+    if !target.contains("://") { return editor.open_help(target) }
+    editor.vim.registers.take_copy(target)
+    editor.message = "Copied $target. Paste it in your browser."
+}
+
+priv fn go_to_heading(mut editor: Editor, is_forward: bool) -> bool {
+    let head = editor.windows[editor.active].selections.head()
+    let .Some(page) = editor.page_in(editor.windows[editor.active].buffer) else { return false }
+    let places = page.headings.map { heading => heading.position }
+    let found: Option<u64> = .None
+    for place in places {
+        if is_forward && place > head { found = .Some(place); break }
+        if !is_forward && place < head { found = .Some(place) }
+    }
+    if found is .Some(place) { show_place(mut editor, place) }
+    true
+}
+
+/// Copies the example under the cursor, or the next one.
+priv fn copy_example(mut editor: Editor) -> bool {
+    let head = editor.windows[editor.active].selections.head()
+    let .Some(page) = editor.page_in(editor.windows[editor.active].buffer) else { return false }
+    let .Some(example) = page.examples.find { example => head <= example.end } else {
+        editor.message = "There is no example below the cursor."
+        return true
+    }
+    editor.vim.registers.take_copy(example.code)
+    let lines = example.code.lines().len()
+    editor.message = if lines == 1 { "Copied 1 line." } else { "Copied $lines lines." }
+    true
+}
+
+/// The contents as a list to choose from, with the headings of this page below it.
+priv fn show_contents(mut editor: Editor) -> bool {
+    let lines = editor.contents_for(editor.windows[editor.active])
+    let items: Vec<PickerItem> = []
+    for line in lines {
+        if line.target.is_empty() { continue }
+        items.push(PickerItem { text: "${"  ".repeat(line.level - 1)}${line.title}", choice: .OpenHelp { target: line.target.clone() } })
+    }
+    editor.open_picker("Contents", .List { items: move items })
+    true
+}

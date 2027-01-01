@@ -1,4 +1,4 @@
-<!-- search: gf, gF, go to file, alternate file, Ctrl-^, Ctrl-6, previous file, w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload, recover, crash, swap, swapfile, autosave -->
+<!-- search: w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload, recover, crash, swap, swapfile, autosave, open, quit, recovery, line, endings, windows, unix, encoding, backup, ^M, gf, gF, go to file, alternate file, Ctrl-^, Ctrl-6, previous file -->
 # Opening and saving files
 
 iv saves a file the way it found it, and never replaces something that you haven't seen.

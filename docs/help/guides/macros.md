@@ -1,4 +1,4 @@
-<!-- search: record keys, replay, repeat commands, q, @, recording -->
+<!-- search: record keys, replay, repeat commands, q, @, recording, automate, typing -->
 # Recording keys and playing them
 
 `qa` records all the keys that you press next, and `q` ends it. Then `@a` presses them again. That is called a macro.

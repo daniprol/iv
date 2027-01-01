@@ -1,4 +1,4 @@
-<!-- search: jump back, last position, where was I, marks, bookmark, Ctrl-O, Ctrl-I, jumplist, changelist -->
+<!-- search: jump back, last position, where was I, marks, bookmark, Ctrl-O, Ctrl-I, jumplist, changelist, list, forward, place, edit -->
 # Going back to a place
 
 `Ctrl-O` goes back to where you were before the last jump, also in another file, and `Ctrl-I` goes forward again. Jumps are the keys that go far, such as `G`, `gg`, `%`, `(`, `}` and `'a`. Each window remembers its own last 100.

@@ -1,4 +1,4 @@
-<!-- search: upgrade, version, self-update, remove, delete, curl, download, homebrew, brew, apt, package, path, command not found, linux, mac, macos -->
+<!-- search: upgrade, version, self-update, remove, delete, curl, download, homebrew, brew, apt, package, path, command not found, linux, mac, macos, setup, binary -->
 # Installing, updating, uninstalling
 
 One line in a terminal installs iv. It asks before it changes anything.
