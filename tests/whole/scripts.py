@@ -29,6 +29,18 @@ def test_broken_settings_still_give_an_editor(iv, folder):
         assert session.exit_code() == 0
 
 
+def test_opens_and_saves_the_settings_of_somebody_new(iv, folder):
+    """Their folder doesn't exist yet. The keys are those that a terminal sends for Ctrl-Shift-comma and Ctrl-Shift-S."""
+    session = Session(iv, [], folder)
+    session.type("\x1b[44;6u")
+    session.wait_for("init.lua")
+    session.type("iiv.opt.number = true\x1b[115;6u")
+    session.wait_for("Saved")
+    session.type("\x1b:q\r")
+    assert session.exit_code() == 0
+    assert (folder / "iv/init.lua").read_text().strip() == "iv.opt.number = true"
+
+
 def test_runs_the_settings_of_a_project_only_after_trust(iv, folder):
     """And asks again when they have changed."""
     project = folder / ".iv.lua"
