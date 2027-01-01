@@ -104,23 +104,19 @@ pub fn work(
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         // Most people open no terminal, so the job that looks after all of them starts with the first one.
         let has_terminals = false
-        // The newest `Pause`, and when it ends.
-        let newest_pause: u64 = 0
-        let pause_end: Option<u64> = .None
-        while next_request_before(to_workers, pause_end, newest_pause) is .Some(request) {
+        let pauses: Vec<Pause> = []
+        while next_request_or_pause(to_workers, mut pauses) is .Some(request) {
             if request is .StartTerminal { .. } | .ResizeTerminal { .. } | .TypeInTerminal { .. } {
                 let _ = for_terminals.try_send(request.clone())
                 if has_terminals { continue }
                 has_terminals = true
             }
             if request is .StartTerminal { .. } | .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent | .FindFile { .. } | .EndPause { .. } | .ShowNotification { .. } | .CheckSteps { .. } | .DoSteps { .. } || is_about_plugins(request) {
-                if request is .EndPause { .. } { pause_end = .None }
                 let _ = waiting.try_send(move request)
                 forget_ended_tasks(mut jobs)
                 jobs.push_linear(fork { do_waiting_job(waiting, for_terminals, folders, stopped, programs, from_workers, wake) })
             } else if request is .Pause { pause, milliseconds } {
-                newest_pause = pause
-                pause_end = .Some(std.sys.Clock.now() + milliseconds * 1_000_000)
+                pauses.push(Pause { pause, end: std.sys.Clock.now() + milliseconds * 1_000_000 })
             } else if request is .StopJob { job } {
                 stopped.with { mut stopped => { let _ = stopped.jobs.insert(job) } }
             } else if request is .Search { .. } | .StopSearch | .ReadPreview { .. } {
@@ -213,14 +209,22 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
     found.kind == .File
 }
 
-/// Like `next_request`, but answers `EndPause` if nothing comes before `end`, in nanoseconds.
-priv fn next_request_before(to_workers: std.sync.Channel<iv.Request>, end: Option<u64>, pause: u64) -> Option<iv.Request> needs { std.sys.Clock } {
-    let .Some(time) = end else { return next_request(to_workers) }
-    let left = std.u64.saturating_sub(time, std.sys.Clock.now())
-    match to_workers.recv_timeout(left) {
+/// A `Pause` of the editor, and when it ends, in nanoseconds.
+@derive(Copy)
+priv struct Pause { pause: u64, end: u64 }
+
+/// Like `next_request`, but answers `EndPause` if a pause ends before anything comes, and takes it out.
+priv fn next_request_or_pause(to_workers: std.sync.Channel<iv.Request>, mut pauses: Vec<Pause>) -> Option<iv.Request> needs { std.sys.Clock } {
+    if pauses.is_empty() { return next_request(to_workers) }
+    let first = pauses[0]
+    for pause in pauses { if pause.end < first.end { first = pause } }
+    match to_workers.recv_timeout(std.u64.saturating_sub(first.end, std.sys.Clock.now())) {
         .Ok(request) => .Some(request)
         // If the channel is closed, the next call says so.
-        .Err(_) => .Some(.EndPause { pause })
+        .Err(_) => {
+            pauses.retain { other => other.pause != first.pause }
+            .Some(.EndPause { pause: first.pause })
+        }
     }
 }
 

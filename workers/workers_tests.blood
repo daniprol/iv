@@ -92,7 +92,7 @@ test "programs that never end hold nothing up, and can be stopped" {
     }
 }
 
-test "only the newest pause answers, and not before its end" {
+test "a pause answers at its end, and the shortest one first" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
         let to_workers = std.sync.Channel.unbounded<iv.Request>()
         defer std.sync.Channel.release(to_workers)
@@ -101,14 +101,16 @@ test "only the newest pause answers, and not before its end" {
         scope {
             let working = fork { work(to_workers, from_workers, Folders {}, { => }) }
             let start = std.sys.Clock.now()
-            let requests: Vec<iv.Request> = [.Pause { pause: 1, milliseconds: 30 }, .Pause { pause: 2, milliseconds: 60 }]
+            let requests: Vec<iv.Request> = [.Pause { pause: 1, milliseconds: 60 }, .Pause { pause: 2, milliseconds: 30 }]
             submit(mut requests, to_workers)
             let answer = next_reply_within(from_workers, 5000)
             let waited = std.sys.Clock.now() - start
+            let second = next_reply_within(from_workers, 5000)
             std.sync.Channel.close(to_workers)
             std.tasks.Task.join_ok(move working)
             assert answer is .Some(.PauseEnded { pause: 2 })
-            assert waited >= 60_000_000
+            assert second is .Some(.PauseEnded { pause: 1 })
+            assert waited >= 30_000_000 && std.sys.Clock.now() - start >= 60_000_000
         }
     }
 }

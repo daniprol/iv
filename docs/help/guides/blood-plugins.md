@@ -72,6 +72,7 @@ Others can add your plugin with one line, if the folder is a repository of Git.
 | You want to | Use |
 |:--|:--|
 | Hear of something | The cases of `iv.Event`: a file was opened, edited, saved or closed, and more |
+| Change a text before it's saved | `.Saving`. What you change when you hear of it is saved too |
 | Add a command | `editor.add_command(name, description)`. Running it is an event, `.Command` |
 | Read an option from the settings | `editor.plugin_option("words", "noun")`. It can be a text, a whole number or a switch |
 | Suggest a key | `editor.keymaps.set_default(keymap)`. Keymaps of the user win |

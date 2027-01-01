@@ -29,6 +29,8 @@ priv enum Role {
     Settings, Project
     /// Finds the items of a picker, or its preview. Out of date as soon as somebody types or selects something else.
     Items { list: u64 }, Preview
+    /// Changes this buffer before it's saved. So that waits too.
+    BeforeSave { buffer: u64 }
     Other
 }
 
@@ -84,7 +86,7 @@ priv fn settings_file(folders: Folders) -> str { "${folders.settings}/init.lua" 
 /// Whether settings are still waiting for something, those of the project included.
 pub fn Engine.is_starting(engine: Engine) -> bool {
     engine.files.any({ file => file.next is .RunSettings | .LookAtProject | .CheckTrust { .. } })
-        || engine.waiting.any({ waiting => waiting.role != .Other })
+        || engine.waiting.any({ waiting => waiting.role is .Settings | .Project | .Items { .. } | .Preview })
 }
 
 /// Runs a script from its source. What goes wrong is in `editor.message`.
@@ -108,7 +110,11 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
         if is_quiet && key is .None && !has_motion { return finish_settling(mut engine, mut editor) }
         for call in calls { do_call(mut engine, mut editor, call) }
         for event in events {
-            for function in handlers_of(engine.machine, event) { call_function(mut engine, mut editor, function, .Event { event: event.clone() }) }
+            let role: Role = if event.name == iv.BEFORE_SAVE { .BeforeSave { buffer: event.buffer } } else { .Other }
+            for function in handlers_of(engine.machine, event) {
+                let progress = start_function(mut engine.machine, mut editor, function, .Event { event: event.clone() })
+                take_note(mut engine, mut editor, progress, role)
+            }
         }
         for written in lines { tell_lines(mut engine, mut editor, written) }
         for ended in jobs { finish_job(mut engine, mut editor, ended) }
@@ -123,6 +129,13 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
     editor.script_events.clear()
     editor.script_pickers.clear()
     tell(mut editor, "Scripts kept calling each other, so iv stopped them.")
+}
+
+/// The buffers that scripts want to change before they are saved, and that they still work on. For `Editor.save_prepared`.
+pub fn Engine.buffers_before_save(engine: Engine) -> Vec<u64> {
+    let buffers: Vec<u64> = []
+    for waiting in engine.waiting { if waiting.role is .BeforeSave { buffer } { buffers.push(buffer) } }
+    buffers
 }
 
 /// Cleans up, so that scripts don't have to stop for it later. Call this when there is nothing else to do.
@@ -249,7 +262,7 @@ priv fn tell_picker(mut engine: Engine, mut editor: iv.Editor, used: iv.UsedPick
     let old = engine.waiting.filter { waiting => match waiting.role {
         .Items { .. } => !(role is .Preview)
         .Preview => !(role is .Items { .. })
-        .Settings | .Project | .Other => false
+        .Settings | .Project | .BeforeSave { .. } | .Other => false
     } }
     drop_scripts(mut engine, mut editor, old)
     if start_picker_function(mut engine.machine, mut editor, used) is .Some(progress) { take_note(mut engine, mut editor, progress, role) }

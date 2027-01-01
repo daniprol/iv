@@ -187,8 +187,8 @@ there. We can still [change our mind](#changing-the-lua).
 iv.opt.number = true
 iv.keymap.set("n", "<leader>f", iv.picker.files, { desc = "Find a file" })
 
-iv.on("save", function(event)
-  if event.filetype == "go" then iv.cmd("format") end
+iv.on("before_save", function(event)
+  if event.path:match("%.go$") then iv.cmd("format") end
 end)
 
 local text = iv.fs.read("notes.txt")   -- looks like waiting, but the editor goes on

@@ -30,14 +30,17 @@ priv fn open(text: str, files: Vec<(str, str)>) -> Session {
 /// An editor in which `init.lua` has run.
 priv fn start_with(text: str, settings: str) -> Session { open(text, [(INIT, settings.clone())]) }
 
-/// Goes on until nobody waits for a file or a program any more.
+/// Goes on until nobody waits for a file or a program any more, in the order of the main loop.
 priv fn settle(mut session: Session) {
     while true {
         session.engine.run_calls(mut session.editor)
+        session.editor.save_prepared(session.engine.buffers_before_save())
+        if provide { iv.Plugins.Last } { session.editor.press_again() } { continue }
         let requests = std.mem.take(mut session.editor.requests)
         if requests.is_empty() { return }
         for request in requests {
             if request is .StopJob { job } { session.stopped.push(job) }
+            if request is .WriteFile { path, text, .. } { session.files.insert(path.clone(), text.to_str()) }
             if request is .StartJob { job, work } {
                 let result = answer_job(mut session, work)
                 if result is .Ran { output, .. } && work is .Run { program } && program.tells_lines {
@@ -492,4 +495,49 @@ test "iv.lsp.config changes what it names, and leaves the rest" {
     let none = own.get("none")?
     assert (tags.encode(), depth.encode(), none.encode()) == ("[\"a\",\"b\"]", "2", "{}")
     assert session.editor.language.own_servers.any { server => server.name == "pyright" && !server.is_on }
+}
+
+// ---- Before a save ----
+
+/// Types `:w` in the file `/a.txt` with the text `b a  `, and answers what is in the file then.
+priv fn saved_with(settings: str) -> (str, str) {
+    let session = start_with("b a  ", settings)
+    session.editor.buffers[0].path = .Some("/a.txt")
+    type_keys(mut session, ":w<CR>")
+    (session.files.lookup("/a.txt") ?? "nothing", session.editor.message.clone())
+}
+
+test "a script changes the text before it is saved, also with the help of a program" {
+    let trim = "iv.on('before_save', function(event)\nlocal b = event.buffer\nb:replace(0, b:length(), (b:text():gsub(' +$', '')))\nend)"
+    assert saved_with(trim) == ("b a", "")
+    let format = """
+iv.on("before_save", function(event)
+  local result = iv.run({ "sort" }, { input = event.buffer:text() })
+  event.buffer:replace(0, event.buffer:length(), event.path .. " " .. result.output)
+end)
+"""
+    assert saved_with(format) == ("/a.txt sort <b a  >", "iv saves a.txt as soon as its text is ready.")
+}
+
+test "a broken script doesn't keep iv from saving, and one that saves again does no harm" {
+    let (text, message) = saved_with("iv.on('before_save', function()\nerror('oh') end)")
+    assert (text, message.clone()) == ("b a  ", "~/.config/iv/init.lua:2: oh")
+    assert saved_with("iv.on('before_save', function() iv.cmd('w') end)") == ("b a  ", "")
+}
+
+// ---- Keymaps that start like others ----
+
+test "the key after a short keymap is for its script" {
+    let session = start_with("one two", """
+iv.keymap.set("n", "gc", function() print("key " .. iv.key()) end)
+iv.keymap.set("n", "gcc", function() print("gcc") end)
+iv.keymap.set("n", "gz", function()
+  for _, range in ipairs(iv.motion()) do print("motion " .. range[1] .. " " .. range[2]) end
+end)
+iv.keymap.set("n", "gzz", function() print("gzz") end)
+""")
+    for (keys, message) in [("gcc", "gcc"), ("gcw", "key w"), ("gzz", "gzz"), ("gzw", "motion 0 4"), ("gziw", "motion 0 3")] {
+        type_keys(mut session, keys)
+        assert (keys.clone(), session.editor.message.clone()) == (keys.clone(), message.clone())
+    }
 }
