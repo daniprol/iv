@@ -1,0 +1,91 @@
+namespace workers
+
+/// Asks for all of `/a.png` in the size `width` × `height`.
+priv fn order_all(source: image.Image, width: u64, height: u64) -> iv.ImageOrder {
+    let area = iv.ImageArea { x: 0, y: 0, width: source.w.to_u64(), height: source.h.to_u64() }
+    iv.ImageOrder { window: 1, buffer: 1, path: "/a.png", version: 1, layer: .Whole, area, width, height, is_light: true }
+}
+
+/// The colours that a worker makes for an order, such as `FF0000`.
+priv fn drawn(mut images: Vec<Decoded>, order: iv.ImageOrder) -> Vec<str> needs { std.sys.Fs } {
+    match draw_order(mut images, order) {
+        .ImageDrawn { bytes, .. } => colours_of(bytes)
+        .ImageFailed { problem, .. } => [problem.clone()]
+        _ => []
+    }
+}
+
+priv fn colours_of(bytes: [u8]) -> Vec<str> {
+    let colours: Vec<str> = []
+    for i in 0..bytes.len() / 4 {
+        assert bytes[4 * i + 3] == 255
+        let colour = ""
+        for part in 0..3 { colour.push(two_digits(bytes[4 * i + part])) }
+        colours.push(colour)
+    }
+    colours
+}
+
+priv fn two_digits(byte: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    "${digits[(byte / 16).to_u64()..(byte / 16).to_u64() + 1]}${digits[(byte % 16).to_u64()..(byte % 16).to_u64() + 1]}"
+}
+
+test "what is transparent shows light squares on a light theme, and dark ones on a dark theme" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.png", image.png_encode(four_pixels())?)?
+        let images: Vec<Decoded> = []
+        let order = order_all(four_pixels(), 4, 1)
+        assert drawn(mut images, order) == ["FF0000", "00FF00", "0000FF", "FFFFFF"]
+        order.is_light = false
+        assert drawn(mut images, order) == ["FF0000", "00FF00", "0000FF", "5A5A5A"]
+    }
+}
+
+test "enlarged pixels stay squares" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.png", image.png_encode(four_pixels())?)?
+        let images: Vec<Decoded> = []
+        let order = order_all(four_pixels(), 4, 2)
+        order.area = iv.ImageArea { x: 1, y: 0, width: 2, height: 1 }
+        assert drawn(mut images, order) == ["00FF00", "00FF00", "0000FF", "0000FF", "00FF00", "00FF00", "0000FF", "0000FF"]
+    }
+}
+
+test "a file is decoded once, and again when it has changed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/a.png", image.png_encode(four_pixels())?)?
+        let images: Vec<Decoded> = []
+        let order = order_all(four_pixels(), 4, 1)
+        let _ = drawn(mut images, order)
+        std.sys.write_text("/a.png", "no image any more")?
+        assert drawn(mut images, order)[0] == "FF0000"
+        order.version = 2
+        assert drawn(mut images, order) == ["Can't show a.png: iv doesn't know this kind of image."]
+        assert images.is_empty()
+    }
+}
+
+test "an image that ends too early says so" {
+    provide { std.sys.MemFs } {
+        let bytes = image.jpeg_encode(four_pixels(), 90)?
+        std.sys.Fs.write("/a.png", bytes[0..bytes.len() / 2].to_vec())?
+        let images: Vec<Decoded> = []
+        assert drawn(mut images, order_all(four_pixels(), 4, 1)) == ["Can't show a.png: the file is damaged."]
+    }
+}
+
+test "only the last order for a window and a layer counts, and none for a closed file" {
+    let images: Vec<Decoded> = []
+    let orders: Vec<iv.ImageOrder> = []
+    let order = order_all(four_pixels(), 4, 1)
+    for width in [4u64, 8, 12] {
+        order.width = width
+        take_image_request(mut images, mut orders, .DrawImage { order: order.clone() })
+    }
+    order.layer = .Visible
+    take_image_request(mut images, mut orders, .DrawImage { order: order.clone() })
+    assert orders.map({ waiting => waiting.width }) == [12, 12]
+    take_image_request(mut images, mut orders, .Closed { buffer: 1 })
+    assert orders.is_empty()
+}

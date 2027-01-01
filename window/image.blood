@@ -20,7 +20,7 @@ priv fn prepare_images(mut screen: Screen, mut editor: iv.Editor) needs { ui.Win
     editor.order_images(iv.PixelSize { width: screen.font.column_width * density, height: screen.font.line_height * density })
     for new in move std.mem.take(mut editor.viewing.new_pixels) {
         let image = screen.window.upload_image(new.bytes, new.width, new.height)
-        if image.is_none() { editor.message = "The graphics card has no room for this image." } else { screen.uploaded.push(Uploaded { piece: new.piece, image }) }
+        if image.is_none() { editor.show_problem("The graphics card has no room for this image.") } else { screen.uploaded.push(Uploaded { piece: new.piece, image }) }
     }
 }
 
@@ -34,28 +34,34 @@ priv fn release_images(mut screen: Screen, picture: view.Picture) needs { ui.Win
     }
 }
 
-/// A piece with its place, in points. `inside` is the part of the window that the text would have.
-@derive(Copy)
+/// A piece with its place, in points from the corner of `inside`. That is all the room in the window, up to its edges.
 priv struct PlacedImage { image: ui.ImageId, x: f64, y: f64, width: f64, height: f64, inside: Box }
 
 priv fn placed_images(picture: view.Picture, uploaded: Vec<Uploaded>, look: Look, density: f64) -> Vec<PlacedImage> {
     let images: Vec<PlacedImage> = []
     for window in picture.windows {
         if window.pieces.is_empty() { continue }
-        let inside = Box {
-            x: on_pixel(x_of(look, window.place.column), density), y: on_pixel(y_of(look, window.place.row), density)
-            width: window.place.columns.to_f64() * look.font.column_width
-            height: (window.place.rows - 1).to_f64() * look.font.line_height, colour: 0
-        }
+        let inside = room_in(window.place, look, density)
+        // `iv` counts from where a text would start.
+        let indent = on_pixel(x_of(look, window.place.column), density) - inside.x
         for piece in window.pieces {
             let .Some(found) = uploaded.find({ old => old.piece == piece.piece }) else { continue }
+            if piece.x + piece.width <= 0.0 || piece.y + piece.height <= 0.0 { continue }
             images.push(PlacedImage {
-                image: found.image, x: piece.x / density, y: piece.y / density, width: piece.width / density
+                image: found.image, x: indent + piece.x / density, y: piece.y / density, width: piece.width / density
                 height: piece.height / density, inside
             })
         }
     }
     images
+}
+
+/// The room that a window has without its status line and the line on its left.
+priv fn room_in(place: iv.Place, look: Look, density: f64) -> Box {
+    let (left, end) = edges_of(place, look)
+    let start = if place.column == 0 { left } else { on_pixel(left + 1.0, density) }
+    let y = on_pixel(y_of(look, place.row), density)
+    Box { x: start, y, width: end - start, height: y_of(look, place.row + place.rows - 1) - y, colour: 0 }
 }
 
 /// The nearest place where a pixel of the screen starts.
@@ -69,7 +75,10 @@ priv fn paint_images(images: Vec<PlacedImage>, mut page: ui.View<Message>) {
             // What is larger than the window must not cover the one next to it.
             let frame = ui.Box { w: .Fixed { pt: inside.width.to_f32() }, h: .Fixed { pt: inside.height.to_f32() }, style: page.style(ui.Style { clip_children: true }) }
             page.stack("frame", frame) { mut page =>
-                page.stack("place", ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut page =>
+                // `ui` starts nothing left of its parent or above it. But a child that belongs to the other end of a column may
+                // stick out there. So this column ends where the image ends.
+                let up_to_end = ui.Box { w: .Fixed { pt: (x + width).to_f32() }, h: .Fixed { pt: (y + height).to_f32() }, align: .End, justify: .End }
+                page.col("place", up_to_end) { mut page =>
                     page.image("pixels", ui.Size { w: width.to_f32(), h: height.to_f32() }, image)
                 }
             }

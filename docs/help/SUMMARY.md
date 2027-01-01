@@ -2,6 +2,7 @@
 
 - [Installing, updating, uninstalling](guides/install.md)
 - [Opening and saving files](guides/files.md)
+- [Images](guides/images.md)
 - [Finding files and text](guides/picker.md)
 - [Colours for code](guides/colours.md)
 - [Themes](guides/themes.md)

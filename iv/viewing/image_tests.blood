@@ -1,0 +1,168 @@
+namespace iv
+
+priv fn take_orders(mut editor: Editor) -> Vec<ImageOrder> {
+    editor.order_images(CELL)
+    let orders: Vec<ImageOrder> = []
+    for request in move std.mem.take(mut editor.requests) { if request is .DrawImage { order } { orders.push(order.clone()) } }
+    orders
+}
+
+/// Does what a worker does with an order, with pixels that nobody looks at.
+priv fn answer(mut editor: Editor, orders: Vec<ImageOrder>) needs { Plugins } {
+    for order in orders { editor.receive(.ImageDrawn { order: order.clone(), bytes: [] }) }
+}
+
+test "we ask for the whole image once, as large as it is on the screen" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.resize(10, 10)
+        editor.open("a.png")
+        editor.receive(found(1000, 400))
+        editor.requests.clear()
+        let orders = take_orders(mut editor)
+        assert orders.len() == 1
+        assert (orders[0].path.clone(), orders[0].layer, orders[0].width, orders[0].height) == ("a.png", ImageLayer.Whole, 76, 30)
+        assert take_orders(mut editor).is_empty()
+    }
+}
+
+test "after zooming we ask for what is visible and a little around it" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "1")
+        let orders = take_orders(mut editor)
+        assert orders.len() == 1 && orders[0].layer == .Visible
+        assert orders[0].area == ImageArea { x: 425, y: 140, width: 150, height: 120 }
+        assert (orders[0].width, orders[0].height) == (150, 120)
+    }
+}
+
+test "a small step needs no new pixels, and a large one does" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "1")
+        let _ = take_orders(mut editor)
+        editor.move_image(1, 10.0, 0.0)
+        assert take_orders(mut editor).is_empty()
+        editor.move_image(1, 10.0, 0.0)
+        assert take_orders(mut editor).len() == 1
+    }
+}
+
+test "the sharp part lies exactly where it belongs on the whole image" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "2")
+        answer(mut editor, take_orders(mut editor))
+        let pieces = editor.pieces_in(1)
+        assert pieces.len() == 1
+        // The window shows 450 to 550 of 1000, twice as large, and there is a quarter of a window on each side.
+        assert pieces[0] == PlacedPiece { piece: 1, x: -26.0, y: -20.0, width: 152.0, height: 120.0 }
+    }
+}
+
+test "two windows with the same image have a zoom of their own" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "<C-w>s")
+        let _ = take_orders(mut editor)
+        press_all(mut editor, "4")
+        let sizes = editor.windows.map { window => editor.image_percent(window.id) }
+        assert sizes.contains(.Some(400)) && sizes.find({ size => size != .Some(400) }) is .Some(_)
+    }
+}
+
+test "an image that another program has saved again stays in the same place" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "3l")
+        let old = take_orders(mut editor)
+        let place = place_now(mut editor)
+        editor.receive(found(1000, 400))
+        assert place_now(mut editor) == place
+        // What was made from the old file comes too late.
+        answer(mut editor, old)
+        assert editor.pieces_in(1).is_empty()
+        let new = take_orders(mut editor)
+        assert new.len() == 2 && new[0].version == 2
+    }
+}
+
+test "with another size, all of it is visible again" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "3l")
+        editor.receive(found(500, 500))
+        let _ = take_orders(mut editor)
+        assert editor.viewing.views.len() == 1 && editor.viewing.views[0].zoom == .Whole
+    }
+}
+
+test "a broken image says why, and asks for nothing" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        editor.receive(.ImageFailed { buffer: 2, version: .Some(1), problem: "Can't show a.png: the file is damaged." })
+        assert take_orders(mut editor).is_empty()
+        assert editor.viewing.images[0].problem == "Can't show a.png: the file is damaged."
+        // Once it is repaired, it is there.
+        editor.receive(found(1000, 400))
+        assert editor.viewing.images[0].problem.is_empty()
+    }
+}
+
+test "saving never writes over an image, and :wq still goes" {
+    provide { Plugins.Last } {
+        for command in ["w", "w!", "w b.txt", "wa"] {
+            let editor = editor_with_image()
+            editor.run(command)
+            let saves = editor.requests.filter { request => request is .WriteFile { .. } }
+            assert (command.clone(), saves.len()) == (command.clone(), 0)
+        }
+        let editor = editor_with_image()
+        editor.run("wq")
+        assert editor.quitting == .Now
+        assert editor.requests.filter({ request => request is .WriteFile { .. } }).is_empty()
+    }
+}
+
+test "nothing puts text into an image" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        editor.insert("x")
+        editor.handle(.Paste { text: "x" })
+        assert editor.buffers[editor.current()].text.len() == 0 && !editor.buffers[editor.current()].is_changed()
+    }
+}
+
+test "opening something else forgets the image" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        editor.open("b.txt")
+        assert editor.viewing.images.is_empty() && editor.viewing.views.is_empty()
+    }
+}
+
+test "a frontend that can't show images is asked for no pixels" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("a.png")
+        editor.receive(found(1000, 400))
+        press_all(mut editor, "1lj+")
+        assert editor.requests.filter({ request => request is .DrawImage { .. } }).is_empty()
+        assert editor.image_percent(1) is .None
+    }
+}
+
+test "a text can become an image and a text again" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("a")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("one") })
+        editor.receive(.FileChanged { buffer: 2 })
+        editor.receive(found(1000, 400))
+        assert editor.is_on_image() && editor.buffers[0].text.len() == 0 && !editor.buffers[0].is_changed()
+        editor.receive(.FileChanged { buffer: 2 })
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("two") })
+        assert !editor.is_on_image() && editor.buffers[0].text.to_str() == "two" && !editor.buffers[0].is_changed()
+    }
+}
