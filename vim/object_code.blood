@@ -1,0 +1,154 @@
+/// Text objects for parts of code: `af` is a function, `ic` what is inside a class, `aa` an argument with its comma.
+///
+/// Vim doesn't know programming languages. Whoever runs it finds these parts, and puts them in `state.code` before the key
+/// that needs them. `State.wants_code` says which one that is.
+namespace vim
+
+@derive(Copy, Eq, Show)
+pub enum CodeKind {
+    Function
+    /// Also other types, such as a `struct`, and what is like one: a section of Markdown, or a rule of CSS.
+    Class
+    Argument
+    /// Something with a condition, or a loop.
+    Block
+    Call
+    Comment
+}
+
+/// A part of code. The blanks around it don't belong to it.
+@derive(Copy, Eq, Show)
+pub struct CodeObject {
+    pub kind: CodeKind
+    pub start: u64
+    pub end: u64
+    /// From where to where it goes without its name and its brackets. A declaration may have nothing inside.
+    pub inner: Option<(u64, u64)> = .None
+}
+
+/// Some objects around the cursors, as they were in one revision of the text.
+pub struct CodeObjects { pub revision: u64 = 0, pub all: Vec<CodeObject> = [] }
+
+priv fn code_objects() -> Vec<Word> {
+    [
+        code_object("af", "The function, from its first to its last line.")
+        code_object("if", "What is inside the function.")
+        code_object("ac", "The class, or another type.")
+        code_object("ic", "What is inside the class, or inside another type.")
+        code_object("aa", "The argument, and the comma that separates it from the next one.")
+        code_object("ia", "The argument.")
+        code_object("ao", "The loop, or the block with a condition, such as `if` with its `else`.")
+        code_object("io", "What is inside the loop or the condition.")
+        code_object("au", "The call of a function, with its arguments.")
+        code_object("iu", "The arguments of a call.")
+        code_object("a/", "The comment.")
+    ]
+}
+
+priv fn code_object(keys: str, about: str) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .Object(Object { select: in_code, covers_selection: true }) }
+}
+
+/// What the keys of an object such as `af` are about, if it is one of these.
+priv fn code_kind(keys: str) -> Option<CodeKind> {
+    match keys {
+        "af" | "if" => .Some(.Function)
+        "ac" | "ic" => .Some(.Class)
+        "aa" | "ia" => .Some(.Argument)
+        "ao" | "io" => .Some(.Block)
+        "au" | "iu" => .Some(.Call)
+        "a/" => .Some(.Comment)
+        _ => .None
+    }
+}
+
+/// Whether this key needs `state.code`: the `f` of `daf`, or a `.` that does the same again.
+pub fn State.wants_code(state: State, key: Key) -> bool {
+    if !(state.mode is .Normal | .Visual | .VisualLine | .VisualBlock | .OperatorPending) { return false }
+    let keys = state.pending.clone()
+    keys.push(key.clone())
+    let is_visual = state.mode.is_visual()
+    if key.name == "." && !is_visual {
+        let command = read_command(keys, false) catch { Unfinished { .. } | NoCommand { .. } => return false }
+        return command.word.keys == "." && has_code_object(state.repeat.keys, false)
+    }
+    // Every key comes by here, so we only read the command if it can be one of ours.
+    if state.pending.is_empty() { return false }
+    (state.pending[state.pending.len() - 1].name is "a" | "i") && has_code_object(keys, is_visual)
+}
+
+/// Whether one of these commands needs to know about code. In Visual mode, they can be several, such as `vafd`.
+priv fn has_code_object(keys: Vec<Key>, is_visual: bool) -> bool {
+    let rest = keys.clone()
+    let visual = is_visual
+    while !rest.is_empty() {
+        let command = read_command(rest, visual) catch { Unfinished { .. } | NoCommand { .. } => return false }
+        if command.word.means is .Object(_) && code_kind(command.word.keys) is .Some(_) { return true }
+        visual = visual || command.word.keys is "v" | "V" | "<C-v>"
+        // After a change, somebody types. Those keys are no commands.
+        if !visual { return false }
+        rest = command.rest.clone()
+    }
+    false
+}
+
+priv fn in_code(text: edit.Text, selection: edit.Selection, ask: Ask) -> Option<Area> {
+    let .Some(kind) = code_kind(ask.word) else { return .None }
+    let fresh = is_fresh(selection, ask)
+    let first = selection.start()
+    let last = selection.end()
+    let selected = if ask.in_visual_line { whole_lines(text, first, last) } else { characters(first, text.next(last)) }
+    let areas: Vec<Area> = []
+    for object in ask.code {
+        // From the indentation, `af` means the function that starts in this line.
+        if object.kind != kind || first < start_with_indent(text, object.start) || last >= object.end { continue }
+        let area = if is_outer(ask) {
+            area_of_code(text, object.start, object.end, kind)
+        } else {
+            let .Some((start, end)) = object.inner else { continue }
+            area_of_code(text, start, end, kind)
+        }
+        let has_all = area.start <= selected.start && area.end >= selected.end
+        let has_more = area.start < selected.start || area.end > selected.end
+        // If all of it is selected already, go on with the next one around it.
+        if fresh || has_all && has_more { areas.push(area) }
+    }
+    areas.sort_by { a, b => (a.end - a.start).cmp(b.end - b.start) }
+    areas.get_cloned(ask.times - 1)
+}
+
+/// Whole lines, if nothing else is in them. An argument stays what it is, so that what comes next can take its place.
+priv fn area_of_code(text: edit.Text, start: u64, end: u64, kind: CodeKind) -> Area {
+    if kind is .Argument | .Call || start == end { return characters(start, end) }
+    let last_line = text.line_at(end)
+    let after = text.slice(end, text.line_end(last_line))
+    if start_with_indent(text, start) == text.line_start(text.line_at(start)) && after.trim().is_empty() {
+        Area { cursor: start, ..whole_lines(text, start, end) }
+    } else {
+        characters(start, end)
+    }
+}
+
+/// The start of the line, if only blanks are before `position`.
+priv fn start_with_indent(text: edit.Text, position: u64) -> u64 {
+    if is_in_indent(text, position) { text.line_start(text.line_at(position)) } else { position }
+}
+
+/// The objects as the text is now. With several cursors, the first one may have changed it already.
+priv fn code_now(state: State, buffer: edit.Buffer) -> Vec<CodeObject> {
+    let CodeObjects { revision, all } = state.code
+    let now: Vec<CodeObject> = []
+    for object in all {
+        let .Some(start) = buffer.position_now(object.start, revision, .After) else { return [] }
+        let .Some(end) = buffer.position_now(object.end, revision, .Before) else { return [] }
+        let inner: Option<(u64, u64)> = .None
+        if object.inner is .Some((first, last)) {
+            let .Some(inner_start) = buffer.position_now(first, revision, .After) else { return [] }
+            let .Some(inner_end) = buffer.position_now(last, revision, .Before) else { return [] }
+            inner = .Some((inner_start, std.num.max(inner_start, inner_end)))
+        }
+        // Another cursor may have deleted it.
+        if start < end { now.push(CodeObject { kind: object.kind, start, end, inner }) }
+    }
+    now
+}

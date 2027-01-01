@@ -1,0 +1,222 @@
+/// Finds functions, classes, arguments and so on around a cursor, for text objects such as `daf`.
+namespace workers
+
+/// A part that starts at `start` and ends before `end`.
+@derive(Copy, Eq)
+priv struct Range { start: u64, end: u64 }
+
+priv fn Range.contains(range: Range, other: Range) -> bool { range.start <= other.start && other.end <= range.end }
+
+priv fn Range.size(range: Range) -> u64 { range.end - range.start }
+
+/// Everything around one of the positions, also from another language inside this one, such as JavaScript in HTML.
+priv fn find_objects(mut reader: CodeReader, buffer: u64, positions: Vec<u64>) -> Vec<vim.CodeObject> needs { parser.TreeSitter } {
+    let .Some(index) = reader.all.find_index { code => code.buffer == buffer } else { return [] }
+    let .Some(language) = open_language(mut reader.grammars, reader.all[index].language) else { return [] }
+    if !read_again(mut reader.all[index], reader.grammars[language].grammar) { return [] }
+    let Code { source, text, .. } = reader.all[index]
+    let .Some(tree) = reader.all[index].tree else { return [] }
+    let all: Vec<vim.CodeObject> = []
+    for position in positions {
+        // `daf` also works from the indentation of a function. Then it counts as if the cursor was after it.
+        let line = text.line_at(std.num.min(position, source.len()))
+        let line_start = text.line_start(line)
+        let first = std.num.min(skip_blanks(source, line_start), text.line_end(line))
+        let place = Range { start: line_start, end: std.num.min(std.num.max(position, first) + 1, source.len()) }
+        objects_around(mut all, mut reader.grammars, language, tree, text, source, place, 0)
+    }
+    all
+}
+
+priv fn objects_around(
+    mut all: Vec<vim.CodeObject>, mut languages: Vec<OpenLanguage>, language: u64, tree: parser.Tree, text: edit.Text,
+    source: str, place: Range, depth: u64,
+) needs { parser.TreeSitter } {
+    if languages[language].objects is .None {
+        if parser.language(languages[language].name) is .Some(known) {
+            languages[language].objects = open_query(known.grammar, known.objects)
+        }
+    }
+    if languages[language].objects is .Some(query) {
+        let found = read_matches(query, tree, source, place)
+        look_further(mut found, query, tree, source, place)
+        for kind in KINDS { all.append_move(pair(kind, found, source, place)) }
+    }
+    if depth == DEEPEST { return }
+    for inside in find_inside(languages[language], tree, source, place.start, place.end) {
+        let .Some(inner) = open_language(mut languages, inside.language) else { continue }
+        let parts = parts_without_holes(inside, text)
+        if parts.is_empty() { continue }
+        let .Some(inner_tree) = parser.Tree.read(languages[inner].grammar, source, parts) else { continue }
+        objects_around(mut all, mut languages, inner, inner_tree, text, source, place, depth + 1)
+        parser.Tree.close(move inner_tree)
+    }
+}
+
+priv const KINDS: [vim.CodeKind; 6] = [.Function, .Class, .Argument, .Block, .Call, .Comment]
+
+/// One part that a query has found. The names in the queries are those that Neovim's plugins use, such as
+/// `function.outer`.
+@derive(Copy)
+priv struct Found { kind: vim.CodeKind, is_outer: bool, range: Range }
+
+priv fn kind_of(name: str) -> Option<vim.CodeKind> {
+    match name {
+        "function" => .Some(.Function)
+        "class" => .Some(.Class)
+        "parameter" => .Some(.Argument)
+        "conditional" | "loop" => .Some(.Block)
+        "call" => .Some(.Call)
+        "comment" => .Some(.Comment)
+        _ => .None
+    }
+}
+
+/// Captures with the same name in one match are one part: a function and the decorators before it.
+priv fn read_matches(query: parser.Query, tree: parser.Tree, source: str, place: Range) -> Vec<Found> needs { parser.TreeSitter } {
+    let all: Vec<Found> = []
+    // Where the parts of the current match begin in `all`.
+    let first: u64 = 0
+    let match_number: Option<u32> = .None
+    for capture in query.captures(tree, source, place.start, place.end) {
+        if match_number != .Some(capture.match_number) {
+            match_number = .Some(capture.match_number)
+            first = all.len()
+        }
+        let words = query.names[capture.name.to_u64()].split(".")
+        let .Some(kind) = kind_of(words[0]) else { continue }
+        let is_outer = words.contains("outer")
+        let range = Range { start: capture.start.to_u64(), end: capture.end.to_u64() }
+        let is_new = true
+        for i in first..all.len() {
+            if all[i].kind != kind || all[i].is_outer != is_outer { continue }
+            all[i].range.start = std.num.min(all[i].range.start, range.start)
+            all[i].range.end = std.num.max(all[i].range.end, range.end)
+            is_new = false
+        }
+        if is_new { all.push(Found { kind, is_outer, range }) }
+    }
+    all
+}
+
+/// The query only finds what touches the line of the cursor. Attributes and comments above a function belong to it too, and
+/// from a decorator, we don't see the body yet.
+priv fn look_further(mut found: Vec<Found>, query: parser.Query, tree: parser.Tree, source: str, place: Range)
+    needs { parser.TreeSitter } {
+    for part in found.clone() {
+        if !(part.kind is .Function | .Class) || !part.is_outer || !is_around(part.range, source, place) { continue }
+        let above = Range { start: paragraph_start(source, part.range.start), end: part.range.start + 1 }
+        found.append_move(read_matches(query, tree, source, above))
+        let has_inner = found.any { other => other.kind == part.kind && !other.is_outer && part.range.contains(other.range) }
+        if !has_inner { found.append_move(read_matches(query, tree, source, part.range)) }
+    }
+}
+
+/// Nobody writes more than this above a function.
+priv const MOST_ABOVE: u64 = 10_000
+
+/// The start of the lines above `position` without an empty one in between.
+priv fn paragraph_start(source: str, position: u64) -> u64 {
+    let start = position
+    while start > 0 && position - start < MOST_ABOVE {
+        if source.byte(start - 1) == '\n' && start > 1 && source.byte(start - 2) == '\n' { break }
+        start -= 1
+    }
+    start
+}
+
+/// Whether the cursor is in this part, or in the indentation before it. It is at the last byte of `place`.
+priv fn is_around(range: Range, source: str, place: Range) -> bool {
+    range.end >= place.end && (range.start < place.end || is_blank(source, place.start, range.start))
+}
+
+/// The parts of one kind that are around the cursor, from the smallest to the largest, each with what is inside it.
+priv fn pair(kind: vim.CodeKind, found: Vec<Found>, source: str, place: Range) -> Vec<vim.CodeObject> {
+    let cursor = place.end - std.num.min(place.end, 1)
+    let outer: Vec<Range> = []
+    let inner: Vec<Range> = []
+    for part in found {
+        if part.kind != kind { continue }
+        if !part.is_outer {
+            inner.push(part.range)
+        } else if is_around(part.range, source, place) {
+            outer.push(part.range)
+        }
+    }
+    outer.sort_by { a, b => a.size().cmp(b.size()) }
+    inner.sort_by { a, b => if a.start == b.start { b.end.cmp(a.end) } else { a.start.cmp(b.start) } }
+    let all: Vec<vim.CodeObject> = []
+    for i in 0..outer.len() {
+        let range = outer[i]
+        if outer.slice(i + 1, outer.len()).any({ larger => is_same_thing(range, larger, inner) }) { continue }
+        // What belongs to something smaller isn't what is inside of this.
+        let own = inner.filter { part =>
+            range.contains(part) && !outer.slice(0, i).any({ smaller => smaller.contains(part) && !is_same_thing(smaller, range, inner) })
+        }
+        // An `if` has several. That at the cursor wins, and then the first one.
+        let at_cursor = own.filter { part => part.start <= cursor && cursor < part.end }
+        let inside = if at_cursor.is_empty() { own.get_cloned(0) } else { at_cursor.get_cloned(0) }
+        all.push(code_object(kind, source, range, inside))
+    }
+    all
+}
+
+/// Whether two parts stand for the same thing, such as a function with its decorators and without them, or a `struct` with
+/// its semicolon and without it.
+priv fn is_same_thing(part: Range, larger: Range, inner: Vec<Range>) -> bool {
+    if !larger.contains(part) { return false }
+    let has_inner = false
+    for range in inner {
+        if !larger.contains(range) { continue }
+        if !part.contains(range) { return false }
+        has_inner = true
+    }
+    has_inner || part.start == larger.start || part.end == larger.end
+}
+
+priv fn code_object(kind: vim.CodeKind, source: str, outer: Range, inner: Option<Range>) -> vim.CodeObject {
+    let whole = trimmed(source, outer)
+    let inside: Option<(u64, u64)> = .None
+    if inner is .Some(range) {
+        let clean = if kind == .Argument { range } else { without_brackets(source, trimmed(source, range)) }
+        inside = .Some((clean.start, clean.end))
+    }
+    if kind == .Argument { whole = with_comma(source, whole) }
+    vim.CodeObject { kind, start: whole.start, end: whole.end, inner: inside }
+}
+
+priv fn without_brackets(source: str, range: Range) -> Range {
+    if range.size() < 2 { return range }
+    let first = source.byte(range.start)
+    let last = source.byte(range.end - 1)
+    if !(first == '{' && last == '}' || first == '(' && last == ')') { return range }
+    trimmed(source, Range { start: range.start + 1, end: range.end - 1 })
+}
+
+/// Without that comma, deleting an argument would leave two in a row. It is the one after it, with the blanks up to the next
+/// argument, or the one before the last argument.
+priv fn with_comma(source: str, range: Range) -> Range {
+    let after = skip_blanks(source, range.end)
+    if after < source.len() && source.byte(after) == ',' {
+        return Range { start: range.start, end: skip_blanks(source, after + 1) }
+    }
+    let before = trimmed(source, Range { start: 0, end: range.start }).end
+    if before > 0 && source.byte(before - 1) == ',' { Range { start: before - 1, end: range.end } } else { range }
+}
+
+/// Without the blanks and newlines at both ends.
+priv fn trimmed(source: str, range: Range) -> Range {
+    let start = std.num.min(skip_blanks(source, range.start), range.end)
+    let end = range.end
+    while end > start && std.text.is_ascii_space(source.byte(end - 1)) { end -= 1 }
+    Range { start, end }
+}
+
+priv fn skip_blanks(source: str, from: u64) -> u64 {
+    let position = from
+    while position < source.len() && std.text.is_ascii_space(source.byte(position)) { position += 1 }
+    position
+}
+
+/// Whether only blanks are between two positions.
+priv fn is_blank(source: str, start: u64, end: u64) -> bool { start <= end && skip_blanks(source, start) >= end }
