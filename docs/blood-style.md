@@ -125,5 +125,7 @@ All of these are from Blood 0.0.30.
 | Call a closure that you have as a parameter, after a `fork` in a loop used it | `check` is fine and `build` says `UseUninit` | Use it only inside forks |
 | Call a method `copy` | `not_built_yet: ownership` | Say what it does: `send_copied` |
 | Cut a `str` inside a character, `text[0..n]` | The program stops there | Look for the boundary first, or work with `[u8]` |
+| Read a variable such as HOME in a `fork` | `worker_violation`: the C function behind it isn't safe there | Read it before the `fork`, as `workers.folders()` does |
+| Change something inside an `Option` | There is no `is .Some(mut x)` | A struct with its own "nothing", such as `Picker.is_open`. Or `.clone()` it, change it, and put it back |
 
 Found another one? Add a line.

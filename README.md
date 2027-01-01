@@ -3,7 +3,7 @@
 A modal text editor for the terminal and the desktop, inspired by Neovim. It is written in
 [Blood](https://github.com/anomalyco/blood) and set up in Lua.
 
-iv is at its very beginning. Today it opens a file in the terminal, moves with `h j k l`, inserts with `i`, splits windows with `:split` and `:vsplit`, and knows `:e`, `:w`, `:q` and `:wq`.
+iv is at its very beginning. Today it opens a file in the terminal, moves with `h j k l`, inserts with `i`, splits windows with `:split` and `:vsplit`, finds files with `Ctrl-P`, and knows `:e`, `:w`, `:q` and `:wq`.
 
 ## Try it
 

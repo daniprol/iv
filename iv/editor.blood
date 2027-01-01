@@ -27,6 +27,10 @@ pub struct Editor {
     pub message: str = ""
     /// The messages before that, for `:messages`.
     pub old_messages: Vec<str> = []
+    /// The list to choose a file or something else from, if it is open.
+    pub picker: Picker = Picker {}
+    /// Files that were in a window since iv started, the last one first.
+    pub recent_files: Vec<str> = []
     priv sign_lists: Vec<SignList> = []
     /// What floats over the windows. The last one is on top.
     pub boxes: Vec<FloatingBox> = []
@@ -46,12 +50,15 @@ pub struct Editor {
     priv waiting: Vec<Input> = []
     /// Buffers that are loading, but already had a text from their file.
     priv reloading: Vec<u64> = []
+    /// Where windows go as soon as the text of their file is there.
+    priv arrivals: Vec<Arrival> = []
     /// For `:recover`.
     priv lost_texts: Vec<LostText> = []
     /// Buffers with edits that the workers know of, and plugins don't yet.
     priv edited: Vec<u64> = []
     priv next_buffer: u64 = 2
     priv next_job: u64 = 1
+    priv next_search: u64 = 1
 }
 
 /// Whether iv is about to end.
@@ -60,7 +67,7 @@ pub enum Quitting { No, WhenSaved, Now }
 
 /// An editor with one window, which shows `text` in a buffer without a file.
 pub fn Editor.new(text: str = "") -> Editor {
-    Editor { buffers: [edit.Buffer.new(1, text)], windows: [Window.new(1, 1)], layout: .Window { id: 1 }, vim: vim.State.new() }
+    Editor { buffers: [edit.Buffer.new(1, text)], windows: [Window.new(1, 1)], layout: .Window { id: 1 }, vim: vim.State.new(), keymaps: first_keymaps() }
 }
 
 /// Shows a file in the active window. Its text arrives later, as a `Reply`, unless the file is open already.
@@ -89,11 +96,23 @@ pub fn Editor.open_empty(mut editor: Editor) {
 
 /// Shows an open buffer in the active window, from its start.
 priv fn show_buffer(mut editor: Editor, buffer: u64) {
+    remember_file(mut editor, buffer)
     let Window { id, columns, rows, .. } = editor.windows[editor.active]
     if editor.windows[editor.active].buffer == buffer { return }
     editor.windows[editor.active] = Window { columns, rows, ..Window.new(id, buffer) }
     close_unused_buffers(mut editor)
 }
+
+/// Puts the file of a buffer in front of the recent ones.
+priv fn remember_file(mut editor: Editor, buffer: u64) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let .Some(path) = editor.buffers[index].path.clone() else { return }
+    editor.recent_files.retain { old => old != path }
+    let _ = editor.recent_files.insert(0, path) ?? ()
+    editor.recent_files.truncate(MOST_RECENT_FILES)
+}
+
+priv const MOST_RECENT_FILES: u64 = 200
 
 /// Closes buffers that no window shows and that hold nothing that could get lost.
 priv fn close_unused_buffers(mut editor: Editor) {

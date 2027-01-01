@@ -1,0 +1,166 @@
+/// The picker: a box where you type a few letters of what you want, a list of what matches, and a preview.
+///
+/// This file has what the picker knows. `keys.blood` has what its keys do, and `view/picker.blood` how it looks.
+///
+/// The editor looks through short lists itself. Files and text are the work of `workers/search`, so typing never
+/// waits for them: each letter starts a new search, and the results come in when they are found.
+namespace iv
+
+pub struct Picker {
+    /// Without this, nothing else here matters.
+    pub is_open: bool = false
+    pub title: str = ""
+    pub source: PickerSource = PickerSource.List { items: [] }
+    /// What somebody has typed.
+    pub query: str = ""
+    /// The best items for the query, in their order. There may be more: see `matching`.
+    pub results: Vec<PickerItem> = []
+    /// The place in `results` of the item that Enter chooses.
+    pub selected: u64 = 0
+    /// The first item that is visible. Whoever draws the list sets this.
+    pub top: u64 = 0
+    /// How many items match, and how many there are.
+    pub matching: u64 = 0
+    pub total: u64 = 0
+    pub progress: Progress = Progress.Done
+    /// More about the selected item, or nothing if there is nothing to see.
+    pub preview: Option<Preview> = .None
+    /// The number of the newest search. Results with another number are too late.
+    priv search: u64 = 0
+    /// Somebody has pressed Enter or the like before there were results. We do it when they are there.
+    priv choosing: Option<OpenIn> = .None
+}
+
+/// Where the items come from.
+pub enum PickerSource {
+    /// All of them are here.
+    List { items: Vec<PickerItem> }
+    /// The files in a folder and everything in it. "" is the folder where iv was started.
+    Files { folder: str }
+    /// The lines of these files that have the words of the query.
+    Text { folder: str }
+}
+
+pub struct PickerItem {
+    pub text: str
+    /// Stands behind the text, less visible. The query looks here too.
+    pub detail: str = ""
+    pub choice: Choice
+    /// What the query has found in the text, and behind it in the detail, as if there was one space between them.
+    pub matched: Vec<MatchedPart> = []
+}
+
+/// What happens when somebody chooses an item.
+@derive(Eq, Show)
+pub enum Choice {
+    Open { path: str }
+    /// Lines and columns count from 0. Columns are bytes.
+    GoTo { path: str, line: u64, column: u64 }
+    ShowBuffer { buffer: u64 }
+    /// Starts a command line with this, for the user to complete.
+    TypeCommand { line: str }
+    /// As if somebody pressed these keys.
+    Press { keys: str }
+}
+
+/// How far the workers are with the search for this query.
+@derive(Copy, Eq, Show)
+pub enum Progress {
+    /// What is in the list still belongs to the query before.
+    Waiting
+    /// There may be better results in a moment.
+    Searching
+    Done
+}
+
+/// Where the chosen text opens.
+@derive(Copy, Eq, Show)
+pub enum OpenIn { ThisWindow, WindowBelow, WindowNextToIt }
+
+/// How many results we keep. Nobody reads more than that. It is easier to type another letter.
+pub const MOST_RESULTS: u64 = 500
+
+/// Opens a picker, in place of one that is open already.
+pub fn Editor.open_picker(mut editor: Editor, title: str, move source: PickerSource, query: str = "") {
+    editor.picker = Picker { is_open: true, title: title.clone(), source: move source, query: query.clone() }
+    find_results(mut editor)
+}
+
+pub fn Editor.close_picker(mut editor: Editor) {
+    if !editor.picker.is_open { return }
+    editor.picker = Picker {}
+    editor.requests.push(.StopSearch)
+}
+
+/// Whether the picker shows more about an item than its line in the list.
+pub fn Picker.has_preview(picker: Picker) -> bool {
+    match picker.source {
+        .Files { .. } | .Text { .. } => true
+        .List { items } => items.find_index({ item => !(item.choice is .TypeCommand { .. } | .Press { .. }) }) is .Some(_)
+    }
+}
+
+/// Looks for what matches the query now.
+priv fn find_results(mut editor: Editor) {
+    let query = editor.picker.query.clone()
+    let search = editor.next_search
+    editor.next_search += 1
+    editor.picker.search = search
+    match editor.picker.source {
+        .List { items } => {
+            let found = search_list(query, items)
+            show_results(mut editor, found.items, found.matching, items.len())
+            editor.picker.progress = .Done
+        }
+        .Files { folder } => {
+            editor.picker.progress = .Waiting
+            editor.requests.push(.Search { search, kind: .Files, folder: folder.clone(), query })
+        }
+        .Text { folder } => {
+            editor.picker.progress = .Waiting
+            editor.requests.push(.Search { search, kind: .Text, folder: folder.clone(), query })
+        }
+    }
+}
+
+priv struct FoundItems { items: Vec<PickerItem>, matching: u64 }
+
+priv fn search_list(query: str, items: Vec<PickerItem>) -> FoundItems {
+    let lines = items.map { item => item.searched() }
+    let ranking = rank(query, lines, .Letters, MOST_RESULTS)
+    let found: Vec<PickerItem> = []
+    for i in ranking.best {
+        found.push(PickerItem { matched: matched_parts(query, lines[i], .Letters), ..items[i].clone() })
+    }
+    FoundItems { items: found, matching: ranking.count }
+}
+
+/// What the query looks at.
+priv fn PickerItem.searched(item: PickerItem) -> str {
+    if item.detail.is_empty() { item.text.clone() } else { "${item.text} ${item.detail}" }
+}
+
+/// What the workers have found so far.
+priv fn take_results(
+    mut editor: Editor, search: u64, move items: Vec<PickerItem>, matching: u64, total: u64, is_done: bool,
+) needs { Plugins } {
+    if !editor.picker.is_open || editor.picker.search != search { return }
+    show_results(mut editor, items, matching, total)
+    editor.picker.progress = if is_done { .Done } else { .Searching }
+    // Until all files are there, the best one may be missing. Lines stay in the order in which they are found.
+    let is_first_known = is_done || editor.picker.source is .Text { .. } && editor.picker.matching > 0
+    if is_first_known && editor.picker.choosing is .Some(place) { choose(mut editor, place) }
+}
+
+/// Puts new results in the list. Somebody who has gone down the list stays at the same item, if it is still there.
+priv fn show_results(mut editor: Editor, move items: Vec<PickerItem>, matching: u64, total: u64) {
+    let old: Option<PickerItem> = if editor.picker.selected > 0 { editor.picker.results.get_cloned(editor.picker.selected) } else { .None }
+    editor.picker.results = move items
+    editor.picker.matching = matching
+    editor.picker.total = total
+    editor.picker.selected = 0
+    if old is .Some(before) {
+        editor.picker.selected = editor.picker.results.find_index({ item => item.choice == before.choice }) ?? 0
+    }
+    show_preview(mut editor)
+}
