@@ -1,0 +1,115 @@
+/// What stands before the text of a line: its indentation, and then what makes it a comment or an item of a list.
+///
+/// When a long line breaks, the new one gets the same, so `// a long comment` becomes two comments. This doesn't know
+/// the language of a file yet, so it only finds what means the same in most of them.
+namespace vim
+
+@derive(Copy)
+priv struct Leader {
+    kind: LeaderKind
+    /// Where the mark starts and ends, such as `//`, and where the text after it starts.
+    start: u64
+    end: u64
+    text: u64
+}
+
+@derive(Copy, Eq, Show)
+priv enum LeaderKind {
+    /// Only an indentation.
+    Blanks
+    /// Each line has the same mark, such as `//`, or `>` in a mail.
+    EveryLine
+    /// Only the first line has a mark, such as `-`. The next ones have spaces there.
+    Item
+    /// `/*`
+    CommentStart
+    /// The `*` in the lines after that.
+    CommentMiddle
+    /// `*/`
+    CommentEnd
+}
+
+/// The longer ones come first, so that `///` isn't taken for `//`.
+priv fn comment_marks() -> Vec<str> { ["///", "//!", "//", "--", "XCOMM", "%"] }
+
+/// A `*` can belong to a comment that started in a line before, and otherwise it is an item of a list.
+priv fn leader_at(text: edit.Text, line: u64) -> Leader {
+    let first = line
+    while first > 0 && starts_with_star(text.line(first)) { first -= 1 }
+    let leader = leader_of(text.line(first), .Blanks)
+    for next in first + 1..=line { leader = leader_of(text.line(next), leader.kind) }
+    leader
+}
+
+priv fn starts_with_star(line: str) -> bool { line[indent_length(line)..line.len()].starts_with("*") }
+
+/// `before` is what the line above starts with.
+priv fn leader_of(line: str, before: LeaderKind) -> Leader {
+    let start = indent_length(line)
+    let rest = line[start..line.len()]
+    let (kind, length) = leader_mark(rest, before)
+    let end = start + length
+    Leader { kind, start, end, text: end + indent_length(line[end..line.len()]) }
+}
+
+/// The mark at the start of `rest`, and how long it is.
+priv fn leader_mark(rest: str, before: LeaderKind) -> (LeaderKind, u64) {
+    if rest.starts_with("/*") {
+        // After a comment that ends in the same line, as in `/* x */ y`, the text goes on without it.
+        let has_ended = rest.contains("*/") && !rest.trim_end().ends_with("*/")
+        return if has_ended { (.Blanks, 0) } else { (.CommentStart, 2) }
+    }
+    let in_comment = before is .CommentStart | .CommentMiddle
+    if in_comment && rest.starts_with("*/") { return (.CommentEnd, 2) }
+    if in_comment && has_mark(rest, "*") { return (.CommentMiddle, 1) }
+    for mark in comment_marks() { if rest.starts_with(mark) { return (.EveryLine, mark.len()) } }
+    if has_mark(rest, "#") { return (.EveryLine, 1) }
+    for mark in ["-", "*", "•"] { if has_mark(rest, mark) { return (.Item, mark.len()) } }
+    (if rest.starts_with(">") { .EveryLine } else { .Blanks }, quote_length(rest))
+}
+
+/// These marks need a blank after them, because `#include` and `-1` are something else.
+priv fn has_mark(rest: str, mark: str) -> bool {
+    rest.starts_with(mark) && (rest.len() == mark.len() || rest.byte(mark.len()) is ' ' | '\t')
+}
+
+/// A mail can quote another one that quotes one: `> > `.
+priv fn quote_length(rest: str) -> u64 {
+    let end: u64 = 0
+    let at: u64 = 0
+    while at < rest.len() && rest.byte(at) is '>' | ' ' | '\t' {
+        at += 1
+        if rest.byte(at - 1) == '>' { end = at }
+    }
+    end
+}
+
+/// What a new line starts with after the one with this leader.
+priv fn leader_after(leader: Leader, line: str, options: Options) -> str {
+    let indent = line[0..leader.start].clone()
+    let gap = line[leader.end..leader.text]
+    match leader.kind {
+        .Blanks => if options.autoindent { indent } else { "" }
+        .EveryLine | .CommentMiddle => line[0..leader.text].clone()
+        .Item => "$indent${" ".repeat(cells(line[leader.start..leader.end], options.tabstop))}$gap"
+        .CommentStart => "$indent *$gap"
+        .CommentEnd => indent
+    }
+}
+
+/// Whether `gq` puts the words of a line behind those of the line above.
+priv fn belongs_to(leader: Leader, line: str, above: Leader, line_above: str) -> bool {
+    match leader.kind {
+        .Blanks => above.kind is .Blanks | .Item
+        .EveryLine => above.kind == .EveryLine && line[leader.start..leader.end] == line_above[above.start..above.end]
+        .CommentMiddle => true
+        .Item | .CommentStart | .CommentEnd => false
+    }
+}
+
+/// Whether `J` takes the mark away, because the line above is a comment already.
+priv fn is_needless_after(leader: Leader, above: Leader) -> bool {
+    above.kind.repeats_mark() && leader.kind.repeats_mark()
+}
+
+priv fn LeaderKind.repeats_mark(kind: LeaderKind) -> bool { kind is .EveryLine | .CommentStart | .CommentMiddle }

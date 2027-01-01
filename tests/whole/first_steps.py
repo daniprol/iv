@@ -101,6 +101,18 @@ def test_plays_macros(iv, folder):
     assert file.read_text() == "x!\n" * 2999 + "xhello!\n"
 
 
+def test_types_at_many_cursors(iv, folder):
+    file = folder / "a.txt"
+    file.write_text("one\ntwo\nthree\nfour\n")
+    session = Session(iv, [str(file)], folder)
+    session.wait_for("one")
+    session.type("QjQj")
+    session.wait_for("[3 cursors]")
+    session.type("A;\x1b:wq\r")
+    assert session.exit_code() == 0
+    assert file.read_text() == "one;\ntwo;\nthree;\nfour\n"
+
+
 def test_ctrl_c_stops_a_macro(iv, folder):
     """This macro calls itself, and nothing in it ever fails."""
     file = folder / "a.txt"
