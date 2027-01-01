@@ -5,6 +5,23 @@
 /// the same time.
 namespace workers
 
+/// Folders that the system has for us. Ask for them before other threads start, because reading variables such as
+/// HOME isn't safe later.
+pub struct Folders {
+    /// Without one, there are no recovery files.
+    pub recovery: Option<str> = .None
+    /// "" if we don't know it. The same for `settings`, which is `~/.config` for most people.
+    pub home: str = ""
+    pub settings: str = ""
+}
+
+pub fn folders() -> Folders needs { std.sys.Env } {
+    Folders {
+        recovery: std.sys.state_dir().map { move folder => "$folder/iv/recovery" }
+        home: std.sys.Env.var("HOME") ?? "", settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    }
+}
+
 /// Passes on everything that the editor asks for, and leaves the list empty.
 pub fn submit(mut requests: Vec<iv.Request>, to_workers: std.sync.Channel<iv.Request>) {
     for request in move std.mem.take(mut requests) {
@@ -25,16 +42,17 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 /// loop looks for it.
 ///
 /// This thread only hands the work out. One other thread deals with the files of all buffers, in the order of the
-/// requests, so that nothing overtakes a save. A third compares texts, and only hears of what it needs. Each job gets a thread of its own, since a program may run for a
-/// long time. At the end, we wait for the files, and stop programs that still run.
-///
-/// Recovery files go to the folder `recovery_folder`. Without one, there are none.
+/// requests, so that nothing overtakes a save. One compares texts, and one searches: they only hear of what they need,
+/// and may drop what is out of date. Each job gets a thread of its own, since a program may run for a long time. At the
+/// end, we wait for the files, and stop programs that still run.
 pub fn work(
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
-    recovery_folder: Option<str>, wake: () -> (),
+    folders: Folders, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let for_files = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_files)
+    let for_search = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_search)
     let for_comparing = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_comparing)
     // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
@@ -44,7 +62,8 @@ pub fn work(
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
     scope {
-        let files = fork { look_after_files(for_files, from_workers, recovery_folder, wake) }
+        let files = fork { look_after_files(for_files, from_workers, folders.recovery, wake) }
+        let searching = fork { search_when_asked(for_search, from_workers, folders, wake) }
         let comparing = fork { compare_texts(for_comparing, from_workers, wake) }
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -55,6 +74,8 @@ pub fn work(
                 jobs.push_linear(fork { do_waiting_job(waiting, stopped, from_workers, wake) })
             } else if request is .StopJob { job } {
                 stopped.with { mut stopped => { let _ = stopped.jobs.insert(job) } }
+            } else if request is .Search { .. } | .StopSearch | .ReadPreview { .. } {
+                let _ = for_search.try_send(move request)
             } else if request is .Compare { .. } | .StopComparing { .. } {
                 let _ = for_comparing.try_send(move request)
             } else {
@@ -64,9 +85,11 @@ pub fn work(
             }
         }
         std.sync.Channel.close(for_files)
+        std.sync.Channel.close(for_search)
         std.sync.Channel.close(for_comparing)
         std.tasks.Task.join_ok(move comparing)
         std.tasks.Task.join_ok(move files)
+        std.tasks.Task.join_ok(move searching)
         stopped.with { mut stopped => stopped.everything = true }
         jobs.drain_with { move job => std.tasks.Task.join_ok(move job) }
     }
