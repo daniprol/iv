@@ -1,6 +1,100 @@
-/// Lua.
+/// Lua, which is also the language of iv's settings and plugins.
 namespace parser
 
 priv fn lua() -> Language needs { TreeSitter } {
-    Language { name: "lua", grammar: TreeSitter.lua() }
+    Language {
+        name: "lua", grammar: TreeSitter.lua()
+        colours: LUA_COLOURS, folds: LUA_FOLDS, inside: LUA_INSIDE, objects: LUA_OBJECTS
+    }
 }
+
+priv const LUA_COLOURS: str = r##"
+"=" @operator
+["(" ")" "[" "]" "{" "}" "," ";" "." ":"] @punctuation
+(string) @string
+(escape_sequence) @string.escape
+(number) @number
+[(true) (false) (nil)] @constant
+(comment) @comment
+(hash_bang_line) @comment
+(vararg_expression) @variable.builtin
+
+[
+  "do" "else" "elseif" "end" "for" "function" "global" "goto" "if" "in" "local" "repeat" "return" "then" "until" "while"
+  (break_statement)
+] @keyword
+(binary_expression operator: _ @operator)
+(unary_expression operator: _ @operator)
+["and" "or" "not"] @keyword
+
+((identifier) @constant (#match? @constant "^[A-Z][A-Z0-9_]+$"))
+((identifier) @variable.builtin (#eq? @variable.builtin "self"))
+(dot_index_expression table: (identifier) @variable.builtin
+  (#any-of? @variable.builtin "_G" "coroutine" "debug" "io" "iv" "math" "os" "package" "string" "table" "utf8"))
+
+(field name: (identifier) @property)
+(dot_index_expression field: (identifier) @property)
+(parameters name: (identifier) @variable.parameter)
+; `local file <close> = ..`
+(attribute ["<" ">"] @punctuation)
+(attribute (identifier) @attribute)
+(label_statement) @label
+(goto_statement (identifier) @label)
+
+(function_declaration name: [
+  (identifier) @function
+  (dot_index_expression field: (identifier) @function)
+  (method_index_expression method: (identifier) @function)
+])
+(function_call name: [
+  (identifier) @function
+  (dot_index_expression field: (identifier) @function)
+  (method_index_expression method: (identifier) @function)
+])
+; A function that is given to a name, as in `M.add = function(a, b) .. end`
+(assignment_statement
+  (variable_list . name: [(identifier) @function (dot_index_expression field: (identifier) @function)])
+  (expression_list . value: (function_definition)))
+(field name: (identifier) @function value: (function_definition))
+"##
+
+priv const LUA_FOLDS: str = r##"
+[
+  (function_declaration) (function_definition) (table_constructor) (arguments) (parenthesized_expression)
+  (if_statement) (elseif_statement) (else_statement) (do_statement) (for_statement) (while_statement) (repeat_statement)
+  (string) (comment)
+] @fold
+"##
+
+priv const LUA_INSIDE: str = r##"
+; `ffi.cdef` of LuaJIT takes C.
+(function_call
+  name: [(identifier) @_name (dot_index_expression field: (identifier) @_name)]
+  arguments: (arguments (string content: (_) @injection.content))
+  (#eq? @_name "cdef") (#set! injection.language "c"))
+"##
+
+priv const LUA_OBJECTS: str = r##"
+[(function_declaration) (function_definition)] @function.outer
+; From the first to the last part, because comments at the edges aren't in the body.
+(function_declaration parameters: (_) . (_) @function.inner (_)? @function.inner . "end")
+(function_definition parameters: (_) . (_) @function.inner (_)? @function.inner . "end")
+
+(parameters [(identifier) (vararg_expression)] @parameter.inner @parameter.outer)
+(arguments (expression) @parameter.inner @parameter.outer)
+(field value: (_) @parameter.inner) @parameter.outer
+
+(function_call arguments: (_) @call.inner) @call.outer
+
+(if_statement) @conditional.outer
+(if_statement consequence: (_) @conditional.inner)
+(elseif_statement consequence: (_) @conditional.inner)
+(else_statement body: (_) @conditional.inner)
+
+[(for_statement) (while_statement) (repeat_statement)] @loop.outer
+(for_statement body: (_) @loop.inner)
+(while_statement body: (_) @loop.inner)
+(repeat_statement body: (_) @loop.inner)
+
+(comment) @comment.outer
+"##

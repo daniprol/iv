@@ -1,6 +1,76 @@
-/// YAML.
+/// YAML, for settings.
 namespace parser
 
 priv fn yaml() -> Language needs { TreeSitter } {
-    Language { name: "yaml", grammar: TreeSitter.yaml() }
+    Language {
+        name: "yaml", grammar: TreeSitter.yaml()
+        colours: YAML_COLOURS, folds: YAML_FOLDS, inside: YAML_INSIDE, objects: YAML_OBJECTS
+    }
 }
+
+priv const YAML_COLOURS: str = r##"
+[(string_scalar) (single_quote_scalar) (double_quote_scalar) (block_scalar)] @string
+(escape_sequence) @string.escape
+[(integer_scalar) (float_scalar) (timestamp_scalar)] @number
+[(boolean_scalar) (null_scalar)] @constant
+(comment) @comment
+
+; For the grammar these are texts, but many programs read them as in YAML 1.1.
+((string_scalar) @number (#match? @number "^[0-9]{4}-[0-9]{2}-[0-9]{2}([Tt ][0-9].*)?$"))
+((string_scalar) @constant
+  (#any-of? @constant "yes" "Yes" "YES" "no" "No" "NO" "on" "On" "ON" "off" "Off" "OFF"))
+
+; A key is always a key, also `8080:`, `true:` and `"quoted":`.
+(block_mapping_pair key: (flow_node [
+  (plain_scalar (_) @property)
+  (single_quote_scalar) @property
+  (double_quote_scalar) @property
+]))
+(flow_pair key: (flow_node [
+  (plain_scalar (_) @property)
+  (single_quote_scalar) @property
+  (double_quote_scalar) @property
+]))
+; `<<: *base` puts everything from `base` here.
+((string_scalar) @operator (#eq? @operator "<<"))
+
+[(anchor) (alias)] @label
+(tag) @type
+[(yaml_directive) (tag_directive) (reserved_directive)] @attribute
+["[" "]" "{" "}" "," ":" "-" "?" "|" ">" "---" "..."] @punctuation
+"##
+
+priv const YAML_FOLDS: str = r##"
+[(block_mapping_pair) (block_sequence_item) (flow_mapping) (flow_sequence)] @fold
+; Only documents that start with a line of their own. Without it, the first key would hide everything.
+(document "---") @fold
+"##
+
+priv const YAML_INSIDE: str = r##"
+; The commands in the settings of GitHub Actions, GitLab and others
+(block_mapping_pair
+  key: (flow_node) @_key
+  value: [
+    (block_node (block_scalar) @injection.content)
+    (flow_node (plain_scalar (string_scalar) @injection.content))
+    (block_node (block_sequence (block_sequence_item [
+      (block_node (block_scalar) @injection.content)
+      (flow_node (plain_scalar (string_scalar) @injection.content))
+    ])))
+  ]
+  (#any-of? @_key "run" "script" "before_script" "after_script")
+  (#set! injection.language "bash"))
+"##
+
+priv const YAML_OBJECTS: str = r##"
+; A key with more keys or a list below it
+(block_mapping_pair value: (block_node [(block_mapping) (block_sequence)] @class.inner)) @class.outer
+
+(block_mapping_pair value: (_) @parameter.inner) @parameter.outer
+(block_sequence_item (_) @parameter.inner) @parameter.outer
+(flow_pair value: (_) @parameter.inner) @parameter.outer
+(flow_sequence (flow_node) @parameter.inner @parameter.outer)
+(flow_mapping (flow_node) @parameter.inner @parameter.outer)
+
+(comment) @comment.outer
+"##

@@ -2,5 +2,134 @@
 namespace parser
 
 priv fn ruby() -> Language needs { TreeSitter } {
-    Language { name: "ruby", grammar: TreeSitter.ruby() }
+    Language {
+        name: "ruby", grammar: TreeSitter.ruby()
+        colours: RUBY_COLOURS, folds: RUBY_FOLDS, inside: RUBY_INSIDE, objects: RUBY_OBJECTS
+    }
 }
+
+priv const RUBY_COLOURS: str = r##"
+; Only the parts of a string, since there can be code between them: `"#{code}"`.
+(string ["\"" (string_content)] @string)
+(subshell ["`" (string_content)] @string)
+[(bare_string) (heredoc_beginning) (heredoc_content) (heredoc_end) (character)] @string
+(escape_sequence) @string.escape
+[(simple_symbol) (delimited_symbol) (bare_symbol)] @constant
+[(integer) (float) (rational) (complex)] @number
+[(true) (false) (nil) (file) (line) (encoding)] @constant
+[(comment) (uninterpreted)] @comment
+
+[
+  "!" "~" "+" "-" "*" "**" "/" "%" "&" "|" "^" "<<" ">>" "&&" "||" "&." ".." "..." "->" "=>" "?"
+  "=" "+=" "-=" "*=" "**=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=" "&&=" "||="
+  "==" "===" "!=" "=~" "!~" "<=>" "<" "<=" ">" ">="
+] @operator
+["(" ")" "[" "]" "{" "}" "#{" "%w(" "%i(" "," ":" "::" "." ";"] @punctuation
+[
+  "BEGIN" "END" "alias" "and" "begin" "break" "case" "class" "def" "defined?" "do" "else" "elsif" "end" "ensure" "for" "if"
+  "in" "module" "next" "not" "or" "redo" "rescue" "retry" "return" "then" "undef" "unless" "until" "when" "while" "yield"
+] @keyword
+; The same characters have another meaning here.
+(regex ["/" (string_content)] @string)
+(block_parameters "|" @punctuation)
+
+(constant) @type
+((constant) @constant (#match? @constant "^[A-Z][A-Z0-9_]+$"))
+(scope_resolution scope: (constant) @module)
+(module name: [(constant) @module (scope_resolution name: (constant) @module)])
+
+[(instance_variable) (class_variable) (hash_key_symbol)] @property
+(pair key: (simple_symbol) @property)
+(pair key: (string [(string_content) "\""] @property))
+[(global_variable) (self) (super) (forward_parameter) (forward_argument)] @variable.builtin
+
+(method_parameters (identifier) @variable.parameter)
+(lambda_parameters (identifier) @variable.parameter)
+(block_parameters (identifier) @variable.parameter)
+(destructured_parameter (identifier) @variable.parameter)
+[
+  (optional_parameter name: (identifier) @variable.parameter)
+  (keyword_parameter name: (identifier) @variable.parameter)
+  (splat_parameter name: (identifier) @variable.parameter)
+  (hash_splat_parameter name: (identifier) @variable.parameter)
+  (block_parameter name: (identifier) @variable.parameter)
+]
+
+(call method: [(identifier) (constant) (operator)] @function)
+(method name: [(identifier) (constant) (operator) (setter)] @function)
+(singleton_method name: [(identifier) (constant) (operator) (setter)] @function)
+(alias [(identifier) (operator)] @function)
+(undef (identifier) @function)
+(setter "=" @function)
+
+((identifier) @constant (#eq? @constant "__method__"))
+; These are methods for Ruby, but everyone reads them as a part of the language.
+((identifier) @keyword (#any-of? @keyword "private" "protected" "public" "module_function" "private_class_method"))
+(call !receiver method: (identifier) @keyword
+  (#any-of? @keyword "attr_accessor" "attr_reader" "attr_writer" "extend" "include" "prepend" "raise" "require" "require_relative"))
+"##
+
+priv const RUBY_FOLDS: str = r##"
+[
+  (method) (singleton_method) (class) (singleton_class) (module) (block) (do_block)
+  (if) (elsif) (else) (unless) (case) (case_match) (when) (in_clause) (while) (until) (for)
+  (begin) (rescue) (ensure) (begin_block) (end_block)
+  (argument_list) (method_parameters) (array) (hash) (string_array) (symbol_array)
+  (string) (subshell) (regex) (heredoc_body) (comment) (uninterpreted)
+] @fold
+"##
+
+priv const RUBY_INSIDE: str = r##"
+; The word that ends a text often says what it is: `<<~HTML`.
+(heredoc_body (heredoc_content) @injection.content (heredoc_end) @_end
+  (#eq? @_end "HTML") (#set! injection.language "html"))
+(heredoc_body (heredoc_content) @injection.content (heredoc_end) @_end
+  (#eq? @_end "JSON") (#set! injection.language "json"))
+(heredoc_body (heredoc_content) @injection.content (heredoc_end) @_end
+  (#any-of? @_end "JS" "JAVASCRIPT") (#set! injection.language "javascript"))
+(heredoc_body (heredoc_content) @injection.content (heredoc_end) @_end
+  (#eq? @_end "CSS") (#set! injection.language "css"))
+(heredoc_body (heredoc_content) @injection.content (heredoc_end) @_end
+  (#any-of? @_end "YAML" "YML") (#set! injection.language "yaml"))
+(heredoc_body (heredoc_content) @injection.content (heredoc_end) @_end
+  (#eq? @_end "RUBY") (#set! injection.language "ruby"))
+(heredoc_body (heredoc_content) @injection.content (heredoc_end) @_end
+  (#any-of? @_end "SH" "BASH" "SHELL") (#set! injection.language "bash"))
+"##
+
+priv const RUBY_OBJECTS: str = r##"
+[(method) (singleton_method) (lambda)] @function.outer
+(method body: (_) @function.inner)
+(singleton_method body: (_) @function.inner)
+(lambda body: (block) @function.inner)
+(lambda body: (do_block body: (_) @function.inner))
+
+[(class) (singleton_class) (module)] @class.outer
+(class body: (_) @class.inner)
+(singleton_class body: (_) @class.inner)
+(module body: (_) @class.inner)
+
+(method_parameters (_) @parameter.inner @parameter.outer)
+(lambda_parameters (_) @parameter.inner @parameter.outer)
+(block_parameters (_) @parameter.inner @parameter.outer)
+(argument_list (_) @parameter.inner @parameter.outer)
+(array (_) @parameter.inner @parameter.outer)
+(string_array (_) @parameter.inner @parameter.outer)
+(symbol_array (_) @parameter.inner @parameter.outer)
+(hash (pair value: (_) @parameter.inner) @parameter.outer)
+
+(call arguments: (_) @call.inner) @call.outer
+
+[(if) (unless) (case) (case_match) (if_modifier) (unless_modifier) (conditional)] @conditional.outer
+(if consequence: (then . (_) @conditional.inner (_)? @conditional.inner .))
+(unless consequence: (then . (_) @conditional.inner (_)? @conditional.inner .))
+(elsif consequence: (then . (_) @conditional.inner (_)? @conditional.inner .))
+(when body: (then . (_) @conditional.inner (_)? @conditional.inner .))
+(in_clause body: (then . (_) @conditional.inner (_)? @conditional.inner .))
+(else . (_) @conditional.inner (_)? @conditional.inner .)
+
+[(while) (until) (for) (while_modifier) (until_modifier)] @loop.outer
+(do . (_) @loop.inner (_)? @loop.inner .)
+
+(comment) @comment.outer
+"##
