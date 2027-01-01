@@ -11,7 +11,7 @@ Measured on 1 January 2027 on one of GitHub's computers, with 4 cores of an Inte
 | Key to letter, the slowest of 100 | **0.1 ms** | 0.3 ms | 0.3 ms | 33.2 ms |
 | Memory, small file | **13.7 MB** | 16.7 MB | 18.2 MB | 303.7 MB |
 
-iv starts about six times as fast as Neovim and Helix. More than half of its 2.2 ms is the time that the system needs to start any program. While typing, iv and
+iv starts about six times as fast as Neovim and Helix. About half of its time is what the system needs to start any program. While typing, iv and
 Neovim are equally fast, and nobody can feel the difference to Helix.
 
 GitHub has computers of different speeds, and on a slower one all numbers are up to twice as high. So only compare numbers from the same table.
