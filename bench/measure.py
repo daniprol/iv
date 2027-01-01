@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "tools"))
 from session import Session  # noqa: E402
 
 KEYS = 1000
+KEYS_AT_END = 150
 LINE = "let some_name = another_name + 12345\n"
 
 
@@ -100,12 +101,34 @@ def keys(editor, folder):
             session.wait_until(lambda screen: screen.row == row, "a new line")
             typed = ""
         typed += "@#%&"[i % 4]
-        before = time.perf_counter()
-        session.type(typed[-1])
-        session.wait_until(lambda screen: f" {typed}let some_name" in screen.lines()[screen.row], typed)
-        times.append((session.drawn - before) * 1000)
+        times.append(type_letter(session, typed))
     quit_without_saving(editor, session)
     return times
+
+
+def keys_at_end(editor, folder):
+    """The same in the last line of a file of 100 MB, in a large window. So iv has to find many lines that are far from
+    the start."""
+    session = Session(editor.program, ["100_mb.txt"], folder, rows=60, columns=200)
+    session.wait_for("some_name")
+    session.type("Gi")
+    # The last number on the screen.
+    session.wait_for(str(100_000_000 // len(LINE)), seconds=60)
+    session.wait_for(editor.insert_mode)
+    # No more than fit in one line.
+    typed = ["@#%&"[i % 4] for i in range(KEYS_AT_END)]
+    times = [type_letter(session, "".join(typed[: i + 1])) for i in range(KEYS_AT_END)]
+    quit_without_saving(editor, session)
+    return times
+
+
+def type_letter(session, typed):
+    """Types the last letter of `typed` at the start of a line that has the others already. Answers the milliseconds
+    until it is on the screen."""
+    before = time.perf_counter()
+    session.type(typed[-1])
+    session.wait_until(lambda screen: f" {typed}let some_name" in screen.lines()[screen.row], typed)
+    return (session.drawn - before) * 1000
 
 
 def quit_without_saving(editor, session):
