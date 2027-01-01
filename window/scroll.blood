@@ -1,0 +1,90 @@
+/// Smooth scrolling. The editor scrolls by rows; how much of the first row is hidden is known only here.
+namespace window
+
+@derive(Copy, Eq, Show)
+priv struct Scroll {
+    /// The `id` of the window that scrolls, or of the last one that did.
+    window: u64 = 0
+    /// How much of its first row is above its top edge, in points. Less than the height of a row.
+    hidden: f64 = 0.0
+    /// What the text still has to move, in points. Above zero means towards the end of the text.
+    waiting: f64 = 0.0
+    /// Whether `waiting` is spread over several pictures.
+    glides: bool = false
+}
+
+/// How much of the way is done in each picture. The movement is fast at first and then slows down.
+priv const PART_PER_PICTURE: f64 = 0.3
+
+/// A trackpad sends many small movements, which we follow at once. A wheel sends big ones, which would jump.
+/// `window` is the `id` of the window under the mouse.
+priv fn add_movement(mut scroll: Scroll, window: u64, points: f64, is_precise: bool) {
+    if window != scroll.window { scroll = Scroll { window } }
+    // Turning back ends the movement at once.
+    if scroll.waiting * points < 0.0 { scroll.waiting = 0.0 }
+    scroll.waiting += points
+    scroll.glides = !is_precise
+}
+
+priv fn is_moving(scroll: Scroll) -> bool { scroll.waiting != 0.0 }
+
+/// How far the text moves for the next picture.
+priv fn take_step(mut scroll: Scroll) -> f64 {
+    let step = scroll.waiting
+    // The last point is not worth another picture.
+    if scroll.glides && step.abs() > 1.0 { step *= PART_PER_PICTURE }
+    scroll.waiting -= step
+    step
+}
+
+/// Moves the text for the next picture. The cursor of its window stays visible.
+priv fn scroll_window(mut scroll: Scroll, mut editor: iv.Editor, font: Font, measure: str -> f64) {
+    if !is_moving(scroll) { return }
+    let .Some(w) = editor.window_index(scroll.window) else {
+        // Somebody has closed it.
+        scroll = Scroll {}
+        return
+    }
+    let window = editor.windows[w]
+    if window.rows == 0 { return }
+    let wanted = scroll.hidden + take_step(mut scroll)
+    let rows = (wanted / font.line_height).floor()
+    scroll.hidden = wanted - rows * font.line_height
+
+    let .Some(b) = editor.index_of(window.buffer) else { return }
+    let text = editor.buffers[b].text
+    let ruler = window.ruler(editor.options, text, font.column_width, measure)
+    // Only the active window can be in another mode than Normal.
+    let mode = if w == editor.active { editor.vim.mode } else { vim.Mode.Normal }
+    let old_top = window.top()
+    let count = rows.abs().to_u64()
+    let direction: iv.Scrolling = if rows < 0.0 { .Up } else { .Down }
+    editor.windows[w].scroll(text, count, direction, mode, mut ruler, measure)
+    let top = editor.windows[w].top()
+    let next = editor.windows[w].rows_down(text, top, 1, mut ruler, measure)
+    // The first row can't go below the top edge, and the last one can't go above it. We are at the start if fewer
+    // rows would have been enough to get here.
+    let is_at_start = rows < 0.0 && editor.windows[w].rows_up(text, old_top, count - 1, mut ruler, measure) == top
+    if is_at_start || next == top {
+        scroll.hidden = 0.0
+        scroll.waiting = 0.0
+    }
+    let cursor = editor.windows[w].row_at(text, editor.windows[w].selections.head(), mut ruler, measure)
+    if scroll.hidden > 0.0 && cursor == top { editor.windows[w].move_cursor_to(text, next, mode, mut ruler, measure) }
+}
+
+/// The opposite of scrolling: after a key, the first row may be another one, or have the cursor. Then we show all of it.
+///
+/// `top` is the first row of the window that scrolls, before `view` has looked for the cursor.
+priv fn show_first_row(mut scroll: Scroll, editor: iv.Editor, top: Option<iv.TextRow>, picture: view.Picture) {
+    let .Some(shown) = picture.windows.find_index { shown => shown.id == scroll.window } else { return }
+    let rows = picture.windows[shown].rows
+    let has_cursor = !rows.is_empty() && !rows[0].cursors.is_empty()
+    if top_of(editor, scroll.window) != top || has_cursor { scroll.hidden = 0.0 }
+}
+
+/// The first row of a window, if it is still open.
+priv fn top_of(editor: iv.Editor, window: u64) -> Option<iv.TextRow> {
+    let .Some(w) = editor.window_index(window) else { return .None }
+    .Some(editor.windows[w].top())
+}
