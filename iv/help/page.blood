@@ -1,0 +1,113 @@
+/// A page of the help, ready to read.
+///
+/// Pages are written in Markdown. `markdown.blood` makes plain text of them, and keeps in lists what is a heading, a
+/// link or an example. So everything that works in a text works in the help too: motions, searching, copying.
+namespace iv
+
+/// All positions are bytes in `text`, which has no Markdown signs.
+pub struct Page {
+    /// Where the page is in `docs/help`, such as `guides/files.md`. For pages that iv makes itself, where it would be.
+    pub path: str = ""
+    pub title: str = ""
+    pub text: str = ""
+    pub headings: Vec<Heading> = []
+    pub links: Vec<Link> = []
+    /// In the order of the text. They don't overlap.
+    pub styles: Vec<ColouredPart> = []
+    pub examples: Vec<Example> = []
+    pub rows: Vec<NamedRow> = []
+}
+
+/// `level` is 1 for the title. `anchor` is what stands after the `#` in links, such as `large-files`.
+@derive(Eq, Show)
+pub struct Heading { pub text: str, pub anchor: str, pub level: u64, pub position: u64 }
+
+/// A row of a table, such as one for `gg` in a list of keys. Links can lead there: `name` is the text of the first cell,
+/// and `about` that of the others.
+@derive(Eq, Show)
+pub struct NamedRow { pub name: str, pub about: str, pub position: u64 }
+
+/// From `start` up to `end`. `target` is a page such as `guides/files.md#large-files`, or an address on the web.
+@derive(Eq, Show)
+pub struct Link { pub start: u64, pub end: u64, pub target: str }
+
+/// `code` is what somebody wants to copy. In the text, each of its lines starts with a few spaces.
+@derive(Eq, Show)
+pub struct Example { pub start: u64, pub end: u64, pub code: str, pub language: str = "" }
+
+/// The link at a position.
+pub fn Page.link_at(page: Page, position: u64) -> Option<Link> {
+    page.links.find { link => link.start <= position && position < link.end }
+}
+
+/// The first link that starts from `start` on and before `end`.
+pub fn Page.link_between(page: Page, start: u64, end: u64) -> Option<Link> {
+    page.links.find { link => link.start >= start && link.start < end }
+}
+
+pub fn Page.example_at(page: Page, position: u64) -> Option<Example> {
+    page.examples.find { example => example.start <= position && position <= example.end }
+}
+
+/// The place that a link with this anchor leads to. Without an anchor, that is the start.
+pub fn Page.place_of(page: Page, anchor: str) -> Option<u64> {
+    if anchor.is_empty() { return .Some(0) }
+    if page.headings.find({ heading => heading.anchor == anchor }) is .Some(found) { return .Some(found.position) }
+    page.rows.find({ row => row.name == anchor }).map { move row => row.position }
+}
+
+/// Which heading a position belongs to: its place in `headings`.
+pub fn Page.heading_at(page: Page, position: u64) -> u64 {
+    let found: u64 = 0
+    for i in 0..page.headings.len() { if page.headings[i].position <= position { found = i } }
+    found
+}
+
+pub fn Page.lines(page: Page) -> Vec<str> { page.text.lines() }
+
+/// The styles line by line, for a box that shows the whole text.
+pub fn Page.highlights(page: Page) -> Vec<Highlight> {
+    let text = edit.Text.from_str(page.text)
+    let all: Vec<Highlight> = []
+    for line in highlights_by_line(page, text, 0, text.line_count()) { for highlight in line { all.push(highlight) } }
+    all
+}
+
+/// The styles of the lines from `first` up to `end`, for each of them.
+priv fn highlights_by_line(page: Page, text: edit.Text, first: u64, end: u64) -> Vec<Vec<Highlight>> {
+    let all: Vec<Vec<Highlight>> = []
+    // No style goes over the end of a line.
+    let next = first_part_after(page.styles, text.line_start(first))
+    for line in first..end {
+        let (start, line_end) = (text.line_start(line), text.line_end(line))
+        let highlights: Vec<Highlight> = []
+        while next < page.styles.len() && page.styles[next].start < line_end {
+            let part = page.styles[next]
+            highlights.push(Highlight { line, start: part.start - start, end: part.end - start, tone: part.tone })
+            next += 1
+        }
+        all.push(move highlights)
+    }
+    all
+}
+
+/// Splits `guides/files.md#large-files` into the page and the anchor.
+pub fn split_target(target: str) -> (str, str) {
+    let end = target.find("#") ?? target.len()
+    let anchor = if end < target.len() { target[end + 1..target.len()].clone() } else { "" }
+    (target[0..end].clone(), anchor)
+}
+
+/// The anchor that GitHub makes for a heading: small letters, `-` for spaces, and no other signs.
+priv fn anchor_of_heading(text: str) -> str {
+    let anchor = ""
+    for character in text.chars() {
+        let code: u32 = character
+        if code == 32 || code == 45 {
+            anchor.push("-")
+        } else if code == 95 || code >= 128 || std.text.is_ascii_alpha(code.to_u8()) || code >= 48 && code <= 57 {
+            std.text.push_char(mut anchor, character)
+        }
+    }
+    std.text.ascii_lower_str(anchor)
+}

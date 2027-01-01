@@ -1,4 +1,4 @@
-<!-- search: wrap, nowrap, word wrap, soft wrap, line numbers, relative numbers, cursorline, scrolloff, center, zz, page down, half page -->
+<!-- search: wrap, nowrap, word wrap, soft wrap, line numbers, relative numbers, cursorline, scrolloff, center, zz, page down, half page, long, lines, centre, smooth, ^M, hidden, characters, listchars, tabs -->
 # Long lines and scrolling
 
 Choose how long lines look, and move the text without moving the cursor.

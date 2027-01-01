@@ -1,4 +1,4 @@
-<!-- search: mouse, click, select, drag, wheel, copy, paste, clipboard, suspend, ctrl-z, background, fg -->
+<!-- search: mouse, click, select, drag, wheel, copy, paste, clipboard, suspend, ctrl-z, background, fg, system, pbcopy, shell, terminal -->
 # Mouse, pasting and the shell
 
 Click, select and scroll with the mouse, and go back to the shell for a moment.

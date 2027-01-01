@@ -1,0 +1,105 @@
+namespace iv
+
+/// The lines of the card that is open.
+priv fn card_of(editor: Editor) -> str {
+    let .Some(box) = editor.boxes.find { box => box.name == CARD } else { return "no card" }
+    std.text.join(box.lines, "\n")
+}
+
+/// The keys on the left side of the box, or what the box doesn't have.
+priv fn box_with_keys(editor: Editor) -> str {
+    let .Some(box) = editor.boxes.find { box => box.name == NEXT_KEYS } else { return "no box" }
+    std.text.join(box.lines, "\n")
+}
+
+test "K in settings shows a card with your value, and K again opens the page" {
+    let editor = editor_of(100, "iv.opt.tabstop = 2")
+    editor.buffers[0].path = .Some("init.lua")
+    let _ = editor.set_option("tabstop", .Number { number: 2 }, .Some(ScriptLine { file: "init.lua", line: 1 }))
+    press_in_help(mut editor, "K")
+    let card = card_of(editor)
+    assert card.starts_with("tabstop\n")
+    assert card.contains("2, set in init.lua line 1")
+    assert card.ends_with("option · K opens the page")
+    press_in_help(mut editor, "K")
+    assert card_of(editor) == "no card"
+    assert line_of_cursor(editor) == "tabstop"
+}
+
+test "any other key closes the card, and does what it always does" {
+    let editor = editor_of(100, "opt.wrap = false")
+    editor.buffers[0].path = .Some("init.lua")
+    press_in_help(mut editor, "wwK")
+    assert card_of(editor).starts_with("wrap\n")
+    press_in_help(mut editor, "x")
+    assert card_of(editor) == "no card"
+    assert editor.buffers[0].text.to_str() == "opt.rap = false"
+}
+
+test "K says so if it has nothing to say" {
+    let editor = editor_of(100, "number")
+    press_in_help(mut editor, "K")
+    assert (card_of(editor), editor.message.clone()) == ("no card", "The help has nothing about what is under the cursor.")
+}
+
+test "describe finds all kinds of names" {
+    let editor = editor_of(100)
+    for (name, start) in [
+        ("tabstop", "tabstop\n"), ("nowrap", "wrap\n"), (":w", ":write\n"), ("write", ":write\n"), ("<C-w>v", "<C-w>v\n")
+        ("ctrl-w v", "<C-w>v\n"), ("<F1>", "<F1>\n"), ("ciw", "c\n"),
+    ] {
+        editor.run("describe $name")
+        assert card_of(editor)[0..std.num.min(start.len(), card_of(editor).len())] == start
+    }
+}
+
+test "a name with a mistake gets a better one" {
+    let editor = editor_of(100)
+    editor.run("describe tabstpo")
+    assert editor.message == "The help has nothing called tabstpo. Did you mean tabstop?"
+    editor.run("wirte")
+    assert editor.message == "There is no command wirte. Did you mean write?"
+    editor.run("xyzzy")
+    assert editor.message == "There is no command xyzzy."
+    assert no_option("nubmer") == "There is no option nubmer. Did you mean number?"
+}
+
+test "after a pause, a box shows which keys can come next" {
+    let editor = editor_of(100)
+    press_in_help(mut editor, "<C-w>")
+    assert box_with_keys(editor) == "no box"
+    let .Pause { pause, .. } = editor.requests.pop()? else { assert false; return }
+    provide { Plugins.Last } { editor.receive(.PauseEnded { pause }) }
+    assert box_with_keys(editor).contains("Opens a second window next to this one")
+    press_in_help(mut editor, "v")
+    assert (box_with_keys(editor), editor.windows.len()) == ("no box", 2)
+}
+
+test "a pause that another key has ended shows nothing" {
+    let editor = editor_of(100)
+    press_in_help(mut editor, "g")
+    let .Pause { pause, .. } = editor.requests.pop()? else { assert false; return }
+    press_in_help(mut editor, "g")
+    provide { Plugins.Last } { editor.receive(.PauseEnded { pause }) }
+    assert box_with_keys(editor) == "no box"
+}
+
+test "after an operator, the box has places and not commands" {
+    let editor = editor_of(100)
+    press_in_help(mut editor, "di")
+    show_next_keys(mut editor)
+    let text = box_with_keys(editor)
+    assert text.contains("w ") && !text.contains("Insert")
+}
+
+test "the box goes on with the next key of a keymap" {
+    let editor = editor_of(100)
+    for keys in [" ff", " fg", " w"] {
+        editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys(keys), target: .Command { line: "write" }, description: "Does $keys." })
+    }
+    press_in_help(mut editor, "<Space>")
+    show_next_keys(mut editor)
+    assert box_with_keys(editor).contains("Does  w")
+    press_in_help(mut editor, "f")
+    assert box_with_keys(editor).contains("Does  fg")
+}

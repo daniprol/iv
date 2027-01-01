@@ -1,0 +1,62 @@
+/// The colours of examples in the help. They are short, so a simple way to find them is good enough.
+namespace iv
+
+/// For each line of `code`, what its parts are.
+priv fn code_colours(language: str, code: str) -> Vec<Vec<Highlight>> {
+    if language == "lua" { return lua_colours(code) }
+    let text = edit.Text.from_str(code)
+    quick_highlights(if language == "sh" { "bash" } else { language }, text, 0, text.line_count())
+}
+
+priv const LUA_KEYWORDS: str = " and break do else elseif end for function if in local not or repeat return then until while "
+priv const LUA_CONSTANTS: str = " true false nil "
+
+/// Knows words, numbers, and texts and comments that end in the same line.
+priv fn lua_colours(code: str) -> Vec<Vec<Highlight>> {
+    let all: Vec<Vec<Highlight>> = []
+    let lines = code.lines()
+    for number in 0..lines.len() {
+        let line = lines[number].clone()
+        let highlights: Vec<Highlight> = []
+        let at: u64 = 0
+        while at < line.len() {
+            let end = end_of_lua_part(line, at)
+            if tone_of_lua_part(line, at, end) is .Some(tone) { highlights.push(Highlight { line: number, start: at, end, tone }) }
+            at = end
+        }
+        all.push(move highlights)
+    }
+    all
+}
+
+priv fn end_of_lua_part(line: str, start: u64) -> u64 {
+    let byte = line.byte(start)
+    if line[start..line.len()].starts_with("--") { return line.len() }
+    let at = start + 1
+    if byte == '"' || byte == '\'' {
+        while at < line.len() && line.byte(at) != byte {
+            if line.byte(at) == '\\' && at + 1 < line.len() { at += 1 }
+            at = std.text.next_grapheme(line, at)
+        }
+        return std.num.min(at + 1, line.len())
+    }
+    if is_word_byte(byte) {
+        while at < line.len() && is_word_byte(line.byte(at)) { at += 1 }
+        return at
+    }
+    std.text.next_grapheme(line, start)
+}
+
+priv fn is_word_byte(byte: u8) -> bool { std.text.is_ascii_alpha(byte) || byte == '_' || byte >= '0' && byte <= '9' }
+
+priv fn tone_of_lua_part(line: str, start: u64, end: u64) -> Option<Tone> {
+    let byte = line.byte(start)
+    if line[start..line.len()].starts_with("--") { return .Some(.Comment) }
+    if byte == '"' || byte == '\'' { return .Some(.Text) }
+    if !is_word_byte(byte) { return .None }
+    if byte >= '0' && byte <= '9' { return .Some(.Number) }
+    let word = " ${line[start..end]} "
+    if LUA_KEYWORDS.contains(word) { return .Some(.Keyword) }
+    if LUA_CONSTANTS.contains(word) { return .Some(.Constant) }
+    if end < line.len() && line.byte(end) == '(' { .Some(.Function) } else { .None }
+}

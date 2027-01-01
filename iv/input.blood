@@ -11,6 +11,8 @@ pub enum Input {
     Mouse { action: MouseAction, window: u64, position: u64 }
     /// The mouse wheel, or two fingers.
     Scroll { window: u64, rows: u64, direction: Scrolling }
+    /// A click on the contents of the help.
+    OpenHelp { target: str }
     /// Somebody closes the window of the desktop, with the mouse or a key of the system.
     Quit
 }
@@ -62,20 +64,24 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.buffers[editor.current()].loading {
-        if !(input is .Mouse { .. }) { editor.waiting.push(move input) }
+        if !(input is .Mouse { .. } | .OpenHelp { .. }) { editor.waiting.push(move input) }
         return
     }
+    if input is .Key { key } && press_on_card(mut editor, key) { return }
+    let has_key_box = editor.boxes.any { box => box.name == NEXT_KEYS }
     close_after_key(mut editor)
     match input {
         .Key { key } if editor.key_wanted => {
             editor.key_wanted = false
             editor.key_for_script = .Some(key.clone())
         }
-        .Key { key } => if !Plugins.on_key(mut editor, key) { press(mut editor, key) }
+        .Key { key } => if !press_on_page(mut editor, key) && !Plugins.on_key(mut editor, key) { press(mut editor, key) }
         .Paste { text } => paste(mut editor, text)
         .Mouse { action, window, position } => handle_mouse(mut editor, action, window, position)
+        .OpenHelp { target } => if !target.is_empty() { editor.open_help(target) }
         .Scroll { .. } | .Quit => {}
     }
+    suggest_keys(mut editor, has_key_box)
     // The next key is for the text as the command of a plugin has left it.
     tell_plugins(mut editor)
 }
@@ -104,6 +110,7 @@ pub fn Editor.press_keys(mut editor: Editor, written: str) {
 
 priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
     let current = editor.current()
+    if editor.buffers[current].locked { return press_in_locked(mut editor, key) }
     let edits_before = editor.buffers[current].new_edits.len()
     let Window { id, top_line, rows, columns, .. } = editor.windows[editor.active]
     editor.vim.view = vim.View { window: id, top_line, height: rows, width: columns }
@@ -117,6 +124,23 @@ priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
         .Say { message } => editor.message = message.clone()
         .Done | .Pending | .Unknown | .Failed => {}
     }
+}
+
+/// Lets Vim read a text that nobody may change. Moving and copying are fine. After anything else, the text and the
+/// cursors are as they were.
+priv fn press_in_locked(mut editor: Editor, key: vim.Key) {
+    let current = editor.current()
+    let before = editor.buffers[current].clone()
+    let selections = editor.windows[editor.active].selections.clone()
+    editor.buffers[current].locked = false
+    press_in_vim(mut editor, key)
+    let .Some(index) = editor.index_of(before.id) else { return }
+    editor.buffers[index].locked = true
+    if editor.buffers[index].revision == before.revision && !editor.vim.is_typing() { return }
+    editor.vim.leave_mode()
+    editor.buffers[index] = move before
+    editor.windows[editor.active].selections = move selections
+    let _ = is_locked(mut editor)
 }
 
 /// For marks and jumps into another text. Vim has already remembered where we come from.

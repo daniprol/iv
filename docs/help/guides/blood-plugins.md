@@ -1,4 +1,4 @@
-<!-- search: plugin, extension, native plugin, blood, layer, service, on_key, on_event, event, autocmd, hook, compile, fast plugin, api -->
+<!-- search: plugin, extension, native plugin, blood, layer, service, on_key, on_event, event, autocmd, hook, compile, fast plugin, api, rust -->
 # Writing a plugin in Blood
 
 A plugin in Blood can do everything that iv does itself, and as fast. Use it for work on every key or on large texts, and Lua for everything else.

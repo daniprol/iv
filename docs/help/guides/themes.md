@@ -1,4 +1,4 @@
-<!-- search: theme, themes, colorscheme, colourscheme, color scheme, colour scheme, colors, highlight, hi, dark mode, light mode, background, termguicolors, truecolor, catppuccin, tokyonight, gruvbox, kanagawa, rose pine, everforest, nord, dracula, onedark -->
+<!-- search: theme, themes, colorscheme, colourscheme, color scheme, colour scheme, colors, highlight, hi, dark mode, light mode, background, termguicolors, truecolor, catppuccin, tokyonight, gruvbox, kanagawa, rose pine, everforest, nord, dracula, onedark, palette, appearance -->
 # Themes
 
 Change the colours of iv.

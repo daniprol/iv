@@ -1,0 +1,289 @@
+/// The pages that iv makes itself: options, commands, keys and Lua functions. So they can't be out of date, and they
+/// say what the values are now and who has set them.
+///
+/// Each page is written in Markdown, as those in `docs/help`, and then goes the same way as they do.
+namespace iv
+
+priv struct ReferencePage {
+    path: str
+    title: str
+    source: str
+    entries: Vec<HelpEntry> = []
+}
+
+priv fn reference_pages(editor: Editor) -> Vec<ReferencePage> {
+    let pages: Vec<ReferencePage> = []
+    add_option_pages(mut pages, editor)
+    pages.push(command_page(editor))
+    add_key_pages(mut pages, editor)
+    add_function_pages(mut pages, editor)
+    pages
+}
+
+priv fn new_page(path: str, title: str, about: str) -> ReferencePage {
+    ReferencePage { path: path.clone(), title: title.clone(), source: "# $title\n\n$about\n" }
+}
+
+/// `anchor` is the name of the heading or of the row in a table where the entry is.
+priv fn ReferencePage.add_entry(mut page: ReferencePage, kind: HelpKind, name: str, about: str, anchor: str) {
+    page.entries.push(HelpEntry {
+        kind, name: name.clone(), about: about.clone(), page: page.title.clone(), target: "${page.path}#$anchor", words: other_words_for(name)
+    })
+}
+
+// ---- Options ----
+
+priv fn add_option_pages(mut pages: Vec<ReferencePage>, editor: Editor) {
+    let normal = Options {}
+    for group in [OptionGroup.Look, .LongLines, .Tabs, .Windows, .Mouse, .Desktop] {
+        let (name, title, about) = match group {
+            .Look => ("look", "Look", "Colours, line numbers, signs and hints. More about colours is in [Themes](../../guides/themes.md).")
+            .LongLines => ("long-lines", "Long lines and scrolling", "How long lines show, and what stays visible around the cursor. The guide is [Long lines and scrolling](../../guides/scrolling.md).")
+            .Tabs => ("tabs", "Tabs and indentation", "How wide a tab looks, and how far a line is indented.")
+            .Windows => ("windows", "Where windows open", "On which side a new window is. The guide is [Several windows](../../guides/windows.md).")
+            .Mouse => ("mouse", "Mouse", "What the mouse does in the terminal. The guide is [Mouse, pasting and the shell](../../guides/mouse.md).")
+            .Desktop => ("desktop", "iv on the desktop", "For iv in a window of its own, and not in the terminal. The guide is [iv in a window of its own](../../guides/window.md).")
+        }
+        let page = new_page("reference/options/$name.md", title, about)
+        for info in option_list() { if info.group == group { add_option(mut page, editor, normal, info) } }
+        pages.push(move page)
+    }
+}
+
+priv fn add_option(mut page: ReferencePage, editor: Editor, normal: Options, info: OptionInfo) {
+    let read = info.read
+    let now = value_text(read(editor.options))
+    page.source.push("\n## ${info.name}\n\n${info.description}\n\n| | |\n|---|---|\n")
+    page.source.push("| Now | ${in_code(now)}${set_where(editor.option_lines.get_cloned(info.name))} |\n")
+    page.source.push("| Normally | ${in_code(value_text(read(normal)))} |\n| Can be | ${info.allowed} |\n")
+    page.source.push("| To keep it | Type `:settings`, add the line below, then type `:w` and `:reload` |\n")
+    page.source.push("\n```lua\niv.opt.${info.name} = ${info.example}\n```\n")
+    page.add_entry(.Option, info.name, info.description, anchor_of_heading(info.name))
+}
+
+/// A value as in Lua.
+priv fn value_text(value: Value) -> str {
+    match value {
+        .Switch { on } => if on { "true" } else { "false" }
+        .Number { number } => "$number"
+        .Text { text } => "\"$text\""
+    }
+}
+
+priv fn set_where(line: Option<ScriptLine>) -> str {
+    if line is .Some(found) { ", set in ${in_code(found.file)} line ${found.line}" } else { "" }
+}
+
+// ---- Commands ----
+
+priv fn command_page(editor: Editor) -> ReferencePage {
+    let page = new_page(
+        "reference/commands.md", "Commands"
+        "Type a colon and then the command, such as `:write notes.txt`. Many have a short name. A keymap or a script can run them too, with `iv.cmd`."
+    )
+    for group in command_groups() {
+        page.source.push("\n## ${group.title}\n\n| Command | Short | What it does |\n|---|---|---|\n")
+        for command in group.commands {
+            let short = if command.short == command.name { "" } else { in_cell(":${command.short}") }
+            page.source.push("| ${in_cell(":${command.name}")} | $short | ${about_in_cell(command.description)} |\n")
+            page.add_entry(.Command, ":${command.name}", command.description, ":${command.name}")
+            let last = page.entries.len() - 1
+            page.entries[last].short = command.short.clone()
+        }
+    }
+    if !editor.plugin_commands.is_empty() {
+        page.source.push("\n## From plugins\n\n| Command | What it does |\n|---|---|\n")
+        for command in editor.plugin_commands {
+            page.source.push("| ${in_cell(":${command.name}")} | ${about_in_cell(command.description)} |\n")
+            page.add_entry(.Command, ":${command.name}", command.description, ":${command.name}")
+        }
+    }
+    if !editor.script_commands.is_empty() {
+        page.source.push("\n## From your settings\n\n| Command | What it does |\n|---|---|\n")
+        for command in editor.script_commands {
+            let about = "${about_in_cell(command.description)}${set_where(command.set_at)}"
+            page.source.push("| ${in_cell(":${command.name}")} | $about |\n")
+            page.add_entry(.Command, ":${command.name}", command.description, ":${command.name}")
+        }
+    }
+    page
+}
+
+// ---- Keys ----
+
+priv fn add_key_pages(mut pages: Vec<ReferencePage>, editor: Editor) {
+    pages.push(own_keys_page(editor))
+    let all = vim.all_keys()
+    for wanted in KEY_PAGES {
+        let page = new_page("reference/keys/${wanted.file}.md", wanted.title, wanted.about)
+        page.source.push(KEY_TABLE)
+        for key in all {
+            if key.state == .Done && page_of_key(key) == wanted.file { add_key(mut page, key.keys, key.about) }
+        }
+        pages.push(move page)
+    }
+    pages.push(window_key_page(
+        "windows", "Keys for windows", "All start with Ctrl-W. A number before them says how often, or how large. The guide is [Several windows](../../guides/windows.md)."
+        { key => key.keys.starts_with("<C-w>") }
+    ))
+    pages.push(window_key_page(
+        "scrolling", "Keys for scrolling", "They move the window over the text. The guide is [Long lines and scrolling](../../guides/scrolling.md)."
+        { key => !key.keys.starts_with("<C-w>") }
+    ))
+    pages.push(missing_keys_page(editor, all))
+}
+
+/// The keys of Vim that do nothing in iv. Who presses one wants to know why.
+priv fn missing_keys_page(editor: Editor, all: Vec<vim.VimKey>) -> ReferencePage {
+    let page = new_page(
+        "reference/keys/missing.md", "Keys that iv doesn't have"
+        "Keys of Vim that do nothing in iv, for now or for good. Other things that iv doesn't have are in [Not in iv, or not yet](../../guides/not-in-iv.md)."
+    )
+    let later = "\n## Not yet\n\n| Key | What it does in Vim | Waits for |\n|---|---|---|\n"
+    let never = "\n## Never\n\n| Key | What it does in Vim | Why iv doesn't have it |\n|---|---|---|\n"
+    for key in all {
+        // A keymap of iv or of a plugin may do the same.
+        if editor.keymaps.all.any({ keymap => keymap.mode == key.mode && keymap.keys == vim.keys(key.keys) }) { continue }
+        let (cells, about) = ("| ${in_cell(key.keys)} | ${about_in_cell(key.about)} |", key.about.clone())
+        match key.state {
+            .Done => continue
+            .Later { needs } => {
+                later.push("$cells ${about_in_cell(needs)} |\n")
+                page.add_entry(.Missing, key.keys, "$about Not yet in iv.", key.keys)
+            }
+            .Never { because } => {
+                never.push("$cells ${about_in_cell(because)} |\n")
+                page.add_entry(.Missing, key.keys, "$about Not in iv: $because", key.keys)
+            }
+        }
+    }
+    page.source.push(later)
+    page.source.push(never)
+    page
+}
+
+priv struct KeyPage { file: str, title: str, about: str }
+
+/// The name of the page for a key of Vim.
+priv fn page_of_key(key: vim.VimKey) -> str {
+    if key.mode == .Insert { return "insert" }
+    if key.mode == .OperatorPending { return "text-objects" }
+    match key.kind {
+        .Motion => "moving"
+        .Object => "text-objects"
+        _ => if key.mode == .Normal { "changing" } else { "visual" }
+    }
+}
+
+priv const KEY_PAGES: [KeyPage; 5] = [
+    KeyPage {
+        file: "moving", title: "Keys that move the cursor"
+        about: "A number before them says how often: `3w`. After an operator such as `d`, they say how far it goes: `d3w`."
+    }
+    KeyPage {
+        file: "changing", title: "Keys that change the text"
+        about: "Operators such as `d` wait for where to: `dw` deletes a word, and `dd` a line. `.` does the last change again."
+    }
+    KeyPage {
+        file: "text-objects", title: "Words, sentences, brackets"
+        about: "After an operator or in Visual mode, these say what you mean: `ciw` changes the word around the cursor, and `di(` deletes what is between brackets."
+    }
+    KeyPage {
+        file: "visual", title: "Keys for what you have selected"
+        about: "These mean something else while text is selected. All other keys are the same as in Normal mode."
+    }
+    KeyPage {
+        file: "insert", title: "Keys while you type"
+        about: "Most keys only type themselves. These do more."
+    }
+]
+
+priv const KEY_TABLE: str = "\n| Key | What it does |\n|---|---|\n"
+
+priv fn add_key(mut page: ReferencePage, keys: str, about: str) {
+    page.source.push("| ${in_cell(keys)} | ${about_in_cell(about)} |\n")
+    page.add_entry(.Key, keys, about, keys)
+}
+
+priv fn window_key_page(name: str, title: str, about: str, is_wanted: fn(WindowKey) -> bool) -> ReferencePage {
+    let page = new_page("reference/keys/$name.md", title, about)
+    page.source.push(KEY_TABLE)
+    for key in window_keys() { if is_wanted(key) { add_key(mut page, key.keys, key.description) } }
+    page
+}
+
+/// Keymaps of iv, of plugins and of the settings. They come before what Vim does with the same keys.
+priv fn own_keys_page(editor: Editor) -> ReferencePage {
+    let page = new_page(
+        "reference/keys/keymaps.md", "Your keymaps"
+        "What you, your plugins and iv have set. These come first: what the other pages say about the same key doesn't matter then. Change them with [iv.keymap.set](../lua/iv.md#ivkeymapset)."
+    )
+    page.source.push("\n| Key | Mode | What it does |\n|---|---|---|\n")
+    for keymap in editor.keymaps.all {
+        let keys = vim.written(keymap.keys)
+        let about = if keymap.description.is_empty() { target_text(keymap.target) } else { keymap.description.clone() }
+        page.source.push("| ${in_cell(keys)} | ${mode_word(keymap.mode)} | ${about_in_cell(about)}${set_where(keymap.set_at)} |\n")
+        page.add_entry(.Key, keys, about, keys)
+    }
+    page
+}
+
+priv fn target_text(target: Target) -> str {
+    match target {
+        .Command { line } => "Runs `:$line`."
+        .Keys { keys } => "Presses ${in_code(vim.written(keys))}."
+        .Script { .. } => "Runs a function of Lua."
+    }
+}
+
+priv fn mode_word(mode: vim.Mode) -> str {
+    match mode {
+        .Normal => "Normal"
+        .Insert => "Insert"
+        .Replace => "Replace"
+        .Visual | .VisualLine | .VisualBlock => "Visual"
+        .OperatorPending => "after an operator"
+        .CommandLine => "after the colon"
+    }
+}
+
+// ---- Lua ----
+
+/// The functions whose names start with `start`.
+priv struct FunctionPage { file: str, title: str, start: str, about: str }
+
+priv const FUNCTION_PAGES: [FunctionPage; 6] = [
+    FunctionPage { file: "iv", title: "Lua: settings and commands", start: "iv.", about: "What a file with settings needs. The guide is [Your settings](../../guides/settings.md)." }
+    FunctionPage { file: "files", title: "Lua: files", start: "iv.fs.", about: "Reading and writing files. The script waits until that is done, and iv doesn't." }
+    FunctionPage { file: "picker", title: "Lua: lists to choose from", start: "iv.picker.", about: "The box with a list and a preview, also with a list of your own." }
+    FunctionPage { file: "api", title: "Lua: the editor", start: "iv.api.", about: "Buffers, windows, and what is going on." }
+    FunctionPage { file: "buffer", title: "Lua: a buffer", start: "buffer:", about: "A buffer is an open text. `iv.api.buffer()` gives you the one in this window. Lines count from 1, and positions are bytes from 0." }
+    FunctionPage { file: "window", title: "Lua: a window", start: "window:", about: "A window shows a buffer. `iv.api.window()` gives you the active one." }
+]
+
+priv fn add_function_pages(mut pages: Vec<ReferencePage>, editor: Editor) {
+    let all: Vec<ReferencePage> = FUNCTION_PAGES.map { page => new_page("reference/lua/${page.file}.md", page.title, page.about) }
+    for function in editor.script_functions {
+        // All start like the first page, so that one is for what fits nowhere else.
+        let place: u64 = 0
+        for i in 1..all.len() { if function.name.starts_with(FUNCTION_PAGES[i].start) { place = i } }
+        add_function(mut all[place], function)
+    }
+    pages.append_move(all)
+}
+
+priv fn add_function(mut page: ReferencePage, function: ScriptFunction) {
+    page.source.push("\n## ${function.name}\n\n")
+    if !function.arguments.is_empty() { page.source.push("`${function.name}${function.arguments}`\n\n") }
+    page.source.push("${function.description}\n")
+    page.add_entry(.Function, function.name, function.description, anchor_of_heading(function.name))
+}
+
+// ---- Markdown ----
+
+/// Code may contain a backtick itself.
+priv fn in_code(code: str) -> str { if code.contains("`") { "``` $code ```" } else { "`$code`" } }
+
+priv fn in_cell(code: str) -> str { in_code(code).replace("|", "\\|") }
+
+priv fn about_in_cell(about: str) -> str { about.replace("|", "\\|").replace("\n", " ") }

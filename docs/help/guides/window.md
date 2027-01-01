@@ -1,4 +1,4 @@
-<!-- search: gui, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, emoji -->
+<!-- search: gui, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, emoji, size, mac, application -->
 # In a window
 
 iv can run in a window of its own instead of the terminal.

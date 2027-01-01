@@ -1,7 +1,7 @@
-<!-- search: init.lua, vimrc, config, configuration, set, options, map, noremap, nnoremap, vim.opt, vim.keymap.set, vim.api, mapleader, leader, exrc, source, autocmd -->
+<!-- search: init.lua, vimrc, config, configuration, set, options, map, noremap, nnoremap, vim.opt, vim.keymap.set, vim.api, mapleader, leader, exrc, source, autocmd, init.vim, preferences, keyboard, shortcuts, keybindings, json, customize -->
 # Your settings
 
-Make iv yours with a Lua file, `~/.config/iv/init.lua`.
+Make iv yours with a Lua file, `~/.config/iv/init.lua`. Type `:settings` to open it.
 
 ```lua
 iv.opt.number = true
@@ -9,17 +9,23 @@ iv.opt.tabstop = 4
 iv.keymap.set("n", "<C-s>", ":write<CR>", { desc = "Save" })
 ```
 
-iv runs this file each time it starts, before you see anything. `:reload` runs it again, and forgets what the old one has set.
+Save it with `:w`, and type `:reload`. iv runs the file again, and forgets what the old one has set. It also runs each time iv starts, before you see anything.
 
 If there is a mistake in it, iv starts all the same, and tells you the file and the line. What stands before that line counts.
 
 ## Options
 
-`iv.opt.name = value` sets an option. Names are those of Neovim. A wrong name or value is a mistake, and iv says what would fit.
+`iv.opt.name = value` sets an option. Names are those of Neovim. If a value doesn't fit, iv says what would. The [options](../reference/options/look.md) are all in this help, with an example for each.
 
 ## Keymaps
 
-`iv.keymap.set` takes a mode, the keys, and what they do:
+This saves the file when you press the space bar and then `w`:
+
+```lua
+iv.keymap.set("n", "<Space>w", ":write<CR>", { desc = "Save" })
+```
+
+`iv.keymap.set` takes a mode, the keys, and what they do. That can be a command, other keys, or a function:
 
 ```lua
 iv.keymap.set("i", "jk", "<Esc>")
@@ -29,6 +35,7 @@ iv.keymap.set("n", "<leader>m", function() print("You are in mode " .. iv.api.mo
 
 - **Modes:** `n` normal, `i` insert, `v` all three visual modes, `o` after a key such as `d`, `c` the command line.
 - **Keys** are written as in Vim: `<Esc>`, `<CR>`, `<C-s>`, `<S-Tab>`, `<Space>`.
+- **A command** ends with `<CR>`, which is the Enter key. Without it, the command only stands in the last line.
 - **`<leader>`** is the space bar. `iv.keymap.set_leader(",")` chooses another key, for the keymaps after it.
 - Keys in a keymap do what they do in Vim, and start no other keymap. So there is no `noremap`.
 

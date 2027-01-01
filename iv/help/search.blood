@@ -1,0 +1,263 @@
+/// Finds what people mean when they look for something in the help.
+///
+/// Words can stand in any order, and small ones such as `how` and `the` don't count. A word that few entries have says
+/// more than others, so it counts more. Nobody has to know what something is called in iv: `words.blood` has other names,
+/// and `names.blood` reads what Vim users type.
+namespace iv
+
+pub struct HelpIndex {
+    pub entries: Vec<HelpEntry>
+    priv words: Vec<KnownWord> = []
+}
+
+priv struct KnownWord { word: str, stem: str, places: Vec<WordPlace> = [] }
+
+/// `weight` says how much the word matters there.
+@derive(Copy)
+priv struct WordPlace { entry: u64, weight: u64 }
+
+priv const WEIGHT_OF_NAME: u64 = 10
+priv const WEIGHT_OF_OTHER_WORDS: u64 = 8
+/// `buffer:line` has the words that everybody types. So its name says less than that of an option.
+priv const WEIGHT_OF_FUNCTION_NAME: u64 = 5
+/// Somebody who looks for `save` wants the page about it, or the command, rather than a part of a page.
+priv const WEIGHT_OF_HEADING: u64 = 6
+priv const WEIGHT_OF_ABOUT: u64 = 4
+priv const WEIGHT_OF_KIND: u64 = 3
+priv const WEIGHT_OF_PAGE: u64 = 2
+priv const WEIGHT_OF_TEXT: u64 = 1
+
+pub fn HelpIndex.new(move entries: Vec<HelpEntry>) -> HelpIndex {
+    let words: Vec<KnownWord> = []
+    let number_of: Map<str, u64> = Map.new()
+    for i in 0..entries.len() {
+        for (text, weight) in weighted_texts(entries[i]) {
+            for word in words_in(text) {
+                let number = number_of.get_cloned(word) ?? {
+                    words.push(KnownWord { word: word.clone(), stem: stem_of(word) })
+                    number_of.insert(word.clone(), words.len() - 1)
+                    words.len() - 1
+                }
+                let count = words[number].places.len()
+                if count > 0 && words[number].places[count - 1].entry == i { continue }
+                words[number].places.push(WordPlace { entry: i, weight })
+            }
+        }
+    }
+    HelpIndex { entries: move entries, words: move words }
+}
+
+/// A word that stands in several of these counts once, so the heaviest come first.
+priv fn weighted_texts(entry: HelpEntry) -> Vec<(str, u64)> {
+    let name_weight = match entry.kind {
+        .Function => WEIGHT_OF_FUNCTION_NAME
+        .Guide if entry.name != entry.page => WEIGHT_OF_HEADING
+        _ => WEIGHT_OF_NAME
+    }
+    [
+        (entry.name.clone(), name_weight), (entry.words.clone(), WEIGHT_OF_OTHER_WORDS), (entry.about.clone(), WEIGHT_OF_ABOUT)
+        (entry.kind.label(), WEIGHT_OF_KIND), (entry.page.clone(), WEIGHT_OF_PAGE), (entry.text.clone(), WEIGHT_OF_TEXT)
+    ]
+}
+
+/// The places in `entries` of what fits the query, the best first.
+pub fn HelpIndex.search(index: HelpIndex, query: str) -> Vec<u64> {
+    let words = query_words(query)
+    let scores = score_words(index, words)
+    add_kind(mut scores, index, words)
+    forget_weak(mut scores)
+    add_names(mut scores, index, query)
+    let found: Vec<u64> = []
+    for i in 0..scores.len() { if scores[i] > 0 { found.push(i) } }
+    // Equal ones stay in their order.
+    found.sort_by_key { i => std.u64.MAX - scores[i] }
+    found
+}
+
+/// A page that only mentions one of the words somewhere would make the list long, and nobody looks there.
+priv fn forget_weak(mut scores: Vec<u64>) {
+    let best: u64 = 0
+    for score in scores { best = std.num.max(best, score) }
+    for i in 0..scores.len() { if scores[i] < best / LEAST_PART { scores[i] = 0 } }
+}
+
+priv const LEAST_PART: u64 = 10
+
+// ---- Names ----
+
+priv const SCORE_OF_NAME: u64 = 1_000_000
+
+/// Somebody who types a whole name wants exactly that. The first name matters most.
+priv fn add_names(mut scores: Vec<u64>, index: HelpIndex, query: str) {
+    let names = names_in(query)
+    let title = std.text.lower(query.trim())
+    for i in 0..scores.len() {
+        let entry = index.entries[i]
+        // More than that of a command, because `Your settings` has to be the title.
+        if entry.kind == .Guide && title.contains(" ") && std.text.lower(entry.name) == title { scores[i] = SCORE_OF_NAME + 1 }
+    }
+    let is_found = false
+    for n in 0..names.len() {
+        let places = index.called(names[n])
+        for place in places { scores[place] = std.num.max(scores[place], SCORE_OF_NAME / (n + 1)) }
+        is_found = is_found || !places.is_empty()
+    }
+    if is_found { return }
+    // `ciw` is about `iw`, and then about `c`.
+    for (operator, rest) in move operator_and_rest(query) {
+        let (operators, rests) = (index.called(operator), index.called(rest))
+        if operators.is_empty() || rests.is_empty() { continue }
+        for place in operators { scores[place] = SCORE_OF_NAME / 2 }
+        for place in rests { scores[place] = SCORE_OF_NAME }
+    }
+}
+
+/// The places of the entries with this name, or this short name, or a name from Vim such as `:tabnew`.
+pub fn HelpIndex.called(index: HelpIndex, name: str) -> Vec<u64> { entries_called(index.entries, name) }
+
+priv fn entries_called(entries: Vec<HelpEntry>, name: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if name.is_empty() { return found }
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if entry.kind == .Guide { continue }
+        let is_command = entry.kind == .Command && (entry.name == ":$name" || entry.short == name || ":${entry.short}" == name)
+        let is_same = entry.name == name || is_command || !is_plain_word(name) && entry.words.split_whitespace().contains(name)
+        if is_same { found.push(i) }
+    }
+    found
+}
+
+/// Plain words such as `tabs` are for the search, which also looks at where they stand.
+priv fn is_plain_word(name: str) -> bool { words_in(name) == [name.clone()] }
+
+// ---- Words ----
+
+/// What a word can be worth that stands only in the text of a page. A page that mentions a thing isn't about it.
+priv const MOST_FOR_TEXT: u64 = WEIGHT_OF_TEXT * 100
+
+/// The score of each entry. One that has several of the words is worth more than one that has a single word often.
+priv fn score_words(index: HelpIndex, words: Vec<str>) -> Vec<u64> {
+    let sums: Vec<u64> = Vec.filled(index.entries.len(), 0)
+    let hits: Vec<u64> = Vec.filled(index.entries.len(), 0)
+    for word in words {
+        let best = best_places(index, word)
+        let count: u64 = 0
+        for score in best { if score > 0 { count += 1 } }
+        if count == 0 { continue }
+        let rarity = rarity_of(count, best.len())
+        for i in 0..best.len() {
+            sums[i] += best[i] * rarity
+            if best[i] > MOST_FOR_TEXT { hits[i] += 1 }
+        }
+    }
+    for i in 0..sums.len() { sums[i] *= hits[i] + 1 }
+    sums
+}
+
+/// How well each entry fits one word of the query.
+priv fn best_places(index: HelpIndex, word: str) -> Vec<u64> {
+    let best: Vec<u64> = Vec.filled(index.entries.len(), 0)
+    let others = same_words(word)
+    let is_known = add_likely(mut best, index, word, 10)
+    for other in others { is_known = add_likely(mut best, index, other, 6) || is_known }
+    if !is_known { for near in nearest_words(index, word) { let _ = add_likely(mut best, index, near, 8) } }
+    best
+}
+
+/// `factor` is up to 10. Answers whether iv's help has this word, or one that starts with it.
+priv fn add_likely(mut best: Vec<u64>, index: HelpIndex, word: str, factor: u64) -> bool {
+    let stem = stem_of(word)
+    let is_known = false
+    for known in index.words {
+        let likeness = likeness(word, stem, known) * factor
+        if likeness == 0 { continue }
+        is_known = true
+        for place in known.places { best[place.entry] = std.num.max(best[place.entry], place.weight * likeness) }
+    }
+    is_known
+}
+
+/// From 0, for another word, to 10, for the same one.
+priv fn likeness(word: str, stem: str, known: KnownWord) -> u64 {
+    if word == known.word { return 10 }
+    if stem == known.stem { return 8 }
+    if word.len() >= 2 && known.word.starts_with(word) { return 6 }
+    0
+}
+
+/// How often `count` can double until it is `total`. For a word that is everywhere, 1.
+priv fn rarity_of(count: u64, total: u64) -> u64 {
+    let rarity: u64 = 1
+    let reached = count
+    while reached < total { reached *= 2; rarity += 1 }
+    rarity
+}
+
+/// `option tab` is about options only, so everything else gets less.
+priv fn add_kind(mut scores: Vec<u64>, index: HelpIndex, words: Vec<str>) {
+    if words.len() < 2 { return }
+    let wanted: HelpKind = match words[0] {
+        "option" | "options" => .Option
+        "command" | "commands" => .Command
+        "key" | "keys" => .Key
+        "function" | "functions" => .Function
+        "guide" | "guides" => .Guide
+        _ => return
+    }
+    for i in 0..scores.len() { if index.entries[i].kind != wanted { scores[i] /= 8 } }
+}
+
+priv fn same_words(word: str) -> Vec<str> {
+    let stem = stem_of(word)
+    let all: Vec<str> = []
+    for group in SAME_WORDS {
+        let members = group.split_whitespace()
+        if members.any({ member => stem_of(member) == stem }) {
+            for member in members { if stem_of(member) != stem { all.push(member.clone()) } }
+        }
+    }
+    all
+}
+
+/// Words with a mistake or two are as close as `tabstpo` and `tabstop`. Only looks at names and the like.
+priv fn nearest_words(index: HelpIndex, word: str) -> Vec<str> {
+    if word.len() < 4 { return [] }
+    let most = if word.len() < 6 { 1u64 } else { 2 }
+    let nearest: Vec<str> = []
+    let least = most + 1
+    for known in index.words {
+        if !known.places.any({ place => place.weight >= WEIGHT_OF_FUNCTION_NAME }) { continue }
+        let mistakes = mistakes_between(word, known.word, most)
+        if mistakes > most || mistakes > least { continue }
+        if mistakes < least { nearest.clear() }
+        least = mistakes
+        nearest.push(known.word.clone())
+    }
+    nearest
+}
+
+/// `line` for `lines`, and `scroll` for `scrolling`.
+priv fn stem_of(word: str) -> str {
+    for ending in ["ing", "ed", "es", "s", "e"] {
+        if word.ends_with(ending) && word.len() >= ending.len() + 3 { return word[0..word.len() - ending.len()].clone() }
+    }
+    word.clone()
+}
+
+/// The words of a text, in small letters.
+priv fn words_in(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let small = std.text.ascii_lower_str(text)
+    let start: u64 = 0
+    for at in 0..small.len() + 1 {
+        if at < small.len() && (is_word_byte(small.byte(at)) && small.byte(at) != '_' || small.byte(at) >= 128) { continue }
+        if at > start { words.push(small[start..at].clone()) }
+        start = at + 1
+    }
+    words
+}
+
+priv fn query_words(query: str) -> Vec<str> { words_in(query).filter { word => !SMALL_WORDS.contains(" $word ") } }
+
+priv const SMALL_WORDS: str = " a an and any are as at be by can change could do does doesn don everywhere for from get have how i in into is it make me my need of off on only or put see set should so some t that the them this to turn use want was what when where which why will with without you your "
