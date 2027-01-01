@@ -195,7 +195,7 @@ says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a
 
 | | Workstream | Owns | Done when |
 |:--|:--|:--|:--|
-| M | **Plugins.** `iv.pack` with lock file and loading on first use. `iv build` for Blood plugins. A template for each kind | `iv/pack/`, `workers/pack/`, `tools/build/` | 50 waiting plugins cost 1 ms, and somebody who knows no Blood can build the template plugin |
+| M | **Plugins.** `iv.pack` with lock file and loading on first use. `iv build` for Blood plugins. A template for each kind | `iv/pack/`, `workers/pack/`, `app/build/` | 50 waiting plugins cost 1 ms, and somebody who knows no Blood can build the template plugin |
 | Q | **Learning iv.** The website with mdBook, "your first ten minutes", "coming from Neovim", "learn Blood with iv", pages from plugins in the search | `docs/help/`, `.github/` for the website | The website has the same pages as iv, and somebody who uses Neovim has moved their settings with the guide alone |
 | O | **Desktop, all of it.** Seven parts, O1 to O7, with their folders and limits in [desktop-design.md](desktop-design.md#the-parts). O1, O3, O5 and the images of O4 can start at once, and don't wait for step 3 | `window/`, `app_window/`, `desktop/`, `iv/projects/`, `iv/viewing/` | Each part is done, step 2 works in the window, and the limits for its speed hold |
 | P | **Files as text, and a terminal.** Directories that you edit. A terminal in a window, with Blood's `vt` and `pty` | `iv/directory/`, `iv/terminal/` | A hundred files renamed with `:s` and `:w`, after a preview; `htop` looks right |

@@ -1,0 +1,79 @@
+/// Finds out which plugins in Blood are in your settings. They are in Lua, so the only way is to run them, as iv does, but without a screen.
+namespace app
+
+/// A plugin that can't be had within this time stops us.
+priv const LONGEST_WAIT_MS: u64 = 600_000
+
+/// Also gets the plugins that are missing.
+priv fn plugins_in_settings() -> Vec<PluginToBuild> needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, parser.TreeSitter, iv.Plugins
+} fails { BuildProblem, std.sys.IoError, std.Malformed } {
+    let pack = pack_of_settings()?
+    let plugins: Vec<PluginToBuild> = []
+    for found in pack.in_blood {
+        let .Some(plugin) = pack.find(found.name) else { continue }
+        let manifest = std.sys.Fs.read_text("${plugin.folder}/package.blood")?
+        let .Some(package) = text_between(manifest, "name: \"", "\"") else {
+            fail BuildProblem { text: "${plugin.folder}/package.blood doesn't say `name: \"…\"`." }
+        }
+        // Without it, the plugin could touch everything.
+        let .Some(caps) = text_between(manifest, "caps: [", "]") else {
+            fail BuildProblem { text: "${plugin.folder}/package.blood doesn't say what the plugin may touch. Write `caps: []` if it needs nothing." }
+        }
+        if plugins.any({ other => other.package == package }) { fail BuildProblem { text: "There are two plugins with the package $package." } }
+        plugins.push(PluginToBuild { name: plugin.name.clone(), commit: found.commit.clone(), folder: plugin.folder.clone(), package, caps: caps.trim() })
+    }
+    plugins
+}
+
+/// The plugins as iv sees them when it has started.
+priv fn pack_of_settings() -> iv.Pack needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, parser.TreeSitter, iv.Plugins
+} fails { BuildProblem } {
+    let to_workers = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(to_workers)
+    let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(from_workers)
+    let folders = workers.folders()
+    let result = (iv.Editor.new().pack.clone(), "")
+    scope {
+        let working = fork { workers.work(to_workers, from_workers, folders, { => }) }
+        result = run_settings(to_workers, from_workers)
+        std.sync.Channel.close(to_workers)
+        std.tasks.Task.join_ok(move working)
+    }
+    let (pack, problem) = move result
+    if !pack.is_ready() { fail BuildProblem { text: "Your settings take too long, so iv doesn't know which plugins you want." } }
+    // A plugin may be missing because of this, and then the new iv would not have it.
+    if !problem.is_empty() { fail BuildProblem { text: "Something is wrong in your settings: $problem" } }
+    pack
+}
+
+/// Answers the plugins, and what went wrong.
+priv fn run_settings(to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>) -> (iv.Pack, str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, iv.Plugins } {
+    let session = main_loop.start(iv.Editor.new(), .None, to_workers, from_workers)
+    let end = std.sys.Clock.now() + LONGEST_WAIT_MS * 1_000_000
+    let said = ""
+    while std.sys.Clock.now() < end {
+        session.catch_up(to_workers, from_workers)
+        if session.is_settled() { break }
+        // Such as `Getting words…`.
+        if session.editor.message != said {
+            said = session.editor.message.clone()
+            if !said.is_empty() && !session.editor.has_problem() { print("$said\n") }
+        }
+        if workers.next_reply_within(from_workers, 50) is .Some(reply) { session.editor.receive(reply) }
+    }
+    session.end(to_workers)
+    (session.editor.pack.clone(), if session.editor.has_problem() { session.editor.message.clone() } else { "" })
+}
+
+/// What stands between the first `start` and the next `end`.
+priv fn text_between(text: str, start: str, end: str) -> Option<str> {
+    try {
+        let from = text.find(start)? + start.len()
+        let length = text[from..text.len()].find(end)?
+        .Some(text[from..from + length].clone())
+    } catch { std.NotFound { .. } => .None }
+}

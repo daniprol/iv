@@ -1,0 +1,45 @@
+/// Adds plugins to the source of iv. Three files have a list with the plugins that iv brings itself, and a fourth one says what
+/// `iv build` has added.
+namespace app
+
+priv fn add_to_source(folder: str, plugins: Vec<PluginToBuild>) needs { std.sys.Fs } fails { BuildProblem, std.sys.IoError, std.Malformed } {
+    for plugin in plugins {
+        let place = "$folder/plugins/${plugin.package}"
+        if std.sys.Fs.exists(place)? { fail BuildProblem { text: "iv has a plugin with the name ${plugin.package} itself." } }
+        copy_folder(plugin.folder, place)?
+    }
+    for file in ["workspace.blood", "main_loop/package.blood", "main_loop/plugins.blood"] {
+        std.sys.Fs.write_atomic("$folder/$file", with_plugins(file, std.sys.Fs.read_text("$folder/$file")?, plugins)?)?
+    }
+    std.sys.Fs.write_atomic("$folder/main_loop/built.blood", built_file(plugins))?
+}
+
+/// The text of one of the three files, with the plugins before those of iv. So they hear of a key first.
+priv fn with_plugins(file: str, text: str, plugins: Vec<PluginToBuild>) -> str fails { BuildProblem } {
+    let (mark, added) = match file {
+        "workspace.blood" => ("\"plugins/git_signs\"", plugins.map { plugin => "\"plugins/${plugin.package}\", " })
+        "main_loop/package.blood" => ("Dep { name: \"git_signs\" }", plugins.map { plugin => "Dep { name: \"${plugin.package}\", caps: [${plugin.caps}] }, " })
+        _ => ("git_signs.Plugin,", plugins.map { plugin => "${plugin.package}.Plugin, " })
+    }
+    let place = text.find(mark) ?? { fail BuildProblem { text: "This version of `iv build` can't add plugins to $file of iv's source." } }
+    "${text[0..place]}${std.text.join(added, "")}${text[place..text.len()]}"
+}
+
+priv fn built_file(plugins: Vec<PluginToBuild>) -> str {
+    let list = plugins.map { plugin => "iv.BloodPlugin { name: \"${plugin.name}\", commit: \"${plugin.commit}\" }" }
+    "/// Written by `iv build`.\nnamespace main_loop\n\npriv fn built_plugins() -> Vec<iv.BloodPlugin> { [${std.text.join(list, ", ")}] }\n"
+}
+
+/// Without hidden files and what Blood has built there.
+priv fn copy_folder(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for entry in std.sys.Fs.list(from)? {
+        if entry.name.starts_with(".") || entry.name == "target" { continue }
+        let (source, place) = ("$from/${entry.name}", "$to/${entry.name}")
+        match std.sys.Fs.stat(source)?.kind {
+            .Dir => copy_folder(source, place)?
+            .File => { let _ = std.sys.Fs.copy_file_with(source, place, std.sys.CopyOptions {})? }
+            _ => {}
+        }
+    }
+}

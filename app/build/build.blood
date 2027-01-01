@@ -1,0 +1,163 @@
+/// `iv build`: makes an iv of your own, which has the plugins in Blood that are in your settings.
+///
+/// Blood has no way to load code into a program that runs already, and that is why such plugins are as fast as iv itself. So we get the
+/// source of this version of iv, add the plugins to it, and let Blood build it. `sources.blood` has the part that adds them.
+namespace app
+
+priv const SOURCE: str = "https://github.com/daniprol/iv"
+
+/// Something that stops `iv build`. `text` is for the user.
+priv struct BuildProblem { text: str }
+
+/// A plugin in Blood from your settings.
+priv struct PluginToBuild {
+    name: str
+    /// Empty for a folder of yours.
+    commit: str
+    /// Where its files are, and where a mistake in them has to be repaired.
+    folder: str
+    package: str
+    /// What it may touch, as it stands in its `package.blood`: `.Fs, .Process`, or nothing.
+    caps: str
+}
+
+/// Answers the exit code.
+priv fn build(options: [str]) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, parser.TreeSitter, iv.Plugins
+} {
+    if !are_known(options) { return explain("`iv build` only knows `--yes`, which builds without a question.") }
+    let .Some(folder) = build_folder() else { return explain("iv needs a home folder for building, and the variable HOME is missing.") }
+    try {
+        let plugins = plugins_in_settings()?
+        if plugins.is_empty() {
+            print("There are no plugins in Blood in your settings, so there is nothing to build.\n`iv new-plugin words --blood` makes a first one.\n")
+            return 0
+        }
+        // An iv that somebody has built or installed in another way isn't ours to replace.
+        let installed: Option<str> = if installed_files().is_empty() { .None } else { .Some(std.sys.Process.self_path()?) }
+        print("This makes an iv that has ${plural(plugins.len(), "plugin")} in Blood:\n${list_of(plugins)}")
+        if installed is .Some(program) { print("It takes the place of $program.\n") }
+        if options.is_empty() && !says_yes("It takes a minute or two. Go on? [y/N] ") {
+            print("Nothing was built.\n")
+            return 1
+        }
+        get_source(folder)?
+        let blood = find_blood(folder, !options.is_empty())?
+        check_clang()?
+        add_to_source(folder, plugins)?
+        print("Building…\n")
+        let program = build_source(folder, blood, plugins)?
+        if installed is .Some(place) {
+            replace_program(program, place)?
+            print("Done. Start iv, and your plugins are there.\n")
+        } else {
+            print("Done. Your iv is $program\n")
+        }
+    } catch {
+        BuildProblem { text } => explain(text)
+        std.sys.IoError { path, kind, .. } => explain("Can't build iv: $path: ${kind.message()}.")
+        std.Malformed { .. } => explain("Can't build iv, because a file isn't UTF-8.")
+    }
+}
+
+/// Next to the plugins from Git. Nothing in there is precious: `iv build` makes all of it again.
+priv fn build_folder() -> Option<str> needs { std.sys.Env } { data_folder().map { move folder => "$folder/build" } }
+
+priv fn list_of(plugins: Vec<PluginToBuild>) -> str {
+    let list = ""
+    for plugin in plugins {
+        let allowed = if plugin.caps.is_empty() { "can only touch your texts" } else { "may use ${plugin.caps.replace(".", "")}" }
+        list.push("    ${plugin.name}: $allowed\n")
+    }
+    list
+}
+
+priv fn plural(count: u64, word: str) -> str { if count == 1 { "a $word" } else { "$count ${word}s" } }
+
+// ---- The steps ----
+
+/// Gets the source of this version of iv. What is left from the last time goes, except what Blood keeps to be faster.
+priv fn get_source(folder: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { BuildProblem, std.sys.IoError } {
+    // For tests, and for who works on iv itself.
+    let own = std.sys.Env.var_non_empty("IV_SOURCE")
+    let version = if own is .Some(_) { "HEAD" } else { "v$VERSION" }
+    print("Getting the source of iv…\n")
+    std.sys.Fs.make_dir_all(folder)?
+    git(folder, ["init", "--quiet"])?
+    git(folder, ["fetch", "--quiet", "--no-tags", "--depth=1", own ?? SOURCE, version])?
+    git(folder, ["checkout", "--quiet", "--force", "--detach", "FETCH_HEAD"])?
+    git(folder, ["clean", "--quiet", "--force", "-d"])?
+}
+
+priv fn git(folder: str, arguments: Vec<str>) needs { std.sys.Process } fails { BuildProblem } {
+    let _ = run_step(folder, "git", arguments, "iv needs the program git to get its source.")?
+}
+
+/// Where the program `blood` is. Installs it after asking if it isn't there.
+priv fn find_blood(folder: str, is_sure: bool) -> str
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { BuildProblem } {
+    let own = "${std.sys.home_dir() ?? ""}/.blood/bin/blood"
+    if starts("blood") { return "blood" }
+    if starts(own) { return own }
+    print("iv is written in the language Blood, and building needs its compiler. It goes into ~/.blood.\n")
+    if !is_sure && !says_yes("Install Blood? [y/N] ") { fail BuildProblem { text: "Nothing was built." } }
+    let _ = run_step(folder, "sh", ["$folder/tools/install_blood.sh"], "Can't install Blood.")?
+    if !starts(own) { fail BuildProblem { text: "Blood is installed, but $own doesn't start." } }
+    own
+}
+
+priv fn check_clang() needs { std.sys.Process } fails { BuildProblem } {
+    if starts("clang") { return }
+    fail BuildProblem {
+        text: "Blood needs the program clang. On a Mac, `xcode-select --install` installs it. On Linux, it is the package clang, such as `sudo apt install clang`."
+    }
+}
+
+/// Whether there is such a program.
+priv fn starts(program: str) -> bool needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    std.sys.arg(mut command, "--version")
+    try {
+        let _ = std.sys.Process.run(command)?
+        true
+    } catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } => false }
+}
+
+/// Answers where the new program is.
+priv fn build_source(folder: str, blood: str, plugins: Vec<PluginToBuild>) -> str needs { std.sys.Process } fails { BuildProblem } {
+    let program = "$folder/target/iv"
+    // Blood reads in the source which version of itself it needs, and gets that one.
+    let _ = run_step(
+        folder, "env", ["BLOOD_TOOLCHAIN_AUTO=1", blood.clone(), "build", "app.main", "--release", "-o", program.clone()]
+        "Can't start Blood."
+    ) catch { BuildProblem { text } => fail BuildProblem { text: "Blood can't build this iv.\n\n${with_own_folders(text, plugins)}" } }
+    if !starts(program) { fail BuildProblem { text: "Blood has built $program, but it doesn't start. Your iv is as it was." } }
+    program
+}
+
+/// Blood has seen copies of the plugins. People repair a mistake in their own folder.
+priv fn with_own_folders(text: str, plugins: Vec<PluginToBuild>) -> str {
+    let changed = text.clone()
+    for plugin in plugins { changed = changed.replace("plugins/${plugin.package}/", "${plugin.folder}/") }
+    changed
+}
+
+/// The new program gets its place in one step, so there is always one that works. The old one may still be running.
+priv fn replace_program(new: str, place: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let next = "$place.new"
+    let _ = std.sys.Fs.copy_file_with(new, next, std.sys.CopyOptions {})?
+    std.sys.Fs.rename(next, place)?
+}
+
+/// Runs a program in a folder to its end, and answers what it wrote. `missing` says what to do if there is no such program.
+priv fn run_step(folder: str, program: str, arguments: Vec<str>, missing: str) -> str needs { std.sys.Process } fails { BuildProblem } {
+    let command = std.sys.command(program)
+    command.cwd = folder.clone()
+    for argument in arguments { std.sys.arg(mut command, argument) }
+    try {
+        std.sys.Process.run(command)?.stdout
+    } catch {
+        std.sys.Nonzero { output } => fail BuildProblem { text: "${output.stdout}${output.stderr}".trim() }
+        std.sys.IoError { .. } => fail BuildProblem { text: missing.clone() }
+    }
+}

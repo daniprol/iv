@@ -9,7 +9,7 @@ iv.pack.add("ada/surround")
 
 Type `:settings`, add such a line, and then `:w` and `:reload`. iv gets the plugin with the program `git`, and runs your settings again when it's there. Until then you can go on working.
 
-There are not many plugins for iv yet, because those of Neovim don't work here. [Writing one](lua-plugin.md) is not hard.
+There are not many plugins for iv yet, because those of Neovim don't work here. [Writing one](lua-plugin.md) is not hard: `iv new-plugin words` in a terminal makes one to start from.
 
 ## Where a plugin comes from
 
@@ -36,6 +36,16 @@ iv.pack.add("ada/table", { commands = { "table" }, filetypes = { "markdown" } })
 - `require` loads a plugin too, if one of its modules is asked for.
 
 Fifty plugins that wait make iv start one millisecond later, or less.
+
+## Plugins written in Blood
+
+Some plugins are written in Blood, because they have to be fast. You add them in the same way. iv then says that it needs one more step: leave iv, and type this in the terminal.
+
+```sh
+iv build
+```
+
+It makes an iv that has the plugin inside, and takes a minute or two. [More about that](blood-plugins.md#building-iv-with-your-plugins).
 
 ## Seeing and updating your plugins
 

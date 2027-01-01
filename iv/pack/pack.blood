@@ -1,4 +1,4 @@
-/// Plugins in Lua that `iv.pack.add` has asked for, and what they wait for.
+/// Plugins that `iv.pack.add` has asked for, and what they wait for.
 ///
 /// A plugin is a folder with `init.lua`, and with modules for `require` in `lua`, just as your settings are. A plugin with
 /// keys, commands or file types isn't loaded at the start, but when somebody uses one of them. Until then it is only an entry in
@@ -24,7 +24,17 @@ pub struct Pack {
     priv first_uses: Vec<FirstUse> = []
     /// The workers haven't heard of all plugins yet.
     priv is_new: bool = false
+    /// They have, and nothing is missing that they could get.
+    priv is_checked: bool = false
+    /// Which of the plugins are written in Blood. The workers find that out.
+    pub in_blood: Vec<BloodPlugin> = []
+    /// Those that are a part of this iv. `iv build` has put them in.
+    pub built: Vec<BloodPlugin> = []
 }
+
+/// A plugin in Blood. `commit` is empty for a folder of the user.
+@derive(Eq, Show)
+pub struct BloodPlugin { pub name: str, pub commit: str }
 
 pub struct LuaPlugin {
     /// The last part of `source`, such as `comment`. Its folder has the same name.
@@ -67,6 +77,17 @@ pub fn Editor.add_plugin(mut editor: Editor, move plugin: LuaPlugin) {
     add_triggers(mut editor, plugin)
     editor.pack.plugins.push(move plugin)
     editor.pack.is_new = true
+}
+
+/// Forgets everything but what is a part of the program.
+priv fn forget_plugins(mut pack: Pack) { pack = Pack { built: pack.built.clone() } }
+
+/// Whether all plugins are there that the settings want, unless one of them has a problem.
+pub fn Pack.is_ready(pack: Pack) -> bool { !pack.is_new && (pack.is_checked || pack.plugins.is_empty()) }
+
+/// The plugins in Blood that this iv doesn't have, or only in an older version.
+priv fn unbuilt_plugins(pack: Pack) -> Vec<str> {
+    pack.in_blood.filter({ plugin => !pack.built.contains(plugin) }).map { plugin => plugin.name.clone() }
 }
 
 pub fn Pack.find(pack: Pack, name: str) -> Option<LuaPlugin> { pack.plugins.find { plugin => plugin.name == name } }
@@ -218,16 +239,28 @@ priv fn tell_missing(mut editor: Editor, names: Vec<str>) {
     editor.message = "Getting ${in_words(names)}…"
 }
 
+priv fn tell_unbuilt(mut editor: Editor) {
+    let names = unbuilt_plugins(editor.pack)
+    if names.is_empty() || editor.has_problem() { return }
+    let (verb, them) = if names.len() == 1 { ("is", "it") } else { ("are", "them") }
+    let advice = if editor.is_desktop { "For now, only iv in the terminal can have $them, after `iv build`." } else { "To have $them, leave iv and type: iv build" }
+    editor.message = "${in_words(names)} $verb written in Blood. $advice"
+}
+
 /// The folders of these plugins are new or have changed.
-priv fn take_plugins(mut editor: Editor, changed: Vec<str>, failed: Vec<FailedPlugin>, problem: Option<str>) {
+priv fn take_plugins(mut editor: Editor, changed: Vec<str>, failed: Vec<FailedPlugin>, in_blood: Vec<BloodPlugin>, problem: Option<str>) {
+    editor.pack.in_blood = in_blood.clone()
+    let problems = failed.map { plugin => plugin.problem.clone() }
+    if problem is .Some(text) { problems.push(text.clone()) }
+    if !problems.is_empty() { editor.show_problem(std.text.join(problems, " ")) }
     if !changed.is_empty() {
         editor.message = ""
         // Your settings may use them everywhere, so the simplest thing that always works is to run everything again.
         editor.script_calls.push(.Reload { done: "Got ${in_words(changed)}." })
+    } else {
+        editor.pack.is_checked = true
+        tell_unbuilt(mut editor)
     }
-    let problems = failed.map { plugin => plugin.problem.clone() }
-    if problem is .Some(text) { problems.push(text.clone()) }
-    if !problems.is_empty() { editor.show_problem(std.text.join(problems, " ")) }
     for plugin in failed {
         let .Some(index) = editor.pack.plugins.find_index { other => other.name == plugin.name } else { continue }
         editor.pack.plugins[index].problem = .Some(plugin.problem.clone())

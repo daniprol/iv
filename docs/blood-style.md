@@ -146,3 +146,5 @@ Found another one? Add a line.
 | Answer `.None`, `.Lines` or a stored function from an `if` or `match` | Blood doesn't know the type | Say it: `let place: Option<u64> = if ..` |
 | Match a range, `'a'..'z'` | There are no such patterns | Compare in an `if`, or list the cases |
 | Show a value when an `assert` fails | `assert` takes no message | `assert (if is_right { "" } else { details }) == ""`, because both sides of `==` are shown |
+| Write a constant list with the wrong length, `[str; 3]` for four | `check` says so at once, but `test` may never end | Run `blood check` first |
+| Link the folder of a package into the workspace | `a package path is a real directory` | Copy it, as `iv build` does |
