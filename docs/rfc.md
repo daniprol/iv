@@ -64,7 +64,8 @@ programs, and the compiler checks that.
 | Package | Job | Uses | May touch |
 |:--|:--|:--|:--|
 | `edit` | Text, changes, selections, marks, undo | | nothing |
-| `vim` | Modes, motions, operators, registers, `:` commands | `edit` | nothing |
+| `patterns` | Vim's search patterns, for `/` and `:s` | `edit` | nothing |
+| `vim` | Modes, motions, operators, registers, `:` commands | `edit`, `patterns` | nothing |
 | `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim`, Blood's `fuzzy` | nothing |
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |

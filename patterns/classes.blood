@@ -1,0 +1,141 @@
+/// The classes of characters, such as `\d` and `[:alpha:]`.
+namespace patterns
+
+/// `\d` is digits, and `\D` is the same class `negated`. `\I` is `\i` without digits.
+@derive(Copy)
+priv struct Class { kind: ClassKind, negated: bool = false, without_digits: bool = false }
+
+@derive(Copy)
+priv enum ClassKind {
+    Identifier, Keyword, FileName, Printable
+    Blank, Digit, Hex, Octal, Word, WordHead, Letter, Lower, Upper
+    // These only have names, for collections: `[[:space:]]`.
+    LetterOrDigit, Control, Graph, LowerAnywhere, UpperAnywhere, Punctuation, Space, Tab, Return, Escape, Backspace
+}
+
+/// The class of `\d` and the like, by its letter.
+priv fn class_of(letter: u8) -> Option<Class> {
+    let kind: ClassKind = match std.text.ascii_lower(letter) {
+        'i' => .Identifier
+        'k' => .Keyword
+        'f' => .FileName
+        'p' => .Printable
+        's' => .Blank
+        'd' => .Digit
+        'x' => .Hex
+        'o' => .Octal
+        'w' => .Word
+        'h' => .WordHead
+        'a' => .Letter
+        'l' => .Lower
+        'u' => .Upper
+        _ => { return .None }
+    }
+    if !std.text.is_ascii_upper(letter) { return .Some(Class { kind }) }
+    // The large letter means the opposite, but not for these four.
+    let without_digits = letter is 'I' | 'K' | 'F' | 'P'
+    .Some(Class { kind, without_digits, negated: !without_digits })
+}
+
+/// The class that a collection calls `[:name:]`.
+priv fn class_named(name: str) -> Option<Class> {
+    let kind: ClassKind = match name {
+        "alnum" => .LetterOrDigit
+        "alpha" => .Letter
+        "blank" => .Blank
+        "cntrl" => .Control
+        "digit" => .Digit
+        "graph" => .Graph
+        "lower" => .LowerAnywhere
+        "print" => .Printable
+        "punct" => .Punctuation
+        "space" => .Space
+        "upper" => .UpperAnywhere
+        "xdigit" => .Hex
+        "tab" => .Tab
+        "return" => .Return
+        "escape" => .Escape
+        "backspace" => .Backspace
+        "ident" => .Identifier
+        "keyword" => .Keyword
+        "fname" => .FileName
+        _ => { return .None }
+    }
+    .Some(Class { kind })
+}
+
+/// The ASCII characters of a class.
+pub fn Class.ascii(class: Class) -> std.bytes.ByteSet {
+    let digits = range('0', '9')
+    let letters = range('a', 'z').union(range('A', 'Z'))
+    let has = match class.kind {
+        .Identifier | .Keyword | .Word => letters.union(digits).union(bytes("_"))
+        .FileName => letters.union(digits).union(bytes("_/.-+,#$%~="))
+        .Printable => range(' ', '~')
+        .Blank => bytes(" \t")
+        .Digit => digits
+        .Hex => digits.union(range('a', 'f')).union(range('A', 'F'))
+        .Octal => range('0', '7')
+        .WordHead => letters.union(bytes("_"))
+        .Letter => letters
+        .Lower | .LowerAnywhere => range('a', 'z')
+        .Upper | .UpperAnywhere => range('A', 'Z')
+        .LetterOrDigit => letters.union(digits)
+        // Neither this nor `Space` has the newline.
+        .Control => range(0, 9).union(range(11, 31)).union(range(127, 127))
+        .Graph => range('!', '~')
+        .Punctuation => range('!', '/').union(range(':', '@')).union(range('[', '`')).union(range('{', '~'))
+        .Space => bytes(" \t\r\u{b}\u{c}")
+        .Tab => bytes("\t")
+        .Return => bytes("\r")
+        .Escape => bytes("\u{1b}")
+        .Backspace => bytes("\u{8}")
+    }
+    if class.without_digits { without(has, digits) } else if class.negated { opposite(has) } else { has }
+}
+
+/// Whether a class has a character outside ASCII.
+pub fn Class.has_other(class: Class, code: u32) -> bool {
+    let has = match class.kind {
+        .Identifier => code >= 0xc0 && code <= 0xff
+        .Keyword => !(word_kind(code) is .Blank | .Newline | .Punctuation)
+        // What comes before is control characters.
+        .FileName => code >= 0xa0
+        .Printable => code >= 0xa0 && std.text.char_width(character(code)) > 0
+        .LowerAnywhere => is_lower(code)
+        .UpperAnywhere => is_upper(code)
+        .Blank | .Digit | .Hex | .Octal | .Word | .WordHead | .Letter | .Lower | .Upper | .LetterOrDigit | .Control => false
+        .Graph | .Punctuation | .Space | .Tab | .Return | .Escape | .Backspace => false
+    }
+    has != class.negated
+}
+
+priv fn range(first: u8, last: u8) -> std.bytes.ByteSet { std.bytes.ByteSet.range(first, last) }
+
+priv fn bytes(text: str) -> std.bytes.ByteSet { std.bytes.ByteSet.of(text) }
+
+/// The ASCII characters that are not in `set`, without the newline: nothing matches that unless a pattern asks for it.
+priv fn opposite(set: std.bytes.ByteSet) -> std.bytes.ByteSet { without(range(0, 9).union(range(11, 127)), set) }
+
+priv fn without(all: std.bytes.ByteSet, set: std.bytes.ByteSet) -> std.bytes.ByteSet {
+    // One bit for each byte, in four numbers.
+    let bits = all.bitmap()
+    let gone = set.bitmap()
+    std.bytes.ByteSet.from_bitmap([bits[0] & ~gone[0], bits[1] & ~gone[1], bits[2] & ~gone[2], bits[3] & ~gone[3]])
+}
+
+/// German ß is a small letter without a large one.
+priv fn is_lower(code: u32) -> bool {
+    let letter = character(code)
+    std.text.is_alphabetic(letter) && std.text.lower_char(letter) == letter && (std.text.upper_char(letter) != letter || code == 0xdf)
+}
+
+priv fn is_upper(code: u32) -> bool {
+    let letter = character(code)
+    std.text.is_alphabetic(letter) && std.text.lower_char(letter) != letter
+}
+
+/// A number as a character. What is no character becomes the usual sign for that.
+priv fn character(code: u32) -> std.text.Char {
+    if code < 0xd800 || code > 0xdfff && code <= 0x10ffff { std.text.Char(code) } else { std.text.Char(0xfffd) }
+}

@@ -1,0 +1,147 @@
+/// The smallest parts of a written pattern: plain characters, and keys with a meaning.
+///
+/// Whether `*` or `\*` is the one that repeats depends on the "magic" at that place. After this file, nobody has to
+/// know: both are the key `*`.
+namespace patterns
+
+/// Which characters mean something without a backslash. With one, it's the other way around.
+@derive(Copy, Eq)
+priv enum Magic {
+    /// `\v`: all but letters, digits and `_`.
+    Very
+    /// `\m`: `^`, `$`, `.`, `*`, `[` and `~`. This is how a pattern starts.
+    Normal
+    /// `\M`: only `^` and `$`.
+    Little
+    /// `\V`: nothing.
+    Least
+}
+
+/// Where we are in a written pattern, and what we saw on the way.
+priv struct Reader {
+    written: str
+    at: u64 = 0
+    magic: Magic = .Normal
+    /// Whether nothing stands before this in its part of the pattern. Then `^` is the start of a line, and `*` a star.
+    at_start: bool = true
+    /// How many `\(` there were, and which of them have their `\)`.
+    groups: u64 = 0
+    closed: Vec<u64> = []
+    /// How many brackets we are in.
+    depth: u64 = 0
+    /// `\c` or `\C`
+    ignores_case: Option<bool> = .None
+    /// `\Z`
+    ignores_marks: bool = false
+    has_upper: bool = false
+    last_replacement: str
+}
+
+@derive(Copy)
+priv struct Token {
+    kind: TokenKind
+    /// Where the next one starts.
+    end: u64
+}
+
+@derive(Copy)
+priv enum TokenKind {
+    End
+    /// A character that stands for itself, from `start` to the end of the token.
+    Plain { start: u64 }
+    /// One with a meaning, such as `*`, or `n` for `\n`.
+    Key { key: u8 }
+}
+
+/// Keys after a backslash that mean something, whatever the magic is.
+priv const LETTERS: str = "aAbcCdDefFhHiIkKlLmMnoOpPrsStuUvVwWxXzZ_123456789"
+
+/// The next token. Reads on from it with `reader.at = token.end`.
+pub fn Reader.token(reader: Reader) -> Token {
+    let written = reader.written
+    let start = reader.at
+    if start >= written.len() { return Token { kind: .End, end: start } }
+    let end = std.text.next_grapheme(written, start)
+    let key = written.byte(start)
+    if key != '\\' || start + 1 == written.len() {
+        if !is_key(key, reader.magic, false) { return Token { kind: .Plain { start }, end } }
+        if end == start + 1 { return Token { kind: .Key { key }, end } }
+        // `.` with an accent is any character that has this accent, and so is the accent alone.
+        return Token { kind: .Plain { start: if key == '.' { start + 1 } else { start } }, end }
+    }
+    let after = written.byte(start + 1)
+    let end_after = std.text.next_grapheme(written, start + 1)
+    if is_key(after, reader.magic, true) { return Token { kind: .Key { key: after }, end: start + 2 } }
+    Token { kind: .Plain { start: start + 1 }, end: end_after }
+}
+
+priv fn is_key(key: u8, magic: Magic, after_backslash: bool) -> bool {
+    if after_backslash && contains(LETTERS, key) { return true }
+    let needs_no_backslash = match magic {
+        .Very => "%&()*+.<=>?@[^{|~$"
+        .Normal => "^$.*[~"
+        .Little => "^$"
+        .Least => ""
+    }
+    if contains(needs_no_backslash, key) { return !after_backslash }
+    // What doesn't work without the backslash needs it.
+    after_backslash && magic != .Very && contains("%&()*+.<=>?@[^{|~$", key)
+}
+
+priv fn contains(keys: [u8], key: u8) -> bool { std.bytes.find_byte(keys, 0, keys.len(), key) < keys.len() }
+
+/// Whether `key` comes next. If so, goes on behind it.
+pub fn Reader.takes(mut reader: Reader, key: u8) -> bool {
+    let token = reader.token()
+    let .Key { key: next } = token.kind else { return false }
+    if next != key { return false }
+    reader.at = token.end
+    true
+}
+
+/// The next byte as it is, without magic, or 0 at the end.
+pub fn Reader.byte(reader: Reader) -> u8 { if reader.at < reader.written.len() { reader.written.byte(reader.at) } else { 0 } }
+
+/// The same for bytes: goes on behind `text` if it comes next.
+pub fn Reader.takes_text(mut reader: Reader, text: str) -> bool {
+    if !std.text.matches_at(reader.written, reader.at, text) { return false }
+    reader.at += text.len()
+    true
+}
+
+/// A number, if there are digits. Numbers that are too large for us become the largest one.
+pub fn Reader.number(mut reader: Reader) -> Option<u64> {
+    let start = reader.at
+    let number: u64 = 0
+    while std.text.is_ascii_digit(reader.byte()) {
+        number = std.num.min(number * 10 + (reader.byte() - '0').to_u64(), MOST)
+        reader.at += 1
+    }
+    if reader.at == start { .None } else { .Some(number) }
+}
+
+/// More than any text has, and small enough to count on from there.
+priv const MOST: u64 = 1_000_000_000_000
+
+/// Goes on behind `\c`, `\v` and the like, which say how to read the pattern, and remembers them.
+pub fn Reader.skip_settings(mut reader: Reader) {
+    while true {
+        let token = reader.token()
+        let .Key { key } = token.kind else { return }
+        match key {
+            'c' => reader.ignores_case = .Some(true)
+            // With both, `\c` wins.
+            'C' => reader.ignores_case = .Some(reader.ignores_case ?? false)
+            'Z' => reader.ignores_marks = true
+            'v' => reader.magic = .Very
+            'm' => reader.magic = .Normal
+            'M' => reader.magic = .Little
+            'V' => reader.magic = .Least
+            _ => { return }
+        }
+        reader.at = token.end
+    }
+}
+
+/// What was written from `start` up to here.
+pub fn Reader.written_since(reader: Reader, start: u64) -> str { reader.written[start..reader.at].clone() }
