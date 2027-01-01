@@ -108,16 +108,17 @@ show_logo() {
         red=$(printf '\033[31m')
         normal=$(printf '\033[0m')
     fi
+    # With braces, since the shell of macOS takes a block after the name for a part of it.
     cat <<LOGO
 
-$red  ▄█▄
+${red}  ▄█▄
  █████
-  ▀▀▀$normal
+  ▀▀▀${normal}
 █████   ███     ███
   ███   ▀██▄   ▄██▀
   ███    ▀██▄ ▄██▀
   ███     ▀██▄██▀
-███████    █████  $red███████$normal
+███████    █████  ${red}███████${normal}
 
 LOGO
 }
