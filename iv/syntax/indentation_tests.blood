@@ -1,0 +1,62 @@
+namespace iv
+
+/// Types keys into a text in a language, and answers the text. `|` is the cursor.
+priv fn type_in(language: str, text: str, written: str) -> str {
+    provide { Plugins.Last } {
+        let editor = Editor.new(text)
+        if !language.is_empty() { editor.run("filetype $language") }
+        for key in vim.keys(written) { editor.handle(.Key { key: key.clone() }) }
+        let head = editor.windows[0].selections.head()
+        let result = editor.buffers[0].text.clone()
+        result.replace(head, head, "|")
+        std.text.trim_end(result.to_str())
+    }
+}
+
+test "a language says how deep a new line is" {
+    assert type_in("go", "", "iif a {<CR>b") == "if a {\n\tb|"
+    assert type_in("python", "", "idef a(b):<CR>c") == "def a(b):\n    c|"
+    assert type_in("rust", "", "ifn a<lt>'a>(b: &'a str) {<CR>c<CR>}") == "fn a<'a>(b: &'a str) {\n    c\n}|"
+    assert type_in("yaml", "", "ia:<CR>b: 1") == "a:\n  b: 1|"
+    assert type_in("bash", "", "ifor a in *; do<CR>b<CR>done") == "for a in *; do\n  b\ndone|"
+    assert type_in("ruby", "", "idef a<CR>return if b<CR>case c<CR>when 1<CR>d<CR>else<CR>e<CR>end") ==
+        "def a\n  return if b\n  case c\n  when 1\n    d\n  else\n    e\n  end|"
+    assert type_in("lua", "", "ilocal a = function()<CR>b()<CR>end") == "local a = function()\n  b()\nend|"
+    assert type_in("html", "", "i<lt>ul><CR><lt>li>a<lt>/li><CR><lt>br><CR><lt>/ul>") == "<ul>\n  <li>a</li>\n  <br>\n</ul>|"
+    assert type_in("tsx", "", "ireturn (<CR><lt>li><CR><lt>A /><CR><lt>/li><CR>)") == "return (\n  <li>\n    <A />\n  </li>\n)|"
+    assert type_in("cmake", "", "iif(A)<CR>f(a<CR>b)<CR>endif()") == "if(A)\n  f(a\n    b)\nendif()|"
+    assert type_in("nix", "", "ilet<CR>a = 1;<CR>in<CR>{ }") == "let\n  a = 1;\nin\n{ }|"
+    assert type_in("make", "", "iall:<CR><Tab>cc") == "all:\n\tcc|"
+    assert type_in("", "", "iif a {<CR>b") == "if a {\nb|"
+}
+
+test "a file keeps its indentation" {
+    assert type_in("typescript", "if (a) {\n    b\n}\n", "Goc {<CR>d") == "if (a) {\n    b\n}\nc {\n    d|"
+    assert type_in("python", "if a:\n\tb\n", "Goif c:<CR>d") == "if a:\n\tb\n\tif c:\n\t\td|"
+    // Backspace removes a whole step.
+    assert type_in("", "a\n   b\n", "Go<BS>c") == "a\n   b\nc|"
+}
+
+test "finding out how a file is indented" {
+    let cases: Vec<(str, Option<Indent>)> = [
+        ("a\nb\n", .None)
+        ("a\n  b\n    c\n  b\n", .Some(.Spaces { count: 2 }))
+        ("a\n\tb\n  c\n\td\n", .Some(.Tabs))
+        // The stars of a comment are no indentation, and neither is a single line that is aligned with something.
+        ("/**\n * a\n */\na(b,\n  c)\nb\n    c\nd\n    e\n", .Some(.Spaces { count: 4 }))
+    ]
+    for (text, indent) in cases { assert guess_indent(edit.Text.from_str(text)) == indent }
+}
+
+test "the option indent is for files that have no indentation yet" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("")
+        assert editor.options.set("indent", .Number { number: 3 }) is .None
+        assert editor.options.get("indent") == .Some(.Number { number: 3 })
+        for key in vim.keys("i<Tab>a") { editor.handle(.Key { key: key.clone() }) }
+        assert editor.buffers[0].text.to_str() == "   a"
+        assert editor.options.set("indent", .Text { text: "tabs" }) is .None
+        assert editor.options.set("indent", .Number { number: 0 }) is .Some(_)
+        assert editor.options.set("indent", .Text { text: "tab" }) is .Some(_)
+    }
+}

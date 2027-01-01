@@ -1,0 +1,156 @@
+/// How deep a line of code is, as far as the line above it tells. That works without a tree, because code is never
+/// complete while somebody types it.
+namespace vim
+
+/// What changes the indentation in a language. All fields are words or signs, separated by spaces.
+///
+/// Whoever runs Vim chooses them for the language of the text. Without any, a new line is as deep as the one before.
+@derive(Eq, Show)
+pub struct IndentRules {
+    /// After these, the next lines are deeper, such as `{`.
+    pub opens: str = ""
+    /// The same, but only for the first word of a line, such as `if` in Ruby.
+    pub starts: str = ""
+    /// The same, but only at the end of a line, such as `:` in Python.
+    pub ends: str = ""
+    /// A line that starts with one of these is less deep, such as `}`.
+    pub closes: str = ""
+    /// These mean nothing, though they begin like one of the others, such as `<br` and `<`.
+    pub skips: str = ""
+    /// What starts a comment, such as `//`. One that starts with `/*` ends with `*/`.
+    pub comments: str = ""
+    /// What stands around a text.
+    pub quotes: str = "\""
+    /// `<` after a letter is no tag, as in `Array<string>`.
+    pub has_generics: bool = false
+}
+
+/// What a line says about the indentation.
+@derive(Copy, Eq, Show)
+priv struct LineShape {
+    /// It starts with something like `}`, so it is less deep than what stands above.
+    closes: bool = false
+    /// How many blocks are open after the line, without those that were open before. Less than 0 if it closes some.
+    opened: i64 = 0
+}
+
+priv fn line_shape(rules: IndentRules, line: str) -> LineShape {
+    let shape = LineShape {}
+    let at = indent_length(line)
+    let first = at
+    let only_closed = true
+    let last = ""
+    while at < line.len() {
+        if line.byte(at) == ' ' || line.byte(at) == '\t' {
+            at += 1
+            continue
+        }
+        if sign_at(rules.comments, line, at) is .Some(comment) {
+            let end = if comment.starts_with("/*") { line[at..line.len()].find("*/") ?? { break } } else { break }
+            at += end + 2
+            continue
+        }
+        if end_of_quoted(rules.quotes, line, at) is .Some(end) {
+            last = ""
+            only_closed = false
+            at = end
+            continue
+        }
+        if rules.has_generics && line.byte(at) == '<' && at > 0 && is_word_byte(line.byte(at - 1)) {
+            last = ""
+            at += 1
+            continue
+        }
+        let part = part_at(rules, line, at)
+        let closes = has_sign(rules.closes, part)
+        if closes && only_closed { shape.closes = true } else if closes { shape.opened -= 1 }
+        if has_sign(rules.opens, part) || at == first && has_sign(rules.starts, part) { shape.opened += 1 }
+        if !closes { only_closed = false }
+        at += part.len()
+        last = part
+    }
+    if has_sign(rules.ends, last) { shape.opened += 1 }
+    shape
+}
+
+/// The indentation for the line after one that starts with `before`, if `after` is what the new line starts with.
+priv fn indent_after(state: State, before: str, after: str) -> str {
+    let indent = before[0..indent_length(before)].clone()
+    if indent.len() == before.len() { return indent }
+    let opened = line_shape(state.indent_rules, before).opened
+    let closes = line_shape(state.indent_rules, after).closes
+    if opened > 0 && !closes { return deeper(state, indent, true) }
+    if opened < 0 || opened == 0 && closes { return deeper(state, indent, false) }
+    indent
+}
+
+/// `indent` with one step more, or one less.
+priv fn deeper(state: State, indent: str, right: bool) -> str {
+    let options = state.options
+    indentation(shifted(cells(indent, options.tabstop), 1, right, options), options)
+}
+
+/// After a typed character: a line that starts with `}` goes one step to the left, and a line that starts with
+/// `end` comes back when it turns out to be `endpoint`. Whoever has indented the line in another way keeps that.
+priv fn indent_closing_line(mut state: State, mut buffer: edit.Buffer) {
+    if !state.options.autoindent || state.indent_rules.closes.is_empty() || state.mode == .Replace { return }
+    let head = cursor(state)
+    let line = buffer.text.line_at(head)
+    let start = buffer.text.line_start(line)
+    let content = buffer.text.line(line)
+    let length = indent_length(content)
+    let typed = content[length..std.num.max(length, head - start)].clone()
+    // Only the first word or sign can matter.
+    if typed.is_empty() || typed.contains(" ") { return }
+    let old = "${typed[0..std.text.prev_grapheme(typed, typed.len())]}${content[head - start..content.len()]}"
+    let closes = line_shape(state.indent_rules, content).closes
+    if closes == line_shape(state.indent_rules, old).closes { return }
+    let .Some(above) = line_with_code_above(buffer.text, line) else { return }
+    let inside = indent_after(state, above, "")
+    let outside = deeper(state, inside, false)
+    let (from, to) = if closes { (inside, outside) } else { (outside, inside) }
+    if content[0..length] != from { return }
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end: start + length, added: to.clone() }] })
+    place_cursor(mut state, head - length + to.len())
+}
+
+/// The next line above `line` that isn't blank.
+priv fn line_with_code_above(text: edit.Text, line: u64) -> Option<str> {
+    for distance in 1..line + 1 {
+        let content = text.line(line - distance)
+        if indent_length(content) < content.len() { return .Some(content) }
+    }
+    .None
+}
+
+/// The word or the sign at `at`. `.end` is a field and not the word `end`, so the dot is a part of it.
+priv fn part_at(rules: IndentRules, line: str, at: u64) -> str {
+    let word_end = end_of_word(line, if line.byte(at) == '.' { at + 1 } else { at })
+    if word_end > at + 1 || word_end > at && line.byte(at) != '.' { return line[at..word_end].clone() }
+    if sign_at(rules.skips, line, at) is .Some(sign) { return sign.clone() }
+    if sign_at(rules.closes, line, at) is .Some(sign) { return sign.clone() }
+    if sign_at(rules.opens, line, at) is .Some(sign) { return sign.clone() }
+    line[at..std.text.next_grapheme(line, at)].clone()
+}
+
+/// The first of `signs` that stands at `at`.
+priv fn sign_at(signs: str, line: str, at: u64) -> Option<str> {
+    signs.split(" ").find { sign => !sign.is_empty() && line[at..line.len()].starts_with(sign) }
+}
+
+priv fn has_sign(signs: str, sign: str) -> bool { !sign.is_empty() && signs.split(" ").contains(sign) }
+
+priv fn is_word_byte(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte >= 128 }
+
+priv fn end_of_word(line: str, start: u64) -> u64 { start + std.text.skip_bytes(line[start..line.len()], 0) { byte => is_word_byte(byte) } }
+
+/// Where the text in quotes ends that starts at `at`. Nothing if no text starts there, or if it goes on in the next line.
+priv fn end_of_quoted(quotes: str, line: str, start: u64) -> Option<u64> {
+    if sign_at(quotes, line, start) is .None { return .None }
+    let at = start + 1
+    while at < line.len() {
+        if line.byte(at) == line.byte(start) { return .Some(at + 1) }
+        at += if line.byte(at) == '\\' { 2 } else { 1 }
+    }
+    .None
+}

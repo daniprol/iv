@@ -1,0 +1,79 @@
+/// Closed folds: some lines are hidden, and only the first line of each fold can be seen.
+///
+/// Whoever runs Vim decides what is folded, and fills in `state.folds`. Then `j` and `k` go over a closed fold as if it was
+/// one line, and `dd` deletes all of it.
+namespace vim
+
+/// The lines from `first` to `last` are hidden. The line before them stands for all of them.
+@derive(Copy, Eq, Show)
+pub struct Hidden { pub first: u64, pub last: u64 }
+
+/// What is hidden in one revision of a text. In the order of the lines, with at least one visible line in between.
+@derive(Eq, Show)
+pub struct Folds { pub revision: u64 = 0, pub all: Vec<Hidden> = [] }
+
+/// The place in the list of the first one that isn't above `line`. Halves the list until one is left.
+priv fn Folds.find(folds: Folds, line: u64) -> u64 {
+    let low: u64 = 0
+    let high = folds.all.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if folds.all[middle].last < line { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The line that one sees for `line`: the first one of its fold, or itself.
+pub fn Folds.shown(folds: Folds, line: u64) -> u64 {
+    let i = folds.find(line)
+    if i < folds.all.len() && folds.all[i].first <= line { folds.all[i].first - 1 } else { line }
+}
+
+/// The last line that a visible line stands for. Without a fold, that is itself.
+pub fn Folds.last(folds: Folds, line: u64) -> u64 {
+    let i = folds.find(line + 1)
+    if i < folds.all.len() && folds.all[i].first <= line + 1 { folds.all[i].last } else { line }
+}
+
+/// The next visible line. The text may end before it.
+pub fn Folds.below(folds: Folds, line: u64) -> u64 { folds.last(line) + 1 }
+
+/// The visible line before this one, or the first line.
+pub fn Folds.above(folds: Folds, line: u64) -> u64 { if line == 0 { 0 } else { folds.shown(line - 1) } }
+
+/// The line that is `count` visible lines below, but not after `last`.
+pub fn Folds.down(folds: Folds, line: u64, count: u64, last: u64) -> u64 {
+    if folds.all.is_empty() { return std.num.min(line + count, last) }
+    let at = line
+    let left = count
+    while left > 0 && at < last {
+        at = folds.below(at)
+        left -= 1
+    }
+    std.num.min(at, last)
+}
+
+/// The line that is `count` visible lines above, or the first one.
+pub fn Folds.up(folds: Folds, line: u64, count: u64) -> u64 {
+    if folds.all.is_empty() { return line - std.num.min(count, line) }
+    let at = line
+    let left = count
+    while left > 0 && at > 0 {
+        at = folds.above(at)
+        left -= 1
+    }
+    at
+}
+
+/// After an edit, nobody knows what is hidden until the next key.
+priv fn folds_now(state: State, buffer: edit.Buffer) -> Folds {
+    if state.folds.revision == buffer.revision { state.folds.clone() } else { Folds {} }
+}
+
+/// An operator that works on whole lines takes all of a closed fold.
+priv fn with_folds(area: Area, text: edit.Text, folds: Folds) -> Area {
+    if area.shape != .Lines || folds.all.is_empty() || area.start == area.end { return area }
+    let first = folds.shown(text.line_at(area.start))
+    let last = folds.last(text.line_at(text.previous(area.end)))
+    Area { start: text.line_start(first), end: text.next(text.line_end(last)), ..area }
+}

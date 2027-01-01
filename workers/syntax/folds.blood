@@ -1,0 +1,82 @@
+/// Finds what can be folded: functions, lists, comments and so on, if they have more than one line.
+namespace workers
+
+/// Everything in the text, or only what is over the line of `position`.
+priv fn find_folds(mut reader: CodeReader, buffer: u64, position: Option<u64>) -> Vec<iv.Fold> needs { parser.TreeSitter } {
+    let .Some(index) = reader.all.find_index { code => code.buffer == buffer } else { return [] }
+    let .Some(language) = open_language(mut reader.grammars, reader.all[index].language) else { return [] }
+    if !read_again(mut reader.all[index], reader.grammars[language].grammar) { return [] }
+    let Code { source, text, .. } = reader.all[index]
+    let .Some(tree) = reader.all[index].tree else { return [] }
+    let place = Range { start: 0, end: source.len() }
+    if position is .Some(at) {
+        let line = text.line_at(std.num.min(at, source.len()))
+        place = Range { start: text.line_start(line), end: std.num.min(text.line_end(line) + 1, source.len()) }
+    }
+    let all: Vec<Range> = []
+    folds_in(mut all, mut reader.grammars, language, tree, text, source, place, 0)
+    let folds: Vec<iv.Fold> = []
+    for range in one_per_line(text, all) {
+        // A function that only touches the line with its start or its end is not around it.
+        if position is .Some(at) && !is_over_line(text, range, text.line_at(std.num.min(at, source.len()))) { continue }
+        folds.push(iv.Fold { start: range.start, end: range.end })
+    }
+    folds
+}
+
+priv fn is_over_line(text: edit.Text, range: Range, line: u64) -> bool {
+    text.line_at(range.start) <= line && line <= text.line_at(range.end)
+}
+
+/// Like `objects_around`, also in the languages inside this one.
+priv fn folds_in(
+    mut all: Vec<Range>, mut languages: Vec<OpenLanguage>, language: u64, tree: parser.Tree, text: edit.Text, source: str,
+    place: Range, depth: u64,
+) needs { parser.TreeSitter } {
+    if languages[language].folds is .None {
+        if parser.language(languages[language].name) is .Some(known) {
+            languages[language].folds = open_query(known.grammar, known.folds)
+        }
+    }
+    if languages[language].folds is .Some(query) {
+        for capture in query.captures(tree, source, place.start, place.end) {
+            if query.names[capture.name.to_u64()] != "fold" { continue }
+            all.push(trimmed(source, Range { start: capture.start.to_u64(), end: capture.end.to_u64() }))
+        }
+    }
+    if depth == DEEPEST { return }
+    for inside in find_inside(languages[language], tree, source, place.start, place.end) {
+        let .Some(inner) = open_language(mut languages, inside.language) else { continue }
+        // Text in one line has nothing to fold, and a file of Markdown has thousands of those.
+        if !inside.pieces.any({ piece => text.line_at(piece.0) != text.line_at(piece.1) }) { continue }
+        let parts = parts_without_holes(inside, text)
+        if parts.is_empty() { continue }
+        let .Some(inner_tree) = parser.Tree.read(languages[inner].grammar, source, parts) else { continue }
+        folds_in(mut all, mut languages, inner, inner_tree, text, source, place, depth + 1)
+        parser.Tree.close(move inner_tree)
+    }
+}
+
+/// Of the folds that go from and to the same lines, one is enough, such as that of a function and that of its body. Those in
+/// one line are none.
+///
+/// The line `} else {` ends one fold, and begins another one. So that both can be closed, the first one ends before it.
+priv fn one_per_line(text: edit.Text, all: Vec<Range>) -> Vec<Range> {
+    let sorted = all.clone()
+    sorted.sort_by { a, b => if a.start == b.start { b.end.cmp(a.end) } else { a.start.cmp(b.start) } }
+    let starts = Set.new<u64>()
+    for range in sorted { if text.line_at(range.start) != text.line_at(range.end) { let _ = starts.insert(text.line_at(range.start)) } }
+    let seen = Set.new<(u64, u64)>()
+    let folds: Vec<Range> = []
+    for range in sorted {
+        let first = text.line_at(range.start)
+        let last = text.line_at(range.end)
+        let end = range.end
+        if last > first + 1 && starts.contains(last) {
+            last -= 1
+            end = text.line_end(last)
+        }
+        if last > first && seen.insert((first, last)) { folds.push(Range { start: range.start, end }) }
+    }
+    folds
+}

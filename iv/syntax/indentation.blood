@@ -1,0 +1,118 @@
+/// How deep lines of code are: with tabs or spaces as the file does it, and after which words a line is deeper.
+namespace iv
+
+/// The option `indent`.
+@derive(Copy, Eq, Show)
+pub enum Indent {
+    /// What most people use in the language of the file.
+    Auto
+    Tabs
+    Spaces { count: u64 }
+}
+
+/// What the indentation depends on. As long as it stays the same, there is nothing to find out again.
+@derive(Eq)
+priv struct IndentedText {
+    buffer: u64
+    path: Option<str>
+    filetype: Option<str>
+    indent: Indent
+}
+
+/// So much of a file is enough to see how it is indented.
+priv const BYTES_TO_GUESS_FROM: u64 = 64 * 1024
+
+/// Tells Vim's keys how the current text is indented. What the file has already counts more than the option.
+priv fn choose_indentation(mut editor: Editor) {
+    let current = editor.current()
+    let text = IndentedText {
+        buffer: editor.buffers[current].id, path: editor.buffers[current].path.clone()
+        filetype: editor.buffers[current].filetype.clone(), indent: editor.options.indent
+    }
+    if editor.indented is .Some(known) && known == text { return }
+    let language = editor.filetype(text.buffer) ?? ""
+    let indent = guess_indent(editor.buffers[current].text) ?? {
+        if text.indent == .Auto { usual_indent(language) } else { text.indent }
+    }
+    let count = if indent is .Spaces { count } { count } else { 0 }
+    editor.vim.options.expandtab = count > 0
+    editor.vim.options.shiftwidth = count
+    editor.vim.options.softtabstop = count
+    editor.vim.indent_rules = indent_rules(language)
+    editor.indented = .Some(move text)
+}
+
+/// Looks by how much lines are deeper than the one before, and takes what is there most often.
+priv fn guess_indent(text: edit.Text) -> Option<Indent> {
+    let start = text.slice(0, text.boundary_before(std.num.min(text.len(), BYTES_TO_GUESS_FROM)))
+    let with_tabs: u64 = 0
+    let with_spaces: u64 = 0
+    // How often a line is so many spaces deeper. A single space is no step: comments have it before a `*`.
+    let steps: Vec<u64> = Vec.filled(9, 0)
+    let depth_before: u64 = 0
+    for line in start.split("\n") {
+        if line.trim().is_empty() { continue }
+        if line.starts_with("\t") {
+            with_tabs += 1
+            continue
+        }
+        let depth = std.text.skip_bytes(line, 0) { byte => byte == ' ' }
+        if depth >= 2 { with_spaces += 1 }
+        if depth >= depth_before + 2 && depth <= depth_before + 8 { steps[depth - depth_before] += 1 }
+        depth_before = depth
+    }
+    if with_tabs > with_spaces { return .Some(.Tabs) }
+    let best: u64 = 0
+    for count in 2..steps.len() { if steps[count] > steps[best] { best = count } }
+    if best == 0 { .None } else { .Some(.Spaces { count: best }) }
+}
+
+/// What most people use in a language. Without a language, a tab stays a tab.
+priv fn usual_indent(language: str) -> Indent {
+    match language {
+        "blood" | "c" | "cpp" | "java" | "dockerfile" | "fish" | "just" | "kotlin" | "php" | "python" | "rust" | "sql" | "swift" | "zig" => .Spaces { count: 4 }
+        "bash" | "cmake" | "css" | "graphql" | "hcl" | "html" | "javascript" | "json" | "lua" | "markdown" | "nix" | "proto" | "ruby"
+        | "toml" | "tsx" | "typescript" | "xml" | "yaml" => .Spaces { count: 2 }
+        _ => .Tabs
+    }
+}
+
+priv fn indent_rules(language: str) -> vim.IndentRules {
+    let brackets = vim.IndentRules { opens: "{ ( [", closes: "} ) ]", comments: "// /*", quotes: "\" ' `" }
+    match language {
+        "c" | "cpp" | "css" | "go" | "java" | "javascript" | "json" | "kotlin" | "proto" | "swift" | "typescript" | "blood" | "zig" => brackets
+        // `'a` is a lifetime and not the start of a text.
+        "rust" => vim.IndentRules { quotes: "\"", ..brackets }
+        "hcl" | "php" => vim.IndentRules { comments: "// # /*", ..brackets }
+        "sql" => vim.IndentRules { comments: "-- /*", ..brackets }
+        "graphql" | "just" | "toml" => vim.IndentRules { comments: "#", ..brackets }
+        "nix" => vim.IndentRules { opens: "{ ( [ let", closes: "} ) ] in", comments: "# /*", quotes: "\"" }
+        "cmake" => vim.IndentRules {
+            opens: "(", starts: "if elseif else foreach while function macro block"
+            closes: ") elseif else endif endforeach endwhile endfunction endmacro endblock", comments: "#"
+        }
+        "fish" => vim.IndentRules {
+            opens: "( [", starts: "if else for while function begin switch", closes: ") ] else end", comments: "#", quotes: "\" '"
+        }
+        "yaml" => vim.IndentRules { ends: ":", comments: "#", ..brackets }
+        "python" => vim.IndentRules { closes: "} ) ] elif else except finally", ends: ":", comments: "#", ..brackets }
+        // Without `(`, because the patterns of `case` only have a `)`.
+        "bash" => vim.IndentRules {
+            opens: "{ then do else", starts: "case", closes: "} fi done esac elif else", comments: "#", quotes: "\" '"
+        }
+        "lua" => vim.IndentRules {
+            opens: "{ ( [ function then do repeat else", closes: "} ) ] end until elseif else", comments: "--", quotes: "\" '"
+        }
+        "ruby" => vim.IndentRules {
+            opens: "{ ( [ do", starts: "begin case class def else elsif ensure for if module rescue unless until when while"
+            closes: "} ) ] end else elsif ensure rescue when", comments: "#", quotes: "\" '"
+        }
+        "html" => vim.IndentRules {
+            opens: "{ <", closes: "} </ />"
+            skips: "<!-- <! <area <base <br <col <embed <hr <img <input <link <meta <param <source <track <wbr"
+        }
+        "xml" => vim.IndentRules { opens: "<", closes: "</ />", skips: "<!-- <! <?" }
+        "tsx" => vim.IndentRules { opens: "{ ( [ <", closes: "} ) ] </ />", has_generics: true, ..brackets }
+        _ => vim.IndentRules {}
+    }
+}

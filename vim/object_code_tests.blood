@@ -1,0 +1,75 @@
+namespace vim
+
+/// Two functions, one inside the other, and some arguments.
+priv const CODE: str = "def one(a, b):\n    def two():\n        return 1\n    return two\n\nx = one(1, 2)\n"
+
+/// What somebody who knows the language would find in `CODE`: how a part begins and ends, and the same for what is inside.
+priv fn code_of(text: edit.Text) -> CodeObjects {
+    let parts: Vec<(CodeKind, str, str, str, str)> = [
+        (.Function, "def one", "return two", "def two", "return two")
+        (.Function, "def two", "return 1", "return 1", "return 1")
+        (.Argument, "a, ", "a, ", "a", "a")
+        (.Argument, ", b", ", b", "b", "b")
+        (.Call, "one(1", "2)", "1, 2", "1, 2")
+    ]
+    let all: Vec<CodeObject> = []
+    let content = text.to_str()
+    for (kind, first, last, inner_first, inner_last) in parts {
+        let start = content.find(first) catch { NotFound { .. } => continue }
+        let after = content[start..content.len()]
+        let end = after.find(last) catch { NotFound { .. } => continue }
+        let inner_start = after.find(inner_first) ?? 0
+        let inner_end = (after.find(inner_last) ?? 0) + inner_last.len()
+        let inner: Option<(u64, u64)> = .Some((start + inner_start, start + std.num.max(inner_start, inner_end)))
+        all.push(CodeObject { kind, start, end: start + end + last.len(), inner })
+    }
+    CodeObjects { revision: 0, all }
+}
+
+/// Presses keys on `CODE`, as an editor would that knows the language. A `|` shows where the cursor is.
+priv fn play_code(written: str) -> str {
+    let state = State.new()
+    let buffer = edit.Buffer.new(1, CODE)
+    let selections = edit.Selections.one(0)
+    for key in keys(written) {
+        if state.wants_code(key) { state.code = CodeObjects { revision: buffer.revision, ..code_of(buffer.text) } }
+        let _ = state.press(key, mut buffer, mut selections)
+        state.code = CodeObjects {}
+    }
+    buffer.text.replace(selections.head(), selections.head(), "|")
+    buffer.text.to_str()
+}
+
+test "text objects for code" {
+    let rest = "\n\nx = one(1, 2)\n"
+    let cases: Vec<(str, str)> = [
+        // From the inner one, from its indentation, and with a count the one around it.
+        ("2jwdaf", "def one(a, b):\n    retu|rn two$rest")
+        ("jdaf", "def one(a, b):\n|    return two$rest")
+        ("2jd2af", "|\nx = one(1, 2)\n")
+        ("2jdif", "def one(a, b):\n    def two():\n|    return two$rest")
+        // In a selection, each one grows it.
+        ("2jvafafd", "|\nx = one(1, 2)\n")
+        ("2jvifafd", "def one(a, b):\n|    return two$rest")
+        // `.` looks for the function at the new place.
+        ("2jdaf.", "|\nx = one(1, 2)\n")
+        ("fadaa", "def one(|b):\n    def two():\n        return 1\n    return two$rest")
+        ("fbciacdef<Esc>", "def one(a, cde|f):\n    def two():\n        return 1\n    return two$rest")
+        ("5jfodiu", "def one(a, b):\n    def two():\n        return 1\n    return two\n\nx = one(|)\n")
+        // There is no class.
+        ("dac", "|$CODE")
+    ]
+    for (written, result) in cases { assert (written.clone(), play_code(written)) == (written.clone(), result.clone()) }
+}
+
+test "only keys that end an object of code need to know about it" {
+    let state = State.new()
+    let buffer = edit.Buffer.new(1, CODE)
+    let selections = edit.Selections.one(0)
+    let asked: Vec<str> = []
+    for key in keys("fadaw\"afadifrarfyaa.caf.") {
+        if state.wants_code(key) { asked.push("${vim.written(state.pending)}${key.name}") }
+        let _ = state.press(key, mut buffer, mut selections)
+    }
+    assert asked == ["dif", "yaa", "caf", "."]
+}

@@ -296,9 +296,13 @@ themselves if you have no edits, and ask if you do.
 
 1. **First picture:** Blood's package `syntax` colours 13 languages line by line, without a tree and without waiting. That covers JSON,
    YAML, TOML and shell, so settings files have colours at once.
-2. **A moment later:** Tree-sitter, for exact colours, folds, indentation and text objects such as "this function". A worker has its own
+2. **A moment later:** Tree-sitter, for exact colours, folds and text objects such as "this function". A worker has its own
    copy of the text and follows the edits. It only colours what a window shows, and some lines above and below.
 3. **While you type:** the colours move along with the text until the worker has answered, about 10 ms later in 1 MB of TypeScript.
+
+**Indentation** needs no tree. Code is incomplete while somebody types it, and a new line can't wait for a worker. So Vim's keys look at
+the line above, with a small table for each language that says what opens and what closes a block. Tabs or spaces, and how many, iv
+finds out from the file.
 
 We bind the C library of Tree-sitter in the package `parser`. Blood's own `tree_sitter` has no full error recovery and only one of the
 external scanners, and code that you are typing is always full of errors. Blood's version can replace the

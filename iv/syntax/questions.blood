@@ -1,0 +1,95 @@
+/// Keys that only a worker can answer, such as `daf` and `zc`: where is the function, and what can be folded here?
+///
+/// The key waits until the worker has answered, and so does everything that is typed after it. In 1 MB of TypeScript, that
+/// takes about 20 ms.
+namespace iv
+
+/// A question to the worker that has no answer yet. There is never more than one.
+priv struct Question {
+    number: u64
+    waiting: Waiting
+    /// What a keymap or a script presses after it. Keys that somebody types wait in `editor.waiting`.
+    next_keys: Vec<vim.Key> = []
+}
+
+/// What goes on with the answer.
+priv enum Waiting {
+    /// A key for Vim, such as the `f` of `daf`.
+    Key { key: vim.Key }
+    /// Folding, with the cursor at a position.
+    Folding { wanted: Folding, position: u64 }
+}
+
+/// Answers false if nobody could say anything about this text.
+priv fn ask_for_objects(mut editor: Editor, key: vim.Key) -> bool {
+    let positions = editor.windows[editor.active].selections.all.map { selection => selection.start() }
+    let .Some(number) = start_question(mut editor, .Key { key: key.clone() }) else { return false }
+    editor.requests.push(.FindObjects { question: number, buffer: editor.windows[editor.active].buffer, positions })
+    true
+}
+
+priv fn ask_for_folds(mut editor: Editor, wanted: Folding) -> bool {
+    let position = editor.windows[editor.active].selections.head()
+    let .Some(number) = start_question(mut editor, .Folding { wanted, position }) else { return false }
+    let place: Option<u64> = if wanted == .Everything { .None } else { .Some(position) }
+    editor.requests.push(.FindFolds { question: number, buffer: editor.windows[editor.active].buffer, position: place })
+    true
+}
+
+/// The number for the question, or nothing if iv doesn't know the language of the text.
+priv fn start_question(mut editor: Editor, move waiting: Waiting) -> Option<u64> {
+    // Somebody who types quickly has changed the text a moment ago, and the worker must hear of that first.
+    send_edits(mut editor)
+    let current = editor.current()
+    if !follow_code(mut editor, current) { return .None }
+    let number = editor.next_question
+    editor.next_question += 1
+    editor.question = .Some(Question { number, waiting: move waiting })
+    .Some(number)
+}
+
+/// Keeps a key of a keymap or a script until the answer is here. Answers false if there is no question.
+priv fn wait_for_answer(mut editor: Editor, key: vim.Key) -> bool {
+    let .Some(question) = move std.mem.take(mut editor.question) else { return false }
+    question.next_keys.push(key.clone())
+    editor.question = .Some(move question)
+    true
+}
+
+/// The question with this number. Nothing if somebody has pressed Ctrl-C, and maybe asked for something else.
+priv fn end_question(mut editor: Editor, number: u64) -> Option<Question> {
+    let .Some(question) = move std.mem.take(mut editor.question) else { return .None }
+    if question.number == number { return .Some(move question) }
+    editor.question = .Some(move question)
+    .None
+}
+
+priv fn take_objects(mut editor: Editor, number: u64, revision: u64, move objects: Vec<vim.CodeObject>) needs { Plugins } {
+    let .Some(question) = end_question(mut editor, number) else { return }
+    let .Key { key } = question.waiting else { return }
+    editor.vim.code = vim.CodeObjects { revision, all: move objects }
+    press_in_vim_now(mut editor, key)
+    editor.vim.code = vim.CodeObjects {}
+    go_on(mut editor, question.next_keys)
+}
+
+priv fn take_folds(mut editor: Editor, number: u64, revision: u64, folds: Vec<Fold>) needs { Plugins } {
+    let .Some(question) = end_question(mut editor, number) else { return }
+    let .Folding { wanted, position } = question.waiting else { return }
+    close_folds(mut editor, wanted, position, revision, folds)
+    go_on(mut editor, question.next_keys)
+}
+
+/// Does what came in the meantime.
+priv fn go_on(mut editor: Editor, next_keys: Vec<vim.Key>) needs { Plugins } {
+    for key in next_keys { press_in_vim(mut editor, key) }
+    tell_plugins(mut editor)
+    // What somebody has typed comes after a macro that still plays.
+    if !editor.vim.is_playing() { handle_waiting(mut editor) }
+}
+
+/// Forgets the key that waits, and all that was typed after it.
+priv fn stop_question(mut editor: Editor) {
+    editor.question = .None
+    editor.waiting = []
+}

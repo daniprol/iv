@@ -45,18 +45,23 @@ priv fn rows_with(
     let most = window.rows + extra_rows
     let rows: Vec<Row> = []
     let line = window.top_line
-    let code = editor.code_highlights(window, line, std.num.min(line + most, vim.shown_lines(text)))
+    let lines: Vec<u64> = []
+    while lines.len() < most && line < vim.shown_lines(text) {
+        lines.push(line)
+        line = ruler.folds.below(line)
+    }
+    let code = editor.code_highlights(window, lines)
     let first_row = window.top_row
-    while rows.len() < most && line < vim.shown_lines(text) {
-        let highlights = code.get_cloned(line - window.top_line) ?? []
-        let shown = Line.read(editor, window, text, line, move highlights, mut ruler, measure)
+    for i in 0..lines.len() {
+        if rows.len() == most { break }
+        let highlights = code.get_cloned(i) ?? []
+        let shown = Line.read(editor, window, text, lines[i], move highlights, mut ruler, measure)
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
             rows.push(shown.row(editor, window, i, side_width, ruler, measure))
         }
         first_row = 0
-        line += 1
     }
     rows
 }
@@ -124,6 +129,13 @@ priv fn Line.row(
     if is_last && is_selected(line.selected, end) && after < edges.right {
         // The newline is selected too.
         row.spans.push(Span { x: after, text: " ", tone: .Plain, is_selected: true })
+    }
+    let hidden_lines = ruler.folds.last(line.number) - line.number
+    if is_last && hidden_lines > 0 {
+        let note = " ⋯ $hidden_lines lines"
+        // In a narrow window, the sign alone says that there is more.
+        if after + measure(note) > edges.right { note = " ⋯" }
+        if after + measure(note) <= edges.right { row.spans.push(Span { x: after, text: note, tone: .Comment }) }
     }
     if is_active(editor, window) {
         let end_x: Option<f64> = if is_last { .Some(std.num.min(after, edges.right - ruler.column())) } else { .None }
