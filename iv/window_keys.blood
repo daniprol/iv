@@ -1,0 +1,105 @@
+/// Keys that are about windows and scrolling. Vim reads them, with the count before them, and the editor looks
+/// them up here.
+namespace iv
+
+pub struct WindowKey {
+    /// As people write them in settings.
+    pub keys: str
+    pub description: str
+    pub run: fn(mut Editor, Option<u64>) -> ()
+}
+
+pub fn window_keys() -> Vec<WindowKey> {
+    let all: Vec<WindowKey> = []
+    all.append_move(split_keys())
+    all.append_move(size_keys())
+    all.append_move(scroll_keys())
+    all.append_move(sideways_keys())
+    all
+}
+
+priv fn run_window_key(mut editor: Editor, keys: str, count: Option<u64>) {
+    let name = without_second_ctrl(keys)
+    if window_keys().find({ key => key.keys == name }) is .Some(key) {
+        let run = key.run
+        run(mut editor, count)
+    }
+}
+
+/// Vim also takes `Ctrl-W Ctrl-V` for `Ctrl-W v`, for people who are slow to let go of Ctrl.
+priv fn without_second_ctrl(keys: str) -> str {
+    let is_twice = keys.starts_with("<C-w><C-") && keys.ends_with(">")
+    if is_twice { "<C-w>${keys[8..keys.len() - 1]}" } else { keys.clone() }
+}
+
+priv fn split_keys() -> Vec<WindowKey> {
+    [
+        WindowKey { keys: "<C-w>s", description: "Opens a second window above this one.", run: { mut editor, _ => editor.split(.Down) } }
+        WindowKey { keys: "<C-w>v", description: "Opens a second window next to this one.", run: { mut editor, _ => editor.split(.Right) } }
+        WindowKey { keys: "<C-w>n", description: "Opens a window with an empty text.", run: { mut editor, _ => editor.run("new") } }
+        WindowKey { keys: "<C-w>q", description: "Closes this window, or quits.", run: { mut editor, _ => editor.run("quit") } }
+        WindowKey { keys: "<C-w>c", description: "Closes this window.", run: { mut editor, _ => editor.run("close") } }
+        WindowKey { keys: "<C-w>o", description: "Closes all other windows.", run: { mut editor, _ => editor.run("only") } }
+        WindowKey { keys: "<C-w>w", description: "Goes to the next window.", run: { mut editor, count => go_to_next(mut editor, count, false) } }
+        WindowKey { keys: "<C-w>W", description: "Goes to the window before this one.", run: { mut editor, count => go_to_next(mut editor, count, true) } }
+        WindowKey { keys: "<C-w>p", description: "Goes back to the window where you were before.", run: { mut editor, _ => go_to_previous(mut editor) } }
+        WindowKey { keys: "<C-w>t", description: "Goes to the first window.", run: { mut editor, _ => go_to_first(mut editor) } }
+        WindowKey { keys: "<C-w>b", description: "Goes to the last window.", run: { mut editor, _ => go_to_last(mut editor) } }
+        WindowKey { keys: "<C-w>h", description: "Goes to the window on the left.", run: { mut editor, count => go_toward(mut editor, count, .Left) } }
+        WindowKey { keys: "<C-w>j", description: "Goes to the window below.", run: { mut editor, count => go_toward(mut editor, count, .Down) } }
+        WindowKey { keys: "<C-w>k", description: "Goes to the window above.", run: { mut editor, count => go_toward(mut editor, count, .Up) } }
+        WindowKey { keys: "<C-w>l", description: "Goes to the window on the right.", run: { mut editor, count => go_toward(mut editor, count, .Right) } }
+        WindowKey { keys: "<C-w><Left>", description: "Goes to the window on the left.", run: { mut editor, count => go_toward(mut editor, count, .Left) } }
+        WindowKey { keys: "<C-w><Down>", description: "Goes to the window below.", run: { mut editor, count => go_toward(mut editor, count, .Down) } }
+        WindowKey { keys: "<C-w><Up>", description: "Goes to the window above.", run: { mut editor, count => go_toward(mut editor, count, .Up) } }
+        WindowKey { keys: "<C-w><Right>", description: "Goes to the window on the right.", run: { mut editor, count => go_toward(mut editor, count, .Right) } }
+    ]
+}
+
+priv fn size_keys() -> Vec<WindowKey> {
+    [
+        WindowKey { keys: "<C-w>x", description: "Exchanges this window and the next one.", run: { mut editor, _ => exchange_windows(mut editor) } }
+        WindowKey { keys: "<C-w>H", description: "Moves this window to the left edge of the screen.", run: { mut editor, _ => move_to_edge(mut editor, .Right, true) } }
+        WindowKey { keys: "<C-w>J", description: "Moves this window to the bottom of the screen.", run: { mut editor, _ => move_to_edge(mut editor, .Down, false) } }
+        WindowKey { keys: "<C-w>K", description: "Moves this window to the top of the screen.", run: { mut editor, _ => move_to_edge(mut editor, .Down, true) } }
+        WindowKey { keys: "<C-w>L", description: "Moves this window to the right edge of the screen.", run: { mut editor, _ => move_to_edge(mut editor, .Right, false) } }
+        WindowKey { keys: "<C-w>=", description: "Makes all windows equally large.", run: { mut editor, _ => make_windows_equal(mut editor) } }
+        WindowKey { keys: "<C-w>+", description: "Makes this window higher.", run: { mut editor, count => grow(mut editor, .Down, count) } }
+        WindowKey { keys: "<C-w>-", description: "Makes this window less high.", run: { mut editor, count => shrink(mut editor, .Down, count) } }
+        WindowKey { keys: "<C-w>>", description: "Makes this window wider.", run: { mut editor, count => grow(mut editor, .Right, count) } }
+        WindowKey { keys: "<C-w><lt>", description: "Makes this window narrower.", run: { mut editor, count => shrink(mut editor, .Right, count) } }
+        WindowKey { keys: "<C-w>_", description: "Makes this window as high as possible, or as high as the count.", run: { mut editor, count => set_size(mut editor, .Down, count ?? std.u64.MAX) } }
+        WindowKey { keys: "<C-w>|", description: "Makes this window as wide as possible, or as wide as the count.", run: { mut editor, count => set_size(mut editor, .Right, count ?? std.u64.MAX) } }
+    ]
+}
+
+priv fn scroll_keys() -> Vec<WindowKey> {
+    [
+        WindowKey { keys: "<C-e>", description: "Scrolls down by one row.", run: { mut editor, count => scroll_rows(mut editor, count, .Down) } }
+        WindowKey { keys: "<C-y>", description: "Scrolls up by one row.", run: { mut editor, count => scroll_rows(mut editor, count, .Up) } }
+        WindowKey { keys: "<C-d>", description: "Scrolls down by half a window.", run: { mut editor, count => scroll_half(mut editor, count, .Down) } }
+        WindowKey { keys: "<C-u>", description: "Scrolls up by half a window.", run: { mut editor, count => scroll_half(mut editor, count, .Up) } }
+        WindowKey { keys: "<C-f>", description: "Scrolls down by a whole window.", run: { mut editor, count => scroll_page(mut editor, count, .Down) } }
+        WindowKey { keys: "<C-b>", description: "Scrolls up by a whole window.", run: { mut editor, count => scroll_page(mut editor, count, .Up) } }
+        WindowKey { keys: "<PageDown>", description: "Scrolls down by a whole window.", run: { mut editor, count => scroll_page(mut editor, count, .Down) } }
+        WindowKey { keys: "<PageUp>", description: "Scrolls up by a whole window.", run: { mut editor, count => scroll_page(mut editor, count, .Up) } }
+        WindowKey { keys: "zt", description: "Scrolls so that the cursor is at the top.", run: { mut editor, count => scroll_cursor_to(mut editor, count, .Top) } }
+        WindowKey { keys: "zz", description: "Scrolls so that the cursor is in the middle.", run: { mut editor, count => scroll_cursor_to(mut editor, count, .Middle) } }
+        WindowKey { keys: "zb", description: "Scrolls so that the cursor is at the bottom.", run: { mut editor, count => scroll_cursor_to(mut editor, count, .Bottom) } }
+        WindowKey { keys: "z<CR>", description: "Like zt, and goes to the first character of the line.", run: { mut editor, count => scroll_line_to(mut editor, count, .Top) } }
+        WindowKey { keys: "z.", description: "Like zz, and goes to the first character of the line.", run: { mut editor, count => scroll_line_to(mut editor, count, .Middle) } }
+        WindowKey { keys: "z-", description: "Like zb, and goes to the first character of the line.", run: { mut editor, count => scroll_line_to(mut editor, count, .Bottom) } }
+    ]
+}
+
+/// These only do something if lines don't wrap.
+priv fn sideways_keys() -> Vec<WindowKey> {
+    [
+        WindowKey { keys: "zh", description: "Scrolls to the left by one column.", run: { mut editor, count => scroll_sideways(mut editor, count ?? 1, .Left) } }
+        WindowKey { keys: "zl", description: "Scrolls to the right by one column.", run: { mut editor, count => scroll_sideways(mut editor, count ?? 1, .Right) } }
+        WindowKey { keys: "zH", description: "Scrolls to the left by half a window.", run: { mut editor, _ => scroll_half_sideways(mut editor, .Left) } }
+        WindowKey { keys: "zL", description: "Scrolls to the right by half a window.", run: { mut editor, _ => scroll_half_sideways(mut editor, .Right) } }
+        WindowKey { keys: "zs", description: "Scrolls so that the cursor is at the left edge.", run: { mut editor, _ => scroll_cursor_to_side(mut editor, .Left) } }
+        WindowKey { keys: "ze", description: "Scrolls so that the cursor is at the right edge.", run: { mut editor, _ => scroll_cursor_to_side(mut editor, .Right) } }
+    ]
+}

@@ -51,8 +51,8 @@ Other workstreams build on these, so they come first. They are in the code now, 
 |:--|:--|
 | `edit` | `Text`, `Side`, `Change { start, end, added }`, `Edit { changes }`, `Selection { anchor, head }`, `Selections { all, main }`, `Marks`, `Restored`, `Buffer` with `apply`, `end_step`, `undo` and `redo` |
 | `vim` | `Mode`, `Key`, `keys("dw<Esc>")`, `State`, `Outcome`, and `State.press(key, mut buffer, mut selections) -> Outcome` |
-| `iv` | `Editor`, `Window`, `Input`, `Request`, `Reply`, `Keymap`, `ScriptCall`, `service Plugins`, and the lists of commands and options |
-| `view` | `Tone`, `Span`, `Cursor`, `Row`, and `rows(editor, window, width, height, measure) -> Vec<Row>` |
+| `iv` | `Editor`, `Window`, `Layout`, `Ruler`, `Input`, `Request`, `Reply`, `Keymap`, `ScriptCall`, `service Plugins`, and the lists of commands and options |
+| `view` | `Tone`, `Span`, `Cursor`, `Row`, `StatusLine`, and `picture(mut editor, column_width, extra_rows, measure) -> Picture`, which has everything that a frontend draws |
 | `script` | `Engine.new()`, and `Engine.run(mut editor, source, name)`, which answers the message if something went wrong. `Engine.run_calls(mut editor)`. No type of luna is visible |
 | `workers` | Two channels, one for requests and one for replies. `work` runs on another thread, `submit` and `next_reply` in the main loop |
 
