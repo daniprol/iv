@@ -60,6 +60,34 @@ priv fn run_program(job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopp
     }
 }
 
+/// Starts the window in a program of its own, which goes on when we end. Answers what went wrong, if something did.
+priv fn open_desktop(path: Option<str>) -> Option<str> needs { std.sys.Process } {
+    let program = std.sys.command(desktop_program())
+    if path is .Some(file) { std.sys.arg(mut program, file) }
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .Null
+    options.stderr = .Null
+    options.detached = true
+    try {
+        let child = std.sys.spawn_io(program, options)?
+        match move std.sys.IoChild.detach(move child) {
+            .Ok(_) => {}
+            // Only possible on Windows.
+            .Err(std.sys.IoDetachError { child, .. }) => std.sys.IoChild.abort(move child)
+        }
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some("Can't start iv-window: ${reason(kind)}. It comes with the installer.")
+    }
+}
+
+/// In a window, this very program. An app on a Mac isn't in the `PATH`. In a terminal, `iv-window` from the `PATH`.
+priv fn desktop_program() -> str needs { std.sys.Process } {
+    let own = std.sys.Process.self_path() ?? ""
+    if iv.short_name(own) == "iv-window" { own } else { "iv-window" }
+}
+
 /// Gives the program its input and collects its output, until it ends or has to stop.
 priv fn talk(mut child: std.sys.IoChild, job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>) -> iv.JobResult
     needs { std.sys.Process } {

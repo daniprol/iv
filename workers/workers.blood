@@ -57,7 +57,7 @@ pub fn work(
     defer std.sync.Channel.release(for_comparing)
     // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
     // and each task takes one.
-    let waiting = std.sync.Channel.unbounded<WaitingJob>()
+    let waiting = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(waiting)
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
@@ -68,8 +68,8 @@ pub fn work(
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         while next_request(to_workers) is .Some(request) {
-            if request is .StartJob { job, work } {
-                let _ = waiting.try_send(WaitingJob { job, work: work.clone() })
+            if request is .StartJob { .. } | .OpenDesktop { .. } {
+                let _ = waiting.try_send(move request)
                 forget_ended_tasks(mut jobs)
                 jobs.push_linear(fork { do_waiting_job(waiting, stopped, from_workers, wake) })
             } else if request is .StopJob { job } {
@@ -95,15 +95,17 @@ pub fn work(
     }
 }
 
-priv struct WaitingJob { job: u64, work: iv.Job }
-
 priv fn do_waiting_job(
-    waiting: std.sync.Channel<WaitingJob>, stopped: std.sync.Mutex<Stopped>,
+    waiting: std.sync.Channel<iv.Request>, stopped: std.sync.Mutex<Stopped>,
     from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Process } {
     // There is one for each task, so this never waits.
-    let .Ok(WaitingJob { job, work }) = waiting.try_recv() else { return }
-    reply(.JobEnded { job, result: do_job(job, work, stopped) }, from_workers, wake)
+    let .Ok(request) = waiting.try_recv() else { return }
+    if request is .StartJob { job, work } {
+        reply(.JobEnded { job, result: do_job(job, work, stopped) }, from_workers, wake)
+    } else if request is .OpenDesktop { path } && open_desktop(path) is .Some(problem) {
+        reply(.DesktopFailed { problem }, from_workers, wake)
+    }
 }
 
 /// Waits for a request. Nothing means that the channel is closed and empty.
