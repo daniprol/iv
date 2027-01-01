@@ -8,7 +8,7 @@ listed there.
 
 ```text
  0 Foundation ──► 1 First usable editor ──► 2 Daily driver ──► 3 Yours ──► 4 Beyond
-   one thread       seven at a time           five               four        four
+   one thread       seven at a time            six               four        four
 ```
 
 ## Step 0: the foundation
@@ -98,6 +98,8 @@ in "later" for normal, insert and visual mode except what needs another workstre
 Rows: tabs, wrapping, wide characters, control characters, horizontal scrolling, cursor line, selections, `scrolloff`. Splits, status line, command line,
 messages. Mouse, paste, clipboard, cursor shapes, resizing, `Ctrl-Z`.
 
+For K, J and N: wrapping between words with the indent kept (`linebreak`, `breakindent`), and a box that floats over the text, for pickers, completion and help cards.
+
 **Done when** everything from step 0 works in a terminal of any size, `:split` and `:vsplit` work, tests compare the rows, and a key takes less than 2 ms in a file of 1 MB.
 
 ### D. Desktop, first part — owns `window/`, `app_window/`
@@ -113,6 +115,8 @@ If this session has no screen, it says so early. Somebody's own computer can run
 
 `iv.opt`, `iv.keymap`, `iv.cmd`, `iv.on`, `iv.api` for buffers, windows and marks, `require`. Functions that wait, as coroutines, starting with `iv.fs` and
 `iv.run`. Step limits. Errors with file and line, shown in the editor. `.iv.lua` of a project, after asking. `:source` and reloading.
+
+For N: every function is registered with its name, arguments and description, as data that the editor can read. Options, keymaps and commands remember the file and the line that set them.
 
 Early on: test luna hard. Write three plugins that people really use, for example surround, comment and autopairs, and time them. Keep the files that talk to luna few, so that changing the Lua stays a change of one package.
 
@@ -145,6 +149,7 @@ machine, several runs. The comparison with Neovim, Helix and Zed.
 | J | **Language servers.** Starting and restarting, diagnostics, hover, definition, references, rename, code actions, completion, inlay hints | `lsp/`, `workers/servers/`, `iv/language/` | A, E, F | It works with `gopls`, `rust-analyzer`, TypeScript, Pyright and Blood's server, and a server that hangs is not noticed while typing |
 | K | **Picker.** Files, buffers, text, symbols, commands. Uses Blood's `fuzzy` and `walk` | `iv/picker/`, `workers/search/` | C, F | In a folder with 100,000 files the first results show within 50 ms, and typing never waits |
 | L | **Git signs,** as a Blood plugin. Signs, preview, stage and undo a hunk, blame | `plugins/git_signs/`, `workers/changes/` | A, C, F | It needs nothing that other plugins can't use |
+| N | **Help.** Search with preview, pages with contents and links, cards on `K`, `:describe`, your values and keys, which-key popup, the tool that checks pages. Design: [help-design.md](help-design.md) | `docs/help/`, `iv/help/`, `tools/help/`, `tests/help/` | C, E, K | 200 searches, half of them in the words of Vim users, have the right page among the first three; every option, command and Lua function has an entry; every example runs; somebody new to iv changes three settings with nothing but the help |
 
 **Step 2 is done when** we use iv for a week instead of Neovim, and write down what was missing.
 
@@ -153,7 +158,7 @@ machine, several runs. The comparison with Neovim, Helix and Zed.
 | | Workstream | Owns | Done when |
 |:--|:--|:--|:--|
 | M | **Plugins.** `iv.pack` with lock file and loading on first use. `iv build` for Blood plugins. A template for each kind | `iv/pack/`, `workers/pack/`, `tools/build/` | 50 waiting plugins cost 1 ms, and somebody who knows no Blood can build the template plugin |
-| N | **Help.** Help pages with search, `:describe`, which-key popup, website, "coming from Neovim", "learn Blood with iv" | `docs/`, `iv/help/` | Every command and option has a page that is written from the code |
+| Q | **Learning iv.** The website with mdBook, "your first ten minutes", "coming from Neovim", "learn Blood with iv", pages from plugins in the search | `docs/help/`, `.github/` for the website | The website has the same pages as iv, and somebody who uses Neovim has moved their settings with the guide alone |
 | O | **Desktop, all of it.** Everything that the terminal can do, fonts, menus, files dropped on the window, packages for macOS and Linux, then Windows | `window/` | Step 2 works in the window, and the limit for its start holds |
 | P | **Files as text, and a terminal.** Directories that you edit. A terminal in a window, with Blood's `vt` and `pty` | `iv/directory/`, `iv/terminal/` | A hundred files renamed with `:s` and `:w`, after a preview; `htop` looks right |
 
@@ -183,5 +188,6 @@ We plan these in detail when step 3 is close. Each gets a page in `docs/` first.
 
 1. `tools/check.sh` passes, with tests for what is new.
 2. Somebody tried it in the running program, and not only in a test.
-3. New commands, options and Lua functions have their description.
+3. New commands, options and Lua functions have their description. Its first sentence is enough on its own.
+   A feature that people see has a page in `docs/help/`, from step 1 on. [How to write one](help-design.md#writing-a-page).
 4. A reader who doesn't know Blood can follow the code. If you had to explain it in the pull request, explain it in the code.

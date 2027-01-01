@@ -10,7 +10,7 @@ Use the skill `iv-code` for the code itself. This is the list of parts, so that 
 ## A command
 
 1. A function that gets `mut editor: iv.Editor` and changes it. No screen, no files.
-2. One entry in the list of commands of its folder: name, description for `:describe`, arguments, function.
+2. One entry in the list of commands of its folder: name, description for the help, arguments, function. The first sentence of a description is enough on its own.
 3. A key, if it deserves one, in the default keymaps. Look first whether Neovim uses that key.
 4. A test that runs the command by its name.
 
@@ -33,7 +33,7 @@ Lua, the command line and keymaps find commands by name, so there is nothing to 
 
 1. An ordinary Blood function in `script/`, with ordinary types. Types of luna stay in the few files that talk to it.
 2. If it takes time, it pauses the script. It never blocks.
-3. A description, and a test that is a Lua script.
+3. Its name, arguments and description, where it is registered, and a test that is a Lua script.
 
 ## An event for plugins
 
@@ -45,4 +45,4 @@ Lua, the command line and keymaps find commands by name, so there is nothing to 
 
 1. A folder of its own in `iv/`, with one struct for its state. One field in `Editor`, one line in `iv/commands.blood`.
 2. Could it be a plugin? If it can, build it as one. That shows whether our API is good enough.
-3. A page in `docs/`, written for users.
+3. A page in `docs/help/`, written for users. The format is in `docs/help-design.md`, under "Writing a page".

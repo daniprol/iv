@@ -320,6 +320,8 @@ These are limits that the build checks. A change that breaks one doesn't get mer
 | Terminal, file of 100 MB: you can edit | 100 ms |
 | A key until the new picture is written, 1 MB file with Tree-sitter | 2 ms, worst of 1,000 |
 | 50 Lua plugins that wait to be used | 1 ms more at start |
+| `:help`, first time: until you can type | 10 ms |
+| Help search, 1 MB of pages: a letter until the new results | 2 ms |
 | Memory with one small file | 30 MB |
 
 To show a huge file at once, iv reads the first part, draws it, and loads the rest before you can change anything.
@@ -337,9 +339,12 @@ We also measure Neovim, Helix and Zed in the same way and publish the numbers, i
 
 ## Documentation
 
-Pages are Markdown in `docs/`. The same files are `:help` inside iv, searched with the picker, and a website made with an
-existing tool. Every command and option has its description in the code, next to its definition. `:describe` shows that, along with
-the current value and the line of Lua that set it. The help pages for commands and options are written from the same descriptions.
+Help inside iv has to be better than a browser tab. You find a page in your own words, every result has a preview, and a page shows your values and your keys.
+`K` shows a card first and the page second. [help-design.md](help-design.md) describes it.
+
+Pages for users are Markdown in `docs/help/`. They are part of the program, and an existing tool, mdBook, makes the website from the same files.
+Every option, command and Lua function has its description in the code, next to its definition. iv makes the reference from these descriptions, along with the current
+value and the line of Lua that set it.
 
 ## What changed since 0.3
 
@@ -355,7 +360,7 @@ the current value and the line of Lua that set it. The help pages for commands a
 | Wrapping in the core | `view` wraps with the frontend's measure | Proportional fonts |
 | QUIC, "pure Blood" | SSH first, much later | The package is C |
 | 13 packages, 3 apps | 10 packages, 2 more later | Walls where permissions differ |
-| Own generator for the docs | An existing tool | Not our job |
+| Own generator for the docs | An existing tool for the website, a reader inside iv | HTML is not our job, [reading in iv](help-design.md) is |
 | "Modal FSM" | A package, a grammar and Neovim as the judge | It's the biggest part |
 | Weeks | A "done when" for every step | Honest about what we know |
 
