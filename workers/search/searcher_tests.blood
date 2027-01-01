@@ -10,7 +10,7 @@ priv fn found_for(kind: iv.SearchKind, folder: str, query: str) -> iv.Reply need
 }
 
 priv fn texts_of(reply: iv.Reply) -> Vec<str> {
-    if reply is .SearchFound { items, .. } { items.map { item => item.text.clone() } } else { [] }
+    if reply is .SearchFound { items, .. } { items.map { item => if item.detail.is_empty() { item.text.clone() } else { "${item.detail}: ${item.text}" } } } else { [] }
 }
 
 priv fn make_files(files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -55,8 +55,9 @@ test "people see paths without the folder that iv works in" {
             let searcher = Searcher { files: no_files() }
             let query = if kind == .Files { "a.txt" } else { "word" }
             take_search_request(mut searcher, .Search { search: 1, kind, start: "/p", folder: folder.clone(), query }, Folders {})
-            let .SearchFound { items, .. } = search_one_step(mut searcher) else { assert false; return }
-            assert items[0].text == text
+            let found = search_one_step(mut searcher)
+            assert texts_of(found) == [text.clone()]
+            let .SearchFound { items, .. } = found else { assert false; return }
             let path = match items[0].choice {
                 .Open { path } | .GoTo { path, .. } => path.clone()
                 _ => ""
@@ -128,5 +129,63 @@ test "a preview has the lines around the one that was found" {
             let .PreviewRead { lines: shown, .. } = read_preview(WantedPreview { path: path.clone(), line }) else { assert false; return }
             assert shown[0] == expected
         }
+    }
+}
+
+test "files that somebody had open come first, without the one that is open" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_files([
+            ("/p/.gitignore", "notes.txt\n"), ("/p/a.txt", ""), ("/p/b.txt", ""), ("/p/c.txt", ""), ("/p/notes.txt", ""), ("/other/d.txt", "")
+            ("/state/recent", "{\"files\":[\"/p/gone.txt\",\"/p/notes.txt\",\"/p/c.txt\",\"/other/d.txt\",\"/p/b.txt\"]}")
+        ])?
+        let searcher = Searcher { files: no_files() }
+        let request = iv.Request.Search {
+            search: 1, kind: .Files, start: "/p", folder: "", query: "txt", recent: ["/p/b.txt", "/p/c.txt"], open: "/p/b.txt"
+        }
+        take_search_request(mut searcher, request, Folders { recent: .Some("/state/recent") })
+        // `notes.txt` is ignored by Git, but somebody wanted it.
+        assert texts_of(search_one_step(mut searcher)) == ["c.txt", "notes.txt", "a.txt", "b.txt"]
+    }
+}
+
+test "a pattern finds lines, and filters say in which files" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_files([
+            ("/p/src/a.py", "def open_file():\nopened = 1\nOPEN\n"), ("/p/src/b.js", "open()  // $5\n\nreopen")
+            ("/p/tests/a.py", "open_file()\n"), ("/p/notes.md", "Nothing is open. a -- b\n")
+        ])?
+        let cases: Vec<(str, Vec<str>)> = [
+            ("/^open", ["/p/src/a.py:2: opened = 1", "/p/src/a.py:3: OPEN", "/p/src/b.js:1: open()  // $5", "/p/tests/a.py:1: open_file()"])
+            ("/open$ -- src/", ["/p/src/a.py:3: OPEN", "/p/src/b.js:3: reopen"])
+            ("/OPEN", ["/p/src/a.py:3: OPEN"])
+            ("/open_\\S+ -- *.py !tests/", ["/p/src/a.py:1: def open_file():"])
+            ("open -- *.md *.js", ["/p/notes.md:1: Nothing is open. a -- b", "/p/src/b.js:1: open()  // $5", "/p/src/b.js:3: reopen"])
+            ("open -- !*.py !.js", ["/p/notes.md:1: Nothing is open. a -- b"])
+            // What matches over the end of a line doesn't count.
+            ("/opened[^x]+OPEN", [])
+            ("/x*", [])
+            ("/", [])
+            ("open -- nowhere", [])
+        ]
+        for (query, expected) in cases {
+            let found = texts_of(found_for(.Text, "/p", query))
+            found.sort()
+            assert (query.clone(), found) == (query.clone(), expected.clone())
+        }
+        let .SearchFound { problem, items, .. } = found_for(.Text, "/p", "/open(") else { assert false; return }
+        assert problem.starts_with("This pattern doesn't work yet: ") && items.is_empty()
+        let .SearchFound { items: in_b, .. } = found_for(.Text, "/p", "/o(p)en") else { assert false; return }
+        assert in_b[0].matched.len() == 1
+    }
+}
+
+test "text that isn't saved yet is found, and not what is in the file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_files([("/p/a.txt", "old word"), ("/p/b.txt", "other word")])?
+        let searcher = Searcher { files: no_files() }
+        let unsaved = iv.UnsavedText { path: "/p/a.txt", text: edit.Text.from_str("x\nnew word") }
+        take_search_request(mut searcher, .Search { search: 1, kind: .Text, start: "/p", folder: "", query: "", unsaved: [unsaved] }, Folders {})
+        take_search_request(mut searcher, .Search { search: 2, kind: .Text, start: "/p", folder: "", query: "word" }, Folders {})
+        assert texts_of(search_one_step(mut searcher)) == ["a.txt:2: new word", "b.txt:1: other word"]
     }
 }

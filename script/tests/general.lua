@@ -70,6 +70,8 @@ test("iv.picker opens the lists of iv", function()
   iv.picker.text("docs")
   iv.picker.buffers()
   iv.picker.commands()
+  iv.picker.word()
+  iv.picker.last()
 end)
 
 test("iv.picker.open and iv.picker.choose say what is wrong", function()
