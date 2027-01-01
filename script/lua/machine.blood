@@ -34,7 +34,7 @@ priv struct Handler { event: str, function: u64 }
 
 /// What a script waits for.
 @derive(Copy, Eq, Show)
-priv enum Wait { Job { job: u64 }, Key, Motion }
+priv enum Wait { Job { job: u64 }, Key, Motion, Choice }
 
 /// What a script gets when it starts or goes on.
 priv enum Given {
@@ -45,6 +45,8 @@ priv enum Given {
     Key { key: vim.Key }
     /// Empty if somebody has pressed Escape instead.
     Picked { all: Vec<vim.Picked> }
+    /// The place of an item in the list of `iv.picker.choose`, from 0. Nothing if somebody has closed the list.
+    Chosen { place: Option<u64> }
 }
 
 /// How far a script came.
@@ -61,19 +63,16 @@ priv struct PausedScript { coroutine: luna.Pin }
 
 priv struct Machine {
     vm: luna.Vm<World>
-    /// How much memory was in use after the last look for garbage.
-    clean_size: u64 = 0
 }
 
-/// What one call may do before we stop it. An empty endless loop ends after 20 ms. A script with slow work in
-/// its loop, such as searching large texts, can take a few seconds.
-priv const STEPS: u64 = 10_000_000
-/// How much memory all scripts may use together, in bytes. One that doubles a text again and again can have three
-/// times as much for a moment.
+/// How long one call may take before we stop it, in milliseconds. Nobody can type meanwhile.
+priv const LONGEST_CALL: u64 = 1000
+/// How much memory all scripts may use together, in bytes. One that changes a very long text again and again can have
+/// twice as much for a moment.
 priv const MEMORY: u64 = 256_000_000
 
 priv fn new_machine(folders: Folders) -> Machine {
-    let limits = luna.Limits { steps: STEPS, memory: MEMORY }
+    let limits = luna.Limits { milliseconds: LONGEST_CALL, memory: MEMORY }
     let world = World { editor: iv.Editor.new(), folders: folders.clone() }
     let vm = luna.Vm.with_options(move world, luna.Options { limits })
     add_functions(mut vm)
@@ -129,8 +128,8 @@ priv fn paused(mut machine: Machine, script: PausedScript) -> Progress {
 
 priv fn explain(mut vm: luna.Vm<World>, error: luna.Error) -> str {
     let message = vm.explain(error)
-    if error.is_limit && message.ends_with("too many steps") {
-        return "${message.replace("too many steps", "")}this script ran for too long, so iv stopped it. Is there an endless loop?"
+    if error.limit == .Some(.Time) {
+        return "${message.replace("took too long", "")}this script ran for too long, so iv stopped it. Is there an endless loop?"
     }
     message
 }
@@ -138,15 +137,6 @@ priv fn explain(mut vm: luna.Vm<World>, error: luna.Error) -> str {
 /// The functions that want to hear of an event.
 priv fn handlers_of(machine: Machine, event: iv.ScriptEvent) -> Vec<u64> {
     machine.vm.world.handlers.filter { handler => handler.event == event.name }.map { handler => handler.function }
-}
-
-/// Looks for garbage, if scripts have made much since the last time. Otherwise luna does it itself in the middle of
-/// some script, and the key that started it takes longer. Call this when there is nothing else to do.
-priv fn tidy(mut machine: Machine) {
-    let size = machine.vm.state.heap.bytes
-    if size < 1_000_000 || size < machine.clean_size + machine.clean_size / 4 { return }
-    machine.vm.state.collect()
-    machine.clean_size = machine.vm.state.heap.bytes
 }
 
 /// Exchanges the editor with the one in the machine. Scripts change what the machine owns, so the editor
