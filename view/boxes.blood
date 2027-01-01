@@ -15,6 +15,9 @@ pub struct BoxPicture {
     pub shares: SharedEdge = SharedEdge.Nothing
     /// Rows where the right line of the frame is thick. They say which part of a longer list this is.
     pub mark: Option<ScrollMark> = .None
+    /// It belongs to a place in the text and has no title, so the rows of its frame are empty. A frontend that can draw parts of rows
+    /// may make it a little lower.
+    pub is_low: bool = false
 }
 
 /// Counts from the first row inside of the frame.
@@ -55,6 +58,24 @@ priv fn box_pictures(editor: iv.Editor, windows: Vec<WindowPicture>, last: LastL
     all
 }
 
+/// A cursor must not blink in the middle of a box that lies above it.
+priv fn hide_covered_cursors(mut windows: Vec<WindowPicture>, boxes: Vec<BoxPicture>, column_width: f64) {
+    for window in mut windows {
+        for i in 0..window.rows.len() {
+            let row = window.place.row + i
+            let start = window.place.column
+            window.rows[i].cursors.retain { cursor =>
+                let column = start + (cursor.x / column_width).to_u64()
+                !boxes.any { box => box.place.covers(column, row) }
+            }
+        }
+    }
+}
+
+priv fn BoxPlace.covers(place: BoxPlace, column: u64, row: u64) -> bool {
+    column >= place.column && column < place.column + place.columns && row >= place.row && row < place.row + place.rows
+}
+
 /// Nothing if there is no room for the box. `before` are the boxes that have their place already.
 priv fn box_picture(
     editor: iv.Editor, box: iv.FloatingBox, before: Vec<BoxPicture>, windows: Vec<WindowPicture>, column_width: f64, measure: str -> f64,
@@ -75,6 +96,7 @@ priv fn box_picture(
     let place = BoxPlace { column: 0, row: 0, columns, rows: count + ENDS }
     .Some(BoxPicture {
         place: placed(place, box.anchor, room, cursor_cell(windows, column_width))
+        is_low: box.title.is_empty() && box.anchor is .Text { .. } | .Beside | .Cursor
         title: start_of(box.title, (columns - SIDES).to_f64() * column_width, measure)
         rows: rows.slice(first, first + count)
         selected_row: selected.map { move line => line - first }

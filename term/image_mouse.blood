@@ -1,0 +1,45 @@
+/// The mouse on an image. A terminal only says in which cell it is, so an image moves by whole cells.
+namespace term
+
+/// Where the image is that the mouse is about. Nothing if it is about something else.
+priv fn place_of_image(screen: Screen, editor: iv.Editor, column: u32, row: u32, is_drag: bool) -> Option<iv.Place> {
+    // Until we know the size of a cell, the terminal shows no images.
+    if screen.images.size.cell_width == 0 { return .None }
+    let .Some(picture) = screen.picture else { return .None }
+    // Who drags an image may leave its window.
+    let active = editor.windows[editor.active].id
+    let index = if is_drag {
+        picture.windows.find_index { window => window.id == active }
+    } else {
+        picture.window_at(column.to_u64(), row.to_u64())
+    }
+    let .Some(i) = index else { return .None }
+    if picture.windows[i].pieces.is_empty() { .None } else { .Some(picture.windows[i].place) }
+}
+
+/// The hand holds the image and takes it along.
+priv fn drag_image(place: iv.Place, from: (u32, u32), to: (u32, u32), size: Size) -> iv.Input {
+    .MoveImage {
+        window: place.window
+        x: (from.0.to_f64() - to.0.to_f64()) * size.cell_width.to_f64()
+        y: (from.1.to_f64() - to.1.to_f64()) * size.cell_height.to_f64()
+    }
+}
+
+/// Moves the image, or zooms it at the mouse if Ctrl is held.
+priv fn turn_wheel_on_image(place: iv.Place, mouse: (u32, u32), kind: u8, mods: u8, size: Size) -> iv.Input {
+    let is_up = kind == terminal.MOUSE_SCROLL_UP
+    if mods & terminal.MOD_CTRL != 0 {
+        // The middle of the cell where the mouse is.
+        return .ZoomImage {
+            window: place.window, direction: if is_up { .Up } else { .Down }
+            x: (mouse.0.to_f64() - place.column.to_f64() + 0.5) * size.cell_width.to_f64()
+            y: (mouse.1.to_f64() - place.row.to_f64() + 0.5) * size.cell_height.to_f64()
+        }
+    }
+    let distance = WHEEL_ROWS.to_f64() * size.cell_height.to_f64()
+    let down = if is_up { -distance } else { distance }
+    // With Shift, a wheel goes sideways.
+    if mods & terminal.MOD_SHIFT != 0 { return .MoveImage { window: place.window, x: down, y: 0.0 } }
+    .MoveImage { window: place.window, x: 0.0, y: down }
+}

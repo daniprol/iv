@@ -11,6 +11,8 @@
 ## Files and text
 
 - [Opening and saving files](guides/files.md)
+- [Images](guides/images.md)
+- [Changing folders like text](guides/folders.md)
 - [Finding files and text](guides/picker.md)
 - [Projects and recent files](guides/projects.md)
 - [Going back to a place](guides/going-back.md)

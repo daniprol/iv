@@ -136,8 +136,13 @@ All of these are from Blood 0.0.30.
 | Go through what a function answers, `for key in vim.keys(..)`, and keep the items | `moved_read_param` | `for key in move vim.keys(..)` |
 | Read a variable such as HOME in a `fork` | `worker_violation`: the C function behind it isn't safe there | Read it before the `fork`, as `workers.folders()` does |
 | Change something inside an `Option` | There is no `is .Some(mut x)` | A struct with its own "nothing", such as `Picker.is_open`. Or `.clone()` it, change it, and put it back |
+| Start a child of a `ui` view left of its parent, with negative padding | Nothing happens: `ui` takes 0 instead | A `col` with `align: .End, justify: .End` that ends where the child ends. `window/image.blood` does |
+| Align the children of a `ui` `stack` | `align` does nothing there, only in a `row` and a `col` | A `col` around the child |
+| Use a `fails` result in a `catch` with one last arm for the rest | `name: Type =>` is a `syntax_error` | A name alone: `other => ..` |
 
 Found another one? Add a line.
 | Answer `.None`, `.Lines` or a stored function from an `if` or `match` | Blood doesn't know the type | Say it: `let place: Option<u64> = if ..` |
 | Match a range, `'a'..'z'` | There are no such patterns | Compare in an `if`, or list the cases |
 | Show a value when an `assert` fails | `assert` takes no message | `assert (if is_right { "" } else { details }) == ""`, because both sides of `==` are shown |
+| Keep a closure that uses a variable around it, `let short = { path => .. base .. }` | `unsupported closure` | Write it where you call it, or a `priv fn` with one more parameter |
+| Put a range into a struct or a signature, `std.Range<u64>` | The type is refused | A small struct of your own, such as `NewLines { first, end }` |
