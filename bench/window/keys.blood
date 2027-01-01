@@ -1,0 +1,81 @@
+/// How long the window of iv needs from a key until the picture is handed over.
+namespace window_bench
+
+priv const KEYS: u64 = 1000
+priv const STEPS: u64 = 300
+/// More than most screens have.
+priv const COLUMNS: u64 = 200
+priv const ROWS: u64 = 60
+
+priv fn measure_keys() -> u8 needs { std.sys.Clock, std.sys.Stdio, ThreadClock, ui.WindowHost } {
+    provide { iv.Plugins.Last } {
+        let screen = window.open_with_size(COLUMNS, ROWS)
+        defer screen.close()
+        if !screen.is_open() { return 2 }
+        let line = "let some_name = another_name + 12345 // and a comment, so that there is something to draw in most columns of it\n"
+        let editor = iv.Editor.new(line.repeat(1_000_000 / line.len()))
+        editor.is_desktop = true
+        editor.press_keys("5000Gi")
+        for _i in 0..20 { screen.draw(mut editor) }
+
+        let keys = Times {}
+        for i in 0..KEYS {
+            let started = now()
+            // A new line now and then, because then everything below moves.
+            editor.handle(.Key { key: vim.Key.new(if i % 40 == 39 { "Enter" } else { "x" }) })
+            screen.draw(mut editor)
+            add_time(mut keys, started)
+        }
+        tell("a key", mut keys)
+
+        editor.press_keys("<Esc>gg")
+        let steps = Times {}
+        for _i in 0..STEPS {
+            let started = now()
+            editor.scroll(editor.windows[0].id, 3, .Down)
+            screen.draw(mut editor)
+            add_time(mut steps, started)
+        }
+        tell("a step of scrolling", mut steps)
+        0
+    }
+}
+
+/// In nanoseconds. `work` is what this thread has done itself. The rest of `all` is waiting for the graphics card, or for the
+/// processor if it has to do the work of one.
+priv struct Times { all: Vec<u64> = [], work: Vec<u64> = [] }
+
+priv struct Moment { clock: u64, work: u64 }
+
+/// The clock of the system that only goes on while this thread works. Blood's `std` keeps it for itself.
+priv extern service ThreadClock { fn read(clock: i32, mut time: Time) -> i32 = "clock_gettime" }
+
+@repr(C) @derive(Copy)
+priv struct Time { seconds: i64, nanoseconds: i64 }
+
+priv fn now() -> Moment needs { std.sys.Clock, ThreadClock } {
+    let time = Time { seconds: 0, nanoseconds: 0 }
+    let thread_clock: i32 = if std.os.macos() { 16 } else { 3 }
+    let _ = ThreadClock.read(thread_clock, mut time)
+    Moment { clock: std.sys.Clock.now(), work: (time.seconds * 1_000_000_000 + time.nanoseconds).to_u64() }
+}
+
+priv fn add_time(mut times: Times, started: Moment) needs { std.sys.Clock, ThreadClock } {
+    let ended = now()
+    times.all.push(ended.clock - started.clock)
+    times.work.push(ended.work - started.work)
+}
+
+priv fn tell(name: str, mut times: Times) needs { std.sys.Stdio } {
+    tell_list(name, mut times.all)
+    tell_list("$name, work of iv", mut times.work)
+}
+
+/// Microseconds: the median, what 99 of 100 stay below, and the worst.
+priv fn tell_list(name: str, mut times: Vec<u64>) needs { std.sys.Stdio } {
+    times.sort()
+    let last = times.len() - 1
+    std.sys.Stdio.eprintln("$name, median: ${times[last / 2] / 1000}")
+    std.sys.Stdio.eprintln("$name, 99 of 100: ${times[last * 99 / 100] / 1000}")
+    std.sys.Stdio.eprintln("$name, worst: ${times[last] / 1000}")
+}

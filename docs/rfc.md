@@ -355,6 +355,7 @@ These are limits that the build checks. A change that breaks one doesn't get mer
 |:--|--:|
 | Terminal, small file, with settings: start to first picture | 10 ms |
 | Desktop, the same: what iv adds to the time of an empty window | 10 ms |
+| Desktop: what iv does for a key or a step of scrolling, 1 MB file | 4 ms, 99 of 100 |
 | Terminal, file of 100 MB: first screen | 10 ms |
 | Terminal, file of 100 MB: you can edit | 100 ms |
 | A key until the new picture is written, 1 MB file with Tree-sitter | 2 ms, worst of 1,000 |

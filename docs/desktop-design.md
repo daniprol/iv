@@ -31,9 +31,11 @@ feature that is missing in the terminal. What belongs to the system, such as men
 |:--|--:|:--|
 | What iv adds to an empty window, with settings and a small file | 10 ms | `bench/window.py` |
 | A real Mac: from the start to the first picture | 100 ms is the goal | Somebody with a Mac, until we have a machine with a screen |
-| A key until the picture is handed over, 1 MB file, a window with 200 columns and 60 rows | 4 ms, worst of 1,000 | The same |
-| One step of scrolling, in the same window | 4 ms | The same |
-| Pictures while nothing happens | none | A test that counts them |
+| A key: the work of iv until the picture is handed over, 1 MB file, a window with 200 columns and 60 rows | 4 ms, 99 of 100 | The same |
+| One step of scrolling, in the same window | 4 ms, 99 of 100 | The same |
+| Work while nobody types | 20 ms in 3 seconds | The same |
+
+What the graphics card does after that isn't in these numbers, because our test machines have none. [window-speed.md](window-speed.md) has the results.
 
 4 ms is half of the time between two pictures on a screen that shows 120 per second. The other half belongs to the system.
 
@@ -91,7 +93,7 @@ has the shape that it would have in Blood, so that we can offer it there, and de
 | Notifications on Linux. `ui.desktop` has them on macOS only | The program `notify-send`, which a worker runs. In the terminal, the sequence OSC 9 | O5 |
 | Pinching with two fingers | Nothing. `Cmd-Plus` does the same | |
 | Input methods on Linux under Wayland | Nothing, the help says so. It's too much for a package of ours | |
-| Letters that the font doesn't have, on Linux | We look for a second font with Fontconfig's names, `:lang=ja` | O1 |
+| Letters that the font doesn't have, on Linux | iv knows the names of good fonts for Japanese, Chinese, Korean, Thai and four scripts of India, and looks for them when a text needs them. Done | O1 |
 | Font features on Linux, such as `ss01` | Ligatures work where a font has them under `calt`, as most fonts for code do. Others don't | |
 | Screen readers on Linux | Nothing. On a Mac and Windows, `ui` has what we need | O6 |
 | Some SVG: round gradients, style sheets, masks and filters | We show what Blood's `svg` can, and a line that says what is missing | O4 |

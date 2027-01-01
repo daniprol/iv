@@ -1,0 +1,53 @@
+# Measures the window: how much slower it opens than an empty one, how long a key takes, and that it does nothing while nobody types.
+# The limits are in docs/rfc.md. bench/window.py explains the numbers.
+name: window
+
+on:
+  pull_request:
+    paths: ["window/**", "app_window/**", "main_loop/**", "bench/window/**", bench/window.py, tools/build_linux_window.sh, .github/workflows/window.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: window-${{ github.head_ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          tools/install_blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+              blood build app_window.main --release -o target/iv-window
+              blood build window_bench.main --release -o target/window_bench
+          else
+              tools/build_linux_window.sh target/iv-window target/window_bench
+          fi
+      - name: Get a virtual screen
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb mesa-vulkan-drivers libvulkan1 libxcb-randr0 libxkbcommon0 libwayland-client0 fonts-dejavu-core
+          Xvfb :7 -screen 0 1920x1300x24 &
+          echo "DISPLAY=:7" >> "$GITHUB_ENV"
+      - name: Measure
+        shell: bash
+        run: |
+          python3 bench/window.py target/iv-window target/window_bench --check | tee window.txt
+      - name: Show the numbers
+        if: always()
+        run: |
+          touch window.txt
+          { echo "### ${{ matrix.system }}"; echo '```'; cat window.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
