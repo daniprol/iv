@@ -6,7 +6,7 @@ namespace edit
 
 priv struct History {
     /// Never empty. The place in the list is the number.
-    steps: Vec<Step> = [Step { parent: 0, back: Back {}, before: Selections.one(0), revision: 0 }]
+    steps: Vec<Step> = [Step { parent: 0, back: [], before: Selections.one(0), revision: 0 }]
     /// The last step that has happened and isn't undone.
     current: u64 = 0
     /// The next edit belongs to the current step.
@@ -20,8 +20,9 @@ priv struct Step {
     parent: u64
     /// Where redo goes from here: the step after this one that was undone last.
     redo: Option<u64> = .None
-    /// Undoes this step if it has happened, and does it again if it is undone.
-    back: Back
+    /// Undoes this step if it has happened, and does it again if it is undone. While the step is open, this has one way
+    /// back for each edit, the last edit at the end.
+    back: Vec<Back>
     /// Where the cursors were before the step.
     before: Selections
     /// The revision of the buffer after this step.
@@ -37,27 +38,63 @@ priv fn start_step(mut history: History, selections: Selections) {
     let parent = history.current
     history.current = history.steps.len()
     let before = std.mem.take(mut history.before_next) ?? selections.clone()
-    history.steps.push(Step { parent, back: Back {}, before, revision: 0 })
+    history.steps.push(Step { parent, back: [], before, revision: 0 })
     history.is_open = true
 }
 
 /// Adds the way back from an edit to the open step.
 priv fn add_to_step(mut history: History, move back: Back, revision: u64) {
     let current = history.current
-    let Back { edit: earlier, marks } = take_back(mut history, current)
-    // These marks are where they were after the earlier edits. The step needs their places before those.
-    let moves = earlier.moves()
-    for entry in back.marks {
-        let (name, mark) = entry
-        marks.push((name.clone(), Mark { position: moves.position(mark.position, .Before), side: mark.side }))
-    }
-    // Undo goes backwards: first what happened last.
-    history.steps[current].back = Back { edit: (move back.edit).then(move earlier), marks: move marks }
+    history.steps[current].back.push(move back)
     history.steps[current].revision = revision
 }
 
+/// Ends the open step, if there is one.
+priv fn end_step(mut history: History) {
+    if history.is_open {
+        let step = history.current
+        history.steps[step].back = [take_back(mut history, step)]
+    }
+    history.is_open = false
+    history.before_next = .None
+}
+
 /// Takes the way back out of a step, to go it. The step needs a new one after that.
-priv fn take_back(mut history: History, step: u64) -> Back { std.mem.replace(mut history.steps[step].back, Back {}) }
+priv fn take_back(mut history: History, step: u64) -> Back { all_in_one(std.mem.take(mut history.steps[step].back)) }
+
+/// Makes one way back out of many. `:g` can make a hundred thousand edits in one step, so neighbours are joined first,
+/// then their neighbours, and so on. Joining one after the other would go over everything before it each time.
+priv fn all_in_one(move ways: Vec<Back>) -> Back {
+    let left = move ways
+    while left.len() > 1 {
+        let joined: Vec<Back> = []
+        let earlier: Option<Back> = .None
+        for back in move left {
+            earlier = match move earlier {
+                .Some(first) => {
+                    joined.push(join_ways(move first, back))
+                    .None
+                }
+                .None => .Some(back)
+            }
+        }
+        if earlier is .Some(last) { joined.push(last) }
+        left = move joined
+    }
+    left.pop() ?? Back {}
+}
+
+/// The way back from two things that happened one after the other. Undo goes backwards: first what happened last.
+priv fn join_ways(move earlier: Back, move later: Back) -> Back {
+    let Back { edit, marks } = move earlier
+    // The marks of the later one are where they were between the two. They need their places before both.
+    let moves = edit.moves()
+    for entry in move later.marks {
+        let (name, mark) = entry
+        marks.push((name, Mark { position: moves.position(mark.position, .Before), side: mark.side }))
+    }
+    Back { edit: (move later.edit).then(move edit), marks: move marks }
+}
 
 /// The way from the current step to another one: the steps to undo, and then the steps to redo.
 priv fn way_to(history: History, step: u64) -> Vec<u64> {
