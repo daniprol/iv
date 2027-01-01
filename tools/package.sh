@@ -34,6 +34,7 @@ esac
 # The licences of iv, and of what is inside the program.
 toolchain=$HOME/.blood/toolchains/v$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood)
 cp LICENSE "$folder/licences/iv.txt"
+cp iv/themes/LICENSES.md "$folder/licences/themes.md"
 cp "$toolchain/LICENSE" "$folder/licences/blood.txt"
 cp "$toolchain/THIRD-PARTY-NOTICES.md" "$folder/licences/blood-third-party.md"
 if [ -f /usr/share/doc/musl-dev/copyright ]; then cp /usr/share/doc/musl-dev/copyright "$folder/licences/musl.txt"; fi

@@ -28,6 +28,7 @@ priv struct Drawing {
 
 /// What a drawing depends on, besides the picture.
 priv struct Look {
+    theme: iv.Theme
     width: f64
     /// Where the first row starts. On a Mac, the buttons of the window are above it.
     top: f64 = 0.0
@@ -53,7 +54,7 @@ priv fn drawing_of(picture: view.Picture, look: Look, measure: str -> f64) -> Dr
     add_last_line(mut drawing, picture, look, measure)
     for box in picture.boxes { add_box(mut drawing, box, look, measure) }
     if look.top > 0.0 {
-        drawing.bars.boxes.push(Box { x: 0.0, y: 0.0, width: look.width, height: look.top, colour: BACKGROUND })
+        drawing.bars.boxes.push(Box { x: 0.0, y: 0.0, width: look.width, height: look.top, colour: look.theme.background })
     }
     drawing
 }
@@ -80,15 +81,15 @@ priv fn add_rows(mut drawing: Drawing, window: view.WindowPicture, look: Look, m
                 continue
             }
             let covered = text_at(window.rows[i], cursor.x, measure)
-            let box = Box { x: x + cursor.x, y, width: cursor.width, height: look.font.line_height, colour: CURSOR }
-            let drawn = add_cursor(mut drawing.cursors, look.mode, covered, box)
+            let box = Box { x: x + cursor.x, y, width: cursor.width, height: look.font.line_height, colour: look.theme.cursor }
+            let drawn = add_cursor(mut drawing.cursors, look, look.mode, covered, box)
             if cursor.is_main { drawing.main_cursor = .Some(drawn) }
         }
     }
     // As in Vim, for everybody who wonders whether there are empty lines at the end of the text.
     for i in window.rows.len()..std.u64.saturating_sub(window.place.rows, 1) {
         let y = y_of(look, window.place.row + i) - hidden
-        drawing.text.labels.push(Label { text: "~", x, y, colour: colour_of(.LineNumber) })
+        drawing.text.labels.push(Label { text: "~", x, y, colour: look.theme.line_number })
     }
 }
 
@@ -98,15 +99,15 @@ priv fn add_row(
     let height = look.font.line_height
     if row.is_cursor_line {
         let width = place.columns.to_f64() * look.font.column_width
-        layer.boxes.push(Box { x, y, width, height, colour: CURSOR_LINE })
+        layer.boxes.push(Box { x, y, width, height, colour: look.theme.cursor_line })
     }
     for span in row.spans {
         if span.is_selected {
-            layer.boxes.push(Box { x: x + span.x, y, width: measure(span.text), height, colour: SELECTION })
+            layer.boxes.push(Box { x: x + span.x, y, width: measure(span.text), height, colour: look.theme.selection })
         }
         // Spaces don't need to be drawn.
         if span.text.trim().is_empty() { continue }
-        add_text(mut layer, span.text, x + span.x, y, height, colour_of(span.tone), measure)
+        add_text(mut layer, span.text, x + span.x, y, height, look.theme.colour_of(span.tone), measure)
     }
 }
 
@@ -131,13 +132,13 @@ priv const NEARLY: f64 = 0.5
 
 /// The same shapes as in the terminal: a block, or a thin line before or below the character. `block` is the place of
 /// that character. Answers the box that it has drawn.
-priv fn add_cursor(mut layer: Layer, mode: vim.Mode, covered: str, block: Box) -> Box {
+priv fn add_cursor(mut layer: Layer, look: Look, mode: vim.Mode, covered: str, block: Box) -> Box {
     let box = match mode {
         .Insert | .CommandLine => Box { width: 2.0, ..block }
         .Replace | .OperatorPending => Box { y: block.y + block.height - 2.0, height: 2.0, ..block }
         .Normal | .Visual | .VisualLine | .VisualBlock => {
             if !covered.is_empty() {
-                layer.labels.push(Label { text: covered.clone(), x: block.x, y: block.y, colour: BACKGROUND })
+                layer.labels.push(Label { text: covered.clone(), x: block.x, y: block.y, colour: look.theme.background })
             }
             block
         }
@@ -148,10 +149,10 @@ priv fn add_cursor(mut layer: Layer, mode: vim.Mode, covered: str, block: Box) -
 
 /// An underline shows that the text is not finished. Answers the box of the text.
 priv fn add_composing(mut layer: Layer, look: Look, x: f64, y: f64, measure: str -> f64) -> Box {
-    let box = Box { x, y, width: measure(look.composing), height: look.font.line_height, colour: BAR }
+    let box = Box { x, y, width: measure(look.composing), height: look.font.line_height, colour: look.theme.bar }
     layer.boxes.push(box)
-    layer.boxes.push(Box { y: y + box.height - 2.0, height: 1.0, colour: FOREGROUND, ..box })
-    layer.labels.push(Label { text: look.composing.clone(), x, y, colour: FOREGROUND })
+    layer.boxes.push(Box { y: y + box.height - 2.0, height: 1.0, colour: look.theme.foreground, ..box })
+    layer.labels.push(Label { text: look.composing.clone(), x, y, colour: look.theme.foreground })
     box
 }
 
@@ -162,11 +163,12 @@ priv fn add_status(mut bars: Layer, window: view.WindowPicture, look: Look, meas
     let right = x_of(look, place.column + place.columns)
     // The bars of windows side by side touch each other, and reach the edges.
     let start = if place.column == 0 { 0.0 } else { left }
-    let colour = if window.is_active { ACTIVE_BAR } else { BAR }
+    let theme = look.theme
+    let (colour, text_colour) = if window.is_active { (theme.active_bar, theme.active_bar_text) } else { (theme.bar, theme.bar_text) }
     bars.boxes.push(Box { x: start, y, width: look.width - start, height: look.font.line_height, colour })
-    bars.labels.push(Label { text: window.status.left.clone(), x: left, y, colour: FOREGROUND })
+    bars.labels.push(Label { text: window.status.left.clone(), x: left, y, colour: text_colour })
     let right_x = right - measure(window.status.right)
-    bars.labels.push(Label { text: window.status.right.clone(), x: right_x, y, colour: FOREGROUND })
+    bars.labels.push(Label { text: window.status.right.clone(), x: right_x, y, colour: text_colour })
 }
 
 /// The line between a window and the one on its right.
@@ -175,7 +177,7 @@ priv fn add_edge(mut bars: Layer, place: iv.Place, look: Look) {
     // Is there room for another window?
     if x + 2.0 * look.font.column_width > look.width - MARGIN { return }
     let height = (place.rows - 1).to_f64() * look.font.line_height
-    bars.boxes.push(Box { x, y: y_of(look, place.row), width: 1.0, height, colour: ACTIVE_BAR })
+    bars.boxes.push(Box { x, y: y_of(look, place.row), width: 1.0, height, colour: look.theme.frame })
 }
 
 priv fn add_last_line(mut drawing: Drawing, picture: view.Picture, look: Look, measure: str -> f64) {
@@ -184,12 +186,12 @@ priv fn add_last_line(mut drawing: Drawing, picture: view.Picture, look: Look, m
     let y = y_of(look, row)
     let height = look.font.line_height
     // It is as high as two rows, because the window can be a little higher than all its rows.
-    drawing.bars.boxes.push(Box { x: 0.0, y, width: look.width, height: 2.0 * height, colour: BACKGROUND })
-    drawing.bars.labels.push(Label { text: picture.last_line.text.clone(), x: MARGIN, y, colour: FOREGROUND })
+    drawing.bars.boxes.push(Box { x: 0.0, y, width: look.width, height: 2.0 * height, colour: look.theme.background })
+    drawing.bars.labels.push(Label { text: picture.last_line.text.clone(), x: MARGIN, y, colour: look.theme.foreground })
     if picture.last_line.cursor_x is .Some(cursor_x) {
         let x = MARGIN + cursor_x
         drawing.main_cursor = .Some(if look.composing.is_empty() {
-            add_cursor(mut drawing.bars, .CommandLine, "", Box { x, y, width: 2.0, height, colour: CURSOR })
+            add_cursor(mut drawing.bars, look, .CommandLine, "", Box { x, y, width: 2.0, height, colour: look.theme.cursor })
         } else {
             add_composing(mut drawing.bars, look, x, y, measure)
         })
@@ -202,24 +204,24 @@ priv fn add_box(mut drawing: Drawing, box: view.BoxPicture, look: Look, measure:
     let line_height = look.font.line_height
     let frame = Box {
         x: x_of(look, box.place.column), y: y_of(look, box.place.row), width: box.place.columns.to_f64() * look.font.column_width
-        height: box.place.rows.to_f64() * line_height, colour: FRAME
+        height: box.place.rows.to_f64() * line_height, colour: look.theme.frame
     }
-    let inside = Box { x: frame.x + 1.0, y: frame.y + 1.0, width: frame.width - 2.0, height: frame.height - 2.0, colour: BACKGROUND }
+    let inside = Box { x: frame.x + 1.0, y: frame.y + 1.0, width: frame.width - 2.0, height: frame.height - 2.0, colour: look.theme.background }
     layer.boxes.push(frame)
     layer.boxes.push(inside)
     let text_x = x_of(look, box.place.column + 2)
-    layer.labels.push(Label { text: box.title.clone(), x: text_x, y: frame.y, colour: FOREGROUND })
+    layer.labels.push(Label { text: box.title.clone(), x: text_x, y: frame.y, colour: look.theme.foreground })
     for i in 0..box.rows.len() {
         let y = y_of(look, box.place.row + 1 + i)
-        if box.selected_row == .Some(i) { layer.boxes.push(Box { y, height: line_height, colour: SELECTION, ..inside }) }
+        if box.selected_row == .Some(i) { layer.boxes.push(Box { y, height: line_height, colour: look.theme.selection, ..inside }) }
         for span in box.rows[i].spans {
-            add_text(mut layer, span.text, text_x + span.x, y, line_height, colour_of(span.tone), measure)
+            add_text(mut layer, span.text, text_x + span.x, y, line_height, look.theme.colour_of(span.tone), measure)
         }
         for cursor in box.rows[i].cursors {
             let x = text_x + cursor.x
             drawing.main_cursor = .Some(if look.composing.is_empty() {
-                let cell = Box { x, y, width: cursor.width, height: line_height, colour: CURSOR }
-                add_cursor(mut layer, .Insert, "", cell)
+                let cell = Box { x, y, width: cursor.width, height: line_height, colour: look.theme.cursor }
+                add_cursor(mut layer, look, .Insert, "", cell)
             } else {
                 add_composing(mut layer, look, x, y, measure)
             })

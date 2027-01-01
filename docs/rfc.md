@@ -308,7 +308,7 @@ the tree.
 | Picker for files, text, buffers, symbols, help | Installing tools and servers |
 | Git signs and hunks | A whole Git interface |
 | A directory as a text that you edit and save | Jump labels, surround and other motions |
-| Which-key popup, `:describe` | Themes beyond a handful |
+| Which-key popup, `:describe` | Themes beyond those that many people use |
 | Package manager for Lua plugins | AI chat and ghost text |
 | A terminal | Dashboards, animations |
 

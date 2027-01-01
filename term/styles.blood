@@ -1,39 +1,80 @@
-/// Colours. We use the 16 that people choose in their terminal, until iv has themes.
+/// How things look in the terminal: in the colours of a theme, or else in the 16 that people choose in their terminal.
+///
+/// Themes have 16 million colours. Where a terminal has fewer, `tui` takes the nearest ones.
 namespace term
 
-priv fn style_of(tone: iv.Tone) -> terminal.Style {
+priv struct Styles {
+    theme: Option<iv.Theme>
+    /// The colour behind everything, if the terminal has told us.
+    ground: terminal.Ground
+}
+
+pub fn Styles.of(styles: Styles, tone: iv.Tone) -> terminal.Style {
+    let attr = if tone == .Matched { terminal.ATTR_BOLD } else { terminal.ATTR_NONE }
+    let .Some(theme) = styles.theme else { return terminal.Style { attr, ..plain(own_colour(tone)) } }
+    terminal.Style { attr, ..themed(theme.colour_of(tone), theme.background) }
+}
+
+/// One of the terminal's own colours.
+priv fn own_colour(tone: iv.Tone) -> terminal.Color {
     match tone {
-        .Plain => plain(.Default)
-        .Keyword => plain(.Ansi { idx: 5 })
-        .Text => plain(.Ansi { idx: 2 })
-        .Comment | .LineNumber => plain(.Ansi { idx: 8 })
-        .Number | .CurrentLineNumber => plain(.Ansi { idx: 3 })
-        .Type => plain(.Ansi { idx: 6 })
-        .Function => plain(.Ansi { idx: 4 })
-        .Control => plain(.Ansi { idx: 4 })
-        .Added => plain(.Ansi { idx: 2 })
-        .Changed => plain(.Ansi { idx: 4 })
-        .Matched => terminal.Style { attr: terminal.ATTR_BOLD, ..plain(.Ansi { idx: 3 }) }
-        .Removed | .Problem | .Logo => plain(.Ansi { idx: 1 })
+        .Plain | .Parameter | .Property | .Operator | .Bold | .Italic => .Default
+        .Keyword | .Heading => .Ansi { idx: 5 }
+        .Text | .Added => .Ansi { idx: 2 }
+        .Comment | .Quote | .LineNumber | .Punctuation => .Ansi { idx: 8 }
+        .Number | .Constant | .Label | .Escape | .CurrentLineNumber | .Matched => .Ansi { idx: 3 }
+        .Type | .Module | .Builtin | .Attribute => .Ansi { idx: 6 }
+        .Function | .Link | .Tag | .Control | .Changed => .Ansi { idx: 4 }
+        .Removed | .Problem | .Logo => .Ansi { idx: 1 }
     }
 }
 
-priv fn plain(color: terminal.Color) -> terminal.Style {
-    terminal.Style { fg: color, bg: .Default, attr: terminal.ATTR_NONE }
+/// Without a theme, selected text looks the same whatever it is, because nobody knows which of the terminal's
+/// colours are easy to read on each other.
+pub fn Styles.selected_text(styles: Styles, tone: iv.Tone) -> terminal.Style {
+    styles.selected(if styles.theme is .None { plain(.Default) } else { styles.of(tone) })
 }
 
-priv fn status_style(is_active: bool) -> terminal.Style {
+pub fn Styles.selected(styles: Styles, style: terminal.Style) -> terminal.Style {
+    let .Some(theme) = styles.theme else { return terminal.Style { attr: terminal.ATTR_REVERSE, ..style } }
+    terminal.Style { bg: rgb(theme.selection), ..style }
+}
+
+/// Around boxes, and between windows.
+pub fn Styles.frame(styles: Styles) -> terminal.Style {
+    let .Some(theme) = styles.theme else { return styles.of(.LineNumber) }
+    themed(theme.frame, theme.background)
+}
+
+pub fn Styles.status(styles: Styles, is_active: bool) -> terminal.Style {
+    if styles.theme is .Some(theme) {
+        return if is_active { themed(theme.active_bar_text, theme.active_bar) } else { themed(theme.bar_text, theme.bar) }
+    }
     // Each of these is one bit, and `|` switches on both.
     let second = if is_active { terminal.ATTR_BOLD } else { terminal.ATTR_DIM }
     let attr = terminal.Attr { bits: terminal.ATTR_REVERSE.bits | second.bits }
     terminal.Style { attr, ..plain(.Default) }
 }
 
-/// The line of the cursor is a little lighter than a dark background, or a little darker than a light one. Some
-/// terminals don't say which one they have. Then it is underlined, which can always be read.
-priv fn cursor_line_style(ground: terminal.Ground) -> terminal.Style {
-    let .Some(rgb) = ground.rgb else { return terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain(.Default) } }
+/// Without a theme, the line of the cursor is a little lighter than a dark background, or a little darker than a
+/// light one. Some terminals don't say which one they have. Then it is underlined, which can always be read.
+pub fn Styles.cursor_line(styles: Styles) -> terminal.Style {
+    if styles.theme is .Some(theme) { return themed(theme.foreground, theme.cursor_line) }
+    let .Some(rgb) = styles.ground.rgb else { return terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain(.Default) } }
     let brightness = (rgb >> 16 & 255) + (rgb >> 8 & 255) + (rgb & 255)
     let color: u8 = if brightness < 384 { 236 } else { 254 }
     terminal.Style { fg: .Default, bg: .Palette { idx: color }, attr: terminal.ATTR_NONE }
+}
+
+priv fn plain(color: terminal.Color) -> terminal.Style {
+    terminal.Style { fg: color, bg: .Default, attr: terminal.ATTR_NONE }
+}
+
+priv fn themed(colour: u32, behind: u32) -> terminal.Style {
+    terminal.Style { fg: rgb(colour), bg: rgb(behind), attr: terminal.ATTR_NONE }
+}
+
+/// From `0xRRGGBB`.
+priv fn rgb(colour: u32) -> terminal.Color {
+    .Rgb { r: (colour >> 16).to_u8(), g: (colour >> 8 & 0xFF).to_u8(), b: (colour & 0xFF).to_u8() }
 }
