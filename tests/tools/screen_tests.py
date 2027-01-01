@@ -59,9 +59,9 @@ class ScreenTests(unittest.TestCase):
 
     def test_says_where_the_cursor_is(self):
         screen = Screen(3, 6)
-        screen.feed("漢\r\nab\x1b[6n".encode())
+        screen.feed("漢\r\nab\x1b[6n\x1b[5n".encode())
         self.assertEqual((screen.row, screen.column), (1, 2))
-        self.assertEqual(screen.answers, b"\x1b[2;3R")
+        self.assertEqual(screen.answers, b"\x1b[2;3R\x1b[0n")
 
     def test_knows_when_a_picture_is_complete(self):
         screen = Screen(3, 6)
