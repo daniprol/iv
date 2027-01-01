@@ -32,7 +32,8 @@ def key_to_picture(iv, folder):
     """Milliseconds from a key until the letter is drawn, in a file of 1 MB."""
     file = folder / "large.txt"
     file.write_text("let some_name = another_name + 12345\n" * 27_000)
-    session = Session(iv, [str(file)], folder)
+    # Wide, so that the status line has room for the path and the position. Temporary folders have long names on macOS.
+    session = Session(iv, [str(file)], folder, columns=250)
     session.wait_for("some_name")
     session.type("i")
     session.wait_for("INSERT")
