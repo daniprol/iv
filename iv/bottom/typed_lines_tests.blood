@@ -1,0 +1,59 @@
+namespace iv
+
+priv fn text_now(editor: Editor) -> str { editor.buffers[editor.current()].text.to_str() }
+
+test "the window with typed lines runs them again" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one\ntwo\nthree\nfour\n")
+        editor.resize(80, 24)
+        type_keys(mut editor, ":2d<CR>/o<CR>:s/r/R/<Esc>q:")
+        assert text_now(editor) == "2d\ns/r/R/\n\n"
+        assert editor.windows.len() == 2 && editor.windows[editor.active].rows == 7 && editor.page_name(editor.windows[editor.active].buffer) == .Some("Commands")
+        // Change an old line, and run it in the other window.
+        type_keys(mut editor, "kk0r1A | $$s/$$/!/<CR>")
+        assert editor.windows.len() == 1
+        assert text_now(editor) == "three\nfour!\n"
+        assert editor.vim.history.of(.Command) == ["2d", "s/r/R/", "1d | $$s/$$/!/"]
+        type_keys(mut editor, "@:")
+        assert text_now(editor) == "four!!\n"
+    }
+}
+
+test "Ctrl-F and Ctrl-C move a line between the window and the line" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one\ntwo\nthree\n")
+        editor.resize(80, 24)
+        type_keys(mut editor, ":s/one/two<Left><C-f>")
+        assert text_now(editor) == "s/one/two\n" && editor.vim.mode == .Normal
+        assert editor.windows[editor.active].selections.head() == 8
+        type_keys(mut editor, "x<C-c>")
+        assert editor.vim.mode == .CommandLine && editor.vim.command_line.text == "s/one/tw"
+        type_keys(mut editor, "<CR>gg/thr<C-f><CR>")
+        assert text_now(editor) == "tw\ntwo\nthree\n"
+        assert editor.windows[editor.active].selections.head() == 7
+        // An empty line only closes the window. So do `:q` and `<C-w>c`, whatever somebody has changed there.
+        for keys in ["q/<CR>", "q?ix<Esc>:q<CR>", "q:ix<Esc><C-w>c"] {
+            type_keys(mut editor, keys)
+            assert editor.windows.len() == 1 && text_now(editor) == "tw\ntwo\nthree\n" && editor.bottom_texts.is_empty() && editor.buffers.len() == 1
+        }
+    }
+}
+
+test "files don't open in the window with typed lines" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one\n")
+        editor.resize(80, 24)
+        type_keys(mut editor, "q:q:")
+        assert editor.windows.len() == 2 && editor.message.contains("open already")
+        editor.open("notes.txt")
+        assert editor.windows.len() == 2 && editor.windows[editor.active].id == 1
+        editor.receive(.FileRead { buffer: editor.windows[editor.active].buffer, text: edit.Text.from_str("two\n") })
+        // Other windows come and go, and it keeps its height.
+        type_keys(mut editor, ":split<CR>")
+        let heights = editor.places().map { place => place.rows }
+        assert heights == [7, 8, 8]
+        // It is no reason for iv to stay open.
+        type_keys(mut editor, ":q<CR>:q<CR>")
+        assert editor.quitting == .Now
+    }
+}

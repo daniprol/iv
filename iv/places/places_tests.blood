@@ -1,0 +1,141 @@
+namespace iv
+
+/// Three places in two files. `a.txt` is open already, and the other one comes when somebody goes there.
+priv fn editor_with_places() -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.folder = "/p"
+    editor.resize(80, 24)
+    editor.open("a.txt")
+    answer_files(mut editor)
+    editor.show_places("grep one", [
+        ListedPlace { path: "a.txt", line: .Some(0), column: 4, text: "the one" }
+        ListedPlace { path: "a.txt", line: .Some(2), text: "one" }
+        ListedPlace { path: "/p/src/b.txt", line: .Some(1), column: 2, text: "  1 one" }
+    ])
+    editor
+}
+
+/// What a worker would do.
+priv fn answer_files(mut editor: Editor) needs { Plugins } {
+    for request in move std.mem.take(mut editor.requests) {
+        let .ReadFile { buffer, path } = request else { continue }
+        if path.contains("none") { editor.receive(.FileMissing { buffer }) } else {
+            editor.receive(.FileRead { buffer, text: edit.Text.from_str(if path.contains("a.txt") { "the one\ntwo\none\n" } else { "zero\n1 one\n" }) })
+        }
+    }
+}
+
+priv fn press_and_wait(mut editor: Editor, keys: str) needs { Plugins } {
+    type_keys(mut editor, keys)
+    loop {
+        while editor.play_next_key() {}
+        if !editor.requests.any({ request => request is .ReadFile { .. } }) { return }
+        answer_files(mut editor)
+    }
+}
+
+priv fn where_now(editor: Editor) -> str {
+    let buffer = editor.buffers[editor.current()]
+    let head = editor.windows[editor.active].selections.head()
+    let line = buffer.text.line_at(head)
+    "${short_name(buffer.path ?? "list")} $line:${head - buffer.text.line_start(line)}"
+}
+
+test "the list of places goes from file to file" {
+    provide { Plugins.Last } {
+        let editor = editor_with_places()
+        assert text_now(editor) == "a.txt:1:5  the one\na.txt:3:1  one\nsrc/b.txt:2:3  1 one"
+        assert editor.windows.len() == 2 && editor.windows[editor.active].rows == 3
+        for (keys, place, title) in [
+            ("<CR>", "a.txt 0:4", "grep one  1 of 3"),
+            ("]q", "a.txt 2:0", "grep one  2 of 3"),
+            (":cn<CR>", "b.txt 1:2", "grep one  3 of 3"),
+            ("]q", "b.txt 1:2", "grep one  3 of 3"),
+            ("[q", "a.txt 2:0", "grep one  2 of 3"),
+            ("[Q", "a.txt 0:4", "grep one  1 of 3"),
+            (":cnf<CR>", "b.txt 1:2", "grep one  3 of 3"),
+            (":cpf<CR>", "a.txt 2:0", "grep one  2 of 3"),
+            (":cc 3<CR>", "b.txt 1:2", "grep one  3 of 3"),
+            (":1cc<CR>", "a.txt 0:4", "grep one  1 of 3"),
+            (":2cn<CR>", "b.txt 1:2", "grep one  3 of 3"),
+            (":cc 7<CR>", "b.txt 1:2", "grep one  3 of 3"),
+            (":cope<CR>k", "list 1:0", "grep one  3 of 3"),
+            ("<CR>", "a.txt 2:0", "grep one  2 of 3"),
+        ] {
+            press_and_wait(mut editor, keys)
+            assert "$keys: ${where_now(editor)}, ${title_of_places(editor)}" == "$keys: $place, $title"
+        }
+        press_and_wait(mut editor, ":cclose<CR>]q")
+        assert editor.windows.len() == 1 && where_now(editor) == "b.txt 1:2"
+        press_and_wait(mut editor, ":copen<CR>q")
+        assert editor.windows.len() == 1
+    }
+}
+
+test "places stay where they are when the text changes" {
+    provide { Plugins.Last } {
+        let editor = editor_with_places()
+        press_and_wait(mut editor, "<CR>ggOnew<CR>lines<Esc>]q")
+        assert where_now(editor) == "a.txt 4:0"
+        press_and_wait(mut editor, "[q")
+        assert where_now(editor) == "a.txt 2:4"
+        // More edits than a buffer remembers.
+        for _i in 0..1_500 { type_keys(mut editor, "x") }
+        for _i in 0..1_200 { type_keys(mut editor, "gg0O<Esc>") }
+        press_and_wait(mut editor, "]q")
+        assert where_now(editor) == "a.txt 1204:0"
+        // When the file closes, the list knows the line.
+        press_and_wait(mut editor, ":close!<CR>")
+        assert editor.places.all[0].places[1].line == .Some(1204) && editor.places.all[0].followed.is_empty()
+    }
+}
+
+test ":cdo and :cfdo run a command at each place" {
+    provide { Plugins.Last } {
+        let editor = editor_with_places()
+        press_and_wait(mut editor, ":cdo s/one/1/ | norm Ax<CR>")
+        assert editor.message == "Done at 3 places. :wa saves all files."
+        let texts = editor.buffers.filter { buffer => buffer.path is .Some(_) }.map { buffer => buffer.text.to_str() }
+        assert texts == ["the 1x\ntwo\n1x\n", "zero\n1 1x\n"]
+        press_and_wait(mut editor, ":cfdo 1d<CR>")
+        assert editor.message == "Done at 2 places. :wa saves all files."
+        // It stops at the first place where something goes wrong. Keys that come after it wait.
+        press_and_wait(mut editor, ":cdo s/two/2/<CR>")
+        assert editor.has_problem() && title_of_places(editor) == "grep one  2 of 3"
+        type_keys(mut editor, ":cdo norm Ay<CR>iz<Esc>")
+        while editor.play_next_key() {}
+        assert text_now(editor) == "1 1xzy\n"
+        type_keys(mut editor, ":cdo norm Ay<CR><C-c>")
+        assert editor.message == "Stopped after 0 places."
+    }
+}
+
+test "there are several lists, and they can grow" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one\n")
+        editor.resize(80, 24)
+        press_and_wait(mut editor, "]q")
+        assert editor.has_problem()
+        press_and_wait(mut editor, ":cope<CR>:cdo d<CR>:cn<CR>:colder<CR>")
+        assert editor.windows.len() == 1
+        for i in 0..12 { editor.show_places("list $i", [ListedPlace { path: "/x/$i" }]) }
+        editor.add_places([ListedPlace { path: "/x/more", line: .Some(0) }])
+        assert editor.windows.len() == 2 && text_now(editor) == "/x/11\n/x/more:1:1"
+        press_and_wait(mut editor, ":colder<CR>")
+        assert text_now(editor) == "/x/10" && editor.message == "List 9 of 10: list 10  1"
+        press_and_wait(mut editor, ":cnewer<CR>:cnewer<CR>")
+        assert text_now(editor) == "/x/11\n/x/more:1:1" && editor.message == "This is the newest list."
+        // The list alone is no reason for iv to stay open. Without another window, a file gets a new one.
+        press_and_wait(mut editor, "<C-w>k<C-w>c<CR>")
+        assert editor.windows.len() == 2 && where_now(editor) == "11 0:0"
+    }
+}
+
+test "what programs write has places in it" {
+    let output = "src/a.c:12:5: error: no such name\nsrc/a b.c:3:  int x\nerror[E1]: wrong type\n  --> src/main.rs:7:9\n   |\nmain.ts(4,2): error TS1: bad\n  File \"x.py\", line 3, in f\n12:30:05 started\nsee http://localhost:80/x\nmake: *** [all] Error 1\n\x1b[31mred.c:1\x1b[0m: x\nnote: 5 files\n"
+    let found = places_in_output(output).map { place => "${place.path} ${place.line ?? 99} ${place.column} ${place.text}" }
+    assert found == [
+        "src/a.c 11 4 error: no such name", "src/a b.c 2 0 int x", "src/main.rs 6 8 error[E1]: wrong type", "main.ts 3 1 error TS1: bad"
+        "x.py 2 0 ", "red.c 0 0 x"
+    ]
+}

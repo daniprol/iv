@@ -1,0 +1,126 @@
+/// Commands for the list of places. Their names are those of Vim.
+namespace iv
+
+priv fn place_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "grep", short: "gr", run: grep_command, takes_program: false
+            description: "Finds text in all files of the project and lists the places, such as `:grep TODO` or `:grep -w name src`. Without a text, finds the word at the cursor. It runs `rg` if you have it, or else `git grep` or `grep`."
+        }
+        Command {
+            name: "make", short: "mak", run: make_command
+            description: "Runs `make`, and lists the places of which it says that something is wrong. `:make test` makes `test`."
+        }
+        Command { name: "copen", short: "cope", run: { mut editor, arguments => open_places(mut editor, arguments.count ?? ROWS_OF_PLACES) }, takes_count: true, description: "Opens the list of places, which `:grep` and `:make` fill. Enter goes to one." }
+        Command { name: "cclose", short: "ccl", run: { mut editor, _ => close_places(mut editor) }, description: "Closes the list of places." }
+        Command { name: "cnext", short: "cn", run: { mut editor, arguments => step_places(mut editor, arguments.count ?? 1, true) }, takes_count: true, description: "Goes to the next place of the list." }
+        Command { name: "cprevious", short: "cp", run: { mut editor, arguments => step_places(mut editor, arguments.count ?? 1, false) }, takes_count: true, description: "Goes to the place before, in the list." }
+        Command { name: "cfirst", short: "cfir", run: { mut editor, _ => go_to_listed(mut editor, 0) }, description: "Goes to the first place of the list." }
+        Command { name: "clast", short: "cla", run: { mut editor, _ => go_to_listed(mut editor, std.u64.saturating_sub(count_places(editor), 1)) }, description: "Goes to the last place of the list." }
+        Command { name: "cc", short: "cc", run: number_command, takes_count: true, description: "Goes to a place of the list by its number, such as `:cc 3`. Without a number, goes again to the one of now." }
+        Command { name: "cnfile", short: "cnf", run: { mut editor, _ => go_to_other_file(mut editor, true) }, description: "Goes to the next file in the list of places." }
+        Command { name: "cpfile", short: "cpf", run: { mut editor, _ => go_to_other_file(mut editor, false) }, description: "Goes to the file before, in the list of places." }
+        Command { name: "cdo", short: "cdo", run: { mut editor, arguments => start_work(mut editor, arguments, false) }, takes_rest: true, description: "Runs a command at each place of the list, such as `:cdo s/old/new/`. `:wa` saves the files then." }
+        Command { name: "cfdo", short: "cfd", run: { mut editor, arguments => start_work(mut editor, arguments, true) }, takes_rest: true, description: "Runs a command once in each file of the list, such as `:cfdo %s/old/new/g`. `:wa` saves the files then." }
+        Command { name: "colder", short: "col", run: { mut editor, _ => show_other_list(mut editor, false) }, description: "Goes back to the list of places before this one." }
+        Command { name: "cnewer", short: "cnew", run: { mut editor, _ => show_other_list(mut editor, true) }, description: "Goes to the list of places after this one." }
+    ]
+}
+
+priv fn place_keymaps() -> Vec<Keymap> {
+    [
+        first_keymap("]q", "cnext", "Goes to the next place of the list."), first_keymap("[q", "cprevious", "Goes to the place before, in the list.")
+        first_keymap("]Q", "clast", "Goes to the last place of the list."), first_keymap("[Q", "cfirst", "Goes to the first place of the list.")
+        first_keymap("]<C-q>", "cnfile", "Goes to the next file in the list of places."), first_keymap("[<C-q>", "cpfile", "Goes to the file before, in the list of places.")
+    ]
+}
+
+priv fn count_places(editor: Editor) -> u64 { if place_list(editor) is .Some(list) { list.places.len() } else { 0 } }
+
+priv fn close_places(mut editor: Editor) {
+    for text in editor.bottom_texts.clone() { if text.kind == .Places { close_bottom(mut editor, text.buffer) } }
+}
+
+priv fn go_to_listed(mut editor: Editor, row: u64) {
+    if !go_to_place(mut editor, row) { editor.show_problem("The list of places is empty. :grep fills it, and so does Ctrl-Q in the picker.") }
+}
+
+/// Goes `count` places on, or to the last one if there aren't as many.
+priv fn step_places(mut editor: Editor, count: u64, is_next: bool) {
+    let all = count_places(editor)
+    let now: Option<u64> = if place_list(editor) is .Some(list) { list.current } else { .None }
+    let .Some(row) = now else { return go_to_listed(mut editor, 0) }
+    if row == (if is_next { all - 1 } else { 0 }) { return editor.show_problem(if is_next { "This is the last place." } else { "This is the first place." }) }
+    go_to_listed(mut editor, if is_next { std.num.min(std.u64.saturating_add(row, count), all - 1) } else { std.u64.saturating_sub(row, count) })
+}
+
+priv fn number_command(mut editor: Editor, arguments: Arguments) {
+    let now: u64 = if place_list(editor) is .Some(list) { list.current ?? 0 } else { 0 }
+    let typed: Option<u64> = if arguments.text.is_empty() { arguments.count } else { try { .Some(std.num.parse_u64(arguments.text)?) } catch { _ => return editor.show_problem("Type a number, such as :cc 3") } }
+    let row = if typed is .Some(number) { std.u64.saturating_sub(number, 1) } else { now }
+    if row > 0 && row >= count_places(editor) { return editor.show_problem("The list has only ${count_places(editor)} places.") }
+    go_to_listed(mut editor, row)
+}
+
+/// To the first place of the next file, or to the last one of the file before, as in Vim.
+priv fn go_to_other_file(mut editor: Editor, is_next: bool) {
+    let found: Option<u64> = .None
+    if place_list(editor) is .Some(list) {
+        let now = list.current ?? 0
+        let row = now
+        while found is .None && (if is_next { row + 1 < list.places.len() } else { row > 0 }) {
+            row = if is_next { row + 1 } else { row - 1 }
+            if list.places[row].path != list.places[now].path { found = .Some(row) }
+        }
+    }
+    if found is .Some(row) { go_to_listed(mut editor, row) } else { editor.show_problem(if is_next { "This is the last file of the list." } else { "This is the first file of the list." }) }
+}
+
+priv fn show_other_list(mut editor: Editor, is_newer: bool) {
+    let PlaceLists { all, shown, .. } = editor.places
+    if is_newer && shown + 1 >= all.len() || !is_newer && shown == 0 {
+        return editor.show_problem(if is_newer { "This is the newest list." } else { "This is the oldest list." })
+    }
+    let next = if is_newer { shown + 1 } else { shown - 1 }
+    let places = all[next].places.clone()
+    editor.places.shown = next
+    write_places(mut editor, 0, places)
+    show_current_place(mut editor, editor.places.all[next].current ?? 0)
+    editor.message = "List ${next + 1} of ${editor.places.all.len()}: ${title_of_places(editor)}"
+}
+
+priv fn grep_command(mut editor: Editor, arguments: Arguments) {
+    let words = arguments.text.clone()
+    if words.is_empty() {
+        let text = editor.buffers[editor.current()].text
+        let (start, end) = vim.word_to_search(text, editor.windows[editor.active].selections.head()) ?? {
+            return editor.show_problem("Type what to find, such as :grep TODO")
+        }
+        words = "-w ${text.slice(start, end)}"
+    }
+    // A shell takes the words apart, so that quotes work as in a terminal. None of these programs reads files that Git ignores,
+    // except for the last one.
+    let script = "if command -v rg >/dev/null 2>&1; then rg --vimgrep $words; elif git rev-parse >/dev/null 2>&1; then git grep -nI --column --untracked $words; else grep -rnI $words; fi"
+    start_listing(mut editor, script, "grep ${arguments.text}".trim_end())
+}
+
+priv fn make_command(mut editor: Editor, arguments: Arguments) {
+    let command = "make ${arguments.text}".trim_end()
+    start_listing(mut editor, "$command 2>&1", command)
+}
+
+/// Runs a program of which the output says where something is.
+priv fn start_listing(mut editor: Editor, script: str, title: str) {
+    let job = editor.start_job(.Run { program: in_shell(script, "") })
+    editor.programs.running.push(RunningProgram { job, command: title.clone(), lists_places: true })
+    editor.message = "$title is running. Ctrl-C stops it."
+}
+
+/// The program has ended.
+priv fn list_result(mut editor: Editor, title: str, result: JobResult) {
+    let .Ran { exit_code, output, error_output } = result else { return show_result(mut editor, title, result) }
+    let places = places_in_output(output)
+    if !places.is_empty() { return editor.show_places(title, places) }
+    // `grep` ends with 1 if it has found nothing, and says nothing then.
+    if exit_code == 1 && "$output$error_output".trim().is_empty() { editor.message = "$title has found nothing." } else { show_result(mut editor, title, result) }
+}

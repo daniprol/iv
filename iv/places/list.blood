@@ -1,0 +1,150 @@
+/// The list of places: what a search or a compiler has found in files, to go through one by one. Vim calls it the quickfix list.
+namespace iv
+
+/// A place in a file, for `Editor.show_places`.
+@derive(Eq, Show)
+pub struct ListedPlace {
+    /// A whole path, or one in the folder that iv works in.
+    pub path: str
+    /// From 0. Without a line, the place is the whole file.
+    pub line: Option<u64> = .None
+    /// In bytes, from 0.
+    pub column: u64 = 0
+    /// What people see next to it, such as the line, or what is wrong there.
+    pub text: str = ""
+}
+
+/// The lists that somebody has had. `:colder` goes back to an earlier one.
+pub struct PlaceLists {
+    /// The oldest one first.
+    priv all: Vec<PlaceList> = []
+    priv shown: u64 = 0
+    priv work: Option<PlaceWork> = .None
+}
+
+priv struct PlaceList {
+    title: str
+    places: Vec<ListedPlace> = []
+    /// The place where somebody has gone last.
+    current: Option<u64> = .None
+    /// Where the places in open files are, although their texts change.
+    followed: Vec<FollowedPlaces> = []
+}
+
+/// The places in one text: their rows in the list, and their positions in revision `revision`.
+priv struct FollowedPlaces { buffer: u64, revision: u64, rows: Vec<u64>, positions: Vec<u64> }
+
+/// Like Vim, we keep this many.
+priv const MOST_PLACE_LISTS: u64 = 10
+/// A buffer remembers 1000 edits, so we look at its places again well before that.
+priv const EDITS_BEFORE_FOLLOWING: u64 = 500
+
+/// Opens the window with a new list of places. The one before stays for `:colder`. `title` is for the status line.
+pub fn Editor.show_places(mut editor: Editor, title: str, move places: Vec<ListedPlace>) {
+    let lists = std.mem.take(mut editor.places.all)
+    lists.push(PlaceList { title: title.clone() })
+    lists.drop_front(std.u64.saturating_sub(lists.len(), MOST_PLACE_LISTS))
+    editor.places = PlaceLists { shown: lists.len() - 1, all: move lists }
+    editor.add_places(move places)
+    open_places(mut editor)
+}
+
+/// Adds more to the list, for a search that brings its places in several parts.
+pub fn Editor.add_places(mut editor: Editor, move places: Vec<ListedPlace>) {
+    let shown = editor.places.shown
+    if shown >= editor.places.all.len() { return editor.show_places("Places", places) }
+    let first = editor.places.all[shown].places.len()
+    for place in mut places { place.path = editor.full_path(place.path) }
+    write_places(mut editor, first, places)
+    editor.places.all[shown].places.append_move(places)
+    for buffer in editor.buffers.map({ buffer => buffer.id }) { follow_places(mut editor, buffer, first) }
+}
+
+/// The list that somebody sees now.
+priv fn place_list(editor: Editor) -> Option<view PlaceList> from { editor } {
+    if editor.places.shown < editor.places.all.len() { .Some(editor.places.all[editor.places.shown]) } else { .None }
+}
+
+/// Remembers the positions of the places in this text, from row `first` of the list on. Call it when the text is there.
+priv fn follow_places(mut editor: Editor, buffer: u64, first: u64) {
+    let shown = editor.places.shown
+    if shown >= editor.places.all.len() { return }
+    let index = editor.index_of(buffer) ?? { return }
+    if editor.buffers[index].loading { return }
+    let path = editor.buffers[index].path.clone() ?? { return }
+    let found = FollowedPlaces { buffer, revision: editor.buffers[index].revision, rows: [], positions: [] }
+    let text = editor.buffers[index].text
+    let places = editor.places.all[shown].places
+    for row in first..places.len() {
+        if places[row].path != path { continue }
+        found.rows.push(row)
+        found.positions.push(position_of(text, places[row].line ?? 0, places[row].column))
+    }
+    if !found.rows.is_empty() { editor.places.all[shown].followed.push(found) }
+}
+
+priv fn is_followed(editor: Editor, buffer: u64) -> bool {
+    if place_list(editor) is .Some(list) { list.followed.any { found => found.buffer == buffer } } else { false }
+}
+
+/// The text may be another one than the program has seen that found the place. Then it is the nearest one.
+priv fn position_of(text: edit.Text, line: u64, column: u64) -> u64 {
+    let known = std.num.min(line, vim.shown_lines(text) - 1)
+    let start = text.line_start(known)
+    text.boundary_before(std.num.min(start + std.num.min(column, text.len()), text.line_end(known)))
+}
+
+/// Brings the places up to date in texts that have changed a lot, and lets go of texts that are about to close.
+priv fn move_places(mut editor: Editor, closing: Option<u64>) {
+    for l in 0..editor.places.all.len() {
+        let followed = std.mem.take(mut editor.places.all[l].followed)
+        for found in mut followed {
+            let index = editor.index_of(found.buffer) ?? { continue }
+            let buffer = editor.buffers[index]
+            let is_closing = closing == .Some(found.buffer)
+            if buffer.revision - found.revision < EDITS_BEFORE_FOLLOWING && !is_closing { continue }
+            for i in 0..found.positions.len() {
+                let position = buffer.position_now(found.positions[i], found.revision, .Before) ?? { continue }
+                found.positions[i] = position
+                if is_closing { put_place(mut editor.places.all[l].places[found.rows[i]], buffer.text, position) }
+            }
+            found.revision = buffer.revision
+        }
+        followed.retain { found => closing != .Some(found.buffer) }
+        editor.places.all[l].followed = followed
+    }
+}
+
+priv fn put_place(mut place: ListedPlace, text: edit.Text, position: u64) {
+    if place.line is .None { return }
+    let line = text.line_at(position)
+    place.line = .Some(line)
+    place.column = position - text.line_start(line)
+}
+
+/// A place as it is now, after all changes to its text.
+priv fn current_place(editor: Editor, row: u64) -> Option<ListedPlace> {
+    let list = place_list(editor)?
+    let place = list.places.get_cloned(row)?
+    for found in list.followed {
+        let i = found.rows.find_index({ known => known == row }) ?? { continue }
+        let index = editor.index_of(found.buffer) ?? { continue }
+        let buffer = editor.buffers[index]
+        if buffer.position_now(found.positions[i], found.revision, .Before) is .Some(position) { put_place(mut place, buffer.text, position) }
+        break
+    }
+    .Some(place)
+}
+
+/// Goes to a place of the list, in the window where somebody was before. Answers false if there is none.
+priv fn go_to_place(mut editor: Editor, row: u64) -> bool {
+    let place = current_place(editor, row) ?? { return false }
+    let shown = editor.places.shown
+    editor.places.all[shown].current = .Some(row)
+    leave_help(mut editor)
+    if place.line is .Some(line) { editor.open_at(place.path, line, place.column) } else { editor.open(place.path) }
+    let count = editor.places.all[shown].places.len()
+    editor.message = "${row + 1} of $count${if place.text.is_empty() { "" } else { ": ${place.text.trim()}" }}"
+    show_current_place(mut editor, row)
+    true
+}

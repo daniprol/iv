@@ -1,0 +1,53 @@
+/// `:cdo` and `:cfdo`: a command that runs at each place of the list.
+///
+/// Files have to load in between, and there can be thousands. So it is done one place after the other, like the keys of a macro.
+namespace iv
+
+priv struct PlaceWork {
+    command: str
+    /// The places that are left: their rows in the list. The last one is next.
+    rows: Vec<u64>
+    /// We are at a place, and the command comes next.
+    is_there: bool = false
+    done: u64 = 0
+}
+
+priv fn start_work(mut editor: Editor, arguments: Arguments, once_in_file: bool) {
+    if arguments.text.is_empty() { return editor.show_problem("Type a command behind it, such as :cdo s/old/new/") }
+    let rows: Vec<u64> = []
+    let seen: Set<str> = Set.new()
+    let .Some(list) = place_list(editor) else { return go_to_listed(mut editor, 0) }
+    for row in 0..list.places.len() {
+        if once_in_file && !seen.insert(list.places[row].path.clone()) { continue }
+        rows.push(row)
+    }
+    if rows.is_empty() { return go_to_listed(mut editor, 0) }
+    rows.reverse()
+    editor.places.work = .Some(PlaceWork { command: arguments.text.clone(), rows })
+}
+
+priv fn works_at_places(editor: Editor) -> bool { editor.places.work is .Some(_) }
+
+/// Goes to the next place, or runs the command there. Stops when something goes wrong, so that it doesn't go wrong a thousand times.
+priv fn go_on_at_places(mut editor: Editor) {
+    let work = std.mem.take(mut editor.places.work) ?? { return }
+    if work.is_there {
+        editor.message = ""
+        editor.run(work.command)
+        end_steps(mut editor)
+        work.done += 1
+        if editor.has_problem() { return }
+    }
+    let row = work.rows.pop() ?? {
+        editor.message = "Done at ${work.done} ${if work.done == 1 { "place" } else { "places" }}. :wa saves all files."
+        return
+    }
+    if go_to_place(mut editor, row) { editor.places.work = .Some(PlaceWork { is_there: true, ..work }) }
+}
+
+/// `Ctrl-C`. Answers whether there was something to stop.
+priv fn stop_work(mut editor: Editor) -> bool {
+    let work = std.mem.take(mut editor.places.work) ?? { return false }
+    editor.message = "Stopped after ${work.done} places."
+    true
+}
