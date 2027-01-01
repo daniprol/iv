@@ -35,10 +35,13 @@ pub struct Picker {
 pub enum PickerSource {
     /// All of them are here.
     List { items: Vec<PickerItem> }
-    /// The files in a folder and everything in it. "" is the folder where iv was started.
+    /// The files in a folder and everything in it. "" is the folder that iv works in.
     Files { folder: str }
     /// The lines of these files that have the words of the query.
     Text { folder: str }
+    /// Projects that were open lately, and with `Recent` files too. They are in `editor.recent`.
+    Projects
+    Recent
 }
 
 pub struct PickerItem {
@@ -57,6 +60,10 @@ pub enum Choice {
     /// Lines and columns count from 0. Columns are bytes.
     GoTo { path: str, line: u64, column: u64 }
     ShowBuffer { buffer: u64 }
+    /// A folder to work in.
+    OpenProject { path: str }
+    /// A file that was open before, maybe in another project.
+    OpenRecent { path: str }
     /// Starts a command line with this, for the user to complete.
     TypeCommand { line: str }
     /// As if somebody pressed these keys.
@@ -99,7 +106,7 @@ pub fn Editor.close_picker(mut editor: Editor) {
 /// Whether the picker shows more about an item than its line in the list.
 pub fn Picker.has_preview(picker: Picker) -> bool {
     match picker.source {
-        .Files { .. } | .Text { .. } => true
+        .Files { .. } | .Text { .. } | .Projects | .Recent => true
         .List { items } => items.any { item => item.choice is .Open { .. } | .GoTo { .. } | .ShowBuffer { .. } }
     }
 }
@@ -113,23 +120,34 @@ pub fn Picker.has_themes(picker: Picker) -> bool {
 priv fn find_results(mut editor: Editor) {
     let query = editor.picker.query.clone()
     let search = editor.next_search
+    let start = editor.folder.clone()
     editor.next_search += 1
     editor.picker.search = search
     match editor.picker.source {
-        .List { items } => {
-            let found = search_list(query, items)
-            show_results(mut editor, found.items, found.matching, items.len())
-            editor.picker.progress = .Done
+        .List { items } => show_list(mut editor, items)
+        .Projects | .Recent => {
+            if editor.recent is .Some(_) {
+                show_list(mut editor, recent_items(editor, editor.picker.source is .Recent))
+            } else {
+                editor.picker.progress = .Waiting
+            }
         }
         .Files { folder } => {
             editor.picker.progress = .Waiting
-            editor.requests.push(.Search { search, kind: .Files, folder: folder.clone(), query })
+            editor.requests.push(.Search { search, kind: .Files, start, folder: folder.clone(), query })
         }
         .Text { folder } => {
             editor.picker.progress = .Waiting
-            editor.requests.push(.Search { search, kind: .Text, folder: folder.clone(), query })
+            editor.requests.push(.Search { search, kind: .Text, start, folder: folder.clone(), query })
         }
     }
+}
+
+/// Shows those of the items that match the query.
+priv fn show_list(mut editor: Editor, items: Vec<PickerItem>) {
+    let found = search_list(editor.picker.query, items)
+    show_results(mut editor, found.items, found.matching, items.len())
+    editor.picker.progress = .Done
 }
 
 priv struct FoundItems { items: Vec<PickerItem>, matching: u64 }

@@ -15,6 +15,12 @@ priv fn action(keys: str, about: str, move action: Action) -> Word {
 }
 
 priv fn action_words() -> Vec<Word> {
+    let all = cursor_actions()
+    all.append_move(text_actions())
+    all
+}
+
+priv fn text_actions() -> Vec<Word> {
     [
         short("x", "dl", "Deletes the character at the cursor.")
         short("<Del>", "dl", "Deletes the character at the cursor.")
@@ -73,6 +79,21 @@ priv fn action_words() -> Vec<Word> {
             changes: true, run: { mut state, mut buffer, command => put(mut state, mut buffer, command, .Before, true) }
         })
 
+        action("]p", "Like `p`, and lines get the indentation of this one.", Action { changes: true, run: { mut state, mut buffer, command =>
+            put_indented(mut state, mut buffer, command, .After)
+        } })
+        action("[p", "Like `P`, and lines get the indentation of this one.", Action { changes: true, run: { mut state, mut buffer, command =>
+            put_indented(mut state, mut buffer, command, .Before)
+        } })
+        short("]P", "[p", "Like `P`, and lines get the indentation of this one.")
+        short("[P", "[p", "Like `P`, and lines get the indentation of this one.")
+        action("zp", "Like `p`, but a block adds no spaces at the end of its lines.", Action { changes: true, run: { mut state, mut buffer, command =>
+            put_without_spaces(mut state, mut buffer, command, .After)
+        } })
+        action("zP", "Like `P`, but a block adds no spaces at the end of its lines.", Action { changes: true, run: { mut state, mut buffer, command =>
+            put_without_spaces(mut state, mut buffer, command, .Before)
+        } })
+
         Word { takes: .Character, ..action("r", "Replaces the character at the cursor.", Action {
             changes: true, run: replace_characters
         }) }
@@ -82,6 +103,9 @@ priv fn action_words() -> Vec<Word> {
         action("r<C-y>", "Replaces the character at the cursor by the one above.", Action { changes: true, run: { mut state, mut buffer, command =>
             replace_from_line(mut state, mut buffer, command, .Before)
         } })
+        Word { takes: .Character, ..action("gr", "Replaces the character at the cursor, so that the columns stay in place.", Action {
+            changes: true, run: replace_columns
+        }) }
         action("~", "Makes a small letter large, or a large one small, and goes on to the next.", Action {
             changes: true, run: swap_case_here
         })
@@ -92,6 +116,13 @@ priv fn action_words() -> Vec<Word> {
             changes: true, run: { mut state, mut buffer, command => join_below(mut state, mut buffer, command, false) }
         })
 
+        action("<C-a>", "Adds 1 to the number at the cursor, or the next one in the line. `5<C-a>` adds 5.", Action {
+            changes: true, run: { mut state, mut buffer, command => add_here(mut state, mut buffer, command, true) }
+        })
+        action("<C-x>", "Takes 1 away from the number at the cursor, or the next one in the line.", Action {
+            changes: true, run: { mut state, mut buffer, command => add_here(mut state, mut buffer, command, false) }
+        })
+
         action(".", "Does the last change again.", Action { run: repeat_last, once: true })
         action("u", "Takes the last change back.", Action { once: true, run: { mut state, mut buffer, command =>
             undo(mut state, mut buffer, command, { mut buffer => buffer.undo() })
@@ -99,6 +130,8 @@ priv fn action_words() -> Vec<Word> {
         action("<C-r>", "Does a change again that you took back.", Action { once: true, run: { mut state, mut buffer, command =>
             undo(mut state, mut buffer, command, { mut buffer => buffer.redo() })
         } })
+        short("<Undo>", "u", "Takes the last change back.")
+        action("U", "Takes back all changes in the line that was changed last. Again, and they are back.", Action { once: true, run: undo_line })
         action("g-", "Goes back to the text before, in the order of time.", Action { once: true, run: { mut state, mut buffer, command =>
             undo(mut state, mut buffer, command, { mut buffer => if buffer.step() == 0 { .None } else { buffer.go_to_step(buffer.step() - 1) } })
         } })
@@ -141,6 +174,12 @@ priv fn action_words() -> Vec<Word> {
             once: true, run: { mut state, mut _buffer, command => start_recording(mut state, command.character) }
         }) }
         macro_word()
+        action("ga", "Says which character this is, with its number in Unicode.", Action { once: true, run: { mut state, mut buffer, _command => tell_character(state, buffer.text) } })
+        action("g8", "Says which bytes this character has.", Action { once: true, run: { mut state, mut buffer, _command => tell_bytes(state, buffer.text) } })
+        action("g<C-g>", "Says where the cursor is, in lines, words, characters and bytes.", Action { once: true, run: { mut state, mut buffer, _command => tell_place(state, buffer.text) } })
+        action("<C-g>", "Says which file this is, and how long.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "file" } } })
+        action("ZZ", "Saves the file if it has changed, and closes the window.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "exit" } } })
+        action("ZQ", "Closes the window without saving.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "quit!" } } })
         action(":", "Lets you type a command.", Action { once: true, run: { mut state, mut _buffer, command =>
             start_command_line(mut state, command, "")
         } })
@@ -168,6 +207,18 @@ priv fn replace_characters(mut state: State, mut buffer: edit.Buffer, command: C
     let after = start + added.len()
     apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end, added }] })
     move_cursor(mut state, buffer, buffer.text.previous(after))
+    .Done
+}
+
+/// `gr`: a tab counts as many cells as it is wide, and only as many of them go away as the new character needs.
+priv fn replace_columns(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    if is_line_end(buffer.text, cursor(state)) { return .Failed }
+    if command.character == "\n" { return replace_characters(mut state, mut buffer, command) }
+    remember_typed(mut state.registers, command.character)
+    let _ = start_replace(mut state, Command { count: .None, ..command.clone() }, true)
+    type_over(mut state, mut buffer, command.character.repeat(command.count ?? 1))
+    state.mode = .Normal
+    leave_typing_place(mut state, buffer)
     .Done
 }
 
@@ -205,11 +256,16 @@ priv fn join_below(mut state: State, mut buffer: edit.Buffer, command: Command, 
 priv fn join_lines(mut state: State, mut buffer: edit.Buffer, first: u64, last: u64, with_space: bool) {
     let changes: Vec<edit.Change> = []
     let all = buffer.text.line(first)
+    let above = leader_at(buffer.text, first)
     let seam = all.len()
     for line in first + 1..=last {
         let content = buffer.text.line(line)
         let start = buffer.text.line_start(line) - 1
-        let indent = if with_space { indent_length(content) } else { 0 }
+        let leader = leader_of(content, above.kind)
+        // Two lines of a comment become one, and the mark of the second one isn't needed any more.
+        let mark_end = if is_needless_after(leader, above) { leader.end } else { 0 }
+        above = leader
+        let indent = if with_space { mark_end + indent_length(content[mark_end..content.len()]) } else { mark_end }
         let rest = content[indent..content.len()].clone()
         let needs_space = with_space && !rest.is_empty() && !rest.starts_with(")") && !all.is_empty()
             && !all.ends_with(" ") && !all.ends_with("\t")
@@ -243,7 +299,9 @@ priv fn undo(
 /// Vim goes to the first line that has changed. If the cursor was there before the change, it goes back to its place.
 /// After a change of something selected, that is where the selection began.
 priv fn put_cursors_after_undo(mut state: State, buffer: edit.Buffer, restored: edit.Restored, went_back: bool) {
-    state.cursors = restored.selections.clone()
+    // After `Ctrl-L`, there is only one cursor, also for changes from before it.
+    let takes_all = has_many(state.cursors) || state.old_cursors is .None
+    state.cursors = if takes_all { restored.selections.clone() } else { edit.Selections { all: [restored.selections.all[restored.selections.main]] } }
     let was_selected = state.cursors.all.any { selection => !selection.is_cursor() }
     for selection in mut state.cursors.all { selection.head = selection.anchor }
     state.current = state.cursors.main

@@ -1,0 +1,54 @@
+/// The folder that iv works in. Names such as `notes.txt` belong to it, lists of files start there, and programs run
+/// there.
+///
+/// At first, that is where iv was started. Opening a project changes it. A program in Blood can't change the folder that the
+/// system has for it, so we put our own in front of each name. That's why the path of a buffer is a whole one,
+/// `/home/ada/iv/notes.txt`. People see it without the folder.
+namespace iv
+
+/// Works in another folder from now on. What is open stays open. `folder` is a whole path.
+pub fn Editor.enter_folder(mut editor: Editor, folder: str) {
+    if editor.folder == folder { return }
+    editor.folder_before = editor.folder.clone()
+    editor.folder = folder.clone()
+    editor.script_calls.push(.EnterFolder)
+}
+
+/// The workers say that there is no such folder. We don't wait for them before we enter one, so we may have to go back.
+priv fn leave_missing_folder(mut editor: Editor, path: str) {
+    if editor.folder == path {
+        editor.close_picker()
+        let before = editor.folder_before.clone()
+        editor.enter_folder(before)
+    }
+    editor.show_problem("There is no folder ${editor.shown_folder(path)}.")
+}
+
+/// The whole path for a name that somebody has typed. `~` stands for the home folder.
+pub fn Editor.full_path(editor: Editor, name: str) -> str {
+    if !editor.home.is_empty() && (name == "~" || name.starts_with("~/")) { return "${editor.home}${name[1..name.len()]}" }
+    std.path.join(editor.folder, name)
+}
+
+/// The path as people see it: without the folder that iv works in, or with `~` in the place of the home folder.
+pub fn Editor.shown_path(editor: Editor, path: str) -> str {
+    if editor.folder.is_empty() { return path.clone() }
+    let start = if editor.folder.ends_with("/") { editor.folder.clone() } else { "${editor.folder}/" }
+    path.strip_prefix(start) ?? editor.shown_folder(path)
+}
+
+/// The same for the path of a folder, which always shows where it is.
+pub fn Editor.shown_folder(editor: Editor, path: str) -> str {
+    if editor.home.is_empty() { return path.clone() }
+    if path == editor.home { return "~" }
+    if path.starts_with("${editor.home}/") { "~${path[editor.home.len()..path.len()]}" } else { path.clone() }
+}
+
+/// The same job, with whole paths.
+priv fn in_folder(editor: Editor, move work: Job) -> Job {
+    match move work {
+        .Run { program } => .Run { program: Program { folder: .Some(editor.full_path(program.folder ?? "")), ..program } }
+        .ReadText { path } => .ReadText { path: editor.full_path(path) }
+        .WriteText { path, text } => .WriteText { path: editor.full_path(path), text }
+    }
+}

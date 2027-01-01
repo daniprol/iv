@@ -1,0 +1,43 @@
+namespace iv
+
+test "names belong to the folder that iv works in, and people see paths without it" {
+    let cases = [
+        ("/p", "a.txt", "/p/a.txt", "a.txt"), ("/p", "/p/b/c.txt", "/p/b/c.txt", "b/c.txt"), ("/p", "/pq/a.txt", "/pq/a.txt", "/pq/a.txt")
+        ("/", "a.txt", "/a.txt", "a.txt"), ("", "a.txt", "a.txt", "a.txt"), ("", "/a.txt", "/a.txt", "/a.txt")
+    ]
+    for (folder, name, path, shown) in cases {
+        let editor = Editor.new()
+        editor.folder = folder.clone()
+        editor.open(name)
+        let full = editor.buffers[0].path.clone() ?? ""
+        assert (folder.clone(), full.clone(), editor.shown_path(full)) == (folder.clone(), path.clone(), shown.clone())
+    }
+}
+
+test "in another folder, the same name is another file, and what is open stays" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.folder = "/one"
+        editor.open("a.txt")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("one") })
+        editor.insert("x")
+        editor.enter_folder("/two")
+        assert editor.shown_path(editor.buffers[0].path.clone() ?? "") == "/one/a.txt"
+        editor.open("a.txt")
+        assert editor.buffers.map({ buffer => buffer.path.clone() ?? "" }) == ["/one/a.txt", "/two/a.txt"]
+    }
+}
+
+test "jobs get whole paths, and programs run in the folder" {
+    let editor = Editor.new()
+    editor.folder = "/p"
+    let _ = editor.start_job(.ReadText { path: "a" })
+    let _ = editor.start_job(.Run { program: Program { name: "make" } })
+    let _ = editor.start_job(.Run { program: Program { name: "make", folder: .Some("sub") } })
+    let places: Vec<str> = []
+    for request in editor.requests {
+        if request is .StartJob { work: .ReadText { path }, .. } { places.push(path.clone()) }
+        if request is .StartJob { work: .Run { program }, .. } { places.push(program.folder.clone() ?? "") }
+    }
+    assert places == ["/p/a", "/p", "/p/sub"]
+}

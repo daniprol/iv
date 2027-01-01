@@ -23,6 +23,14 @@ priv fn file_commands() -> Vec<Command> {
             name: "wquit", short: "wq", run: write_and_quit_command
             description: "Saves the file, and then quits."
         }
+        Command {
+            name: "exit", short: "x", run: exit_command
+            description: "Saves the file if it has changed, and then quits. ZZ does the same."
+        }
+        Command {
+            name: "file", short: "f", run: { mut editor, _ => editor.message = about_file(editor) }
+            description: "Says which file this is, whether it is saved, and how long it is. Ctrl-G does the same."
+        }
     ]
 }
 
@@ -55,6 +63,23 @@ priv fn write_and_quit_command(mut editor: Editor, arguments: Arguments) {
     if write(mut editor, arguments) { quit_command(mut editor, Arguments {}) }
 }
 
+priv fn exit_command(mut editor: Editor, arguments: Arguments) {
+    let is_changed = editor.buffers[editor.current()].is_changed()
+    if is_changed { write_and_quit_command(mut editor, arguments) } else { quit_command(mut editor, Arguments {}) }
+}
+
+priv fn about_file(editor: Editor) -> str {
+    let buffer = editor.buffers[editor.current()]
+    let name = buffer.path.clone() ?? "This text has no name"
+    if editor.image_of(buffer.id) is .Some(image) {
+        return if image.file is .Some(file) { "$name, ${file.format}, ${file.width} × ${file.height} pixels" } else { name }
+    }
+    let changed = if buffer.is_changed() { ", not saved" } else { "" }
+    let lines = vim.shown_lines(buffer.text)
+    let line = buffer.text.line_at(editor.windows[editor.active].selections.head()) + 1
+    "$name$changed, line $line of $lines, ${line * 100 / lines}%"
+}
+
 /// The name of a buffer if closing it would lose something.
 priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
     let .Some(index) = editor.index_of(buffer) else { return .None }
@@ -77,7 +102,7 @@ priv fn write(mut editor: Editor, arguments: Arguments) -> bool {
         editor.show_problem("This text has no file yet. Give it a name: :w notes.txt")
         return false
     }
-    let path = if arguments.text.is_empty() { own_path.clone() ?? "" } else { arguments.text.clone() }
+    let path = if arguments.text.is_empty() { own_path.clone() ?? "" } else { editor.full_path(arguments.text) }
     let is_own = own_path == .Some(path.clone())
     if is_own && editor.buffers[current].read_only && !arguments.force {
         editor.show_problem("${short_name(path)} has bytes that are no characters, and saving would lose them. Save it anyway with :w!")
@@ -126,6 +151,8 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
             take_colours(mut editor, window, buffer, revision, start, end, parts)
         }
         .Compared { buffer, name, revision, differences } => finish_comparing(mut editor, buffer, name, revision, differences)
+        .RecentFound { recent } => take_recent(mut editor, recent)
+        .FolderMissing { path } => leave_missing_folder(mut editor, path)
         .WatchedFileChanged { path } => editor.events.push(.FileChanged { path })
         .DesktopFailed { problem } => editor.message = move problem
         .JobEnded { job, result } => editor.ended_jobs.push(EndedJob { job, result })
@@ -135,7 +162,7 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
 priv fn finish_writing(
     mut editor: Editor, buffer: u64, revision: u64, path: str, format: edit.FileFormat,
 ) {
-    editor.message = "Saved $path."
+    editor.message = "Saved ${editor.shown_path(path)}."
     let .Some(index) = editor.index_of(buffer) else { return }
     if editor.buffers[index].path is .None { editor.buffers[index].path = .Some(path.clone()) }
     if editor.buffers[index].path != .Some(path.clone()) { return }
