@@ -1,0 +1,105 @@
+/// Snippets are written here as `f(<0:a>, <1:b>)<2>`: the stops with their number, and what is in them.
+namespace iv
+
+priv fn filled(stop: u64, start: u64, end: u64) -> SnippetPlace { SnippetPlace { stop, start, end } }
+
+/// Somebody has typed the first letter of the only completion and taken it.
+priv fn take_snippet(mut editor: Editor, added: str, places: Vec<SnippetPlace>) needs { Plugins } {
+    press_keys(mut editor, added[0..1].clone())
+    let item = Completion { places: places.clone(), ..completion(added) }
+    answer_last(mut editor, .Completions { completions: [item], is_incomplete: false })
+    press_keys(mut editor, "<Tab>")
+}
+
+/// The text with `|` at each cursor, and `[` where something selected starts.
+priv fn with_cursors(editor: Editor) -> str {
+    let text = editor.buffers[editor.current()].text.to_str()
+    let shown = ""
+    for at in 0..=text.len() {
+        for selection in editor.windows[editor.active].selections.all {
+            if selection.head == at { shown.push("|") } else if selection.anchor == at { shown.push("[") }
+        }
+        if at < text.len() { shown.push(text[at..at + 1].clone()) }
+    }
+    shown
+}
+
+test "Tab goes through the places, and what is typed takes the place of the text" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("")
+        take_snippet(mut editor, "f(a, b)", [filled(0, 2, 3), filled(1, 5, 6), filled(2, 7, 7)])
+        assert with_cursors(editor) == "f([a|, b)"
+        press_keys(mut editor, "one")
+        assert with_cursors(editor) == "f(one|, b)"
+        press_keys(mut editor, "<Tab>")
+        assert with_cursors(editor) == "f(one, [b|)"
+        press_keys(mut editor, "<S-Tab>")
+        assert with_cursors(editor) == "f([one|, b)"
+        press_keys(mut editor, "<Tab><BS>")
+        assert with_cursors(editor) == "f(one, |)"
+        press_keys(mut editor, "2<Tab>")
+        assert with_cursors(editor) == "f(one, 2)|"
+        // That was the last one, so Tab is a tab again.
+        press_keys(mut editor, "<Tab>")
+        assert with_cursors(editor) == "f(one, 2)\t|"
+    }
+}
+
+test "a place that somebody only looks at stays, and leaving ends the snippet" {
+    provide { Plugins.Last } {
+        for (keys, shown) in [("<Tab><Tab>", "f(a, b)|"), ("<Left>c", "f(c|a, b)"), ("<Home><Tab>", "\t|f(a, b)"), ("<Esc>A<Tab>", "f(a, b)\t|")] {
+            let editor = typing_editor("")
+            take_snippet(mut editor, "f(a, b)", [filled(0, 2, 3), filled(1, 5, 6), filled(2, 7, 7)])
+            press_keys(mut editor, keys)
+            assert "$keys ${with_cursors(editor)}" == "$keys $shown"
+        }
+    }
+}
+
+test "the same place twice gets what is typed twice" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("")
+        take_snippet(mut editor, "i < n; i++ ", [filled(0, 0, 1), filled(0, 7, 8), filled(1, 11, 11)])
+        press_keys(mut editor, "row")
+        assert with_cursors(editor) == "row| < n; row|++ "
+        press_keys(mut editor, "<Tab>x")
+        assert with_cursors(editor) == "row < n; row++ x|"
+    }
+}
+
+test "a snippet inside of another one comes first" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("")
+        take_snippet(mut editor, "f(a, b)", [filled(0, 2, 3), filled(1, 5, 6), filled(2, 7, 7)])
+        take_snippet(mut editor, "g(c)", [filled(0, 2, 3), filled(1, 4, 4)])
+        assert with_cursors(editor) == "f(g([c|), b)"
+        press_keys(mut editor, "1<Tab>")
+        assert with_cursors(editor) == "f(g(1)|, b)"
+        press_keys(mut editor, "<Tab>")
+        assert with_cursors(editor) == "f(g(1), [b|)"
+        press_keys(mut editor, "<Tab>")
+        assert with_cursors(editor) == "f(g(1), b)|"
+    }
+}
+
+test "lines of a snippet are indented like the one where it starts" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("  ")
+        editor.options.vim.expandtab = true
+        editor.options.vim.shiftwidth = 4
+        take_snippet(mut editor, "if c {\n\t\n}", [filled(0, 3, 4), filled(1, 8, 8)])
+        press_keys(mut editor, "<Tab>")
+        assert with_cursors(editor) == "  if c {\n      |\n  }"
+        press_keys(mut editor, "x<Esc>u")
+        assert !with_cursors(editor).contains("x")
+    }
+}
+
+test "pasting takes the place of what is selected" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("")
+        take_snippet(mut editor, "f(a)", [filled(0, 2, 3), filled(1, 4, 4)])
+        editor.handle(.Paste { text: "pasted" })
+        assert with_cursors(editor) == "f(pasted|)"
+    }
+}

@@ -1,0 +1,45 @@
+/// Finds out whether a file is an image, and which kind.
+namespace workers
+
+/// What the file of a buffer is, if it is an image: `ImageFound`, or `ImageFailed` if it is broken. Nothing for all other files.
+priv fn look_at_image(buffer: u64, path: str, bytes: [u8]) -> Option<iv.Reply> {
+    let .Some(format) = image_format(bytes) else { return .None }
+    try {
+        let header = image.inspect(bytes, image_limits())?
+        let (stored_width, stored_height) = (header.w.to_u64(), header.h.to_u64())
+        let (width, height) = if turn_of(bytes).is_lying { (stored_height, stored_width) } else { (stored_width, stored_height) }
+        .Some(.ImageFound { buffer, file: iv.ImageFile { format, width, height, size: bytes.len() } })
+    } catch {
+        problem => .Some(.ImageFailed { buffer, version: .None, problem: "Can't show ${iv.short_name(path)}: ${why_no_image(problem)}." })
+    }
+}
+
+/// The format of an image, from the first bytes of a file. No text starts like this: where a mark has only letters, we also look for
+/// bytes that a text doesn't have.
+priv fn image_format(bytes: [u8]) -> Option<str> {
+    if bytes.len() < 18 { return .None }
+    if std.bytes.starts_with(bytes, b"\x89PNG\r\n") { return .Some("PNG") }
+    if std.bytes.starts_with(bytes, b"\xFF\xD8\xFF") { return .Some("JPEG") }
+    if std.bytes.starts_with(bytes, b"II*\0") || std.bytes.starts_with(bytes, b"MM\0*") { return .Some("TIFF") }
+    if std.bytes.starts_with(bytes, b"RIFF") && std.bytes.starts_with(bytes[8..18], b"WEBPVP8") { return .Some("WebP") }
+    let is_gif = std.bytes.starts_with(bytes, b"GIF87a") || std.bytes.starts_with(bytes, b"GIF89a")
+    if is_gif && bytes[12] == 0 { return .Some("GIF") }
+    if std.bytes.starts_with(bytes, b"qoif") && bytes[4] == 0 && bytes[13] <= 1 { return .Some("QOI") }
+    // Two reserved numbers, and the high bytes of the size of its header.
+    let is_bitmap = std.bytes.starts_with(bytes, b"BM") && std.bytes.load_u32_le(bytes, 6) == 0 && bytes[15] == 0 && bytes[16] == 0
+    if is_bitmap { return .Some("BMP") }
+    .None
+}
+
+/// The end of a sentence.
+priv fn why_no_image(problem: image.Error) -> str {
+    match problem {
+        .Malformed => "the file is damaged"
+        .Unsupported => "iv doesn't know this kind of image"
+        .PixelLimit { w, h } => "it has $w × $h pixels, and iv shows up to ${image.MAX_RASTER_PIXELS / 1_000_000} million"
+    }
+}
+
+/// Decodes up to 67 million pixels, which is what `image` can hold. A camera has 20 to 60 million. Its usual limit for chunks is
+/// too low for large PNG files, since many programs write chunks of 8 KB.
+priv fn image_limits() -> image.Caps { image.Caps { max_pixels: image.MAX_RASTER_PIXELS, max_chunks: 1_000_000 } }
