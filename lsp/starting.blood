@@ -30,6 +30,9 @@ pub struct Abilities {
     pub parameters: bool = false
     /// Characters after which the parameters of a call are interesting, such as `(`.
     pub parameter_starts: Vec<str> = []
+    /// Files for which it can say what has to change elsewhere before they move, and those of which it wants to hear when they have.
+    pub follows_moves: Vec<FileFilter> = []
+    pub hears_of_moves: Vec<FileFilter> = []
 }
 
 @derive(std.Json)
@@ -82,7 +85,8 @@ priv const WHAT_IV_CAN: str = """
         "workspaceEdit": { "documentChanges": true },
         "diagnostics": { "refreshSupport": true },
         "inlayHint": { "refreshSupport": true },
-        "symbol": {}
+        "symbol": {},
+        "fileOperations": { "willRename": true, "didRename": true }
     },
     "textDocument": {
         "synchronization": { "didSave": true },
@@ -140,7 +144,25 @@ priv struct Capabilities {
     inlay_hint_provider: Option<std.json.Value>
     completion_provider: Option<std.json.Value>
     signature_help_provider: Option<std.json.Value>
+    workspace: Option<WorkspaceCapabilities>
 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WorkspaceCapabilities { file_operations: Option<FileOperations> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct FileOperations { will_rename: Option<FileOperation>, did_rename: Option<FileOperation> }
+
+@derive(std.Json)
+priv struct FileOperation { filters: Vec<OperationFilter> = [] }
+
+@derive(std.Json)
+priv struct OperationFilter { pattern: OperationPattern }
+
+@derive(std.Json)
+priv struct OperationPattern { glob: str, matches: Option<str> }
 
 pub fn read_abilities(result: str) -> Abilities fails { std.json.Bad } {
     let can = std.json.decode<Initialized>(result)?.capabilities
@@ -165,7 +187,15 @@ pub fn read_abilities(result: str) -> Abilities fails { std.json.Bad } {
         completion_starts: characters(can.completion_provider)
         parameters: is_offered(can.signature_help_provider)
         parameter_starts: characters(can.signature_help_provider)
+        follows_moves: filters_of(can.workspace) { files => files.will_rename.clone() }
+        hears_of_moves: filters_of(can.workspace) { files => files.did_rename.clone() }
     }
+}
+
+priv fn filters_of(workspace: Option<WorkspaceCapabilities>, which: (FileOperations) -> Option<FileOperation>) -> Vec<FileFilter> {
+    let .Some(WorkspaceCapabilities { file_operations: .Some(files) }) = workspace else { return [] }
+    let .Some(operation) = which(files) else { return [] }
+    operation.filters.map { filter => FileFilter { glob: filter.pattern.glob.clone(), matches: filter.pattern.matches.clone() } }
 }
 
 priv fn is_offered(provider: Option<std.json.Value>) -> bool {
