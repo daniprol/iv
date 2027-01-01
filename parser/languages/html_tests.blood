@@ -1,0 +1,51 @@
+namespace parser
+
+test "HTML has colours" {
+    let cases: Vec<(str, str)> = [
+        (r#"<a b="c">d</a>"#, r#"punctuation:< tag:a attribute:b operator:= string:"c" punctuation:> markup.link:d punctuation:</ tag:a punctuation:>"#)
+        ("<h1>a&amp;</h1>", "punctuation:< tag:h1 punctuation:> markup.heading:a string.escape:&amp; punctuation:</ tag:h1 punctuation:>")
+        ("<p>a</p>", "punctuation:< tag:p punctuation:> punctuation:</ tag:p punctuation:>")
+    ]
+    provide { TreeSitter } { for (text, expected) in cases { assert painted("html", text) == expected } }
+}
+
+/// The language inside, where the last pattern that fits wins.
+priv fn language_inside(text: str) -> str needs { TreeSitter } {
+    let .Some(html) = language("html") else { return "no language" }
+    let .Some(tree) = Tree.read(html.grammar, text) else { return "no tree" }
+    let query = Query.new(html.grammar, html.inside) catch { BadQuery { problem, .. } => return problem.clone() }
+    let last: Option<u64> = .None
+    for capture in query.captures(tree, text, 0, text.len()) {
+        let pattern = capture.pattern.to_u64()
+        if last is .Some(other) && other > pattern { continue }
+        last = .Some(pattern)
+    }
+    let name = if last is .Some(pattern) { query.property(pattern, "injection.language") ?? "" } else { "" }
+    query.close()
+    tree.close()
+    name
+}
+
+test "the type of a script says its language" {
+    let cases: Vec<(str, str)> = [
+        ("<style>a</style>", "css")
+        ("<script>a</script>", "javascript")
+        ("<script defer>a</script>", "javascript")
+        (r#"<script type="module">a</script>"#, "javascript")
+        (r#"<script lang="ts">a</script>"#, "typescript")
+        (r#"<script type="application/json">1</script>"#, "json")
+        (r#"<script type="text/x-template">a</script>"#, "text")
+        (r#"<p onclick="a()"></p>"#, "javascript")
+        (r#"<p style="a: b;"></p>"#, "css")
+        (r#"<p class="a"></p>"#, "")
+    ]
+    provide { TreeSitter } { for (text, expected) in cases { assert language_inside(text) == expected } }
+}
+
+test "HTML has folds and objects" {
+    provide { TreeSitter } {
+        // An element without an end, such as <br>, would go on until the next line.
+        assert folds("html", "<p>\n<br>\n</p>") == ["<p>", "<br>", "<p>"]
+        assert objects("html", r#"<a b="c" d>"#, "parameter.outer") == [r#"b="c""#]
+    }
+}

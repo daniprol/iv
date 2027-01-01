@@ -1,6 +1,256 @@
-/// JavaScript, also with JSX.
+/// JavaScript, also with JSX, which is HTML in JavaScript.
+///
+/// TypeScript uses most of this too. So what is true for both is in `SCRIPT_..`, JSX in `JSX_..`, and what only the grammar
+/// of JavaScript has in `JAVASCRIPT_..`. A query that names a node which the grammar doesn't have can't be read.
 namespace parser
 
 priv fn javascript() -> Language needs { TreeSitter } {
-    Language { name: "javascript", grammar: TreeSitter.javascript() }
+    Language {
+        name: "javascript"
+        grammar: TreeSitter.javascript()
+        colours: "$SCRIPT_COLOURS$JAVASCRIPT_COLOURS$JSX_COLOURS"
+        folds: "$SCRIPT_FOLDS$JSX_FOLDS"
+        inside: SCRIPT_INSIDE
+        objects: "$SCRIPT_OBJECTS$JAVASCRIPT_OBJECTS$JSX_OBJECTS"
+    }
 }
+
+priv const SCRIPT_COLOURS: str = r##"
+[
+  "as" "async" "await" "break" "case" "catch" "class" "const" "continue" "debugger" "default" "delete" "do" "else"
+  "export" "extends" "finally" "for" "from" "function" "get" "if" "import" "in" "instanceof" "let" "meta" "new" "of"
+  "return" "set" "static" "switch" "target" "throw" "try" "typeof" "using" "var" "void" "while" "with" "yield"
+  (import)
+] @keyword
+
+[
+  "=" "+=" "-=" "*=" "/=" "%=" "**=" "<<=" ">>=" ">>>=" "&=" "|=" "^=" "&&=" "||=" "??="
+  "+" "-" "*" "/" "%" "**" "++" "--" "&" "|" "^" "~" "<<" ">>" ">>>"
+  "==" "===" "!=" "!==" "<" "<=" ">" ">=" "!" "&&" "||" "??" "?" "=>" "..."
+] @operator
+
+["(" ")" "[" "]" "{" "}" "${" "," ";" "." ":" (optional_chain)] @punctuation
+
+[(comment) (html_comment) (hash_bang_line)] @comment
+
+(string) @string
+; Not the whole template, since the code in it isn't text.
+(template_string ["`" (string_fragment)] @string)
+(regex ["/" (regex_pattern) (regex_flags)] @string)
+(escape_sequence) @string.escape
+(number) @number
+[(true) (false) (null) (undefined)] @constant
+[(this) (super)] @variable.builtin
+
+[(property_identifier) (private_property_identifier) (shorthand_property_identifier)] @property
+(object_assignment_pattern left: (shorthand_property_identifier_pattern) @property)
+(object_pattern (shorthand_property_identifier_pattern) @property)
+(statement_identifier) @label
+
+; Only the spelling tells what a name is. Classes have a capital.
+((identifier) @type (#match? @type "^[A-Z]"))
+([(identifier) (property_identifier) (private_property_identifier) (shorthand_property_identifier)] @constant
+  (#match? @constant "^#?[A-Z][A-Z0-9_]+$"))
+((identifier) @constant (#any-of? @constant "NaN" "Infinity"))
+((identifier) @variable.builtin (#eq? @variable.builtin "arguments"))
+
+(namespace_import (identifier) @module)
+(namespace_export (identifier) @module)
+
+(function_declaration name: (identifier) @function)
+(function_expression name: (identifier) @function)
+(generator_function_declaration name: (identifier) @function)
+(generator_function name: (identifier) @function)
+(method_definition name: [(property_identifier) (private_property_identifier)] @function)
+
+; A name for a function without one.
+(variable_declarator name: (identifier) @function value: [(arrow_function) (function_expression) (generator_function)])
+(pair key: (property_identifier) @function value: [(arrow_function) (function_expression) (generator_function)])
+(assignment_expression
+  left: [(identifier) @function (member_expression property: (_) @function)]
+  right: [(arrow_function) (function_expression) (generator_function)])
+
+(call_expression function: (identifier) @function)
+(call_expression function: (member_expression property: (_) @function))
+(new_expression constructor: (identifier) @type)
+(new_expression constructor: (member_expression property: (_) @type))
+
+(decorator "@" @attribute)
+(decorator (identifier) @attribute)
+(decorator (member_expression property: (_) @attribute))
+(decorator (call_expression function: (identifier) @attribute))
+(decorator (call_expression function: (member_expression property: (_) @attribute)))
+
+(arrow_function parameter: (identifier) @variable.parameter)
+"##
+
+priv const JAVASCRIPT_COLOURS: str = r##"
+"static get" @keyword
+
+(class_declaration name: (identifier) @type)
+(class name: (identifier) @type)
+(class_heritage (member_expression property: (_) @type))
+(field_definition property: (_) @function value: [(arrow_function) (function_expression)])
+
+(formal_parameters [
+  (identifier) @variable.parameter
+  (rest_pattern (identifier) @variable.parameter)
+  (assignment_pattern left: (identifier) @variable.parameter)
+])
+
+; Parameters that take an object or a list apart, also those with a default.
+(formal_parameters [
+  (object_pattern [
+    (shorthand_property_identifier_pattern) @variable.parameter
+    (object_assignment_pattern left: (shorthand_property_identifier_pattern) @variable.parameter)
+    (pair_pattern value: (identifier) @variable.parameter)
+    (rest_pattern (identifier) @variable.parameter)
+  ])
+  (array_pattern [
+    (identifier) @variable.parameter
+    (assignment_pattern left: (identifier) @variable.parameter)
+  ])
+  (assignment_pattern left: (object_pattern [
+    (shorthand_property_identifier_pattern) @variable.parameter
+    (object_assignment_pattern left: (shorthand_property_identifier_pattern) @variable.parameter)
+    (pair_pattern value: (identifier) @variable.parameter)
+    (rest_pattern (identifier) @variable.parameter)
+  ]))
+])
+"##
+
+priv const JSX_COLOURS: str = r##"
+(jsx_opening_element ["<" ">"] @punctuation)
+(jsx_closing_element ["</" ">"] @punctuation)
+(jsx_self_closing_element ["<" "/>"] @punctuation)
+(html_character_reference) @string.escape
+
+(jsx_attribute (property_identifier) @attribute)
+(jsx_attribute (jsx_namespace_name (identifier) @attribute))
+
+(jsx_opening_element name: [
+  (identifier) @tag
+  (jsx_namespace_name (identifier) @tag)
+  (member_expression object: (_) @tag property: (_) @tag)
+])
+(jsx_closing_element name: [
+  (identifier) @tag
+  (jsx_namespace_name (identifier) @tag)
+  (member_expression object: (_) @tag property: (_) @tag)
+])
+(jsx_self_closing_element name: [
+  (identifier) @tag
+  (jsx_namespace_name (identifier) @tag)
+  (member_expression object: (_) @tag property: (_) @tag)
+])
+"##
+
+priv const SCRIPT_FOLDS: str = r##"
+[
+  (statement_block) (class_body) (switch_body) (switch_case) (switch_default)
+  (object) (array) (object_pattern) (array_pattern) (arguments) (formal_parameters) (parenthesized_expression)
+  (named_imports) (export_clause)
+  (template_string) (comment)
+] @fold
+"##
+
+priv const JSX_FOLDS: str = r##"
+[(jsx_element) (jsx_opening_element) (jsx_self_closing_element)] @fold
+"##
+
+priv const SCRIPT_INSIDE: str = r##"
+; css`..` and html`..`. The pieces between the `${..}` belong to one text, so they are found together.
+(call_expression
+  function: (identifier) @injection.language
+  arguments: (template_string [(string_fragment) @injection.content (template_substitution) (escape_sequence)]+)
+  (#any-of? @injection.language "css" "html"))
+
+; styled.button`..`
+(call_expression
+  function: (member_expression object: (identifier) @_styled)
+  arguments: (template_string [(string_fragment) @injection.content (template_substitution) (escape_sequence)]+)
+  (#eq? @_styled "styled")
+  (#set! injection.language "css"))
+"##
+
+priv const SCRIPT_OBJECTS: str = r##"
+; What is exported is one object together with its `export`. So the others say where they are.
+(program [(function_declaration) (generator_function_declaration)] @function.outer)
+(statement_block [(function_declaration) (generator_function_declaration)] @function.outer)
+(export_statement [
+  (function_declaration) (generator_function_declaration)
+  (function_expression) (generator_function) (arrow_function)
+]) @function.outer
+
+; const name = () => ..
+(program (_ (variable_declarator value: [(arrow_function) (function_expression) (generator_function)])) @function.outer)
+(statement_block (_ (variable_declarator value: [(arrow_function) (function_expression) (generator_function)])) @function.outer)
+(export_statement (_ (variable_declarator value: [(arrow_function) (function_expression) (generator_function)]))) @function.outer
+
+; exports.name = () => .. and { name: () => .. }
+(expression_statement (assignment_expression right: [(arrow_function) (function_expression) (generator_function)])) @function.outer
+(pair value: [(arrow_function) (function_expression) (generator_function)]) @function.outer
+(object (method_definition) @function.outer)
+
+; Functions without a name.
+(arguments [(arrow_function) (function_expression) (generator_function)] @function.outer)
+(array [(arrow_function) (function_expression) (generator_function)] @function.outer)
+(return_statement [(arrow_function) (function_expression) (generator_function)] @function.outer)
+(parenthesized_expression [(arrow_function) (function_expression) (generator_function)] @function.outer)
+(ternary_expression [(arrow_function) (function_expression) (generator_function)] @function.outer)
+(template_substitution [(arrow_function) (function_expression)] @function.outer)
+(arrow_function body: [(arrow_function) (function_expression)] @function.outer)
+
+(function_declaration body: (_) @function.inner)
+(function_expression body: (_) @function.inner)
+(generator_function_declaration body: (_) @function.inner)
+(generator_function body: (_) @function.inner)
+(arrow_function body: (_) @function.inner)
+(method_definition body: (_) @function.inner)
+
+(program (class_declaration) @class.outer)
+(statement_block (class_declaration) @class.outer)
+(export_statement [(class_declaration) (class)]) @class.outer
+(variable_declarator value: (class) @class.outer)
+(class_body) @class.inner
+
+; Not `(_)`, which is also true for a comment.
+(arguments [(expression) (spread_element)] @parameter.inner @parameter.outer)
+(array [(expression) (spread_element)] @parameter.inner @parameter.outer)
+(arrow_function parameter: (_) @parameter.inner @parameter.outer)
+(array_pattern [(pattern) (assignment_pattern)] @parameter.inner @parameter.outer)
+(object [(shorthand_property_identifier) (spread_element)] @parameter.inner @parameter.outer)
+(pair value: (_) @parameter.inner) @parameter.outer
+(pair_pattern value: (_) @parameter.inner) @parameter.outer
+(object_pattern
+  [(shorthand_property_identifier_pattern) (object_assignment_pattern) (rest_pattern)] @parameter.inner @parameter.outer)
+[(import_specifier) (export_specifier)] @parameter.inner @parameter.outer
+
+(call_expression arguments: (arguments) @call.inner) @call.outer
+(new_expression arguments: (_) @call.inner) @call.outer
+
+(if_statement consequence: (_) @conditional.inner) @conditional.outer
+(else_clause (statement_block) @conditional.inner)
+(switch_statement body: (_) @conditional.inner) @conditional.outer
+(ternary_expression consequence: (_) @conditional.inner) @conditional.outer
+(ternary_expression alternative: (_) @conditional.inner)
+
+(for_statement body: (_) @loop.inner) @loop.outer
+(for_in_statement body: (_) @loop.inner) @loop.outer
+(while_statement body: (_) @loop.inner) @loop.outer
+(do_statement body: (_) @loop.inner) @loop.outer
+
+(comment) @comment.outer
+"##
+
+priv const JAVASCRIPT_OBJECTS: str = r##"
+(class_body (method_definition) @function.outer)
+(field_definition value: [(arrow_function) (function_expression)]) @function.outer
+
+(formal_parameters [(pattern) (assignment_pattern)] @parameter.inner @parameter.outer)
+"##
+
+priv const JSX_OBJECTS: str = r##"
+(jsx_expression [(arrow_function) (function_expression)] @function.outer)
+(jsx_attribute (_) . (_) @parameter.inner) @parameter.outer
+"##
