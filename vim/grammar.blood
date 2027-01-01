@@ -21,6 +21,8 @@ priv struct Command {
     repeats_find: bool = false
     /// All keys but the counts. The command `.` presses them again.
     keys: Vec<Key> = []
+    /// Keys that are not for this command, because only they made clear where it ends: the `x` in `r<C-v>65x`.
+    rest: Vec<Key> = []
 }
 
 /// A word of the language. All of them are in `words.blood`.
@@ -29,9 +31,20 @@ priv struct Word {
     keys: str
     /// For the help. Its first sentence is enough on its own.
     about: str
-    /// Whether the word needs one more key, as `f` does.
-    takes_character: bool = false
+    takes: Takes = Takes.Nothing
     means: Meaning
+}
+
+/// What has to follow a word, and ends up in `Command.character`.
+@derive(Copy, Eq, Show)
+priv enum Takes {
+    Nothing
+    /// One character, as after `f`. `Ctrl-V` and `Ctrl-K` can help to type it.
+    Character
+    /// The next key as it is, or the number of a character.
+    Literal
+    /// Two keys that make one character.
+    Digraph
 }
 
 priv enum Meaning {
@@ -87,8 +100,9 @@ priv fn read_command(keys: Vec<Key>, is_visual: bool) -> Command fails { Unfinis
     }
     if word.keys == "<C-w>" { read_register_and_count(mut reader, mut register, mut count)? }
     if word.keys == "<C-w>" && reader.next()? == Key.new("g") { reader.next()? }
-    let character = if word.takes_character { read_character(mut reader)? } else { "" }
-    Command { register, count, operator, forced, word, character, keys: std.mem.take(mut reader.kept) }
+    let character = read_argument(mut reader, word)?
+    let rest = keys.slice(reader.at, keys.len())
+    Command { register, count, operator, forced, word, character, keys: std.mem.take(mut reader.kept), rest }
 }
 
 /// `keys` with other ones in the place of those from `start` up to `end`.
@@ -161,23 +175,70 @@ priv fn read_word(mut reader: Reader, words: Vec<Word>) -> Word fails { Unfinish
     let typed = ""
     loop {
         typed.push(reader.next()?.written())
-        if words.find_index({ word => word.keys == typed }) is .Some(i) { return words[i].clone() }
-        if words.find_index({ word => word.keys.starts_with(typed) }) is .None { fail NoCommand {} }
+        if words.find_index({ word => word.keys == typed }) is .Some(i) {
+            // `Ctrl-R` takes any character, but `Ctrl-R Ctrl-O` is a word of its own.
+            if words[i].takes == .Nothing { return words[i].clone() }
+            let longer = "$typed${reader.peek()?.written()}"
+            if words.find_index({ word => word.keys == longer }) is .None { return words[i].clone() }
+        } else if words.find_index({ word => word.keys.starts_with(typed) }) is .None {
+            fail NoCommand {}
+        }
     }
 }
 
-/// Reads the character that `f`, `r` and others ask for.
+/// Reads what has to follow a word.
+priv fn read_argument(mut reader: Reader, word: Word) -> str fails { Unfinished, NoCommand } {
+    match word.takes {
+        .Nothing => ""
+        .Character => read_character(mut reader)?
+        .Literal => read_literal(mut reader)?
+        .Digraph => digraph(reader.next()?.name, reader.next()?.name)
+    }
+}
+
 priv fn read_character(mut reader: Reader) -> str fails { Unfinished, NoCommand } {
     let key = reader.next()?
     match key.written() {
         "<CR>" => "\n"
         "<Tab>" => "\t"
-        // The next key as it is, even if it means something else.
-        "<C-v>" => control_character(reader.next()?) ?? ""
+        "<C-v>" | "<C-q>" => read_literal(mut reader)?
         "<C-k>" => digraph(reader.next()?.name, reader.next()?.name)
-        _ => {
-            let .Some(character) = key.character() else { fail NoCommand {} }
-            character
-        }
+        _ => key.character() ?? { fail NoCommand {} }
     }
+}
+
+/// What follows `Ctrl-V`: any key, or the number of a character, such as `65`, `x41` or `u20ac`.
+priv fn read_literal(mut reader: Reader) -> str fails { Unfinished } {
+    let first = reader.next()?
+    if first.ctrl || first.alt { return control_character(first) ?? "" }
+    let (base, length): (u32, u64) = match first.name {
+        "o" | "O" => (8, 3)
+        "x" | "X" => (16, 2)
+        "u" => (16, 4)
+        "U" => (16, 8)
+        _ => (10, 3)
+    }
+    let number: u32 = 0
+    let digits: u64 = 0
+    if base == 10 {
+        let .Some(digit) = digit(first) else { return control_character(first) ?? "" }
+        number = digit.to_u32()
+        digits = 1
+    }
+    while digits < length {
+        let .Some(digit) = digit_in(reader.peek()?, base) else { break }
+        // 255 is the largest number with three digits.
+        if base == 10 && number * 10 + digit > 255 { break }
+        number = number * base + digit
+        digits += 1
+        reader.next()?
+    }
+    if digits == 0 || number > 0x10ffff || number >= 0xd800 && number < 0xe000 { "" } else { std.text.from_scalar(number) }
+}
+
+priv fn digit_in(key: Key, base: u32) -> Option<u32> {
+    if key.ctrl || key.alt || key.name.len() != 1 { return .None }
+    let byte = std.text.ascii_lower(key.name.byte(0))
+    let value: u32 = if std.text.is_ascii_digit(byte) { (byte - '0').to_u32() } else if byte >= 'a' && byte <= 'f' { (byte - 'a').to_u32() + 10 } else { 99 }
+    if value < base { .Some(value) } else { .None }
 }

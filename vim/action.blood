@@ -54,7 +54,10 @@ priv fn action_words() -> Vec<Word> {
             open_line(mut state, mut buffer, command, .Before)
         } })
         action("R", "Lets you type over the text.", Action { changes: true, run: { mut state, mut _buffer, command =>
-            start_replace(mut state, command)
+            start_replace(mut state, command, false)
+        } })
+        action("gR", "Lets you type over the text, so that the columns stay in place.", Action { changes: true, run: { mut state, mut _buffer, command =>
+            start_replace(mut state, command, true)
         } })
 
         action("p", "Pastes after the cursor, or below the line.", Action { changes: true, run: { mut state, mut buffer, command =>
@@ -70,9 +73,15 @@ priv fn action_words() -> Vec<Word> {
             changes: true, run: { mut state, mut buffer, command => put(mut state, mut buffer, command, .Before, true) }
         })
 
-        Word { takes_character: true, ..action("r", "Replaces the character at the cursor.", Action {
+        Word { takes: .Character, ..action("r", "Replaces the character at the cursor.", Action {
             changes: true, run: replace_characters
         }) }
+        action("r<C-e>", "Replaces the character at the cursor by the one below.", Action { changes: true, run: { mut state, mut buffer, command =>
+            replace_from_line(mut state, mut buffer, command, .After)
+        } })
+        action("r<C-y>", "Replaces the character at the cursor by the one above.", Action { changes: true, run: { mut state, mut buffer, command =>
+            replace_from_line(mut state, mut buffer, command, .Before)
+        } })
         action("~", "Makes a small letter large, or a large one small, and goes on to the next.", Action {
             changes: true, run: swap_case_here
         })
@@ -107,7 +116,7 @@ priv fn action_words() -> Vec<Word> {
             start_visual(mut state, .VisualBlock)
         } })
 
-        Word { takes_character: true, ..action("m", "Sets a mark with this name.", Action {
+        Word { takes: .Character, ..action("m", "Sets a mark with this name.", Action {
             run: { mut state, mut buffer, command => set_mark(cursor(state), mut buffer, command.character) }
         }) }
         action(":", "Lets you type a command.", Action { once: true, run: { mut state, mut _buffer, command =>
@@ -137,16 +146,24 @@ priv fn replace_characters(mut state: State, mut buffer: edit.Buffer, command: C
         if end >= line_end { return .Failed }
         end = buffer.text.next(end)
     }
-    // Any number of characters becomes one new line.
-    let added = if command.character == "\n" {
-        "\n${indent_for(state, buffer.text, buffer.text.line_at(start))}"
-    } else {
-        command.character.repeat(count)
+    remember_typed(mut state.registers, command.character)
+    if command.character == "\n" {
+        // Any number of characters becomes one new line.
+        apply(mut state, mut buffer, edit.Edit.delete(start, end))
+        break_line(mut state, mut buffer)
+        leave_typing_place(mut state, buffer)
+        return .Done
     }
+    let added = command.character.repeat(count)
     let after = start + added.len()
     apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end, added }] })
-    move_cursor(mut state, buffer, if command.character == "\n" { after } else { buffer.text.previous(after) })
+    move_cursor(mut state, buffer, buffer.text.previous(after))
     .Done
+}
+
+priv fn replace_from_line(mut state: State, mut buffer: edit.Buffer, command: Command, side: Side) -> Outcome {
+    let .Some(character) = character_next_to(state, buffer.text, side) else { return .Failed }
+    replace_characters(mut state, mut buffer, Command { character, ..command.clone() })
 }
 
 priv fn swap_case_here(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {

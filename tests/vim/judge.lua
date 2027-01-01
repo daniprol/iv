@@ -30,7 +30,11 @@ local describe = [[
   local registers = vim.empty_dict()
   for name in (...):gmatch(".") do
     local info = vim.fn.getreginfo(name)
-    if name == "." and info.regcontents then info.regcontents = vim.tbl_map(typed_text, info.regcontents) end
+    if name == "." and info.regcontents then
+      info.regcontents = vim.tbl_map(typed_text, info.regcontents)
+      -- It also has keys such as Ctrl-W, and we only have the text. Then the case says nothing about it.
+      if table.concat(info.regcontents):find("[%z\1-\8\11-\31]") then info.regcontents = { "?" } end
+    end
     if info.regcontents and #info.regcontents > 0 then
       -- The kind comes first: `v` for characters, `V` for lines, `^V` and a width for a block.
       registers[name] = info.regtype:gsub("\22", "^V") .. " " .. table.concat(info.regcontents, "\n")
@@ -61,7 +65,7 @@ local function play(case)
   assert(not mode.blocking, "Neovim still waits for a key after: " .. case.keys)
   local result = ask("nvim_exec_lua", describe, { REGISTERS })
   vim.fn.jobstop(nvim)
-  result.mode = mode.mode
+  result.mode = mode.mode:gsub("Rv", "R")
   if not mode.mode:match("^[vV\22]") then result.anchor = nil end
   return result
 end

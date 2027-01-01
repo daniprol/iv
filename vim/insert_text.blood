@@ -1,0 +1,194 @@
+/// What Insert and Replace mode add to the text.
+namespace vim
+
+/// Types a text at every cursor. A paste in Insert mode does this too.
+pub fn State.type_text(mut state: State, added: str, mut buffer: edit.Buffer, mut selections: edit.Selections) {
+    std.mem.swap(mut state.cursors, mut selections)
+    type_everywhere(mut state, mut buffer, added)
+    state.cursors.merge()
+    std.mem.swap(mut state.cursors, mut selections)
+}
+
+priv fn type_everywhere(mut state: State, mut buffer: edit.Buffer, text: str) {
+    state.insert.has_fresh_indent = false
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        type_at_cursor(mut state, mut buffer, text)
+        .Done
+    }
+}
+
+/// Types a text at the cursor at work, as it is.
+priv fn type_at_cursor(mut state: State, mut buffer: edit.Buffer, text: str) {
+    if state.mode == .Replace {
+        type_over(mut state, mut buffer, text)
+    } else {
+        apply(mut state, mut buffer, edit.Edit.insert(cursor(state), text))
+    }
+    remember_text(mut state, text)
+    if state.options.textwidth > 0 && !(text is " " | "\t" | "\n") { wrap_typed_line(mut state, mut buffer) }
+}
+
+/// What was typed goes into the register `.` in the end. It is the same for all cursors, so only the last one counts.
+priv fn remember_text(mut state: State, text: str) {
+    if is_last_cursor(state) { state.insert.text.push(text) }
+}
+
+/// The last `length` bytes that were typed are gone again.
+priv fn forget_text(mut state: State, length: u64) {
+    if !is_last_cursor(state) { return }
+    let left = std.u64.saturating_sub(state.insert.text.len(), length)
+    state.insert.text = state.insert.text[0..left].clone()
+}
+
+priv fn is_last_cursor(state: State) -> bool { state.current + 1 == state.cursors.all.len() }
+
+/// Replace mode: each character takes the place of another one, but new lines only come in between.
+priv fn type_over(mut state: State, mut buffer: edit.Buffer, text: str) {
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        let character = text[at..next].clone()
+        let head = cursor(state)
+        let end = if character == "\n" { head } else if state.insert.keeps_columns {
+            end_of_covered(state, buffer.text, head, character)
+        } else {
+            after_character(buffer.text, head)
+        }
+        remember_replaced(mut state, if end > head { .Some(buffer.text.slice(head, end)) } else { .None })
+        let added = "$character${filled_columns(state, buffer.text, head, end, character)}"
+        apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: head, end, added }] })
+        place_cursor(mut state, head + character.len())
+        at = next
+    }
+}
+
+priv fn remember_replaced(mut state: State, move old: Option<str>) {
+    if state.insert.replaced.is_empty() { state.insert.replaced = Vec.filled(state.cursors.all.len(), []) }
+    if state.current < state.insert.replaced.len() { state.insert.replaced[state.current].push(move old) }
+}
+
+/// For `gR`: where the characters end that `character` covers on the screen. A tab stays as long as a part of it is left.
+priv fn end_of_covered(state: State, text: edit.Text, position: u64, character: str) -> u64 {
+    let (first, _) = cells_at(text, position, state.options.tabstop)
+    let covered = first + width_of(character, first, state.options.tabstop)
+    let end = position
+    while !is_line_end(text, end) {
+        let (start, after) = cells_at(text, end, state.options.tabstop)
+        if start >= covered || text.byte(end) == '\t' && after > covered { break }
+        end = text.next(end)
+    }
+    end
+}
+
+/// For `gR`: spaces for the part of a wide character that isn't covered.
+priv fn filled_columns(state: State, text: edit.Text, start: u64, end: u64, character: str) -> str {
+    if !state.insert.keeps_columns || start == end { return "" }
+    let (first, _) = cells_at(text, start, state.options.tabstop)
+    let (after, _) = cells_at(text, end, state.options.tabstop)
+    " ".repeat(std.u64.saturating_sub(after, first + width_of(character, first, state.options.tabstop)))
+}
+
+priv fn type_argument(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    type_at_cursor(mut state, mut buffer, command.character)
+    .Done
+}
+
+/// Types a text as if somebody pressed its keys, so that new lines get an indentation.
+priv fn type_lines(mut state: State, mut buffer: edit.Buffer, text: str) {
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        if i > 0 {
+            break_line(mut state, mut buffer)
+            remember_text(mut state, "\n")
+        }
+        if !lines[i].is_empty() { type_at_cursor(mut state, mut buffer, lines[i]) }
+    }
+}
+
+priv fn type_last_text(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let .Some(register) = state.registers.get(".") else { return .Failed }
+    type_lines(mut state, mut buffer, register.texts[0])
+    .Done
+}
+
+priv fn type_register(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    let .Some((text, shape)) = read_register(state.registers, command.character) else { return .Failed }
+    type_lines(mut state, mut buffer, if shape == .Lines { "$text\n" } else { text })
+    .Done
+}
+
+/// `Ctrl-R Ctrl-O` and `Ctrl-R Ctrl-P`
+priv fn add_register_lines(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    let .Some((text, shape)) = read_register(state.registers, command.character) else { return .Failed }
+    if shape != .Lines {
+        type_at_cursor(mut state, mut buffer, text)
+        return .Done
+    }
+    let line = buffer.text.line_at(cursor(state))
+    let indented = if command.word.keys == "<C-r><C-p>" { with_indent_of(buffer.text, line, text, state.options) } else { text.clone() }
+    insert_lines(mut state, mut buffer, line, indented)
+    remember_text(mut state, "$text\n")
+    place_cursor(mut state, buffer.text.line_start(buffer.text.line_at(cursor(state))))
+    .Done
+}
+
+/// `Ctrl-E` and `Ctrl-Y` copy from the line below or above.
+priv fn type_from_line(mut state: State, mut buffer: edit.Buffer, side: Side) -> Outcome {
+    let .Some(text) = character_next_to(state, buffer.text, side) else { return .Failed }
+    type_at_cursor(mut state, mut buffer, text)
+    .Done
+}
+
+/// The character in the same column of the line above or below.
+priv fn character_next_to(state: State, text: edit.Text, side: Side) -> Option<str> {
+    let line = text.line_at(cursor(state))
+    if line == (if side == .After { shown_lines(text) - 1 } else { 0 }) { return .None }
+    let content = text.line(if side == .After { line + 1 } else { line - 1 })
+    let (cell, _) = cells_at(text, cursor(state), state.options.tabstop)
+    let at = byte_at_cell(content, cell, state.options.tabstop)
+    if at == content.len() { .None } else { .Some(content[at..std.text.next_grapheme(content, at)].clone()) }
+}
+
+/// The key Enter.
+priv fn type_new_line(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    if state.insert.keeps_columns && type_over_line_end(mut state, mut buffer) { return .Done }
+    if state.insert.has_fresh_indent { remove_blanks_before(mut state, mut buffer, state.insert.saved_indent is .None) }
+    break_line(mut state, mut buffer)
+    remember_text(mut state, "\n")
+    state.insert.has_fresh_indent = state.options.autoindent
+    .Done
+}
+
+/// `gR` also types over the end of a line: the rest of it goes away, and the text goes on in the next line.
+priv fn type_over_line_end(mut state: State, mut buffer: edit.Buffer) -> bool {
+    let head = cursor(state)
+    let line = buffer.text.line_at(head)
+    if line + 1 == shown_lines(buffer.text) { return false }
+    if !is_line_end(buffer.text, head) { apply(mut state, mut buffer, edit.Edit.delete(head, buffer.text.line_end(line))) }
+    place_cursor(mut state, buffer.text.line_start(line + 1))
+    remember_text(mut state, "\n")
+    true
+}
+
+/// Nobody typed anything in the line, so its indentation goes away. The next line gets the same.
+priv fn remove_blanks_before(mut state: State, mut buffer: edit.Buffer, saves: bool) {
+    let head = cursor(state)
+    let start = buffer.text.line_start(buffer.text.line_at(head))
+    if start == head || !is_line_end(buffer.text, head) { return }
+    if saves { state.insert.saved_indent = .Some(buffer.text.slice(start, head)) }
+    apply(mut state, mut buffer, edit.Edit.delete(start, head))
+}
+
+/// Breaks the line at the cursor. The new one starts with the same indentation.
+priv fn break_line(mut state: State, mut buffer: edit.Buffer) {
+    let head = cursor(state)
+    let line = buffer.text.line_at(head)
+    let before = buffer.text.slice(buffer.text.line_start(line), head)
+    let indent = if state.options.autoindent { state.insert.saved_indent.clone() ?? before[0..indent_length(before)].clone() } else { "" }
+    if is_last_cursor(state) { state.insert.saved_indent = .None }
+    // Blanks after the cursor would be at the start of the new line, together with the new indentation.
+    let rest = buffer.text.slice(head, buffer.text.line_end(line))
+    let end = if state.options.autoindent { head + indent_length(rest) } else { head }
+    if state.mode == .Replace { for _i in 0..indent.len() + 1 { remember_replaced(mut state, .None) } }
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: head, end, added: "\n$indent" }] })
+}
