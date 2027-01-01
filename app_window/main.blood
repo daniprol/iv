@@ -10,6 +10,10 @@ pub fn main() -> u8 {
         main_loop.Plugins
     } {
         let arguments = std.os.args()
+        // For bench/window.py: iv-window --measure-start NANOSECONDS FILE
+        if arguments.len() == 3 && arguments[0] == "--measure-start" {
+            return run(.Some(arguments[2].clone()), .Some(std.num.parse_u64(arguments[1]) ?? 0))
+        }
         if arguments.len() > 1 { return explain("iv opens one file at a time for now.") }
         if arguments.is_empty() { return run(.None) }
         // The installer starts this to find out whether all libraries are there.
@@ -28,14 +32,22 @@ priv fn explain(problem: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
-/// Runs the editor until somebody quits. Answers the exit code.
-priv fn run(path: Option<str>) -> u8 needs {
+/// For measuring: says how many microseconds after `started` something has happened.
+priv fn tell_time(started: Option<u64>, step: str) needs { std.sys.Clock, std.sys.Stdio } {
+    if started is .Some(start) { std.sys.Stdio.eprintln("$step: ${(std.sys.Clock.now() - start) / 1000}") }
+}
+
+/// Runs the editor until somebody quits. With `started`, only until the first picture, and says how long that took. Answers the
+/// exit code.
+priv fn run(path: Option<str>, started: Option<u64> = .None) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, ui.WindowHost, window.Wake
     parser.TreeSitter, iv.Plugins
 } {
+    tell_time(started, "main runs")
     let screen = window.open()
     defer screen.close()
     if !screen.is_open() { return explain("iv can't open a window. It needs a screen, and on Linux a Vulkan driver. In the terminal, use `iv`.") }
+    tell_time(started, "window is open")
     let to_workers = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(to_workers)
     let from_workers = std.sync.Channel.unbounded<iv.Reply>()
@@ -45,7 +57,7 @@ priv fn run(path: Option<str>) -> u8 needs {
     // The scope ends when the worker has done everything, so what we asked it to save is saved.
     scope {
         let working = fork { workers.work(to_workers, from_workers, folders, { => waker.wake() }) }
-        edit_until_quit(path, mut screen, to_workers, from_workers)
+        edit_until_quit(path, started, mut screen, to_workers, from_workers)
         std.sync.Channel.close(to_workers)
         std.tasks.Task.join_ok(move working)
     }
@@ -53,9 +65,9 @@ priv fn run(path: Option<str>) -> u8 needs {
 }
 
 priv fn edit_until_quit(
-    path: Option<str>, mut screen: window.Screen,
+    path: Option<str>, started: Option<u64>, mut screen: window.Screen,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
-) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, ui.WindowHost, window.Wake, iv.Plugins } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ui.WindowHost, window.Wake, iv.Plugins } {
     let editor = iv.Editor.new()
     editor.is_desktop = true
     screen.measure(mut editor)
@@ -66,6 +78,10 @@ priv fn edit_until_quit(
         // Ctrl-Z gives a terminal back to its shell. Here there is nothing to give back.
         session.editor.pausing = false
         screen.draw(mut session.editor)
+        if started is .Some(_) {
+            tell_time(started, "first picture is handed over")
+            break
+        }
         if session.is_busy() { screen.waker().wake() } else { session.rest(to_workers) }
         session.handle(move screen.wait(session.editor))
     }

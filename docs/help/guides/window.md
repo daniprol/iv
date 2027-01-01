@@ -54,6 +54,13 @@ iv.keymap.set("n", "<C-S-s>", ":wquit<CR>")
 
 `Cmd-Q`, `Cmd-H` and `Cmd-M` belong to the Mac, and `Ctrl-Q` and the Windows key to Linux. You can't use them in keymaps.
 
+## Started from the Dock or a list of apps
+
+Your language servers and other programs work there too, also those from Homebrew or `~/.local/bin`. iv asks your shell where programs are, when it needs one for the first time. So what you have set as
+`PATH` in the settings of your shell counts. This works with zsh, bash, fish, and others that understand `-l -i -c`.
+
+If your shell needs more than 5 seconds to start, iv goes on without it, and finds only the programs of the system.
+
 ## Japanese, Chinese and Korean
 
 On a Mac, input methods work as in other programs. What you are still composing is underlined at the cursor. In Normal mode, switch the input method off, as in a

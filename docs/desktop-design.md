@@ -31,9 +31,11 @@ feature that is missing in the terminal. What belongs to the system, such as men
 |:--|--:|:--|
 | What iv adds to an empty window, with settings and a small file | 10 ms | `bench/window.py` |
 | A real Mac: from the start to the first picture | 100 ms is the goal | Somebody with a Mac, until we have a machine with a screen |
-| A key until the picture is handed over, 1 MB file, a window with 200 columns and 60 rows | 4 ms, worst of 1,000 | The same |
-| One step of scrolling, in the same window | 4 ms | The same |
-| Pictures while nothing happens | none | A test that counts them |
+| A key: the work of iv until the picture is handed over, 1 MB file, a window with 200 columns and 60 rows | 4 ms, 99 of 100 | The same |
+| One step of scrolling, in the same window | 4 ms, 99 of 100 | The same |
+| Work while nobody types | 20 ms in 3 seconds | The same |
+
+What the graphics card does after that isn't in these numbers, because our test machines have none. [window-speed.md](window-speed.md) has the results.
 
 4 ms is half of the time between two pictures on a screen that shows 120 per second. The other half belongs to the system.
 

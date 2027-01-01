@@ -13,12 +13,14 @@ pub struct Folders {
     /// "" if we don't know it. The same for `settings`, which is `~/.config` for most people.
     pub home: str = ""
     pub settings: str = ""
+    priv programs: ProgramFolders = ProgramFolders {}
 }
 
 pub fn folders() -> Folders needs { std.sys.Env } {
     Folders {
         recovery: std.sys.state_dir().map { move folder => "$folder/iv/recovery" }
         home: std.sys.Env.var("HOME") ?? "", settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+        programs: program_folders()
     }
 }
 
@@ -63,6 +65,8 @@ pub fn work(
     defer std.sync.Channel.release(waiting)
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
+    let programs = std.sync.Mutex.new(folders.programs.clone())
+    defer { let _ = std.sync.Mutex.into_inner(move programs) }
     scope {
         let files = fork { look_after_files(for_files, from_workers, folders.recovery, wake) }
         let searching = fork { search_when_asked(for_search, from_workers, folders, wake) }
@@ -74,7 +78,7 @@ pub fn work(
             if request is .StartJob { .. } | .OpenDesktop { .. } {
                 let _ = waiting.try_send(move request)
                 forget_ended_tasks(mut jobs)
-                jobs.push_linear(fork { do_waiting_job(waiting, stopped, from_workers, wake) })
+                jobs.push_linear(fork { do_waiting_job(waiting, stopped, programs, from_workers, wake) })
             } else if request is .StopJob { job } {
                 stopped.with { mut stopped => { let _ = stopped.jobs.insert(job) } }
             } else if request is .Search { .. } | .StopSearch | .ReadPreview { .. } {
@@ -106,13 +110,13 @@ pub fn work(
 }
 
 priv fn do_waiting_job(
-    waiting: std.sync.Channel<iv.Request>, stopped: std.sync.Mutex<Stopped>,
+    waiting: std.sync.Channel<iv.Request>, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>,
     from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Process } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     if request is .StartJob { job, work } {
-        reply(.JobEnded { job, result: do_job(job, work, stopped) }, from_workers, wake)
+        reply(.JobEnded { job, result: do_job(job, work, stopped, programs) }, from_workers, wake)
     } else if request is .OpenDesktop { path } && open_desktop(path) is .Some(problem) {
         reply(.DesktopFailed { problem }, from_workers, wake)
     }
