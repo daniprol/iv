@@ -34,8 +34,8 @@ class Computer:
             "IV_DOWNLOADS": self.downloads.as_uri(),
         }
 
-    def release(self, version, program):
-        """Makes `program` the newest version. It is a path, or the text of a script."""
+    def release(self, version, program, with_app=False):
+        """Makes `program` the newest version. It is a path, or the text of a script. For a Mac there is an app too."""
         bin_folder = self.downloads / version / "bin"
         bin_folder.mkdir(parents=True)
         if isinstance(program, Path):
@@ -46,6 +46,11 @@ class Computer:
         name = f"iv-{version}-{SYSTEM}.tar.gz"
         with tarfile.open(self.downloads / name, "w:gz") as archive:
             archive.add(bin_folder, "bin")
+            if with_app:
+                app = self.downloads / version / "iv.app/Contents"
+                app.mkdir(parents=True)
+                (app / version).write_text("the version is the name of this file")
+                archive.add(app.parent, "iv.app")
         checksum = hashlib.sha256((self.downloads / name).read_bytes()).hexdigest()
         (self.downloads / "checksums.txt").write_text(f"{'0' * 64}  iv-{version}-other.tar.gz\n{checksum}  {name}\n")
         shutil.copy(INSTALLER, self.downloads / "install.sh")
@@ -224,6 +229,30 @@ def test_uninstalls_after_a_yes(iv, folder):
     code, output = computer.run(str(computer.program), "uninstall", answers=["y"])
     assert code == 0 and str(settings.parent) in output, output
     assert computer.files() == [".config/iv/init.lua"]
+
+
+def test_replaces_and_deletes_the_app_of_a_mac(iv, folder):
+    computer = Computer(folder, shell="/bin/unknown")
+    computer.release("0.0.0", fake("0.0.0"), with_app=True)
+    computer.install("--yes")
+    assert "Applications/iv.app/Contents/0.0.0" in computer.files()
+    computer.release(version_of(iv), Path(iv), with_app=True)
+    computer.install("--yes")
+    apps = [file for file in computer.files() if file.startswith("Applications")]
+    assert apps == [f"Applications/iv.app/Contents/{version_of(iv)}"]
+    code, output = computer.run(str(computer.program), "uninstall", "--yes")
+    assert code == 0 and computer.files() == [], output
+    assert not (computer.home / "Applications/iv.app").exists()
+
+
+def test_replaces_no_other_app(_iv, folder):
+    computer = Computer(folder)
+    computer.release("1.0.0", fake("1.0.0"), with_app=True)
+    other = computer.home / "Applications/iv.app"
+    other.mkdir(parents=True)
+    code, output = computer.install("--yes")
+    assert code == 1 and "not from this installer" in output, output
+    assert computer.files() == []
 
 
 def test_uninstalls_only_what_the_installer_brought(iv, folder):
