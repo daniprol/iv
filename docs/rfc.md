@@ -69,11 +69,12 @@ programs, and the compiler checks that.
 | `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim`, Blood's `fuzzy` | nothing |
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
-| `parser` | Texts as trees, and what to look for in them. The only package with C code, for Tree-sitter | | nothing |
+| `parser` | Texts as trees, and what to look for in them. With C code, for Tree-sitter | | nothing |
 | `lsp` | What iv and a language server say to each other, without starting one | `edit` | nothing |
 | `workers` | Files, programs, search, diffs, parsing | `edit`, `vim`, `iv`, `lsp`, `parser`, Blood's `walk` and `fuzzy` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
-| `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
+| `window` | The desktop frontend | `view`, `iv`, `desktop`, Blood's `ui` | the screen |
+| `desktop` | What Blood's `ui` doesn't have yet: the menu of a Mac, dropped files, notifications. With Objective-C code | Blood's `ui.desktop` | the system |
 | `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
 | `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |

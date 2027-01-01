@@ -36,7 +36,7 @@ Three folders in the project's shared files have code that compiles with Blood 0
 5. The shared types, in the packages where they belong.
 6. One thin path through everything: start, run `init.lua`, show a file, move with `h j k l`, insert with `i`, leave with Escape, save with
    `:w`, quit with `:q`. Each part may be naive. Its place has to be right.
-7. `tools/check.sh`: `blood check`, `blood lint`, the tests, and the walls: only `script` names luna, only `parser` has C code.
+7. `tools/check.sh`: `blood check`, `blood lint`, the tests, and the walls: only `script` names luna, only `parser` and `desktop` have C code.
    `tools/bench.sh`: time to first picture, time from key to picture, and the text benchmark.
 8. CI on Linux x86-64 and macOS arm64 that runs both, and keeps the numbers.
 
@@ -176,7 +176,7 @@ that before each release, and a release is a merged pull request that changes on
 
 | | Workstream | Owns | Waits for | Done when |
 |:--|:--|:--|:--|:--|
-| H | **Search and `:` commands.** `/`, `:s` with preview, `:g`, ranges, `:norm`, `:sort`, `:!`, quickfix list, history, completion | `vim/command/`, `iv/search/` | A, B | `:help index` has no "later" for commands that edit, and Neovim agrees in 300 cases |
+| H | **Search and `:` commands.** `/`, `:s` with preview, `:g`, ranges, `:norm`, `:sort`, `:!`, quickfix list, history, completion. A command that runs for more than a few seconds tells its end with `editor.notify` | `vim/command/`, `iv/search/` | A, B | `:help index` has no "later" for commands that edit, and Neovim agrees in 300 cases |
 | I | **Colours and structure.** `syntax` for the first picture. Then the C library, 32 languages inside, folds, indentation, text objects | `parser/`, `workers/syntax/`, `iv/syntax/` | A, C, F | Editing 1 MB of TypeScript stays below 2 ms per key, and the first picture has colours |
 | J | **Language servers.** Starting and restarting, diagnostics, hover, definition, references, rename, code actions, completion, inlay hints | `lsp/`, `workers/servers/`, `iv/language/` | A, E, F | It works with `gopls`, `rust-analyzer`, TypeScript, Pyright and Blood's server, and a server that hangs is not noticed while typing |
 | K | **Picker.** Files, buffers, text, symbols, commands. Uses Blood's `fuzzy` and `walk` | `iv/picker/`, `workers/search/` | C, F | In a folder with 100,000 files the first results show within 50 ms, and typing never waits |

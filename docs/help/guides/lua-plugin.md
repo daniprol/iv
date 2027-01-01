@@ -1,4 +1,4 @@
-<!-- search: vim.api, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark, addon, api, nvim, write, own -->
+<!-- search: vim.api, vim.notify, notify, notification, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark, addon, api, nvim, write, own -->
 # Writing a Lua plugin
 
 Teach iv something new, in a file of Lua.
@@ -56,6 +56,20 @@ end, { desc = "Shows the branch of git." })
 When something goes wrong, `iv.run` and `iv.fs` answer `nil` and the reason.
 
 The text may have changed while you waited. Ask for positions after that, and not before.
+
+## Telling that something has ended
+
+`iv.notify` shows a text in the last line. If you look at another program at that moment, your system shows it too:
+
+```lua
+iv.command("tests", function()
+  local result = iv.run({ "make", "test" })
+  local text = result and result.code == 0 and "The tests pass." or "A test fails."
+  iv.notify(text, { title = "make test", on_click = function() iv.cmd("e test.log") end })
+end, { desc = "Runs the tests." })
+```
+
+`on_click` runs when somebody clicks on the notification. In a terminal there are no clicks, and a terminal that can't show notifications rings its bell.
 
 ## A key that takes a motion
 

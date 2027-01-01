@@ -1,0 +1,88 @@
+/// Files and folders that come from outside: dropped on iv, opened with iv, or pasted as a path.
+///
+/// A terminal pastes the path of a file that somebody drops on it, and a window on Linux doesn't hear of dropped files
+/// at all. But people can copy a file there and paste it. So a path that is pasted in Normal mode opens, if it exists. In
+/// Insert mode, it is text like any other.
+namespace iv
+
+priv fn open_from_outside(mut editor: Editor, paths: Vec<str>, window: Option<u64>) {
+    editor.requests.push(.FindPaths { ways: [paths.clone()], window, pasted: .None })
+}
+
+/// The workers have looked what there is. `pasted` is what somebody has pasted, if it came that way.
+priv fn open_found(
+    mut editor: Editor, files: Vec<str>, folders: Vec<str>, window: Option<u64>, pasted: Option<str>,
+) {
+    if files.is_empty() && folders.is_empty() {
+        // It only looked like a path, or the file is gone since then.
+        if pasted is .Some(text) { editor.insert(text) }
+        return
+    }
+    editor.close_picker()
+    if window is .Some(id) { editor.go_to_window(id) }
+    if files.is_empty() {
+        editor.open_project(folders[0])
+        return
+    }
+    // The first one is on the screen. The others are in the list of `:pick buffers`, as if they had been.
+    for i in 1..files.len() { remember_path(mut editor, files[files.len() - i]) }
+    editor.open(files[0])
+    if files.len() > 1 {
+        editor.message = "This is the first of ${files.len()} files. :pick buffers has the others."
+    } else if pasted is .Some(_) {
+        editor.message = "Opened the file. To paste its path instead, start with i."
+    }
+}
+
+/// A longer text is not a list of files.
+priv const LONGEST_PATHS: u64 = 100_000
+
+/// The ways to read a text as a list of paths, if it can be one. File managers put each path on a line of its own, and terminals
+/// write them like a shell, with a space in between.
+priv fn ways_to_read_paths(pasted: str) -> Option<Vec<Vec<str>>> {
+    let text = pasted.trim()
+    if text.len() > LONGEST_PATHS { return .None }
+    let ways: Vec<Vec<str>> = []
+    for paths in [text.split("\n").map { line => path_in(line.trim()) }, shell_words(text).map { word => path_in(word) }] {
+        if !paths.is_empty() && paths.all({ path => is_whole_path(path) }) && !ways.contains(paths) { ways.push(paths.clone()) }
+    }
+    if ways.is_empty() { .None } else { .Some(ways) }
+}
+
+/// A path from the root. The root itself doesn't count, because `//` starts a comment in many languages.
+priv fn is_whole_path(path: str) -> bool { path.starts_with("/") && !path.replace("/", "").trim().is_empty() }
+
+/// What a program means by `file:///home/ada/my%20notes.txt`. Everything else stays as it is.
+priv fn path_in(text: str) -> str {
+    if !text.starts_with("file:///") { return text.clone() }
+    let path = ""
+    std.enc.push_percent_decode_lossy(mut path, text[7..text.len()])
+    path
+}
+
+/// The words of a text as a shell reads them: `a\ b` and `'a b'` are one.
+priv fn shell_words(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let quote: Option<u8> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let character = text.byte(at)
+        at += 1
+        if quote == .Some(character) {
+            quote = .None
+        } else if quote is .None && (character == '\'' || character == '"') {
+            quote = .Some(character)
+        } else if character == '\\' && quote != .Some('\'') && at < text.len() {
+            word.push_byte(text.byte(at))
+            at += 1
+        } else if quote is .None && (character == ' ' || character == '\n') {
+            if word.len() > 0 { words.push(std.text.from_utf8_lossy(word)) }
+            word.clear()
+        } else {
+            word.push_byte(character)
+        }
+    }
+    if word.len() > 0 { words.push(std.text.from_utf8_lossy(word)) }
+    words
+}
