@@ -18,8 +18,8 @@ The same keys, commands and settings work in both. `iv --window` starts the prog
 
 ## Japanese, Chinese and Korean
 
-On a Mac, input methods work as in other programs. What you are still composing is underlined at the cursor. Switch the input method off for commands in Normal
-mode, as in a terminal.
+On a Mac, input methods work as in other programs. What you are still composing is underlined at the cursor. In Normal mode, switch the input method off, as in a
+terminal, or it will compose your commands too.
 
 On Linux, input methods don't work in the window yet, and characters that the font DejaVu Sans doesn't have are shown as empty boxes. Use iv in the terminal for these
 languages until then.

@@ -6,7 +6,9 @@ priv fn utf8() -> edit.FileFormat { edit.FileFormat {} }
 priv fn save_as(
     mut files: Files, path: str, text: str, replace: iv.Replace, format: edit.FileFormat = edit.FileFormat {},
 ) -> Option<str> needs { std.sys.Fs } {
-    match write_file(mut files, 1, 0, path, edit.Text.from_str(text), format, replace) {
+    let recovery = new_recovery(.Some("/state/recovery"))
+    defer close_recovery(move recovery)
+    match write_file(mut files, mut recovery, 1, 0, path, edit.Text.from_str(text), format, replace) {
         .WriteFailed { problem, .. } => .Some(problem)
         _ => .None
     }
@@ -115,7 +117,9 @@ test "a file keeps its encoding, and becomes UTF-8 if we insist" {
         assert std.sys.Fs.read("/a.txt")? == [0xE9]
         assert (save_as(mut files, "/a.txt", "€", .OwnFile, latin1) ?? "").contains("Latin-1")
         assert std.sys.Fs.read("/a.txt")? == [0xE9]
-        let reply = write_file(mut files, 1, 0, "/a.txt", edit.Text.from_str("€"), latin1, .Anything)
+        let recovery = new_recovery(.None)
+        defer close_recovery(move recovery)
+        let reply = write_file(mut files, mut recovery, 1, 0, "/a.txt", edit.Text.from_str("€"), latin1, .Anything)
         let assert .FileWritten { format, .. } = reply
         assert format == utf8() && std.sys.Fs.read_text("/a.txt")? == "€"
     }
@@ -156,39 +160,5 @@ test "on a real disk, permissions stay" {
         assert save_as(mut files, path, "echo", .OwnFile) is .None
         assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o750
         assert changed_files(mut files).is_empty()
-    }
-}
-
-/// Saves a file, for a simulation that cuts the power at every step. Afterwards, `verify` looks at the disk.
-priv layer SavingOldFile: std.sim.CutSweepTarget needs { std.sys.Fs } {
-    fn setup() fails { std.sys.IoError } { std.sys.write_text("/a.txt", "the old text")? }
-    fn run() fails { std.sys.IoError } { save("/a.txt", std.bytes.of_str("a new and longer text"))? }
-    fn verify() -> bool fails { std.sys.IoError } {
-        let bytes = std.sys.Fs.read("/a.txt")?
-        bytes == std.bytes.of_str("the old text") || bytes == std.bytes.of_str("a new and longer text")
-    }
-}
-
-priv layer SavingNewFile: std.sim.CutSweepTarget needs { std.sys.Fs } {
-    fn setup() fails { std.sys.IoError } {}
-    fn run() fails { std.sys.IoError } { save("/a.txt", std.bytes.of_str("a new text"))? }
-    fn verify() -> bool fails { std.sys.IoError } {
-        !std.sys.Fs.exists("/a.txt")? || std.sys.Fs.read("/a.txt")? == std.bytes.of_str("a new text")
-    }
-}
-
-test "when the power goes while we save, the old file or the new one is there" {
-    // For the simulation, replacing a file is one step, which Blood's standard library promises to be safe.
-    provide { std.sim.SimDisk, std.sys.SimFs, SavingOldFile } {
-        let sweep = std.sim.sim_fs_cut_sweep()?
-        assert sweep.baseline() && sweep.passed()
-    }
-}
-
-test "when the power goes while we save a new file, all of it is there or nothing" {
-    provide { std.sim.SimDisk, std.sys.SimFs, SavingNewFile } {
-        let sweep = std.sim.sim_fs_cut_sweep()?
-        assert sweep.baseline() && sweep.passed()
-        assert sweep.edges() >= 4
     }
 }

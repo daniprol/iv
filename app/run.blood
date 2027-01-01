@@ -3,7 +3,8 @@ namespace app
 
 /// Runs the editor until somebody quits. Answers the exit code.
 priv fn run(path: Option<str>) -> u8 needs {
-    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.ProcSys
+    std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, iv.Plugins
 } {
     let screen = term.open()
@@ -34,7 +35,7 @@ priv fn edit_until_quit(
     path: Option<str>, mut screen: term.Screen,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
 ) needs {
-    std.sys.Fs, std.sys.Env, std.os.Libc, std.os.ExitCleanup
+    std.sys.Fs, std.sys.Env, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup
     terminal.HostSys, terminal.TermWakeCtlSys, iv.Plugins
 } {
     let editor = iv.Editor.new()
@@ -43,8 +44,19 @@ priv fn edit_until_quit(
     while screen.is_open() {
         session.catch_up(to_workers, from_workers)
         if session.is_over() { break }
+        if session.editor.pausing {
+            session.editor.pausing = false
+            pause()
+        }
         screen.draw(mut session.editor)
-        session.handle(move screen.wait())
+        session.handle(move screen.wait(session.editor))
     }
     session.end(to_workers)
+}
+
+/// Gives the terminal back to the shell until somebody types `fg`. We send the signal that the terminal itself
+/// would send for Ctrl-Z. `tui` hears it too, and puts the terminal in order before and after.
+priv fn pause() needs { std.sys.ProcSys } {
+    // 0 means our whole group, such as `git commit` and the editor that it has started.
+    let _ = std.sys.ProcSys.kill(0, std.os.SIGTSTP)
 }

@@ -1,0 +1,82 @@
+/// What the mouse does to the text. A frontend finds out which character is under it.
+namespace iv
+
+@derive(Copy, Eq, Show)
+pub enum MouseAction {
+    /// The left button goes down. Two clicks in a short time select a word, and three a line.
+    Press { clicks: u64 }
+    /// The mouse moves while the left button is down.
+    Drag
+}
+
+priv fn handle_mouse(mut editor: Editor, action: MouseAction, window: u64, position: u64) {
+    // Somebody types a command, and the text isn't there to be clicked on.
+    if editor.vim.mode == .CommandLine { return }
+    match action {
+        .Press { clicks } => {
+            editor.go_to_window(window)
+            if editor.windows[editor.active].id == window { press_button(mut editor, clicks, position) }
+        }
+        .Drag => if editor.windows[editor.active].id == window { drag_to(mut editor, position) }
+    }
+}
+
+priv fn press_button(mut editor: Editor, clicks: u64, position: u64) {
+    let w = editor.active
+    let b = editor.current()
+    // What is typed after a click is a step of its own for undo.
+    editor.buffers[b].end_step()
+    editor.vim.pending.clear()
+    if is_visual(editor.vim.mode) { editor.vim.mode = .Normal }
+    let at = nearest_character(editor.buffers[b].text, position)
+    editor.windows[w].selections = edit.Selections.one(at)
+    editor.windows[w].move_cursor(editor.buffers[b].text, at, editor.vim.mode)
+    // After a fourth click it starts again.
+    match clicks % 3 {
+        2 => {
+            editor.vim.mode = .Visual
+            editor.windows[w].selections.all[0] = word_at(editor.buffers[b].text, editor.windows[w].selections.head())
+        }
+        0 if clicks > 0 => editor.vim.mode = .VisualLine
+        _ => {}
+    }
+}
+
+/// Selects from where the button went down.
+priv fn drag_to(mut editor: Editor, position: u64) {
+    let w = editor.active
+    let b = editor.current()
+    let at = nearest_character(editor.buffers[b].text, position)
+    if at == editor.windows[w].selections.head() { return }
+    if !is_visual(editor.vim.mode) { editor.vim.mode = .Visual }
+    editor.windows[w].move_cursor(editor.buffers[b].text, at, editor.vim.mode)
+}
+
+/// The text may have changed since the frontend looked, so the position may be after its end, or inside a character.
+priv fn nearest_character(text: edit.Text, position: u64) -> u64 {
+    text.boundary_before(std.num.min(position, text.len()))
+}
+
+/// The word around a position, or the spaces, or the signs such as `+=`. Both ends are characters of it, as in
+/// Visual mode.
+priv fn word_at(text: edit.Text, position: u64) -> edit.Selection {
+    let line = text.line_at(position)
+    let start = text.line_start(line)
+    let end = text.line_end(line)
+    if start == end { return edit.Selection.cursor(position) }
+    let kind = kind_of_byte(text.byte(position))
+    let first = position
+    while first > start && kind_of_byte(text.byte(text.previous(first))) == kind { first = text.previous(first) }
+    let last = position
+    while text.next(last) < end && kind_of_byte(text.byte(text.next(last))) == kind { last = text.next(last) }
+    edit.Selection { anchor: first, head: last }
+}
+
+@derive(Copy, Eq)
+priv enum KindOfByte { Word, Space, Sign }
+
+/// Letters that aren't English start with a byte from 128 on. They belong to words.
+priv fn kind_of_byte(byte: u8) -> KindOfByte {
+    if byte == ' ' || byte == '\t' { return .Space }
+    if std.text.is_ascii_alpha(byte) || byte >= '0' && byte <= '9' || byte == '_' || byte >= 128 { .Word } else { .Sign }
+}
