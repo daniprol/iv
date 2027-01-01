@@ -1,4 +1,4 @@
-<!-- search: gui, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, ime, input method, japanese, chinese, korean, emoji -->
+<!-- search: gui, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, emoji -->
 # In a window
 
 iv can run in a window of its own instead of the terminal.
@@ -12,10 +12,47 @@ The same keys, commands and settings work in both. `iv --window` starts the prog
 ## What is different
 
 - **Scrolling is smooth.** With a trackpad, the text follows your fingers. The cursor stays visible, as in Vim.
-- **Paste** is `Cmd-V` on a Mac, and `Ctrl-Shift-V` or `Shift-Insert` on Linux. `Ctrl-V` stays a key of Vim.
+- **The keys of your system work,** such as `Cmd-S`. They are [below](#keys-of-your-system).
 - **The mouse** moves the cursor, selects, and scrolls the window under it. What you copy goes to the clipboard of the system.
 - **Closing the window** is like `:quitall`: it stays open if something isn't saved.
-- On Linux, `Ctrl-Q` closes the window too, so you can't use it in keymaps. `Cmd` on a Mac, and the Windows key on Linux, belong to the system.
+
+## Font and size
+
+```lua
+iv.opt.guifont = "JetBrains Mono:h14"
+```
+
+The number after `:h` is the size in points. Without this setting, iv uses the font that your system has for code. For settings that you share between computers, write several names:
+`"JetBrains Mono,Menlo:h14"`. iv takes the first one that the computer has.
+
+`Cmd-Plus` and `Cmd-Minus` make all letters larger and smaller until you close the window, and `Cmd-0` goes back to your setting. On Linux, it is `Ctrl` instead of `Cmd`. The command is `:zoom in`,
+`:zoom out` or `:zoom reset`.
+
+## Keys of your system
+
+They work in every mode, also while you type.
+
+| On a Mac | On Linux | Does |
+|:--|:--|:--|
+| `Cmd-S` | `Ctrl-Shift-S` | Saves |
+| `Cmd-C`, `Cmd-X` | `Ctrl-Shift-C`, `Ctrl-Shift-X` | Copies or cuts out what is selected |
+| `Cmd-V` | `Ctrl-Shift-V`, `Shift-Insert` | Pastes |
+| `Cmd-Z`, `Cmd-Shift-Z` | `Ctrl-Shift-Z`, `Ctrl-Shift-Y` | Undoes, and makes the change again |
+| `Cmd-A` | `Ctrl-Shift-A` | Selects everything |
+| `Cmd-O`, `Cmd-Shift-F` | `Ctrl-Shift-O`, `Ctrl-Shift-F` | Finds a file, or text in all files |
+| `Cmd-N`, `Cmd-W` | `Ctrl-Shift-N`, `Ctrl-Shift-W` | Opens another window of iv, and closes this split or window |
+| `Cmd-,` | `Ctrl-Shift-,` | Opens your settings |
+
+On Linux they have `Shift`, because `Ctrl-C` and most others are keys of Vim. A terminal that passes them on can use them too.
+
+Except for pasting, you can give each of them another meaning. `Cmd` is `D` in settings:
+
+```lua
+iv.keymap.set({ "n", "i" }, "<D-k>", ":pick commands<CR>")
+iv.keymap.set("n", "<C-S-s>", ":wquit<CR>")
+```
+
+`Cmd-Q`, `Cmd-H` and `Cmd-M` belong to the Mac, and `Ctrl-Q` and the Windows key to Linux. You can't use them in keymaps.
 
 ## Japanese, Chinese and Korean
 
