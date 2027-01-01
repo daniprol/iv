@@ -1,0 +1,71 @@
+/// Remembers where a pattern has failed already.
+///
+/// On "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", `\(a*\)*b` can share the letters between its stars in a billion ways. But whoever comes
+/// to the same fork at the same place again can only fail again, so we never go there twice. That also holds for the places
+/// where a match starts: what failed from one is no use from the next one.
+namespace patterns
+
+priv struct Seen {
+    forks: u64
+    /// With `\1`, it matters how we got to a place, so we can't remember anything.
+    is_useful: bool
+    /// After so many steps, remembering costs less than going there again.
+    after: u64 = 4_096
+    /// How many places there are in the chunk.
+    places: u64 = 0
+    /// One bit for each fork at each place, as soon as the search takes longer.
+    bits: Vec<u64> = []
+    /// For each fork that is a `*`: a row of characters after which the rest of the pattern fails, wherever it starts. With
+    /// it, looking for `.*foo` in 100 MB takes 0.1 s instead of 4.8 s.
+    rows: Vec<Row> = []
+}
+
+/// Places from `start` to `end`, with both.
+@derive(Copy)
+priv struct Row { start: u64, end: u64 }
+
+/// No place is in there.
+priv const NO_ROW: Row = Row { start: 1, end: 0 }
+
+/// So many bits are 32 MB.
+priv const MOST_BITS: u64 = 268_435_456
+
+pub fn Seen.new(facts: Facts) -> Seen { Seen { forks: facts.forks, is_useful: !facts.has_again } }
+
+pub fn Seen.clear(mut seen: Seen) {
+    seen.bits.clear()
+    seen.rows.clear()
+}
+
+/// Forgets everything, and gets ready for a chunk of `size` bytes.
+pub fn Seen.start_chunk(mut seen: Seen, size: u64) {
+    seen.clear()
+    seen.places = size + 1
+}
+
+/// Whether we have been at this fork and this place before. Remembers it from now on.
+pub fn Seen.was_here(mut seen: Seen, fork: u64, at: u64, steps: u64) -> bool {
+    if steps < seen.after || !seen.is_useful { return false }
+    if seen.bits.is_empty() {
+        if seen.forks > MOST_BITS / seen.places { return false }
+        seen.bits = Vec.filled(seen.forks * seen.places / 64 + 1, 0)
+    }
+    let bit = fork * seen.places + at
+    let word = seen.bits[bit / 64]
+    let mask = 1u64 << (bit % 64)
+    seen.bits[bit / 64] = word | mask
+    word & mask != 0
+}
+
+/// The end of the row with `at` in it, if everything after this `*` failed from there already.
+pub fn Seen.row_with(seen: Seen, fork: u64, at: u64) -> Option<u64> {
+    if fork >= seen.rows.len() { return .None }
+    let row = seen.rows[fork]
+    if row.start <= at && at <= row.end { .Some(row.end) } else { .None }
+}
+
+pub fn Seen.add_row(mut seen: Seen, fork: u64, start: u64, end: u64) {
+    if !seen.is_useful { return }
+    while seen.rows.len() <= fork { seen.rows.push(NO_ROW) }
+    seen.rows[fork] = Row { start, end }
+}

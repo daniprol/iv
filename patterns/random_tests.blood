@@ -1,0 +1,66 @@
+/// Random patterns on random texts. The ones in tests/vim/patterns/cases/random.txt have answers from Neovim.
+namespace patterns
+
+/// Parts that fit together in nearly any order.
+priv const PARTS: [str; 40] = [
+    "a", "b", "é", ".", "\\w", "\\s", "\\n", "\\_.", "[ab]", "[^a]", "\\_[^b]", "\\k"
+    "*", "\\+", "\\=", "\\{2}", "\\{-}", "\\{1,2}", "\\{-1,}"
+    "\\(", "\\(", "\\%(", "\\)", "\\)", "\\)", "\\|", "\\&"
+    "\\@=", "\\@!", "\\@<=", "\\@<!", "\\@>", "\\1", "\\zs", "\\ze", "^", "$", "\\<", "\\>", "\\%[ab]"
+]
+
+/// Characters that mean something in patterns, and some that don't.
+priv const CHARACTERS: str = "\\\\\\\\\\\\()[]{}|&*+=?@<>!^$.~%#_-,:'0123459abcdlnosuvxzACUVZé日\u{301}👨‍👩‍👧 \t\n"
+
+test "neither the size of the chunks nor what a search remembers changes what it finds" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let searches: u64 = 0
+    for _round in 0..3_000u64 {
+        let written = random_of(mut random, PARTS, 1 + random.below(9))
+        let .Ok(compiled) = try Pattern.new(written, Options { ignorecase: random.below(4) == 0 }) else { continue }
+        let text = edit.Text.from_str(random_of(mut random, ["a", "a", "b", "b", "A", " ", "\n", "é", "e\u{301}"], random.below(30)))
+        let from = text.boundary_before(random.below(text.len() + 1))
+        let wanted = search_with(compiled, text, from, 10_000, 0)
+        for (size, after) in [(1u64, 0u64), (1, MOST), (3, 0), (10_000, MOST)] {
+            assert (written.clone(), text.to_str(), search_with(compiled, text, from, size, after)) == (written.clone(), text.to_str(), wanted.clone())
+        }
+        searches += 1
+    }
+    // The others are problems, such as `*\\)`.
+    assert searches > 300
+}
+
+test "whatever somebody types is a pattern or a problem, and never stops the program" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let characters = [std.text.from_scalar(letter) for letter in CHARACTERS.chars()]
+    let searches: u64 = 0
+    for _round in 0..5_000u64 {
+        let written = random_of(mut random, characters, random.below(12))
+        let text = edit.Text.from_str(random_of(mut random, characters, random.below(20)))
+        let around = Around {
+            cursor: random.below(30), tabstop: random.below(9), marks: [("a", random.below(30))]
+            selected: [Selected { start: random.below(9), end: 9 + random.below(9) }]
+        }
+        let options = Options { smartcase: true, ignorecase: true, last_replacement: "a~" }
+        let .Ok(compiled) = try Pattern.new(written, options) else { continue }
+        for line in 0..text.line_count() + 1 {
+            let _ = compiled.next(text, random.below(30), random.below(30), around)
+            for found in compiled.in_line(text, line, around) { assert found.start <= found.end && found.end <= text.len() }
+        }
+        searches += 1
+    }
+    assert searches > 300
+}
+
+priv fn random_of(mut random: std.rand.Rng, parts: [str], count: u64) -> str {
+    let all = ""
+    for _i in 0..count { all.push(parts[random.below(parts.len())]) }
+    all
+}
+
+/// The first match with chunks that start at `size`, and that remembers forks after so many steps.
+priv fn search_with(compiled: Pattern, text: edit.Text, from: u64, size: u64, after: u64) -> Option<Found> {
+    let search = Search.new(compiled, text, Around {}, size)
+    search.progress.seen.after = after
+    search.next(compiled, text, from, text.len() + 1)
+}

@@ -1,0 +1,126 @@
+/// Reads what people type after `/` and `?`: a pattern, and where the cursor goes from there.
+///
+/// `/end/e+1` goes to the character after the next `end`, `/end/2` to the second line below it, and `/begin/;/end/`
+/// looks for `begin` first, and from there for `end`.
+namespace vim
+
+/// Where the cursor goes from a match.
+@derive(Copy, Eq, Show)
+priv struct Offset {
+    from: OffsetFrom = OffsetFrom.Start
+    /// How many characters or lines further.
+    steps: u64 = 0
+    /// To the left, or up.
+    is_back: bool = false
+}
+
+@derive(Copy, Eq, Show)
+priv enum OffsetFrom { Start, End, Line }
+
+/// One search, as somebody has typed it. `/begin/;/end/` has two.
+@derive(Eq, Show)
+priv struct TypedSearch {
+    /// Empty for the last pattern again.
+    pattern: str
+    backward: bool
+    /// Nothing if there is not even a second `/`. Then the last pattern again also has its last offset.
+    offset: Option<Offset>
+}
+
+/// Reads all searches in a line. `backward` says whether it was typed after `?`. What comes after the last one and makes no sense is
+/// left out, as in Vim.
+priv fn read_searches(line: str, backward: bool) -> Vec<TypedSearch> {
+    let all: Vec<TypedSearch> = []
+    let at: u64 = 0
+    let is_back = backward
+    loop {
+        let (search, end) = read_search(line, at, is_back)
+        all.push(search)
+        let next = end + 1
+        if end >= line.len() || line.byte(end) != ';' || next >= line.len() { return all }
+        match line.byte(next) {
+            '/' => is_back = false
+            '?' => is_back = true
+            _ => return all
+        }
+        at = next + 1
+    }
+}
+
+/// The search that starts at `start`, and where the line goes on after it.
+priv fn read_search(line: str, start: u64, backward: bool) -> (TypedSearch, u64) {
+    let delimiter: u8 = if backward { '?' } else { '/' }
+    let end = pattern_end(line, start, delimiter)
+    let typed = line[start..end].clone()
+    let pattern = without_escapes(typed, delimiter)
+    if end == line.len() { return (TypedSearch { pattern, backward, offset: .None }, end) }
+    let (offset, after) = read_offset(line, end + 1)
+    (TypedSearch { pattern, backward, offset: .Some(offset) }, after)
+}
+
+/// Where a pattern ends that starts at `start`: at the next `delimiter` that is not a part of it, or at the end of the line.
+priv fn pattern_end(line: str, start: u64, delimiter: u8) -> u64 {
+    // After `\V` and `\M`, a `[` is an ordinary character, and only `\[` starts a list of characters.
+    let has_magic = true
+    let at = start
+    while at < line.len() {
+        let byte = line.byte(at)
+        if byte == delimiter { return at }
+        let is_escaped = byte == '\\' && at + 1 < line.len()
+        if is_escaped && line.byte(at + 1) is 'v' | 'm' { has_magic = true }
+        if is_escaped && line.byte(at + 1) is 'V' | 'M' { has_magic = false }
+        if byte == '[' && has_magic || is_escaped && line.byte(at + 1) == '[' && !has_magic {
+            at = collection_end(line, if is_escaped { at + 2 } else { at + 1 })
+        } else {
+            at += if is_escaped { 2 } else { 1 }
+        }
+    }
+    line.len()
+}
+
+/// The place after the `]` that belongs to a `[`, or the end of the line if there is none. `start` is after the `[`.
+priv fn collection_end(line: str, start: u64) -> u64 {
+    let at = start
+    if at < line.len() && line.byte(at) == '^' { at += 1 }
+    // Here, a `]` is one of the characters in the list.
+    if at < line.len() && line.byte(at) == ']' { at += 1 }
+    while at < line.len() && line.byte(at) != ']' { at += if line.byte(at) == '\\' { 2 } else { 1 } }
+    std.num.min(at + 1, line.len())
+}
+
+/// The pattern without the `\` that only says that the delimiter belongs to it. In `?a\?b`, the `\?` is a `?`, and not the
+/// `\?` of patterns.
+priv fn without_escapes(pattern: str, delimiter: u8) -> str {
+    if delimiter == '/' { return pattern.clone() }
+    let mark = std.text.from_scalar(delimiter.to_u32())
+    pattern.replace("\\$mark", mark)
+}
+
+/// Reads `e+1`, `s-2`, `b`, `+`, `-3` or nothing. Answers it, and where the line goes on.
+priv fn read_offset(line: str, start: u64) -> (Offset, u64) {
+    let at = start
+    let offset = Offset {}
+    if at < line.len() {
+        match line.byte(at) {
+            'e' => {
+                offset.from = .End
+                at += 1
+            }
+            's' | 'b' => at += 1
+            '+' | '-' => offset.from = .Line
+            byte => if std.text.is_ascii_digit(byte) { offset.from = .Line }
+        }
+    }
+    let has_sign = at < line.len() && line.byte(at) is '+' | '-'
+    if has_sign {
+        offset.is_back = line.byte(at) == '-'
+        at += 1
+    }
+    let digits = std.text.skip_bytes(line, at) { byte => std.text.is_ascii_digit(byte) }
+    if digits > at {
+        offset.steps = std.num.min(std.num.parse_u64(line[at..digits]) ?? LARGEST_COUNT, LARGEST_COUNT)
+    } else if has_sign {
+        offset.steps = 1
+    }
+    (offset, digits)
+}

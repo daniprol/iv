@@ -1,0 +1,86 @@
+/// Reads the atoms that start with `\%`.
+namespace patterns
+
+pub fn Reader.after_percent(mut reader: Reader, start: u64) -> Node fails { Problem } {
+    if reader.takes_text("(") { return reader.inside_brackets(start)? }
+    if reader.takes_text("[") { return reader.prefix()? }
+    if reader.takes_text("^") { return .At { place: .TextStart } }
+    if reader.takes_text("$") { return .At { place: .TextEnd } }
+    if reader.takes_text("V") { return .At { place: .Selected } }
+    if reader.takes_text("#=") { fail problem("`\\%#=` only works at the start of a pattern.") }
+    if reader.takes_text("#") { return .At { place: .Cursor } }
+    if reader.byte() is 'd' | 'o' | 'x' | 'u' | 'U' {
+        reader.at += 1
+        let .Some(code) = reader.code(reader.written.byte(reader.at - 1))? else {
+            fail problem("After `${reader.written_since(start)}` comes the number of a character.")
+        }
+        return one_character(code)
+    }
+    let compare: Compare = if reader.takes_text("<") { .Before } else if reader.takes_text(">") { .After } else { .Equal }
+    if reader.takes_text("'") { return reader.mark(compare)? }
+    .At { place: reader.numbered_place(compare)? }
+}
+
+/// The rest of `\%[abc]`.
+pub fn Reader.prefix(mut reader: Reader) -> Node fails { Problem } {
+    let nodes: Vec<Node> = []
+    while reader.byte() != ']' {
+        if reader.at >= reader.written.len() { fail problem("`\\%[` has no `]`.") }
+        nodes.push(reader.atom()?)
+    }
+    reader.at += 1
+    if nodes.is_empty() { fail problem("There is nothing in `\\%[]`.") }
+    .Prefix { nodes }
+}
+
+/// The rest of `\%'m`.
+pub fn Reader.mark(mut reader: Reader, compare: Compare) -> Node fails { Problem } {
+    let start = reader.at
+    if start >= reader.written.len() { fail problem("After `\\%'` comes the name of a mark.") }
+    reader.at = std.text.next_grapheme(reader.written, start)
+    .At { place: .Mark { compare, name: reader.written_since(start) } }
+}
+
+/// The rest of `\%23l`, `\%.c` and the like.
+pub fn Reader.numbered_place(mut reader: Reader, compare: Compare) -> Place fails { Problem } {
+    let at_cursor = reader.takes_text(".")
+    let number: Option<u64> = if at_cursor { .None } else { reader.number() }
+    if at_cursor || number.is_some() {
+        if reader.takes_text("l") { return .Line { compare, number } }
+        if reader.takes_text("c") { return .Column { compare, number } }
+        if reader.takes_text("v") { return .Cell { compare, number } }
+        fail problem("After `\\%` and a number comes `l`, `c` or `v`, for a line, a column or a cell on the screen.")
+    }
+    fail problem("`\\%` needs something after it that iv knows, such as `(`, `[`, `^`, `V` or `23l`.")
+}
+
+/// The number of a character. `kind` says how it is written: `d` with decimal digits, `o` with octal ones, and `x`, `u` and `U`
+/// with up to 2, 4 and 8 hexadecimal ones. Nothing if there is no digit.
+pub fn Reader.code(mut reader: Reader, kind: u8) -> Option<u32> fails { Problem } {
+    let (base, most_digits): (u64, u64) = match kind {
+        'd' => (10, 10)
+        'o' => (8, 4)
+        'x' => (16, 2)
+        'u' => (16, 4)
+        _ => (16, 8)
+    }
+    let code: u64 = 0
+    let digits: u64 = 0
+    while digits < most_digits && digit_value(reader.byte()) < base {
+        let next = code * base + digit_value(reader.byte())
+        // Octal numbers go up to 0o377, and a digit more belongs to what follows.
+        if base == 8 && next > 0xff { break }
+        code = next
+        digits += 1
+        reader.at += 1
+    }
+    if digits == 0 { return .None }
+    if code > 0x10ffff || code >= 0xd800 && code <= 0xdfff { fail problem("There is no character with the number ${reader.written[reader.at - digits..reader.at]}.") }
+    .Some(code.to_u32())
+}
+
+/// 99 if it is no digit.
+priv fn digit_value(byte: u8) -> u64 {
+    if std.text.is_ascii_digit(byte) { return (byte - '0').to_u64() }
+    if std.text.is_ascii_hexdigit(byte) { (std.text.ascii_lower(byte) - 'a').to_u64() + 10 } else { 99 }
+}
