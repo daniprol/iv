@@ -106,6 +106,8 @@ def finished(path: str, page: str) -> str:
         '<h1 class="menu-title">iv</h1>',
         f'<a class="menu-title" href="{to_docs}../" title="The front page"><img src="{to_docs}../pictures/icon.svg" alt="">iv</a>',
     )
+    # A short name never breaks at the end of a line, and a long one may.
+    page = re.sub(r"<code>([^<]{1,24})</code>", r'<code class="short">\1</code>', page)
     if path == "index.html":
         page = re.sub(r"<main>.*</main>", first_page_links, page, flags=re.DOTALL)
     if path.startswith("reference/"):
