@@ -1,4 +1,4 @@
-<!-- search: init.lua, vimrc, config, configuration, set, options, map, noremap, nnoremap, vim.opt, vim.keymap.set, vim.api, mapleader, leader, exrc, source, autocmd -->
+<!-- search: init.lua, vimrc, config, configuration, set, options, map, noremap, nnoremap, vim.opt, tabs, spaces, indent, shiftwidth, sw, expandtab, softtabstop, autoindent, tildeop, vim.keymap.set, vim.api, mapleader, leader, exrc, source, autocmd -->
 # Your settings
 
 Make iv yours with a Lua file, `~/.config/iv/init.lua`.
@@ -16,6 +16,14 @@ If there is a mistake in it, iv starts all the same, and tells you the file and 
 ## Options
 
 `iv.opt.name = value` sets an option. Names are those of Neovim. A wrong name or value is a mistake, and iv says what would fit.
+
+Most people choose how iv indents:
+
+```lua
+iv.opt.expandtab = true    -- with spaces, and not with tabs
+iv.opt.shiftwidth = 4      -- four of them for each step
+iv.opt.softtabstop = 4     -- also for the Tab key
+```
 
 ## Keymaps
 
