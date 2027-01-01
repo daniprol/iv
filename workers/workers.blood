@@ -5,6 +5,11 @@
 /// the same time.
 namespace workers
 
+/// How often we look whether another program has changed a file, in nanoseconds: every second.
+///
+/// The system could tell us at once, but not for files on a network, and looking at a few files costs nothing.
+priv const LOOK_FOR_CHANGES: u64 = 1_000_000_000
+
 /// Passes on everything that the editor asks for, and leaves the list empty.
 pub fn submit(mut requests: Vec<iv.Request>, to_workers: std.sync.Channel<iv.Request>) {
     for request in move std.mem.take(mut requests) {
@@ -61,21 +66,34 @@ pub fn work(to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Cha
     }
 }
 
+/// Deals with the files of all buffers. When there is nothing to do, it looks for changes by other programs.
 priv fn work_on_files(requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ())
     needs { std.sys.Fs } {
-    while next_request(requests) is .Some(request) {
-        if answer(request) is .Some(answer) { reply(answer, from_workers, wake) }
+    let files = Files {}
+    while true {
+        match requests.recv_timeout(LOOK_FOR_CHANGES) {
+            .Ok(request) => answer(mut files, request, from_workers, wake)
+            .Err(.Timeout) => for change in move changed_files(mut files) { reply(change, from_workers, wake) }
+            .Err(.Closed) => return
+        }
     }
 }
 
-/// Does what a request about a buffer asks for.
-priv fn answer(request: iv.Request) -> Option<iv.Reply> needs { std.sys.Fs } {
+priv fn answer(
+    mut files: Files, request: iv.Request, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Fs } {
     match request {
-        .ReadFile { buffer, path } => .Some(read_file(buffer, path))
-        .WriteFile { buffer, revision, path, text, overwrite } => {
-            .Some(write_file(buffer, revision, path, text, overwrite))
+        .ReadFile { buffer, path } => {
+            if read_first_part(buffer, path) is .Some(first) { reply(first, from_workers, wake) }
+            reply(read_file(mut files, buffer, path), from_workers, wake)
         }
-        .Edited { .. } | .StartJob { .. } | .StopJob { .. } => .None
+        .WriteFile { buffer, revision, path, text, format, replace } => {
+            reply(write_file(mut files, buffer, revision, path, text, format, replace), from_workers, wake)
+        }
+        .Closed { buffer } => forget_file(mut files, buffer)
+        .Edited { .. } => {}
+        // `work` deals with these.
+        .StartJob { .. } | .StopJob { .. } => {}
     }
 }
 
