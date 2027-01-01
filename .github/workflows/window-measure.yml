@@ -1,4 +1,4 @@
-# Temporary, only on this branch: how fast does a window open on macOS?
+# Temporary, only on this branch: does the window work on macOS, and what takes the time?
 name: window-measure
 on:
   push:
@@ -12,22 +12,74 @@ jobs:
       matrix:
         system: [macos-15, macos-26]
     runs-on: ${{ matrix.system }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - run: |
           tools/install_blood.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: blood build window_bench.main --release -o target/window_bench
       - run: |
-          system_profiler SPDisplaysDataType SPHardwareDataType | grep -vi "serial\|uuid\|udid"
-          otool -L target/window_bench
-          python3 bench/window.py target/window_bench
-          python3 bench/window.py target/window_bench
-          DYLD_PRINT_STATISTICS=1 target/window_bench
+          blood build window_bench.main --release -o target/window_bench
+          blood build app_window.main --release -o target/iv-window
+      - run: python3 bench/window.py target/window_bench
       - name: Where the time goes
         if: always()
         run: |
-          sample target/window_bench 1 2>/dev/null || true
-          (for i in 1 2 3 4 5 6 7 8; do target/window_bench >/dev/null; done) & sudo sample window_bench 2 1 -wait -mayDie -file sample.txt || true
-          head -400 sample.txt || true
+          cat > /tmp/shim.m <<'EOF'
+          #import <Cocoa/Cocoa.h>
+          #import <Metal/Metal.h>
+          #import <objc/runtime.h>
+          #include <sys/sysctl.h>
+          #include <time.h>
+          static double now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6; }
+          static double begin;
+          static void say(const char *what, double from) { fprintf(stderr, "%8.1f  +%6.1f  %s\n", from - begin, now() - from, what); }
+          static void wrap(Class c, SEL s, int count) {
+            Method m = c ? class_getInstanceMethod(c, s) : NULL; if (!m) return;
+            IMP old = method_getImplementation(m); const char *n = strdup([NSStringFromSelector(s) UTF8String]);
+            id block;
+            if (count == 0) block = ^(id me) { double t = now(); void *r = ((void *(*)(id, SEL))old)(me, s); say(n, t); return r; };
+            else if (count == 1) block = ^(id me, void *a) { double t = now(); void *r = ((void *(*)(id, SEL, void *))old)(me, s, a); say(n, t); return r; };
+            else if (count == 2) block = ^(id me, void *a, void *b) { double t = now(); void *r = ((void *(*)(id, SEL, void *, void *))old)(me, s, a, b); say(n, t); return r; };
+            else block = ^(id me, void *a, void *b, void *d) { double t = now(); void *r = ((void *(*)(id, SEL, void *, void *, void *))old)(me, s, a, b, d); say(n, t); return r; };
+            class_replaceMethod(c, s, imp_implementationWithBlock(block), method_getTypeEncoding(m));
+          }
+          static id<MTLDevice> device(void) {
+            double t = now(); id<MTLDevice> d = MTLCreateSystemDefaultDevice(); say("MTLCreateSystemDefaultDevice", t);
+            Class c = object_getClass(d);
+            wrap(c, @selector(newCommandQueue), 0); wrap(c, @selector(newLibraryWithData:error:), 2);
+            wrap(c, @selector(newLibraryWithSource:options:error:), 3); wrap(c, @selector(newRenderPipelineStateWithDescriptor:error:), 2);
+            return d;
+          }
+          __attribute__((used, section("__DATA,__interpose"))) static struct { const void *a, *b; } inter[] = { { (void *)device, (void *)MTLCreateSystemDefaultDevice } };
+          __attribute__((constructor)) static void start(void) {
+            begin = now();
+            Method m = class_getClassMethod([NSApplication class], @selector(sharedApplication)); IMP old = method_getImplementation(m);
+            method_setImplementation(m, imp_implementationWithBlock(^(Class c) { double t = now(); id r = ((id (*)(id, SEL))old)(c, @selector(sharedApplication)); if (now() - t > 1) say("sharedApplication", t); return r; }));
+            wrap([NSApplication class], @selector(finishLaunching), 0);
+            wrap([NSApplication class], @selector(setMainMenu:), 1);
+            wrap([NSWindow class], @selector(orderFrontRegardless), 0);
+            wrap([NSWindow class], @selector(makeKeyAndOrderFront:), 1);
+            wrap([NSWindow class], @selector(setContentView:), 1);
+            wrap([NSWindow class], @selector(close), 0);
+          }
+          EOF
+          clang -dynamiclib -fobjc-arc -framework Cocoa -framework Metal /tmp/shim.m -o /tmp/shim.dylib
+          for i in 1 2 3; do echo "--- run $i"; DYLD_INSERT_LIBRARIES=/tmp/shim.dylib target/window_bench; done
+      - name: Edit and save
+        if: always()
+        timeout-minutes: 2
+        run: |
+          mkdir -p /tmp/shots; printf 'one\n日本語 two\n' > /tmp/notes.txt
+          target/iv-window /tmp/notes.txt 2>/tmp/shots/err.txt & sleep 4
+          screencapture -x /tmp/shots/1.png || true
+          key() { osascript -e "tell application \"System Events\" to $1" || true; }
+          key 'keystroke "ihello [] "'; sleep 1
+          screencapture -x /tmp/shots/2.png || true
+          key 'key code 53'; key 'keystroke ":wq"'; key 'key code 36'; sleep 1
+          kill %1 2>/dev/null && echo "still ran"; cat /tmp/notes.txt /tmp/shots/err.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots-${{ matrix.system }}
+          path: /tmp/shots
