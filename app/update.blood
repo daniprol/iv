@@ -1,0 +1,35 @@
+/// `iv update`: gets the newest version.
+///
+/// The installer does the work. It knows how to replace iv, and the newest one also knows what has changed since this iv.
+namespace app
+
+priv const DOWNLOADS: str = "https://github.com/daniprol/iv/releases/latest/download"
+
+/// Answers the exit code.
+priv fn update(options: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if !are_known(options) { return explain("`iv update` only knows `--yes`, which updates without a question.") }
+    if installed_files().is_empty() { return explain("This iv didn't come from the installer. $ANOTHER_WAY") }
+    let downloads = std.sys.Env.var("IV_DOWNLOADS") ?? DOWNLOADS
+    let download = std.sys.command("curl")
+    for argument in ["-fsSL", "$downloads/install.sh"] { std.sys.arg(mut download, argument) }
+    try {
+        let installer = std.sys.Process.run(download)?.stdout
+        run_installer(installer, options)?
+    } catch {
+        std.sys.Nonzero { output } => explain("Can't download the installer of iv. ${output.stderr.trim()}")
+        std.sys.IoError { path, kind, .. } => explain("Can't update iv, because $path doesn't start: ${kind.message()}.")
+    }
+}
+
+/// The installer asks in the terminal itself, so it doesn't need our input.
+priv fn run_installer(installer: str, options: [str]) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let shell = std.sys.command("sh")
+    shell.stdout = .Inherit
+    shell.stderr = .Inherit
+    // After the script comes its name, and then what it gets as arguments.
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, installer)
+    std.sys.arg(mut shell, "install.sh")
+    for option in options { std.sys.arg(mut shell, option) }
+    if std.sys.Process.run_status(shell)?.status == .Code(0) { 0 } else { 1 }
+}
