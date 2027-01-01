@@ -41,6 +41,9 @@ cp LICENSE "$folder/licences/iv.txt"
 cp iv/themes/LICENSES.md "$folder/licences/themes.md"
 cp "$toolchain/LICENSE" "$folder/licences/blood.txt"
 cp "$toolchain/THIRD-PARTY-NOTICES.md" "$folder/licences/blood-third-party.md"
+for licence in parser/vendor/*/LICENSE*; do
+    cp "$licence" "$folder/licences/$(basename "$(dirname "$licence")")-$(basename "$licence").txt"
+done
 if [ -f /usr/share/doc/musl-dev/copyright ]; then cp /usr/share/doc/musl-dev/copyright "$folder/licences/musl.txt"; fi
 
 version=$("$folder/bin/iv" --version)
