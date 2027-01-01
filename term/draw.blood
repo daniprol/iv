@@ -13,7 +13,7 @@ pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs {
     apply_mouse_option(mut screen, editor.options.mouse)
     send_copied(mut screen, mut editor)
     let picture = view.picture(mut editor, 1.0, 0, cells)
-    let styles = Styles { theme: editor.theme(), ground: screen.runtime.ground }
+    let styles = Styles { theme: editor.theme(), ground: screen.runtime.ground, depth: screen.runtime.caps.color }
     colour_cursor(mut screen, styles.theme)
     screen.runtime.set_cursor_shape(cursor_shape(editor))
     let _ = screen.runtime.render_with_canvas(
@@ -48,15 +48,14 @@ priv fn draw_window(mut grid: terminal.Grid, window: view.WindowPicture, columns
     for i in 0..height - 1 {
         if i < window.rows.len() {
             draw_row(mut grid, window.rows[i], column, row + i, width, styles)
-        } else {
-            // As in Vim, for everybody who wonders whether there are empty lines at the end of the text.
+        } else if window.has_tildes {
             let _ = terminal.put_str_clipped(mut grid, column, row + i, width, "~", styles.of(.LineNumber))
         }
     }
     draw_status(mut grid, window, row + height - 1, styles)
     if column + width < columns {
         for y in row..row + height - 1 { let _ = terminal.put_str_clipped(mut grid, column + width, y, 1, "│", styles.frame()) }
-        let _ = terminal.put_str_clipped(mut grid, column + width, row + height - 1, 1, " ", styles.status(false))
+        let _ = terminal.put_str_clipped(mut grid, column + width, row + height - 1, 1, " ", styles.status(window.is_active))
     }
 }
 
@@ -91,18 +90,22 @@ priv fn draw_status(mut grid: terminal.Grid, window: view.WindowPicture, y: u64,
     let iv.Place { column, columns: width, .. } = window.place
     let style = styles.status(window.is_active)
     let _ = terminal.put_str_clipped(mut grid, column, y, width, " ".repeat(width), style)
-    let _ = terminal.put_str_clipped(mut grid, column, y, width, window.status.left, style)
-    let right_width = std.num.min(cells(window.status.right).to_u64(), width)
-    let _ = terminal.put_str_clipped(mut grid, column + width - right_width, y, right_width, window.status.right, style)
+    let _ = terminal.put_str_clipped(mut grid, column, y, width, window.status.mode, styles.mode())
+    for part in window.status.parts {
+        let x = part.x.to_u64()
+        if x >= width { continue }
+        let part_style = if part.is_strong { bold(style) } else { style }
+        let _ = terminal.put_str_clipped(mut grid, column + x, y, width - x, part.text, part_style)
+    }
 }
 
 priv fn draw_box(mut grid: terminal.Grid, box: view.BoxPicture, styles: Styles) {
     let view.BoxPlace { column, row, columns, rows } = box.place
-    let frame = styles.frame()
+    let frame = styles.in_box(styles.frame())
     let line = "─".repeat(columns - 2)
     let _ = terminal.put_str_clipped(mut grid, column, row, columns, "╭$line╮", frame)
     if !box.title.is_empty() {
-        let _ = terminal.put_str_clipped(mut grid, column + 1, row, columns - 2, " ${box.title} ", styles.of(.Plain))
+        let _ = terminal.put_str_clipped(mut grid, column + 1, row, columns - 2, " ${box.title} ", styles.in_box(bold(styles.of(.Plain))))
     }
     for i in 0..rows - 2 {
         let y = row + 1 + i
@@ -115,7 +118,7 @@ priv fn draw_box(mut grid: terminal.Grid, box: view.BoxPicture, styles: Styles) 
         }
         for span in box.rows[i].spans {
             let style = styles.of(span.tone)
-            if is_selected { style = styles.selected(style) }
+            style = if is_selected { styles.selected(style) } else { styles.in_box(style) }
             let x = span.x.to_u64()
             let _ = terminal.put_str_clipped(mut grid, column + 2 + x, y, columns - 4 - x, span.text, style)
         }
