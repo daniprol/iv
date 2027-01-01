@@ -1,0 +1,132 @@
+/// Jobs for scripts, plugins and commands. Each has a thread of its own, so none waits for another.
+namespace workers
+
+/// A program that writes more than this is stopped, before it fills the memory.
+priv const MAX_OUTPUT: u64 = 100_000_000
+/// How often we look whether a running program has to stop, in nanoseconds: every 20 ms.
+priv const LOOK_EVERY: u64 = 20_000_000
+
+/// Which programs have to stop. The thread that gets the requests writes it, and those with a job read it.
+priv struct Stopped { jobs: Set<u64> = Set.new(), everything: bool = false }
+
+priv fn do_job(job: u64, work: iv.Job, stopped: std.sync.Mutex<Stopped>) -> iv.JobResult
+    needs { std.sys.Fs, std.sys.Process } {
+    match work {
+        .Run { program } => run_program(job, program, stopped)
+        .ReadText { path } => read_text(path)
+        .WriteText { path, text } => write_text(path, text)
+    }
+}
+
+priv fn read_text(path: str) -> iv.JobResult needs { std.sys.Fs } {
+    try {
+        .Text { text: std.sys.Fs.read_regular_bounded(path, MAX_FILE)?.to_str()? }
+    } catch {
+        std.sys.IoError { kind, .. } => .Failed { problem: "Can't read $path: ${kind.message()}." }
+        std.Malformed { .. } => .Failed { problem: "Can't read $path: it isn't UTF-8 text." }
+    }
+}
+
+priv fn write_text(path: str, text: str) -> iv.JobResult needs { std.sys.Fs } {
+    try {
+        let target = std.sys.Fs.resolve(path)?
+        save(target, text, std.sys.Fs.exists(target)?)?
+        .Written
+    } catch {
+        std.sys.IoError { kind, .. } => .Failed { problem: "Can't save $path: ${kind.message()}." }
+    }
+}
+
+priv fn run_program(job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>) -> iv.JobResult
+    needs { std.sys.Process } {
+    let command = std.sys.command(program.name)
+    command.args = program.arguments.clone()
+    command.cwd = program.folder.clone() ?? ""
+    command.timeout_ns = std.num.min(program.time_limit_ms, std.u64.MAX / 1_000_000) * 1_000_000
+    let options = std.sys.SpawnOptions.piped()
+    // Programs that it starts end with it.
+    options.own_group = true
+    try {
+        let child = std.sys.spawn_io(command, options)?
+        let result = talk(mut child, job, program, stopped)
+        // The pipes may still be open if it left something running, so we don't wait for their end.
+        std.sys.IoChild.abort(move child)
+        result
+    } catch {
+        std.sys.IoError { kind, .. } => .Failed { problem: "Can't run ${program.name}: ${kind.message()}." }
+    }
+}
+
+/// Gives the program its input and collects its output, until it ends or has to stop.
+priv fn talk(mut child: std.sys.IoChild, job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>) -> iv.JobResult
+    needs { std.sys.Process } {
+    let output = std.bytes.Bytes.new()
+    let error_output = std.bytes.Bytes.new()
+    let given: u64 = 0
+    let input = std.bytes.of_str(program.input)
+    try {
+        loop {
+            given = give_input(mut child, input, given)?
+            // While there is more input, we come back soon: the program may have room for it again.
+            let pause = if given < input.len() { LOOK_EVERY / 20 } else { LOOK_EVERY }
+            let exit = child.wait_within(pause)?
+            collect_output(mut child, mut output, mut error_output)?
+            if exit is .Some(ended) {
+                return .Ran {
+                    exit_code: exit_code(ended)
+                    output: std.text.from_utf8_lossy(output), error_output: std.text.from_utf8_lossy(error_output)
+                }
+            }
+            if stopped.with({ stopped => stopped.everything || stopped.jobs.contains(job) }) {
+                return .Failed { problem: "${program.name} was stopped." }
+            }
+            if output.len() + error_output.len() > MAX_OUTPUT {
+                return .Failed { problem: "${program.name} was stopped, because it wrote more than 100 MB." }
+            }
+        }
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => {
+            .Failed { problem: "${program.name} was stopped, because it took longer than ${program.time_limit_ms} ms." }
+        }
+        std.sys.IoError { kind, .. } => .Failed { problem: "Can't run ${program.name}: ${kind.message()}." }
+    }
+}
+
+/// Writes as much of the input as the program takes right now. Answers how much it has by now.
+priv fn give_input(mut child: std.sys.IoChild, input: [u8], given: u64) -> u64
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let position = given
+    while position < input.len() {
+        position += child.write_some(input[position..input.len()]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return position
+            // It doesn't want the rest, as `head` does. That's fine.
+            std.sys.IoError { kind: .BrokenPipe, .. } => input.len() - position
+            other => fail other
+        }
+    }
+    // Tells the program that this was all.
+    child.close_stdin()
+    position
+}
+
+/// Takes what the program has written so far. Doesn't wait for more.
+priv fn collect_output(
+    mut child: std.sys.IoChild, mut output: std.bytes.Bytes, mut error_output: std.bytes.Bytes,
+) fails { std.sys.IoError } {
+    while (child.read_stdout_within(mut output, 0) catch { failed => nothing_yet(move failed)? }) > 0 {}
+    while (child.read_stderr_within(mut error_output, 0) catch { failed => nothing_yet(move failed)? }) > 0 {}
+}
+
+/// That there is nothing to read right now counts as 0 bytes. Everything else is a failure.
+priv fn nothing_yet(move failed: std.sys.IoError) -> u64 fails { std.sys.IoError } {
+    if failed.kind is .TimedOut { 0 } else { fail failed }
+}
+
+/// Programs that were ended by a signal get the number that shells give them.
+priv fn exit_code(exit: std.sys.Exit) -> u64 {
+    match exit {
+        .Code { code } => code.to_u64()
+        .Signal { number } => 128 + number.to_u64()
+        .Unknown => 1
+    }
+}
