@@ -14,6 +14,15 @@ pub enum Input {
     /// Somebody moves or zooms an image with the mouse. `x` and `y` are in pixels of the screen: how far, and where the mouse is.
     MoveImage { window: u64, x: f64, y: f64 }
     ZoomImage { window: u64, direction: Scrolling, x: f64, y: f64 }
+    /// Somebody has dropped these files and folders on iv, or has opened them with iv in the program that shows their files. The
+    /// paths start at the root. Without a window, they are for the active one.
+    OpenPaths { paths: Vec<str>, window: Option<u64> }
+    /// Somebody has chosen a command in the menu of the system. `line` is what you would type after `:`.
+    Run { line: str }
+    /// iv has come to the front, or another program has.
+    FrontChanged { is_in_front: bool }
+    /// Somebody has clicked on a notification. See `Editor.notify`.
+    NotificationClicked { number: u64 }
     /// A click on the contents of the help.
     OpenHelp { target: str }
     /// Somebody closes the window of the desktop, with the mouse or a key of the system.
@@ -35,6 +44,10 @@ pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
     }
     if input is .Quit {
         editor.run("quitall")
+        return
+    }
+    if input is .FrontChanged { is_in_front } {
+        editor.is_in_front = is_in_front
         return
     }
     if editor.vim.is_playing() {
@@ -62,12 +75,20 @@ pub fn Editor.has_keys_to_play(editor: Editor) -> bool {
     (editor.vim.is_playing() || !editor.waiting.is_empty()) && !editor.has_to_wait()
 }
 
-/// Keys are for a text that is still loading, for what the picker is about to open, or for what `daf` will leave.
-priv fn Editor.has_to_wait(editor: Editor) -> bool {
-    editor.buffers[editor.current()].loading || editor.picker.choosing is .Some(_) || editor.question is .Some(_)
+/// Keys are for a text that is still loading, for what the picker or `gf` is about to open, or for what `daf` will leave.
+priv fn Editor.has_to_wait(editor: Editor) -> bool { editor.waits_for_worker() || editor.picker.choosing is .Some(_) }
+
+priv fn Editor.waits_for_worker(editor: Editor) -> bool {
+    editor.buffers[editor.current()].loading || editor.wanted_file is .Some(_) || editor.question is .Some(_)
 }
 
 priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
+    if input is .OpenPaths { paths, window } {
+        open_from_outside(mut editor, paths, window)
+        return
+    }
+    // The menu and a notification are for the editor, and not for a list that is open.
+    if input is .Run { .. } | .NotificationClicked { .. } { editor.close_picker() }
     if editor.picker.is_open {
         close_after_key(mut editor)
         handle_in_picker(mut editor, input)
@@ -78,10 +99,11 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
         stop_question(mut editor)
     }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
-    if editor.buffers[editor.current()].loading || editor.question is .Some(_) {
+    if editor.waits_for_worker() {
         if !(input is .Mouse { .. } | .OpenHelp { .. }) { editor.waiting.push(move input) }
         return
     }
+    if press_on_plan(mut editor, input) { return }
     if input is .Key { key } && press_on_card(mut editor, key) { return }
     let has_key_box = editor.boxes.any { box => box.name == NEXT_KEYS }
     close_after_key(mut editor)
@@ -98,8 +120,10 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
             paste(mut editor, text)
         }
         .Mouse { action, window, position } => handle_mouse(mut editor, action, window, position)
+        .Run { line } => editor.run(line)
+        .NotificationClicked { number } => run_clicked(mut editor, number)
         .OpenHelp { target } => if !target.is_empty() { editor.open_help(target) }
-        .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit => {}
+        .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit | .FrontChanged { .. } | .OpenPaths { .. } => {}
     }
     let typed = typed_character(editor, typed_key, revision)
     follow_snippet(mut editor)
@@ -172,6 +196,7 @@ priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
         editor.before_line = .Some(view_now(editor))
     }
     show_cursor(mut editor)
+    ask_for_indents(mut editor)
     if std.mem.take(mut editor.vim.notice) is .Some(notice) {
         if notice.is_problem { editor.show_problem(notice.message) } else { editor.message = notice.message.clone() }
     }
@@ -216,7 +241,9 @@ priv fn go_to_mark(mut editor: Editor, buffer: u64, mark: str) {
 }
 
 priv fn paste(mut editor: Editor, text: str) {
-    if editor.vim.mode == .CommandLine {
+    if editor.vim.mode == .Normal && ways_to_read_paths(text) is .Some(ways) {
+        editor.requests.push(.FindPaths { ways, window: .None, pasted: .Some(text.clone()) })
+    } else if editor.vim.mode == .CommandLine {
         // The command line has one line.
         editor.vim.type_in_command_line(text.replace("\n", " "))
     } else {

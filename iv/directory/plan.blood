@@ -1,0 +1,116 @@
+/// Looks at steps before the disk does: whether they make sense together, and how people read them.
+namespace iv
+
+/// What happens when somebody says yes. Both lists have the same order.
+priv struct FilePlan {
+    steps: Vec<WantedStep> = []
+    /// The same for people, one for each step.
+    shown: Vec<ShownStep> = []
+}
+
+/// `to` is empty if there is only one name.
+@derive(Eq, Show)
+priv struct ShownStep { verb: StepVerb, from: str, to: str = "" }
+
+@derive(Copy, Eq, Show)
+priv enum StepVerb { Delete, Rename, Move, Copy, Create, BringBack }
+
+/// In the order in which people see them. What they may regret comes first: one file to delete must not hide behind a hundred new names.
+priv const ALL_VERBS: [StepVerb; 6] = [.Delete, .Rename, .Move, .Copy, .Create, .BringBack]
+
+/// Why something can't happen like that. The text is for people.
+priv struct Impossible { problem: str }
+
+/// `folder` is the one that somebody looks at, so names in it are short. `in_trash` has the paths of files that come back from the trash.
+priv fn plan_for(editor: Editor, folder: str, steps: Vec<WantedStep>, in_trash: Set<str>) -> FilePlan fails { Impossible } {
+    refuse_same_names(steps)?
+    refuse_tangles(steps)?
+    let all = steps.map { wanted => shown_step(wanted, in_trash) }
+    let plan = FilePlan {}
+    for verb in ALL_VERBS {
+        for i in 0..steps.len() {
+            if all[i].verb != verb { continue }
+            plan.steps.push(steps[i].clone())
+            plan.shown.push(all[i].clone())
+        }
+    }
+    plan.shown = shorten(editor, folder, plan.shown)
+    plan
+}
+
+priv fn shown_step(wanted: WantedStep, in_trash: Set<str>) -> ShownStep {
+    let end = if wanted.is_folder { "/" } else { "" }
+    match wanted.step {
+        .Delete { path } => ShownStep { verb: .Delete, from: "$path$end" }
+        .Create { path, .. } => ShownStep { verb: .Create, from: "$path$end" }
+        .Copy { from, to } => ShownStep { verb: .Copy, from: "$from$end", to: "$to$end" }
+        // Where it is in the trash helps nobody.
+        .Move { from, to } if in_trash.contains(from) => ShownStep { verb: .BringBack, from: "$to$end" }
+        .Move { from, to } => {
+            let is_same_folder = (std.path.parent(from) ?? "") == (std.path.parent(to) ?? "")
+            ShownStep { verb: if is_same_folder { .Rename } else { .Move }, from: "$from$end", to: "$to$end" }
+        }
+    }
+}
+
+/// Takes away what all paths have in common with `folder`. If one of them is somewhere else, all are shown as in the rest of iv,
+/// so that nobody has to guess which folder `notes.txt` is in.
+priv fn shorten(editor: Editor, folder: str, steps: Vec<ShownStep>) -> Vec<ShownStep> {
+    let start = with_slash(folder)
+    let all_inside = steps.all { step => is_path_inside(step.from, folder) && (step.to.is_empty() || is_path_inside(step.to, folder)) }
+    steps.map { step =>
+        let from = if all_inside { step.from.strip_prefix(start) ?? step.from.clone() } else { editor.shown_path(step.from) }
+        let to = if all_inside { step.to.strip_prefix(start) ?? step.to.clone() } else { editor.shown_path(step.to) }
+        ShownStep { verb: step.verb, from: move from, to: move to }
+    }
+}
+
+priv fn with_slash(path: str) -> str { if path.ends_with("/") { path.clone() } else { "$path/" } }
+
+/// Whether `path` is somewhere in `folder`. Both are whole.
+priv fn is_path_inside(path: str, folder: str) -> bool { path != folder && path.starts_with(with_slash(folder)) }
+
+/// Where a step puts something. Nothing if it only deletes.
+priv fn target_of(step: FileStep) -> Option<str> {
+    match step {
+        .Create { path, .. } => .Some(path.clone())
+        .Copy { to, .. } | .Move { to, .. } => .Some(to.clone())
+        .Delete { .. } => .None
+    }
+}
+
+priv fn refuse_same_names(steps: Vec<WantedStep>) fails { Impossible } {
+    let seen: Set<str> = Set.new()
+    for wanted in steps {
+        let .Some(target) = target_of(wanted.step) else { continue }
+        if !seen.insert(target.clone()) { fail Impossible { problem: "Two files can't both be called ${short_name(target)}." } }
+    }
+}
+
+/// Nothing may go into a folder that changes too. `a` can't move into `src/` while `src/` becomes `lib/`: nobody could say where
+/// it ends up.
+priv fn refuse_tangles(steps: Vec<WantedStep>) fails { Impossible } {
+    let changing: Set<str> = Set.new()
+    for wanted in steps {
+        match wanted.step {
+            .Delete { path } | .Create { path, is_folder: false } => { let _ = changing.insert(path.clone()) }
+            // Others can go into a new folder.
+            .Create { .. } => {}
+            .Move { from, to } | .Copy { from, to } => {
+                if is_path_inside(to, from) { fail Impossible { problem: "${short_name(from)} can't go into itself." } }
+                let _ = changing.insert(to.clone())
+                if wanted.step is .Move { .. } { let _ = changing.insert(from.clone()) }
+            }
+        }
+    }
+    for wanted in steps {
+        let .Some(target) = target_of(wanted.step) else { continue }
+        let folder = std.path.parent(target) ?? "/"
+        while folder != "/" {
+            if changing.contains(folder) {
+                fail Impossible { problem: "${short_name(target)} can't go into ${short_name(folder)} while ${short_name(folder)} changes too. Do one after the other." }
+            }
+            folder = std.path.parent(folder) ?? "/"
+        }
+    }
+}

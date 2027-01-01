@@ -1,4 +1,4 @@
-<!-- search: vim.api, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark, addon, api, nvim, write, own -->
+<!-- search: vim.api, vim.notify, notify, notification, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark, addon, api, nvim, write, own -->
 # Writing a Lua plugin
 
 Teach iv something new, in a file of Lua.
@@ -16,7 +16,7 @@ end, { desc = "Sort the selected lines" })
 
 Write `require("sort")` in your `init.lua`, and `<Space>s` sorts what you have selected. One `u` undoes it.
 
-Three plugins to read and to use: [comment](../../lua/plugins/comment.lua), [surround](../../lua/plugins/surround.lua) and [autopairs](../../lua/plugins/autopairs.lua).
+Four plugins to read and to use: [comment](../../lua/plugins/comment.lua), [surround](../../lua/plugins/surround.lua), [autopairs](../../lua/plugins/autopairs.lua) and [commits](../../lua/plugins/commits.lua).
 
 ## The text
 
@@ -50,12 +50,28 @@ end, { desc = "Shows the branch of git." })
 | `iv.run({ program, argument, .. })` | The end of a program. Its result has `code`, `output` and `error_output` |
 | `iv.fs.read(path)`, `iv.fs.write(path, text)` | A file |
 | `iv.key()` | The next key |
-| `iv.picker.choose(title, texts)` | What somebody chooses from a [list](picker.md) |
+| `iv.picker.choose(title, items)` | What somebody chooses from a [list](own-picker.md) |
 | `iv.motion()` | A motion such as `w` or `ip`, as `d` does |
+
+For a program that writes much or runs long, `iv.run({ .. }, { on_lines = function(lines) .. end })` gives you its lines while it runs.
 
 When something goes wrong, `iv.run` and `iv.fs` answer `nil` and the reason.
 
 The text may have changed while you waited. Ask for positions after that, and not before.
+
+## Telling that something has ended
+
+`iv.notify` shows a text in the last line. If you look at another program at that moment, your system shows it too:
+
+```lua
+iv.command("tests", function()
+  local result = iv.run({ "make", "test" })
+  local text = result and result.code == 0 and "The tests pass." or "A test fails."
+  iv.notify(text, { title = "make test", on_click = function() iv.cmd("e test.log") end })
+end, { desc = "Runs the tests." })
+```
+
+`on_click` runs when somebody clicks on the notification. In a terminal there are no clicks, and a terminal that can't show notifications rings its bell.
 
 ## A key that takes a motion
 

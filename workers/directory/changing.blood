@@ -1,0 +1,195 @@
+/// Does what somebody wants with files: new names, copies, new files, and deleting.
+///
+/// Either all of it happens, or none. We remember each thing that we do, and if one fails, we take all of them back. Nothing is
+/// ever replaced, and only what somebody wanted to delete goes away. So whatever goes wrong, also in the middle, each file is
+/// still there, at worst under a name that starts with `.iv-`.
+namespace workers
+
+/// What has happened so far, so that it can be taken back.
+priv enum Done {
+    Moved { from: str, to: str }
+    MadeFile { path: str }
+    MadeFolder { path: str }
+    /// A copy, or a part of one.
+    Copied { path: str }
+    /// For good. This is the only thing that we can't take back.
+    Deleted { path: str }
+}
+
+/// Something that waits next to its place until the place is free.
+priv struct Waiting { now: str, place: str }
+
+priv fn do_steps(question: u64, steps: Vec<iv.FileStep>, trash: Option<Trash>) -> iv.Reply needs { std.sys.Fs, std.sys.Clock } {
+    let done: Vec<Done> = []
+    let trashed: Vec<iv.Moved> = []
+    try {
+        do_all(steps, trash, mut done, mut trashed)?
+        for step in steps { if step is .Move { from, .. } { forget_note(trash, from) } }
+        .StepsDone { question, trashed, problem: .None }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let problem = "That didn't work with ${iv.short_name(path)}: ${reason(kind)}. ${take_back(done)}"
+            .StepsDone { question, trashed: [], problem: .Some(problem) }
+        }
+    }
+}
+
+priv fn do_all(steps: Vec<iv.FileStep>, trash: Option<Trash>, mut done: Vec<Done>, mut trashed: Vec<iv.Moved>)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for step in steps {
+        match step {
+            .Create { path: to, .. } | .Copy { to, .. } | .Move { to, .. } => make_folders(std.path.parent(to) ?? "/", mut done)?
+            .Delete { .. } => {}
+        }
+    }
+    let waiting: Vec<Waiting> = []
+    // Copies come first. They take the longest and fail the most, for example on a full disk, and nothing else has happened yet.
+    for step in steps {
+        let .Copy { from, to } = step else { continue }
+        let now = place_next_to(to)?
+        done.push(.Copied { path: now.clone() })
+        copy(from, now)?
+        waiting.push(Waiting { now, place: to.clone() })
+    }
+    move_and_delete(steps, trash, mut done, mut trashed, mut waiting)?
+    for Waiting { now, place } in waiting {
+        move_to_free_place(now, place)?
+        done.push(.Moved { from: now.clone(), to: place.clone() })
+    }
+    for step in steps {
+        let .Create { path, is_folder } = step else { continue }
+        if !is_folder {
+            make_file(path, "")?
+            done.push(.MadeFile { path: path.clone() })
+        } else if !done.any({ one => one is .MadeFolder { path: made } && made == path }) {
+            // Otherwise it is there already, for a file that somebody wanted in it.
+            std.sys.Fs.create_dir(path)?
+            done.push(.MadeFolder { path: path.clone() })
+        }
+    }
+}
+
+/// If something else still stands at the new place, a file waits next to it. That is all it takes to let two files change
+/// their names, or `1` become `2` while `2` becomes `3`.
+priv fn move_and_delete(
+    steps: Vec<iv.FileStep>, trash: Option<Trash>, mut done: Vec<Done>, mut trashed: Vec<iv.Moved>, mut waiting: Vec<Waiting>,
+) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let still_there = places_that_get_free(steps)
+    for step in deepest_first(steps) {
+        match step {
+            .Move { from, to } => {
+                let _ = still_there.remove(from)
+                if still_there.contains(to) || is_other_case(from, to) {
+                    let now = place_next_to(to)?
+                    move_to_free_place(from, now)?
+                    done.push(.Moved { from: from.clone(), to: now.clone() })
+                    waiting.push(Waiting { now, place: to.clone() })
+                } else {
+                    move_to_free_place(from, to)?
+                    done.push(.Moved { from: from.clone(), to: to.clone() })
+                }
+            }
+            .Delete { path } => {
+                let _ = still_there.remove(path)
+                if trash is .Some(place) && takes(trash, path)? {
+                    trashed.push(iv.Moved { from: path.clone(), to: move_to_trash(mut done, path, place)? })
+                } else {
+                    done.push(.Deleted { path: path.clone() })
+                    std.sys.Fs.remove_tree(path)?
+                }
+            }
+            .Create { .. } | .Copy { .. } => {}
+        }
+    }
+}
+
+/// What is in a folder goes before the folder itself, because its path is a different one afterwards.
+priv fn deepest_first(steps: Vec<iv.FileStep>) -> Vec<iv.FileStep> {
+    let sorted = steps.clone()
+    sorted.sort_by_key { step =>
+        let path = match step { .Move { from: path, .. } | .Delete { path } | .Copy { from: path, .. } | .Create { path, .. } => path.clone() }
+        0 - path.split("/").len().to_i64()
+    }
+    sorted
+}
+
+/// Gives a file or a folder another path. Fails with `Exists` if something is there, and then nothing has changed.
+///
+/// The system would replace a file without asking, and another program could make one right after we have looked. So we take the
+/// place with something empty, which fails if there is anything, and then replace that.
+priv fn move_to_free_place(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.lstat(from)?.kind == .Dir { std.sys.Fs.create_dir(to)? } else { make_file(to, "")? }
+    std.sys.Fs.rename(from, to) catch {
+        failed => {
+            std.sys.Fs.remove(to) ?? ()
+            fail failed
+        }
+    }
+}
+
+/// A free path in the same folder, with the name in it, so that somebody finds the file if the power goes in this moment.
+priv fn place_next_to(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.path.parent(path) ?? "/"
+    let name = iv.short_name(path)
+    // No name can have more than 255 bytes.
+    let start = name[0..name.floor_char_boundary(std.num.min(name.len(), 200))]
+    let number: u64 = 1
+    while std.sys.Fs.exists(std.path.join(folder, ".iv-$number-$start"))? { number += 1 }
+    std.path.join(folder, ".iv-$number-$start")
+}
+
+/// Makes a folder and those around it, as far as they are missing.
+priv fn make_folders(path: str, mut done: Vec<Done>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return }
+    make_folders(std.path.parent(path) ?? "/", mut done)?
+    std.sys.Fs.create_dir(path)?
+    done.push(.MadeFolder { path: path.clone() })
+}
+
+/// Makes a file, and fails if there is one.
+priv fn make_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+}
+
+/// Copies a file, a link, or a folder with everything in it. Links stay links.
+priv fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat = std.sys.Fs.lstat(from)?
+    match stat.kind {
+        .File => { let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions { overwrite: .FailIfExists })? }
+        .Symlink => std.sys.Fs.symlink(std.sys.Fs.read_link(from)?, to)?
+        .Dir => {
+            // We have to be able to write in there, whatever the old folder allows. A disk in memory has no permissions, which is 0.
+            let allowed = if stat.mode == 0 { 0o755u32 } else { (stat.mode & 0o777).to_u32() | 0o700 }
+            std.sys.Fs.create_dir_mode(to, allowed)?
+            let listing = std.sys.Fs.list_lossless(from)?
+            // A copy that lacks something would be worse than none.
+            if !listing.invalid.is_empty() { fail std.sys.IoError { kind: .Invalid, path: from.clone() } }
+            for entry in listing.entries { copy("$from/${entry.name}", "$to/${entry.name}")? }
+        }
+        // For example a device, or a pipe between two programs.
+        .Other => fail std.sys.IoError { kind: .Invalid, path: from.clone() }
+    }
+}
+
+/// Undoes everything, the last thing first. Answers for the user how things are now.
+priv fn take_back(done: Vec<Done>) -> str needs { std.sys.Fs } {
+    let stuck: Vec<str> = []
+    let gone: Vec<str> = []
+    let i = done.len()
+    while i > 0 {
+        i -= 1
+        match done[i] {
+            .Moved { from, to } => move_to_free_place(to, from) catch {
+                std.sys.IoError { .. } => stuck.push("${iv.short_name(from)} is now $to.")
+            }
+            // What stays is only in the way: an empty file or folder, or a copy.
+            .MadeFile { path } | .MadeFolder { path } => std.sys.Fs.remove(path) ?? ()
+            .Copied { path } => std.sys.Fs.remove_tree(path) ?? ()
+            .Deleted { path } => gone.push(iv.short_name(path))
+        }
+    }
+    if !gone.is_empty() { stuck.push("Already deleted: ${std.text.join(gone, ", ")}.") }
+    if stuck.is_empty() { "Everything is as it was." } else { "Everything else is as it was. ${std.text.join(stuck, " ")}" }
+}

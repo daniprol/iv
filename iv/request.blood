@@ -35,12 +35,16 @@ pub enum Request {
     /// The pixels for a part of an image. Answers `ImageDrawn` or `ImageFailed`. Only the latest order for each window and layer
     /// counts.
     DrawImage { order: ImageOrder }
+    /// The preview of a Markdown text. Answers `PageMade`.
+    MakePage { version: PageVersion, text: edit.Text }
     /// The functions, classes and so on around these positions, for `daf` and the like. Needs `FollowCode` before it.
     /// Always answers `ObjectsFound`, because the keys wait for it.
     FindObjects { question: u64, buffer: u64, positions: Vec<u64> }
     /// What can be folded: around a position, or in the whole text. Like `FindObjects`, it always gets its answer,
     /// `FoldsFound`.
     FindFolds { question: u64, buffer: u64, position: Option<u64> }
+    /// How deep these lines should be, for `=`. Like `FindObjects`, it always gets its answer, `IndentsFound`.
+    FindIndents { question: u64, buffer: u64, lines: Vec<vim.LineRange> }
     /// Starts these language servers, unless they run already, and lets them follow the text. Answers `ServerChanged`, and
     /// `ProblemsFound` each time when a server has looked at the text.
     StartServers {
@@ -60,7 +64,7 @@ pub enum Request {
     WatchFile { path: str }
     /// Ends one `WatchFile` with this path. No reply.
     UnwatchFile { path: str }
-    /// See `Editor.start_job`. There is exactly one reply, `JobEnded`.
+    /// See `Editor.start_job`. There is exactly one `JobEnded`. A program with `tells_lines` can cause `JobWrote` before that.
     StartJob { job: u64, work: Job }
     /// Looks for files or for text in files. The reply is `SearchFound`, maybe several times. A newer search ends this
     /// one. `query` is explained in `picker/matching.blood`. `start` is the folder that iv works in, and `folder` one in there,
@@ -86,8 +90,24 @@ pub enum Request {
     /// Somebody has opened this folder as a project. No reply, unless there is no such folder: then `FolderMissing` comes.
     /// The workers find out themselves which files are open, and which projects those belong to.
     RememberProject { path: str }
+    /// Lists a folder. The reply is `FolderRead` or `ReadFailed`.
+    ReadFolder { buffer: u64, path: str }
+    /// Looks whether these steps can work, and changes nothing. The reply is `StepsChecked`. `to_trash` says where deleted files
+    /// should go.
+    CheckSteps { question: u64, steps: Vec<FileStep>, to_trash: bool }
+    /// Does all of them, or none if one fails. The reply is `StepsDone`.
+    DoSteps { question: u64, steps: Vec<FileStep>, to_trash: bool }
+    /// The file of a buffer has another path now, because somebody has moved it. No reply.
+    FileMoved { buffer: u64, path: str }
     /// Asks the system whether windows are dark or light. The reply is `LookFound`, unless the system doesn't know.
     FindLook
+    /// Looks which of these paths is a file, for `gf`. The reply is `FileFound`, with the first one.
+    FindFile { paths: Vec<str> }
+    /// Looks which files and folders there are. `ways` are several ways to read the same text, and the first one counts of which
+    /// every path exists. The reply is `PathsFound`, with the same `window` and `pasted`.
+    FindPaths { ways: Vec<Vec<str>>, window: Option<u64>, pasted: Option<str> }
+    /// Shows a notification of the system, for a window on Linux. The reply is `NotificationClicked`, if somebody clicks on it.
+    ShowNotification { notification: Notification }
     /// Stops a program. Other jobs are too short to be stopped. No reply of its own.
     StopJob { job: u64 }
 }
@@ -121,6 +141,7 @@ pub enum Reply {
     ImageFound { buffer: u64, file: ImageFile }
     /// The file is an image that we can't show. `problem` is for the user. Without a version, not even its start made sense.
     ImageFailed { buffer: u64, version: Option<u64>, problem: str }
+    PageMade { version: PageVersion, page: Page }
     ImageDrawn { order: ImageOrder, bytes: Vec<u8> }
     /// `format` is how it was written.
     FileWritten { buffer: u64, revision: u64, path: str, format: edit.FileFormat = edit.FileFormat {} }
@@ -138,6 +159,7 @@ pub enum Reply {
     ColoursFound { window: u64, buffer: u64, revision: u64, start: u64, end: u64, parts: Vec<ColouredPart> }
     ObjectsFound { question: u64, revision: u64, objects: Vec<vim.CodeObject> }
     FoldsFound { question: u64, revision: u64, folds: Vec<Fold> }
+    IndentsFound { question: u64, revision: u64, lines: Vec<vim.LineIndent> }
     /// The revision is that of the text for which the positions in the answer are.
     ServerAnswered { question: u64, revision: u64, answer: Answer }
     /// Everything that a server has to say about a file now. This takes the place of what it said before. `buffer` is nothing if the
@@ -149,7 +171,15 @@ pub enum Reply {
     ServerSays { server: str, text: str }
     /// A server wants to change texts, after a command or an action.
     EditsWanted { files: Vec<FileChange> }
+    /// Folders come first. `unreadable` counts names that nobody can show in one line.
+    FolderRead { buffer: u64, path: str, entries: Vec<FolderEntry>, unreadable: u64 = 0 }
+    /// If there is no problem, `details` has a text for each step, such as `12 files, to the trash`.
+    StepsChecked { question: u64, details: Vec<str>, problem: Option<str> }
+    /// `trashed` says where deleted files are now. Those that aren't there are gone for good. With a problem, nothing has
+    /// changed, or the problem says what has.
+    StepsDone { question: u64, trashed: Vec<Moved>, problem: Option<str> }
     JobEnded { job: u64, result: JobResult }
+    JobWrote { job: u64, lines: Vec<str> }
     PauseEnded { pause: u64 }
     DesktopFailed { problem: str }
     /// When one of `files` changes, the system may have a new look.
@@ -160,6 +190,10 @@ pub enum Reply {
     /// Only those that exist.
     RecentFound { recent: Recent }
     FolderMissing { path: str }
+    FileFound { path: Option<str> }
+    /// Both lists are empty if something didn't exist.
+    PathsFound { files: Vec<str>, folders: Vec<str>, window: Option<u64>, pasted: Option<str> }
+    NotificationClicked { number: u64 }
     /// `first_line` is the number of the first of `lines` in the file. If the file can't be shown, `lines` says why.
     PreviewRead { path: str, line: Option<u64>, lines: Vec<str>, first_line: u64 }
 }

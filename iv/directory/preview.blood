@@ -1,0 +1,83 @@
+/// The box that shows what would happen to files, before anything does.
+namespace iv
+
+priv const PLAN_BOX: str = "file changes"
+/// Longer names don't push the arrows of all others to the right.
+priv const LONGEST_ALIGNED: u64 = 32
+/// Longer lists scroll.
+priv const MOST_STEPS_SHOWN: u64 = 15
+
+/// Shows the part of the plan from `top` on, and the keys at the bottom.
+priv fn show_plan(mut editor: Editor) {
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return }
+    let shown = waiting.plan.shown
+    let rows = plan_rows(editor)
+    let box = FloatingBox { name: PLAN_BOX, title: "${summary(waiting.plan, false)}?", lines: [], is_list: true, columns: 100, rows: rows + 4 }
+    let end = std.num.min(waiting.top + rows, shown.len())
+    let widest: u64 = 0
+    for step in shown { if !step.to.is_empty() { widest = std.num.max(widest, std.text.grapheme_count(step.from)) } }
+    for i in waiting.top..end {
+        let ShownStep { verb, from, to } = shown[i]
+        let detail = waiting.details.get_cloned(i) ?? ""
+        let word = verb.word()
+        box.highlights.push(Highlight { line: box.lines.len(), start: 0, end: word.len(), tone: verb.tone() })
+        let gap = " ".repeat(std.u64.saturating_sub(std.num.min(widest, LONGEST_ALIGNED), std.text.grapheme_count(from)))
+        box.lines.push("$word${" ".repeat(WIDEST_VERB - word.len() + 2)}$from${if to.is_empty() { "" } else { "$gap → $to" }}")
+        box.details.push(detail)
+    }
+    let keys = if shown.len() > rows { "y  do it    n  go back    j k  scroll" } else { "y  do it    n  go back" }
+    box.lines.push("")
+    box.highlights.push(Highlight { line: box.lines.len(), start: 0, end: keys.len(), tone: .Comment })
+    box.lines.push(keys)
+    if shown.len() > rows { box.part_of = .Some(ListPart { first: waiting.top, total: shown.len() + 2 }) }
+    editor.show_box(move box)
+}
+
+priv fn plan_rows(editor: Editor) -> u64 { std.num.clamp(std.u64.saturating_sub(editor.rows, 7), 1, MOST_STEPS_SHOWN) }
+
+/// The same keys as in a text.
+priv fn scroll_plan(mut editor: Editor, key: str) {
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return }
+    let rows = plan_rows(editor)
+    let last = std.u64.saturating_sub(waiting.plan.shown.len(), rows)
+    let top = match key {
+        "j" | "<Down>" | "<C-e>" => waiting.top + 1
+        "k" | "<Up>" | "<C-y>" => std.u64.saturating_sub(waiting.top, 1)
+        "<C-d>" | "<C-f>" | "<PageDown>" | "<Space>" => waiting.top + rows
+        "<C-u>" | "<C-b>" | "<PageUp>" => std.u64.saturating_sub(waiting.top, rows)
+        "G" | "<End>" => last
+        "g" | "<Home>" => 0
+        _ => return
+    }
+    editor.file_changes.waiting = .Some(PlannedChange { top: std.num.min(top, last), ..waiting })
+    show_plan(mut editor)
+}
+
+/// `Delete 1 folder, rename 3 files`, or `Deleted 1 folder, renamed 3 files.` when it is done.
+priv fn summary(plan: FilePlan, is_done: bool) -> str {
+    let parts: Vec<str> = []
+    for verb in ALL_VERBS {
+        let count = plan.shown.count({ step => step.verb == verb })
+        if count == 0 { continue }
+        let folders = plan.shown.count({ step => step.verb == verb && step.from.ends_with("/") })
+        let thing = if folders == 0 { "file" } else if folders == count { "folder" } else { "item" }
+        parts.push("${if is_done { verb.past() } else { verb.word() }} $count $thing${if count == 1 { "" } else { "s" }}")
+    }
+    let text = std.text.join(parts, ", ")
+    let sentence = "${std.text.ascii_upper_str(text[0..1].clone())}${text[1..text.len()]}"
+    if is_done { "$sentence." } else { sentence }
+}
+
+priv const WIDEST_VERB: u64 = 10
+
+priv fn StepVerb.word(verb: StepVerb) -> str {
+    match verb { .Delete => "delete", .Rename => "rename", .Move => "move", .Copy => "copy", .Create => "create", .BringBack => "bring back" }
+}
+
+priv fn StepVerb.past(verb: StepVerb) -> str {
+    match verb { .Delete => "deleted", .Rename => "renamed", .Move => "moved", .Copy => "copied", .Create => "created", .BringBack => "brought back" }
+}
+
+priv fn StepVerb.tone(verb: StepVerb) -> Tone {
+    match verb { .Delete => .Removed, .Rename | .Move => .Changed, .Copy | .Create | .BringBack => .Added }
+}
