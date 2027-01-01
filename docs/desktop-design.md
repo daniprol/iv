@@ -23,7 +23,7 @@ feature that is missing in the terminal. What belongs to the system, such as men
 - **A table view for CSV, and a colour picker.** Plugins can add them.
 - **One program for all windows.** Each window is a program of its own. So a crash takes one window with it, and nothing has to be shared. The price is a little memory, and on a Mac an icon in the Dock for
   each window. If that turns out to be annoying, we think again.
-- **A browser version, and QR codes to pair with it.** It comes with step 4, after SSH. Blood's `ui.web` draws with JavaScript of its own, so it will be a third frontend, and not this window compiled again.
+- **A browser version, and QR codes to pair with it.** It comes with step 4, after SSH. Blood's `ui.web` draws with JavaScript of its own, so it is a third frontend, and not this window compiled again. Its first part exists, for the website: [web](../web/README.md).
 
 ## How fast
 

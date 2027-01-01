@@ -1,65 +1,40 @@
-/// The program. Like the one for the terminal, it draws, waits, and handles what comes. The page makes `wait` return when somebody has
-/// pressed a key, and the browser goes on with everything else until then.
+/// The program in the web page. Like the one in the terminal, it draws, waits for what somebody does, and handles that.
+///
+/// A web page may never wait, and this loop does. So tools/build_web.sh changes the finished module with Asyncify: when `wait` is called, the
+/// module leaves all its functions, and it comes back to the same place when the page has something to tell. Here we don't notice.
 namespace web
 
-/// What the page does for iv. Its JavaScript is in page/iv.js.
+/// What the page does for iv. Its side is in page/try.js.
 pub extern service Page {
-    /// Shows a picture, as JSON.
-    fn show(picture: [u8]) -> () = "iv_page_show"
-    /// Writes the next event to `event`, as JSON, and answers its length.
-    fn wait(mut event: [u8]) -> u32 = "iv_page_wait"
+    /// Shows a `Drawing`, as JSON.
+    fn show(drawing: [u8]) -> () = "iv_page_show"
+    /// Writes the next `PageEvent` to `place`, as JSON, and answers its length. If nothing happens for so many milliseconds, that is an event
+    /// too. With 0, it waits as long as it takes.
+    fn wait(mut place: [u8], milliseconds: u32) -> u32 = "iv_page_wait"
 }
 
-/// What the page tells us.
-@derive(std.Json)
-priv struct Event {
-    /// `start`, `key`, `paste` or `resize`.
-    kind: str
-    name: str = ""
-    ctrl: bool = false
-    alt: bool = false
-    shift: bool = false
-    cmd: bool = false
-    columns: u64 = 80
-    rows: u64 = 24
-    /// Only for `start`: the file to open, all files by turns with their texts, and the settings.
-    files: Vec<str> = []
-    settings: str = ""
-}
-
+/// In bytes. The page drops larger ones, which only pasted texts can be.
 priv const LONGEST_EVENT: u64 = 1_000_000
 
 pub fn main() {
     provide { Page, iv.Plugins.Last, parser.TreeSitter } {
         let place = Vec.filled(LONGEST_EVENT, 0u8)
-        let .Some(first) = next_event(mut place) else { return }
-        let files = Map.new<str, str>()
-        for i in 0..first.files.len() / 2 { let _ = files.insert(first.files[2 * i].clone(), first.files[2 * i + 1].clone()) }
-        let session = start(files, first.name, first.settings, first.columns, first.rows)
-        loop {
-            Page.show(std.bytes.of_str(session.painted()))
-            let .Some(event) = next_event(mut place) else { break }
-            session.handle(event)
+        let .Some(.Start { files, path, settings, theme, columns, rows }) = next_event(mut place, 0) else { return }
+        let session = start(files, path, settings, theme, columns, rows)
+        while !session.is_over() {
+            Page.show(std.bytes.of_str(std.json.encode(session.draw_now())))
+            if next_event(mut place, session.pause_length()) is .Some(event) { session.handle(event) }
         }
     }
 }
 
-priv fn next_event(mut place: Vec<u8>) -> Option<Event> needs { Page } {
-    let length = Page.wait(mut place.items.slice_mut(0, place.len()))
-    try { .Some(std.json.decode<Event>(std.text.from_utf8_slice(place.view_of()[0..length.to_u64()])?)?) } catch { _ => .None }
-}
-
-pub fn Session.handle(mut session: Session, event: Event) needs { iv.Plugins, parser.TreeSitter } {
-    match event.kind {
-        "key" => {
-            let key = vim.Key { name: event.name.clone(), ctrl: event.ctrl, alt: event.alt, shift: event.shift, cmd: event.cmd }
-            session.press(.Key { key })
-        }
-        "paste" => session.press(.Paste { text: event.name.clone() })
-        "resize" => {
-            session.editor.resize(event.columns, event.rows)
-            session.catch_up()
-        }
-        _ => {}
+/// Nothing if the page says something that we don't understand. Then the page is wrong, and not the person who uses it.
+priv fn next_event(mut place: Vec<u8>, milliseconds: u64) -> Option<PageEvent> needs { Page } {
+    let length = Page.wait(mut place.items.slice_mut(0, place.len()), milliseconds.to_u32()).to_u64()
+    try {
+        .Some(std.json.decode<PageEvent>(std.text.from_utf8_slice(place.view_of()[0..length])?)?)
+    } catch {
+        std.Malformed { .. } => .None
+        std.json.Bad { .. } => .None
     }
 }

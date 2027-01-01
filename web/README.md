@@ -1,48 +1,65 @@
-# iv in the browser
+# iv in a web page
 
-An experiment from 2027-01-01, with Blood 0.0.30. It is not on `main`, and nobody has reviewed it.
+"Try iv here" on the website: the same iv, compiled to WebAssembly. Vim keys, windows, the picker, themes, help, Lua settings, syntax colours and
+the mouse are those of the real one. Files are in memory, and there are no programs, so no language servers and no Git.
 
-The same iv runs in a web page: Vim keys, windows, the picker, themes, help, Lua settings and the colours of Tree-sitter. `web/build.sh` builds it in
-`target/web`. Serve that folder with any web server, such as `python3 -m http.server`.
+```sh
+tools/build_web.sh                                          # makes target/web
+python3 -m http.server --directory target/web               # a page to try it
+python3 tests/web/try_in_browser.py firefox target/web      # or chrome, safari, webkit
+```
 
-## What we learned
+CI does this for each pull request that changes Blood code, in Chrome, Firefox and Safari.
 
-**Blood compiles to WebAssembly**, and all of iv's own packages compile without changes, luna included. Three things need care:
+## Where things are
 
-- **The main loop.** A web page may not wait, and iv waits for keys. Blood can keep a value between two calls from JavaScript (`std.hot`), but not
-  one with closures in it, and luna's functions are closures. So we keep the main loop, and pause the module while it waits. Browsers can do that
-  since Chrome 137, Firefox 153 and Safari 27 (JSPI). For older ones, Binaryen changes the module, which costs no size and no time that we could measure.
-  Without Lua, the editor can be kept, and needs none of this.
-- **Threads.** There are none. `web/session.blood` answers the requests of the editor at once, from files in memory.
-- **The C code of Tree-sitter** needs a C library: that of WASI. Blood has settings for C on macOS, Linux and Windows, but none for WebAssembly, so
-  `build.sh` adds them with two small programs in front of `clang` and `wasm-ld`.
+| File | What it does |
+|:--|:--|
+| `main.blood` | The main loop, and the two functions of the page that it calls |
+| `events.blood` | What can happen in the page: a key, the mouse, another size |
+| `session.blood` | The editor with its settings, without anything of the page. The tests use this |
+| `files.blood` | Answers the requests of the editor, from files in memory. On a computer, `workers` does that |
+| `drawing.blood` | The picture as pieces of text and rectangles, which become JSON |
+| `page/try.js` | `tryIv(element, options)`, the only thing that a page needs |
+| `page/module.js`, `screen.js`, `keyboard.js`, `mouse.js` | Loading, painting, keys, mouse |
+| `page/project.js` | The files that you can edit in the demo, and its settings |
+
+## How a page uses it
+
+```js
+const { tryIv } = await import("./try/try.js")
+const iv = await tryIv(element, { theme: "nord" })
+await iv.closed
+```
+
+Nothing is loaded before that call. What was in the element stays there until iv is ready, and comes back after `:q`, or when loading fails.
+
+## What needed care
+
+- **Waiting.** A web page may not wait, and iv's main loop waits for keys. Binaryen's Asyncify changes the module so that it can stop in the middle
+  and go on later. `std.hot` keeps a value between two calls from JavaScript, but not one with closures in it, and luna's functions are closures.
+- **Threads.** There are none, so a request is answered at once, before the next picture.
+- **The C code of Tree-sitter** needs a C library: that of WASI. `tools/build_web.sh` explains how it gets there.
+- **Size.** Only the grammars for the files of the demo are in it, see `parser/language.blood`. A new language in `project.js` has to be added there.
+- **Keys that belong to the browser**, such as Ctrl-W, which closes the tab. Alt-W does the same in iv.
 
 | Measured in Chromium 159, headless, on a cloud machine with 4 cores | |
 |:--|--:|
-| Download with all 34 grammars: gzip, Brotli | 3.3 MB, 2.3 MB |
-| Download with 5 languages: gzip, Brotli | 1.8 MB, 1.3 MB |
-| From the loaded module to the first picture, with 5 languages | 80 to 126 ms |
-| One key until the new picture is painted: median, worst of 236 | 1.0 ms, 2.3 ms |
+| Download | 1.9 MB |
+| From the loaded module to the first picture | about 0.1 s |
+| One key until the new picture is painted: median, worst of 236, in the first version | 1.0 ms, 2.3 ms |
 
-Firefox, Safari and phones are not tested.
+## What is missing
 
-## What is missing for a demo on the website
+- Phones. They have no Escape key, and 84 columns don't fit, so the website shows a picture there.
+- Wavy lines under problems, and screen readers, which see only the last line.
 
-- Only the grammars that the demo uses. We measured that in a copy of the repository; the build needs a setting for it.
-- The mouse, the other cursors of several, wavy lines, input methods for Chinese and the like, and something for phones, which have no Escape key.
-- Browsers keep a few keys, such as Ctrl-W, which closes the tab. The demo needs another key for windows.
-- Load it only when somebody clicks, so that the page itself stays light.
+## Later: a browser as the client of an iv that runs elsewhere
 
-## A browser as a client of an iv that runs elsewhere
-
-The editor already talks to everything slow with `iv.Request` and `iv.Reply`. If those travel over a WebSocket to `iv --headless`, then this
-same module is the client: keys need no network, and files, search, programs and language servers stay on the server. That is what docs/rfc.md asks
-for: buffers and edits travel, and not pictures. Still to solve:
+The editor talks to everything slow with `iv.Request` and `iv.Reply`. If those travel over a WebSocket to `iv --headless`, this module is the
+client: keys need no network, while files, programs and language servers stay on the server. Still to solve:
 
 - Neither enum can be written as bytes yet, and `edit.Text` has to go over once and then only its edits.
 - Several clients on one session need an order for their edits. One client at a time doesn't.
 - The server can run programs, so it may only listen on the computer itself, behind SSH, and has to ask for a secret and check the page's origin.
 - Which Lua runs where: keymaps in the browser, `iv.run` on the server.
-
-`ui.web` doesn't help: it draws apps made with `ui.App`, and iv draws its own rows. What we need instead is `drawing.blood` and `page/iv.js`,
-about 200 lines.

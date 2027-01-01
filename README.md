@@ -65,6 +65,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `window` | The window on the desktop |
 | `main_loop` | What the terminal and the desktop do in the same way |
 | `app`, `app_window` | The programs `iv` and `iv-window`, which put them together |
+| `web` | The iv that you can try on the website, as WebAssembly |
 | `plugins` | Plugins in Blood that come with iv, such as the Git signs |
 
 - [docs/rfc.md](docs/rfc.md): how iv is built, and why
