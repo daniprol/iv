@@ -14,6 +14,8 @@ pub struct Completion {
     pub order: str
     /// What goes into the text.
     pub added: str
+    /// `added` has places to fill in, for `read_snippet`.
+    pub is_snippet: bool
     /// What it replaces. Nothing means the word before the cursor.
     pub replaced: Option<Range>
     /// Changes elsewhere, such as an import.
@@ -56,7 +58,7 @@ priv struct CompletionList { is_incomplete: bool = false, items: Vec<Json> = [],
 /// What holds for all items that don't say something else.
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
-priv struct ItemDefaults { edit_range: Option<AnyRange>, data: Option<Json> }
+priv struct ItemDefaults { edit_range: Option<AnyRange>, insert_text_format: Option<u64>, data: Option<Json> }
 
 /// Servers can send two ranges: one that ends at the cursor, and one that also replaces the rest of the word. We take the first.
 @derive(std.Json)
@@ -82,6 +84,7 @@ priv struct AnyItem {
     sort_text: Option<str>
     filter_text: Option<str>
     insert_text: Option<str>
+    insert_text_format: Option<u64>
     text_edit_text: Option<str>
     text_edit: Option<ItemEdit>
     additional_text_edits: Option<Vec<TextEdit>>
@@ -105,9 +108,11 @@ pub fn read_completions(result: str) -> Completions fails { std.json.Bad } {
     }
     let range: Option<Range> = if list.item_defaults is .Some(defaults) && defaults.edit_range is .Some(any) { any.range() } else { .None }
     let data: Option<Json> = if list.item_defaults is .Some(defaults) { defaults.data.clone() } else { .None }
+    let are_snippets = if list.item_defaults is .Some(defaults) { defaults.insert_text_format == .Some(SNIPPET) } else { false }
     let items: Vec<Completion> = []
     for Json { text: json } in list.items {
         let item = read_completion(json) catch { std.json.Bad { .. } => continue }
+        if are_snippets && !json.contains("insertTextFormat") { item.is_snippet = true }
         if item.replaced is .None { item.replaced = range }
         if data is .Some(common) { item.json = with_data(item.json, common.text) }
         items.push(item)
@@ -123,6 +128,9 @@ priv fn with_data(item: str, data: str) -> str {
     "${item[0..end]},\"data\":$data}"
 }
 
+/// The number that the protocol has for this kind of text.
+priv const SNIPPET: u64 = 2
+
 /// One completion, also as the answer to `ask_completion`.
 pub fn read_completion(json: str) -> Completion fails { std.json.Bad } {
     let item = std.json.decode<AnyItem>(json)?
@@ -132,7 +140,7 @@ pub fn read_completion(json: str) -> Completion fails { std.json.Bad } {
         label: item.label.clone(), detail: detail_of(item), kind: completion_kind(item.kind ?? 0)
         filter: item.filter_text.clone() ?? item.label.clone(), order: item.sort_text.clone() ?? item.label.clone()
         added: edit_text.clone() ?? item.insert_text.clone() ?? item.label.clone(), replaced
-        more_edits: item.additional_text_edits.clone() ?? [], explanation: explanation_of(item)
+        is_snippet: item.insert_text_format == .Some(SNIPPET), more_edits: item.additional_text_edits.clone() ?? [], explanation: explanation_of(item)
         is_deprecated: (item.deprecated ?? false) || (item.tags.clone() ?? []).contains(1), json: json.clone()
     }
 }
