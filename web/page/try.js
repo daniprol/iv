@@ -3,9 +3,10 @@
 //   import { tryIv } from "./try/try.js"
 //   const iv = await tryIv(element, { theme: "blood" })
 //   iv.setTheme("nord")
+//   iv.close()
 //   await iv.closed
 //
-// What is in `element` stays until iv is there, and comes back when somebody types :q.
+// What is in `element` stays until iv is there, and comes back when somebody types :q, or after `close`.
 import { Keyboard } from "./keyboard.js"
 import { startModule } from "./module.js"
 import { listenToMouse } from "./mouse.js"
@@ -53,5 +54,5 @@ export async function tryIv(element, options = {}) {
   })
   // If iv ends before its first picture, `closed` says why.
   await Promise.race([firstPicture, closed])
-  return { closed, text: () => screen.text(), setTheme: (name) => module.send({ Theme: { name } }) }
+  return { closed, text: () => screen.text(), setTheme: (name) => module.send({ Theme: { name } }), close: () => module.send("End") }
 }
