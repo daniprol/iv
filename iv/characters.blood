@@ -1,0 +1,89 @@
+/// How wide the characters of a line are, and how those look that can't be shown as they are.
+///
+/// Only a frontend knows how wide a text is, so most functions here get `measure`, which answers that: in cells
+/// for a terminal, in points for the desktop. Commands that run without a frontend use `cells`.
+namespace iv
+
+/// What people see as one character. It can be many code points, such as an emoji with a skin colour.
+@derive(Copy, Eq, Show)
+pub struct Character {
+    /// Where the next one starts.
+    pub end: u64
+    pub width: f64
+    pub kind: CharacterKind
+}
+
+@derive(Copy, Eq, Show)
+pub enum CharacterKind {
+    /// Shown as it is.
+    Plain
+    /// As wide as needed to reach the next stop.
+    Tab
+    /// Has no picture of its own. `hidden_text` says what we show instead.
+    Hidden
+}
+
+/// Everything that says how wide the text of a window is, and where its lines wrap.
+pub struct Ruler {
+    /// The room for text, without line numbers.
+    pub width: f64
+    pub options: Options
+    /// The widths of the characters from the space to `~`, which are nearly all in most files.
+    priv ascii: Vec<f64>
+}
+
+priv const FIRST_ASCII: u8 = 32
+priv const LAST_ASCII: u8 = 126
+
+pub fn Ruler.new(width: f64, options: Options, measure: str -> f64) -> Ruler {
+    let ascii: Vec<f64> = []
+    for byte in FIRST_ASCII..=LAST_ASCII { ascii.push(measure(std.text.from_utf8([byte]) ?? " ")) }
+    Ruler { width, options, ascii }
+}
+
+/// The width of one column, which is that of a space.
+pub fn Ruler.column(ruler: Ruler) -> f64 { ruler.ascii[0] }
+
+/// The character at byte `at` of a line. `line_x` is its distance from the start of the line, as if the line
+/// weren't wrapped. Tabs depend on it.
+pub fn Ruler.character(ruler: Ruler, line: str, at: u64, line_x: f64, measure: str -> f64) -> Character {
+    let byte = line.byte(at)
+    let is_last = at + 1 == line.len()
+    // The fast way. An accent that belongs to this character would start with a byte from 128 on.
+    if byte >= FIRST_ASCII && byte <= LAST_ASCII && (is_last || line.byte(at + 1) < 128) {
+        return Character { end: at + 1, width: ruler.ascii[(byte - FIRST_ASCII).to_u64()], kind: .Plain }
+    }
+    if byte == '\t' { return Character { end: at + 1, width: ruler.to_next_stop(line_x), kind: .Tab } }
+    let cluster = std.text.cluster_at(line, at)
+    let text = line[at..cluster.end].clone()
+    if cluster.width == 0 { return Character { end: cluster.end, width: measure(hidden_text(text)), kind: .Hidden } }
+    Character { end: cluster.end, width: measure(text), kind: .Plain }
+}
+
+priv fn Ruler.to_next_stop(ruler: Ruler, line_x: f64) -> f64 {
+    let stop = ruler.column() * ruler.options.tabstop.to_f64()
+    // Widths of letters can have fractions, and adding many of them isn't exact.
+    let stops_before = ((line_x + ruler.column() / 100.0) / stop).floor()
+    (stops_before + 1.0) * stop - line_x
+}
+
+/// What we show for a character that can't be seen: `^M`, or `<200b>` with its number. Some of these can make
+/// code look different from what it does, so they should never stay unnoticed.
+pub fn hidden_text(character: str) -> str {
+    let shown = ""
+    for code in character.chars() {
+        let number: u32 = code
+        if number < 32 {
+            shown.push("^")
+            std.text.push_char(mut shown, std.text.Char.check(number + 64) ?? '?')
+        } else if number == 127 {
+            shown.push("^?")
+        } else {
+            shown.push("<${std.text.fmt_hex_u64(number.to_u64(), 4)}>")
+        }
+    }
+    shown
+}
+
+/// How many cells of a terminal a text takes. Chinese characters and most emoji take two.
+pub fn cells(text: str) -> f64 { std.text.str_width(text).to_f64() }

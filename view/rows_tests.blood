@@ -1,10 +1,10 @@
 namespace view
 
-/// In these tests every character is one cell wide.
-priv fn cells(text: str) -> f64 { std.text.char_count(text).to_f64() }
-
-priv fn rows_of(editor: iv.Editor, width: f64, height: u64) -> Vec<Row> {
-    rows(editor, editor.windows[0], width, height, cells)
+/// In these tests every character is as wide as in a terminal.
+priv fn rows_of(mut editor: iv.Editor, columns: u64, rows_wanted: u64) -> Vec<Row> {
+    // The status line and the last line are below the text.
+    editor.resize(columns, rows_wanted + 2)
+    rows(editor, editor.windows[editor.active], 1.0, 0, iv.cells)
 }
 
 /// The rows as plain texts.
@@ -16,52 +16,129 @@ priv fn texts(rows: Vec<Row>) -> Vec<str> {
     }
 }
 
+/// The rows, with `[` and `]` around what is selected.
+priv fn selected_texts(rows: Vec<Row>) -> Vec<str> {
+    rows.map { row =>
+        let all = ""
+        for span in row.spans { all.push(if span.is_selected { "[${span.text}]" } else { span.text.clone() }) }
+        all
+    }
+}
+
 test "only what fits is shown" {
     let editor = iv.Editor.new("first\nsecond\nthird")
-    assert texts(rows_of(editor, 4.0, 2)) == ["firs", "seco"]
+    editor.options.wrap = false
+    assert texts(rows_of(mut editor, 4, 2)) == ["firs", "seco"]
     editor.windows[0].top_line = 2
-    assert texts(rows_of(editor, 80.0, 5)) == ["third"]
+    assert texts(rows_of(mut editor, 80, 5)) == ["third"]
+}
+
+test "long lines wrap, and the window can start in the middle of one" {
+    let editor = iv.Editor.new("abcdefg\nh")
+    let rows = rows_of(mut editor, 3, 9)
+    assert texts(rows) == ["abc", "def", "g", "h"]
+    assert rows.map({ row => row.start }) == [0, 3, 6, 8]
+    assert rows.map({ row => row.is_continued }) == [false, true, true, false]
+    editor.windows[0].top_row = 2
+    assert texts(rows_of(mut editor, 3, 9)) == ["g", "h"]
+    editor.windows[0].top_row = 0
+    assert texts(rows_of(mut editor, 3, 2)) == ["abc", "def"]
 }
 
 test "tabs reach the next stop, and control characters are visible" {
-    let editor = iv.Editor.new("a\tb\r")
+    let editor = iv.Editor.new("a\tb\r漢\tc")
     editor.options.tabstop = 4
-    let rows = rows_of(editor, 80.0, 1)
-    assert rows[0].spans == [Span { text: "a   b", tone: .Plain }, Span { text: "^M", tone: .Control }]
+    assert rows_of(mut editor, 80, 1)[0].spans == [
+        Span { x: 0.0, text: "a   b", tone: .Plain }
+        Span { x: 5.0, text: "^M", tone: .Control }
+        // The wide character ends in column 9, so the next stop is at 12.
+        Span { x: 7.0, text: "漢   c", tone: .Plain }
+    ]
+}
+
+priv fn width_with_narrow_i(text: str) -> f64 { if text == "i" { 0.5 } else { iv.cells(text) } }
+
+test "with letters of different widths, tabs still line up" {
+    let editor = iv.Editor.new("i\tx\nw\tx")
+    let rows = rows(editor, editor.windows[0], 1.0, 0, width_with_narrow_i)
+    assert rows[0].spans[1] == Span { x: 8.0, text: "x", tone: .Plain }
+    assert rows[1].spans == [Span { x: 0.0, text: "w       x", tone: .Plain }]
+}
+
+test "without wrapping, the window can start at any column" {
+    let editor = iv.Editor.new("ab漢字cd\nx\n")
+    editor.options.wrap = false
+    editor.windows[0].left = 3
+    // Half of the first wide character is hidden. The other half is an empty cell.
+    assert texts(rows_of(mut editor, 80, 2)) == [" 字cd", ""]
+    assert texts(rows_of(mut editor, 2, 2)) == ["  ", ""]
 }
 
 test "line numbers move the text to the right" {
-    let editor = iv.Editor.new("a\nb\n")
+    let editor = iv.Editor.new("a\nbcd\n")
     editor.options.number = true
-    let rows = rows_of(editor, 80.0, 5)
-    assert texts(rows) == ["  1 a", "  2 b"]
-    assert rows[0].cursors == [Cursor { x: 4.0, is_main: true }]
+    let rows = rows_of(mut editor, 6, 5)
+    assert texts(rows) == ["  1 a", "  2 bc", "    d"]
+    assert rows[0].cursors == [Cursor { x: 4.0, width: 1.0, is_main: true }]
+    assert rows[0].spans[0].tone == .CurrentLineNumber && rows[1].spans[0].tone == .LineNumber
 }
 
-test "a selection has its own tone, and its cursor is where the head is" {
-    let editor = iv.Editor.new("abcd")
-    editor.windows[0].selections.all[0] = edit.Selection { anchor: 1, head: 3 }
-    let rows = rows_of(editor, 80.0, 1)
-    assert rows[0].spans[1] == Span { text: "bc", tone: .Selected }
-    assert rows[0].cursors == [Cursor { x: 3.0, is_main: true }]
+test "numbers can say how far away a line is" {
+    let editor = iv.Editor.new("a\nb\nc\n")
+    editor.windows[0].selections = edit.Selections.one(2)
+    editor.options.relativenumber = true
+    assert texts(rows_of(mut editor, 80, 5)) == ["  1 a", "  0 b", "  1 c"]
+    editor.options.number = true
+    assert texts(rows_of(mut editor, 80, 5)) == ["  1 a", "2   b", "  1 c"]
 }
 
-test "the window follows the cursor" {
-    let text = edit.Text.from_str("1\n2\n3\n4\n5\n")
-    let window = iv.Window.new(1)
-    window.selections = edit.Selections.one(8)
-    follow_cursor(mut window, text, 2)
-    assert window.top_line == 3
-    window.selections = edit.Selections.one(2)
-    follow_cursor(mut window, text, 2)
-    assert window.top_line == 1
+test "the line of the cursor can stand out" {
+    let editor = iv.Editor.new("abc\nd")
+    editor.options.cursorline = true
+    assert rows_of(mut editor, 2, 5).map({ row => row.is_cursor_line }) == [true, true, false]
 }
 
-test "the status line says where we are" {
-    let editor = iv.Editor.new("é\nab")
-    editor.windows[0].selections = edit.Selections.one(4)
-    assert status_line(editor) == " NORMAL  [no name]  2:2"
-    editor.vim.mode = .CommandLine
-    editor.vim.command_line = "w"
-    assert last_line(editor) == ":w"
+test "the indent of a long line can stay" {
+    let editor = iv.Editor.new("  ${"word ".repeat(6)}")
+    editor.options.breakindent = true
+    editor.options.linebreak = true
+    let rows = rows_of(mut editor, 24, 5)
+    assert texts(rows) == ["  word word word word ", "word word "]
+    assert rows[1].spans[0].x == 2.0
+}
+
+test "each mode selects in its own way" {
+    let cases = [
+        (vim.Mode.Visual, 1u64, 5u64, ["a[bc][ ]", "[de]f", "ghi"])
+        (.Visual, 5, 1, ["a[bc][ ]", "[de]f", "ghi"])
+        (.VisualLine, 1, 5, ["[abc][ ]", "[def][ ]", "ghi"])
+        (.VisualBlock, 1, 9, ["a[b]c", "d[e]f", "g[h]i"])
+        (.VisualBlock, 2, 4, ["[abc]", "[def]", "ghi"])
+        // Only in the Visual modes the last character belongs to it.
+        (.Normal, 1, 5, ["a[bc][ ]", "[d]ef", "ghi"])
+    ]
+    for (mode, anchor, head, expected) in cases {
+        let editor = iv.Editor.new("abc\ndef\nghi")
+        editor.vim.mode = mode
+        editor.windows[0].selections.all[0] = edit.Selection { anchor, head }
+        assert (mode, selected_texts(rows_of(mut editor, 80, 3))) == (mode, expected.to_vec())
+    }
+}
+
+test "the cursor is as wide as its character, and at the end of a tab" {
+    let cases: Vec<(u64, vim.Mode, f64, f64)> = [
+        (0, .Normal, 0.0, 2.0), (3, .Normal, 7.0, 1.0), (3, .Insert, 2.0, 1.0), (5, .Insert, 9.0, 1.0)
+    ]
+    for (position, mode, x, width) in cases {
+        let editor = iv.Editor.new("漢\tx")
+        editor.vim.mode = mode
+        editor.windows[0].selections = edit.Selections.one(position)
+        assert rows_of(mut editor, 80, 1)[0].cursors == [Cursor { x, width, is_main: true }]
+    }
+}
+
+test "more rows than fit, for smooth scrolling" {
+    let editor = iv.Editor.new("a\nb\nc\nd")
+    editor.resize(80, 4)
+    assert texts(rows(editor, editor.windows[0], 1.0, 1, iv.cells)) == ["a", "b", "c"]
 }

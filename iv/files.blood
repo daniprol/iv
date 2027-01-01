@@ -9,7 +9,15 @@ priv fn file_commands() -> Vec<Command> {
         }
         Command {
             name: "quit", short: "q", run: quit_command
+            description: "Closes the window, or quits if it is the last one. Nothing happens if something isn't saved. With !, its changes are lost."
+        }
+        Command {
+            name: "quitall", short: "qa", run: quit_all_command
             description: "Quits, unless something isn't saved. With !, quits anyway."
+        }
+        Command {
+            name: "edit", short: "e", run: edit_command
+            description: "Opens a file in this window."
         }
         Command {
             name: "wquit", short: "wq", run: write_and_quit_command
@@ -20,15 +28,30 @@ priv fn file_commands() -> Vec<Command> {
 
 priv fn write_command(mut editor: Editor, arguments: Arguments) { let _ = write(mut editor, arguments) }
 
+priv fn edit_command(mut editor: Editor, arguments: Arguments) {
+    if arguments.text.is_empty() {
+        editor.message = "Which file? For example :e notes.txt"
+    } else {
+        editor.open(arguments.text)
+    }
+}
+
 priv fn quit_command(mut editor: Editor, arguments: Arguments) {
+    if editor.windows.len() == 1 {
+        quit_all_command(mut editor, arguments)
+    } else {
+        editor.close_window(editor.windows[editor.active].id, arguments.force)
+    }
+}
+
+priv fn quit_all_command(mut editor: Editor, arguments: Arguments) {
     if arguments.force {
         editor.quitting = .Now
         return
     }
     for buffer in editor.buffers {
-        // What is being saved right now will be safe in a moment.
-        if buffer.is_changed() && buffer.saving_revision != .Some(buffer.revision) {
-            editor.message = "${shown_name(buffer)} isn't saved. Save it with :w, or quit without saving with :q!"
+        if unsaved_name(editor, buffer.id) is .Some(name) {
+            editor.message = "$name isn't saved. Save it with :w, or quit without saving with :q!"
             return
         }
     }
@@ -38,6 +61,15 @@ priv fn quit_command(mut editor: Editor, arguments: Arguments) {
 
 priv fn write_and_quit_command(mut editor: Editor, arguments: Arguments) {
     if write(mut editor, arguments) { quit_command(mut editor, Arguments {}) }
+}
+
+/// The name of a buffer if closing it would lose something.
+priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
+    let .Some(index) = editor.index_of(buffer) else { return .None }
+    let open = editor.buffers[index]
+    // What is being saved right now will be safe in a moment.
+    let is_safe = !open.is_changed() || open.saving_revision == .Some(open.revision)
+    if is_safe { .None } else { .Some(open.path.clone() ?? "This text") }
 }
 
 /// Asks the workers to save the current buffer. Answers whether there was a name to save it under.
@@ -111,5 +143,3 @@ priv fn quit_if_saved(mut editor: Editor) {
     let has_changes = editor.buffers.find_index { buffer => buffer.is_changed() } is .Some(_)
     editor.quitting = if has_changes { .No } else { .Now }
 }
-
-priv fn shown_name(buffer: edit.Buffer) -> str { buffer.path.clone() ?? "This text" }

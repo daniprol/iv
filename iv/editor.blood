@@ -8,6 +8,14 @@ pub struct Editor {
     pub windows: Vec<Window>
     /// Which window gets the keys: its place in `windows`.
     pub active: u64 = 0
+    /// Where the windows are on the screen.
+    pub layout: Layout
+    /// The size of the screen. Its last row is for messages and for `:`.
+    pub columns: u64 = 80
+    pub rows: u64 = 24
+    /// The `id` of the window that was active before this one.
+    priv previous_window: u64 = 1
+    priv next_window: u64 = 2
     pub vim: vim.State = vim.State {}
     pub options: Options = Options {}
     /// Commands that scripts have added. Those of iv are in `commands()`.
@@ -31,18 +39,38 @@ pub enum Quitting { No, WhenSaved, Now }
 
 /// An editor with one window, which shows `text` in a buffer without a file.
 pub fn Editor.new(text: str = "") -> Editor {
-    Editor { buffers: [edit.Buffer.new(1, text)], windows: [Window.new(1)] }
+    Editor { buffers: [edit.Buffer.new(1, text)], windows: [Window.new(1, 1)], layout: .Window { id: 1 } }
 }
 
-/// Shows a file in the active window. Its text arrives later, as a `Reply`.
+/// Shows a file in the active window. Its text arrives later, as a `Reply`, unless the file is open already.
 pub fn Editor.open(mut editor: Editor, path: str) {
+    if editor.buffers.find({ buffer => buffer.path == .Some(path.clone()) }) is .Some(open) {
+        show_buffer(mut editor, open.id)
+        return
+    }
     let buffer = edit.Buffer.new(editor.next_buffer, "")
     editor.next_buffer += 1
     buffer.path = .Some(path.clone())
     buffer.loading = true
     editor.requests.push(.ReadFile { buffer: buffer.id, path: path.clone() })
-    editor.windows[editor.active] = Window.new(buffer.id)
+    let id = buffer.id
     editor.buffers.push(move buffer)
+    show_buffer(mut editor, id)
+}
+
+/// Shows a new text without a file in the active window.
+pub fn Editor.open_empty(mut editor: Editor) {
+    let id = editor.next_buffer
+    editor.next_buffer += 1
+    editor.buffers.push(edit.Buffer.new(id, ""))
+    show_buffer(mut editor, id)
+}
+
+/// Shows an open buffer in the active window, from its start.
+priv fn show_buffer(mut editor: Editor, buffer: u64) {
+    let Window { id, columns, rows, .. } = editor.windows[editor.active]
+    if editor.windows[editor.active].buffer == buffer { return }
+    editor.windows[editor.active] = Window { columns, rows, ..Window.new(id, buffer) }
     close_unused_buffers(mut editor)
 }
 

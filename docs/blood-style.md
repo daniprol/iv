@@ -114,5 +114,9 @@ All of these are from Blood 0.0.30.
 | Compare with constants in a `match` | `unsupported_pattern`, if the constant comes from another one | A list and a loop, or `if` |
 | Search in an `if`: `if list.find { x => .. } is .Some(y)` | `syntax_error` | Parentheses: `list.find({ x => .. })` |
 | Save a file that may not exist yet | `std.sys.Fs.write` makes it readable only for its owner | `write_durable` for a new file, `write` for an old one |
+| Put several items in a list and then `.push` or `.contains` | `no method .push on [T; 2]`: `[a, b]` alone is an array with a fixed size | `let parts: Vec<Part> = [a, b]` |
+| Give a part of a text to a function that came as a parameter, `measure(line[a..b])` | `view_escapes` | `.clone()` it into a variable first |
+| Keep a closure in a variable | `unsupported closure` if it uses something from around it | Pass it straight to the call, or write a function |
+| Write `.Some(x)` in one branch of an `if` and `.None` in the other | `no expected type` | Give the variable a type: `let end: Option<f64> = if ..` |
 
 Found another one? Add a line.

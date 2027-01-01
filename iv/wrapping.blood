@@ -1,0 +1,78 @@
+/// Where a long line goes on in the next row.
+namespace iv
+
+/// Where a row starts: at byte `at` of the line, and `line_x` from the start of the line, as if it weren't wrapped.
+@derive(Copy, Eq, Show)
+pub struct RowStart { pub at: u64, pub line_x: f64 }
+
+/// The rows of a line. Without the option `wrap`, that is always one.
+///
+/// `room_at_end` asks for an empty row if the line fills its last one, for a cursor that stands after the line.
+pub fn Ruler.row_starts(ruler: Ruler, line: str, room_at_end: bool, measure: str -> f64) -> Vec<RowStart> {
+    let starts = Vec.new<RowStart>()
+    starts.push(RowStart { at: 0, line_x: 0.0 })
+    if !ruler.options.wrap { return starts }
+    let indent = ruler.indent(line, measure)
+    let row = starts[0]
+    let x: f64 = 0.0
+    let at: u64 = 0
+    let line_x: f64 = 0.0
+    // The last place in this row where a word starts.
+    let word: Option<RowStart> = .None
+    while at < line.len() {
+        let character = ruler.character(line, at, line_x, measure)
+        // A tab ends at the edge. A row has at least one character, also in a window that is too narrow for it.
+        let fits = x + character.width <= ruler.width || character.kind == .Tab && x < ruler.width
+        if !fits && at > row.at {
+            row = RowStart { at, line_x }
+            if word is .Some(start) && !can_break_after(line.byte(at)) { row = start }
+            starts.push(row)
+            at = row.at
+            line_x = row.line_x
+            x = indent
+            word = .None
+            continue
+        }
+        x += character.width
+        line_x += character.width
+        at = character.end
+        if ruler.options.linebreak && can_break_after(line.byte(at - 1)) { word = .Some(RowStart { at, line_x }) }
+    }
+    if room_at_end && at > row.at && x + ruler.column() > ruler.width { starts.push(RowStart { at, line_x }) }
+    starts
+}
+
+/// The byte of the character at `x` in the row that starts at `start` and ends before byte `end`. Right of the
+/// last character, that is `end`.
+pub fn Ruler.byte_at(ruler: Ruler, line: str, start: RowStart, end: u64, x: f64, measure: str -> f64) -> u64 {
+    let RowStart { at, line_x } = start
+    while at < end {
+        let character = ruler.character(line, at, line_x, measure)
+        line_x += character.width
+        if line_x - start.line_x > x { return at }
+        at = character.end
+    }
+    end
+}
+
+/// How far the rows after the first one are moved to the right: as far as the line itself, with the option `breakindent`.
+pub fn Ruler.indent(ruler: Ruler, line: str, measure: str -> f64) -> f64 {
+    if !ruler.options.breakindent { return 0.0 }
+    let x: f64 = 0.0
+    let at: u64 = 0
+    while at < line.len() && (line.byte(at) == ' ' || line.byte(at) == '\t') {
+        let character = ruler.character(line, at, x, measure)
+        x += character.width
+        at = character.end
+    }
+    // There have to be 20 columns left for the text, as in Neovim.
+    std.num.max(std.num.min(x, ruler.width - 20.0 * ruler.column()), 0.0)
+}
+
+/// After these, a new row can start with the option `linebreak`. They are those of Neovim.
+priv fn can_break_after(byte: u8) -> bool {
+    match byte {
+        ' ' | '\t' | '!' | '@' | '*' | '-' | '+' | ';' | ':' | ',' | '.' | '/' | '?' => true
+        _ => false
+    }
+}

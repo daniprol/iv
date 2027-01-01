@@ -1,0 +1,101 @@
+/// The texts below the windows: status lines, and the last line of the screen.
+namespace view
+
+/// `left` starts at the left edge and `right` ends at the right edge. Both together fit in the window.
+@derive(Eq, Show)
+pub struct StatusLine { pub left: str, pub right: str }
+
+/// The mode, the file, and where the cursor is: ` NORMAL  notes.txt [+]` and `3:14 `. Both numbers count from 1.
+///
+/// If there isn't enough room, the start of the path goes first, and then the mode. The position always stays.
+pub fn status_line(editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) -> StatusLine {
+    let .Some(index) = editor.index_of(window.buffer) else { return StatusLine { left: "", right: "" } }
+    let buffer = editor.buffers[index]
+    let width = window.columns.to_f64() * column_width
+    let right = shortened("${position_text(window, buffer.text)} ", width, measure)
+    let room = width - measure(right)
+    let name = buffer.path.clone() ?? "[no name]"
+    let mark = if buffer.loading { " [loading]" } else if buffer.is_changed() { " [+]" } else { "" }
+    let mode = if editor.windows[editor.active].id == window.id { " ${mode_name(editor.vim.mode)}  " } else { " " }
+    // The last part of a path says the most.
+    let file = name[(name.rfind("/") ?? 0)..name.len()].clone()
+    if measure("$mode$file$mark ") > room { mode = " " }
+    let name_room = room - measure("$mode$mark ")
+    if name_room <= 0.0 { return StatusLine { left: "", right } }
+    StatusLine { left: "$mode${shortened(name, name_room, measure)}$mark", right }
+}
+
+priv fn position_text(window: iv.Window, text: edit.Text) -> str {
+    let head = window.selections.head()
+    let line = text.line_at(head)
+    let column = std.text.grapheme_count(text.slice(text.line_start(line), head)) + 1
+    "${line + 1}:$column"
+}
+
+/// The end of a text, as much as fits. `…` stands for the rest. A newline or the like in a file name can't break
+/// the line, because we show it as `^J`.
+priv fn shortened(text: str, width: f64, measure: str -> f64) -> str {
+    let clean = without_hidden(text)
+    if measure(clean) <= width { return clean }
+    let start: u64 = 0
+    while start < clean.len() {
+        start = std.text.next_grapheme(clean, start)
+        let rest = "…${clean[start..clean.len()]}"
+        if measure(rest) <= width { return rest }
+    }
+    ""
+}
+
+/// The text with something visible in place of characters that can't be seen.
+priv fn without_hidden(text: str) -> str {
+    let shown = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let cluster = std.text.cluster_at(text, at)
+        let character = text[at..cluster.end].clone()
+        shown.push(if cluster.width == 0 { iv.hidden_text(character) } else { character })
+        at = cluster.end
+    }
+    shown
+}
+
+priv fn mode_name(mode: vim.Mode) -> str {
+    match mode {
+        .Normal => "NORMAL"
+        .Insert => "INSERT"
+        .Replace => "REPLACE"
+        .Visual => "VISUAL"
+        .VisualLine => "V-LINE"
+        .VisualBlock => "V-BLOCK"
+        .OperatorPending => "PENDING"
+        .CommandLine => "COMMAND"
+    }
+}
+
+/// The last line of the screen. `cursor_x` is where somebody types, after a `:`.
+@derive(Eq, Show)
+pub struct LastLine { pub text: str, pub cursor_x: Option<f64> }
+
+/// What somebody types after `:`, or else a message. Of a long command, we show the end.
+pub fn last_line(editor: iv.Editor, column_width: f64, measure: str -> f64) -> LastLine {
+    let width = editor.columns.to_f64() * column_width
+    if editor.vim.mode == .CommandLine {
+        // One column stays free for the cursor.
+        let text = shortened(":${editor.vim.command_line}", width - column_width, measure)
+        return LastLine { cursor_x: .Some(measure(text)), text }
+    }
+    LastLine { text: start_of(editor.message, width, measure), cursor_x: .None }
+}
+
+/// The start of a text, as much as fits in one line.
+priv fn start_of(text: str, width: f64, measure: str -> f64) -> str {
+    let first_line = without_hidden(text.lines().get_cloned(0) ?? "")
+    if first_line.len() + 1 >= text.len() && measure(first_line) <= width { return first_line }
+    let end: u64 = 0
+    while end < first_line.len() {
+        let next = std.text.next_grapheme(first_line, end)
+        if measure("${first_line[0..next]}…") > width { break }
+        end = next
+    }
+    if width >= measure("…") { "${first_line[0..end]}…" } else { "" }
+}

@@ -42,7 +42,8 @@ def key_to_picture(iv, folder):
         # Start a new line now and then, so that the letter stays on the screen.
         if i % 50 == 49:
             session.type("\r")
-            session.wait_for(f"{i // 50 + 2}:1")
+            # The terminal only gets what has changed, so this is the line in the position and not all of it.
+            session.wait_for(f"{i // 50 + 2}")
         letter = "@#%&"[i % 4]
         session.type(letter)
         times.append(session.wait_for(letter) * 1000)

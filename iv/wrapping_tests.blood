@@ -1,0 +1,65 @@
+namespace iv
+
+/// The rows of a line as texts, in a window that is `columns` wide.
+priv fn wrapped(line: str, columns: f64, options: Options) -> Vec<str> {
+    let ruler = Ruler.new(columns, options, cells)
+    let starts = ruler.row_starts(line, false, cells)
+    let rows: Vec<str> = []
+    for i in 0..starts.len() {
+        let end = if i + 1 < starts.len() { starts[i + 1].at } else { line.len() }
+        rows.push(line[starts[i].at..end].clone())
+    }
+    rows
+}
+
+test "a long line goes on in the next row" {
+    assert wrapped("abcdefg", 3.0, Options {}) == ["abc", "def", "g"]
+    assert wrapped("abc", 3.0, Options {}) == ["abc"]
+    assert wrapped("", 3.0, Options {}) == [""]
+    assert wrapped("abcdefg", 3.0, Options { wrap: false }) == ["abcdefg"]
+}
+
+test "wide characters, accents and emoji stay in one piece" {
+    assert wrapped("a漢字b", 3.0, Options {}) == ["a漢", "字b"]
+    assert wrapped("ae\u{301}b", 2.0, Options {}) == ["ae\u{301}", "b"]
+    assert wrapped("👩🏽‍💻👩🏽‍💻", 3.0, Options {}) == ["👩🏽‍💻", "👩🏽‍💻"]
+    // The window is too narrow for the character. It has a row anyway, because something has to be there.
+    assert wrapped("漢字", 1.0, Options {}) == ["漢", "字"]
+}
+
+test "a tab ends at the edge of the window" {
+    assert wrapped("a\tbc", 6.0, Options {}) == ["a\t", "bc"]
+    assert wrapped("abcdef\tx", 6.0, Options {}) == ["abcdef", "\tx"]
+}
+
+test "with linebreak, words stay in one piece" {
+    let options = Options { linebreak: true }
+    assert wrapped("one two three", 8.0, options) == ["one two ", "three"]
+    assert wrapped("one two three", 7.0, options) == ["one two", " three"]
+    assert wrapped("one two three", 6.0, options) == ["one ", "two ", "three"]
+    assert wrapped("abcdefgh ij", 5.0, options) == ["abcde", "fgh ", "ij"]
+}
+
+test "with breakindent, all rows have the indent of the line" {
+    let options = Options { breakindent: true }
+    let ruler = Ruler.new(24.0, options, cells)
+    assert ruler.indent("  text", cells) == 2.0
+    // At least 20 columns are left for the text.
+    assert ruler.indent("          text", cells) == 4.0
+    assert wrapped("  0123456789012345678901234", 24.0, options) == ["  0123456789012345678901", "234"]
+}
+
+test "a cursor after a full row gets a row of its own" {
+    let ruler = Ruler.new(3.0, Options {}, cells)
+    assert ruler.row_starts("abc", true, cells).len() == 2
+    assert ruler.row_starts("ab", true, cells).len() == 1
+}
+
+test "what can't be seen is shown in another way" {
+    assert hidden_text("\r") == "^M"
+    assert hidden_text("\u{7f}") == "^?"
+    assert hidden_text("\u{200b}") == "<200b>"
+    let ruler = Ruler.new(80.0, Options {}, cells)
+    // This one reverses the direction of the text that follows.
+    assert ruler.character("\u{202e}x", 0, 0.0, cells) == Character { end: 3, width: 6.0, kind: .Hidden }
+}
