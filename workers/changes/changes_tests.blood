@@ -1,0 +1,55 @@
+namespace workers
+
+/// The differences as `old lines > new lines`, each as the first line and how many.
+priv fn shown(old: str, new: str) -> Vec<str> {
+    let differ = diff.Differ.new(std.bytes.of_str(old))
+    differ.update(new, .Standard)
+    differences(differ.edits()).map { found =>
+        "${found.old_line},${found.old_count} > ${found.new_line},${found.new_count}"
+    }
+}
+
+test "lines that were added, changed and deleted are found" {
+    assert shown("a\nb\nc\n", "a\nb\nc\n").is_empty()
+    assert shown("a\nb\nc\n", "a\nnew\nb\nc\n") == ["1,0 > 1,1"]
+    assert shown("a\nb\nc\n", "a\nB\nc\n") == ["1,1 > 1,1"]
+    assert shown("a\nb\nc\n", "a\nc\n") == ["1,1 > 1,0"]
+    assert shown("a\nb\nc\n", "b\nc\nd\n") == ["0,1 > 0,0", "3,0 > 2,1"]
+    assert shown("", "a\n") == ["0,0 > 0,1"]
+    assert shown("a\n", "") == ["0,1 > 0,0"]
+    assert shown("a\n", "a") == ["0,1 > 0,1"]
+    assert shown("a\nb\nc\nd\n", "a\nx\nc\ny\n") == ["1,1 > 1,1", "3,1 > 3,1"]
+}
+
+test "a comparison follows the edits of its buffer, and answers only for the last one" {
+    let requests = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(requests)
+    let replies = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(replies)
+    let all: Vec<iv.Request> = [
+        .Compare { buffer: 1, name: "test", revision: 5, old: "a\nb\n", text: edit.Text.from_str("a\nb\n") }
+        // Revision 5 is in the text already.
+        .Edited { buffer: 1, revision: 5, edit: edit.Edit.insert(0, "wrong") }
+        .Edited { buffer: 2, revision: 6, edit: edit.Edit.insert(0, "another buffer") }
+        .Edited { buffer: 1, revision: 6, edit: edit.Edit.insert(2, "new") }
+        .Edited { buffer: 1, revision: 7, edit: edit.Edit.insert(5, "\n") }
+    ]
+    submit(mut all, requests)
+    std.sync.Channel.close(requests)
+    compare_texts(requests, replies, { => })
+    let assert .Some(.Compared { buffer, name, revision, differences }) = next_reply(replies)
+    assert buffer == 1 && name == "test" && revision == 7
+    assert differences == [iv.Difference { old_line: 1, old_count: 0, new_line: 1, new_count: 1 }]
+    assert next_reply(replies) is .None
+}
+
+test "nobody hears of a comparison that has ended" {
+    let ends: Vec<iv.Request> = [.Closed { buffer: 1 }, .StopComparing { buffer: 1, name: "test" }]
+    for end in ends {
+        let all: Vec<Comparison> = []
+        follow(mut all, .Compare { buffer: 1, name: "test", revision: 0, old: "", text: edit.Text.from_str("") })
+        assert all.len() == 1
+        follow(mut all, end)
+        assert all.is_empty()
+    }
+}

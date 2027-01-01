@@ -41,7 +41,7 @@ priv fn rows_with(
 ) -> Vec<Row> {
     let .Some(index) = editor.index_of(window.buffer) else { return [] }
     let text = editor.buffers[index].text
-    let numbers_width = iv.number_columns(editor.options, text).to_f64() * column_width
+    let side_width = window.side_columns(editor.options, text).to_f64() * column_width
     let most = window.rows + extra_rows
     let rows: Vec<Row> = []
     let line = window.top_line
@@ -51,7 +51,7 @@ priv fn rows_with(
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
-            rows.push(shown.row(editor, window, i, numbers_width, ruler, measure))
+            rows.push(shown.row(editor, window, i, side_width, ruler, measure))
         }
         first_row = 0
         line += 1
@@ -85,9 +85,10 @@ priv fn Line.read(
 /// Only the active window shows cursors and selections.
 priv fn is_active(editor: iv.Editor, window: iv.Window) -> bool { editor.windows[editor.active].id == window.id }
 
-/// Row number `i` of the line, with its line number and its cursors.
+/// Row number `i` of the line, with its sign, its line number and its cursors. `side_width` is how much room there is
+/// left of the text.
 priv fn Line.row(
-    line: Line, editor: iv.Editor, window: iv.Window, i: u64, numbers_width: f64, ruler: iv.Ruler, measure: str -> f64,
+    line: Line, editor: iv.Editor, window: iv.Window, i: u64, side_width: f64, ruler: iv.Ruler, measure: str -> f64,
 ) -> Row {
     let start = line.starts[i]
     let is_last = i + 1 == line.starts.len()
@@ -96,13 +97,19 @@ priv fn Line.row(
     let .Some(index) = editor.index_of(window.buffer) else { return row }
     let cursor_line = editor.buffers[index].text.line_at(window.selections.head())
     row.is_cursor_line = editor.options.cursorline && is_active(editor, window) && line.number == cursor_line
-    if numbers_width > 0.0 {
-        let columns = iv.number_columns(editor.options, editor.buffers[index].text)
-        row.spans.push(line_number(editor.options, line.number, cursor_line, i > 0, columns))
+    if i == 0 && window.sign_columns > 0 {
+        if editor.sign_at(window.buffer, line.position, line.position + line.content.len()) is .Some(sign) {
+            row.spans.push(Span { x: 0.0, text: sign.text.clone(), tone: sign.tone })
+        }
+    }
+    let number_columns = iv.number_columns(editor.options, editor.buffers[index].text)
+    if number_columns > 0 {
+        let x = window.sign_columns.to_f64() * ruler.column()
+        row.spans.push(line_number(editor.options, line.number, cursor_line, i > 0, number_columns, x))
     }
     let indent = if i == 0 { 0.0 } else { ruler.indent(line.content, measure) }
     let hidden = window.left.to_f64() * ruler.column()
-    let edges = Edges { left: numbers_width + indent, right: numbers_width + ruler.width }
+    let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
     let characters = place_characters(line.content, start, end, hidden, edges, ruler, measure)
     add_spans(mut row, line.content, line.selected, [], characters, ruler)
     let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
@@ -215,9 +222,12 @@ priv fn add_cursors(
     }
 }
 
-/// The number of a line, as in `  12 `, or how far it is from the cursor. `columns` is how wide that is.
-priv fn line_number(options: iv.Options, line: u64, cursor_line: u64, is_continued: bool, columns: u64) -> Span {
-    if is_continued { return Span { x: 0.0, text: " ".repeat(columns), tone: .LineNumber } }
+/// The number of a line, as in `  12 `, or how far it is from the cursor. `columns` is how wide that is, and `x` where
+/// it starts.
+priv fn line_number(
+    options: iv.Options, line: u64, cursor_line: u64, is_continued: bool, columns: u64, x: f64,
+) -> Span {
+    if is_continued { return Span { x, text: " ".repeat(columns), tone: .LineNumber } }
     let is_current = line == cursor_line
     let distance = if line > cursor_line { line - cursor_line } else { cursor_line - line }
     let number = if options.relativenumber && !(is_current && options.number) { distance } else { line + 1 }
@@ -226,7 +236,7 @@ priv fn line_number(options: iv.Options, line: u64, cursor_line: u64, is_continu
     let is_left = is_current && options.number && options.relativenumber
     let padding = " ".repeat(columns - 1 - digits.len())
     Span {
-        x: 0.0
+        x
         text: if is_left { "$digits$padding " } else { "$padding$digits " }
         tone: if is_current { .CurrentLineNumber } else { .LineNumber }
     }
