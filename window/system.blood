@@ -1,0 +1,65 @@
+/// What belongs to the system and not to iv: the menu, dropped files, notifications. Most of it is only there on a Mac.
+namespace window
+
+/// What we have told the system last.
+@derive(Copy)
+priv struct ToldSystem {
+    /// `Keymaps.changes` when we made the menu. Nothing means that there is none yet.
+    keymap_changes: Option<u64> = .None
+    is_unsaved: bool = false
+    /// Nobody can click on a notification before there was one.
+    has_notified: bool = false
+}
+
+/// Brings the system up to date. Call it after `draw`, so that the first picture doesn't wait for a menu.
+pub fn Screen.tell_system(mut screen: Screen, mut editor: iv.Editor) needs { desktop.System, ui.desktop.Host } {
+    if !std.os.macos() { return }
+    if screen.told.keymap_changes is .None { desktop.start() }
+    if screen.told.keymap_changes != .Some(editor.keymaps.changes) {
+        screen.told.keymap_changes = .Some(editor.keymaps.changes)
+        desktop.set_menus(menus_for(editor))
+    }
+    let is_unsaved = editor.buffers.any { buffer => buffer.is_changed() }
+    if is_unsaved != screen.told.is_unsaved {
+        screen.told.is_unsaved = is_unsaved
+        desktop.show_unsaved(is_unsaved)
+    }
+    for notification in std.mem.take(mut editor.notifications) {
+        screen.told.has_notified = true
+        desktop.notify(notification.number, notification.title, notification.text)
+    }
+}
+
+/// Adds what the system has for us to `inputs`.
+priv fn hear_system(screen: Screen, editor: iv.Editor, mut inputs: Vec<iv.Input>) needs {
+    ui.WindowHost, desktop.System, ui.desktop.Host
+} {
+    // Files that somebody has dropped together come one after the other.
+    let paths: Vec<str> = []
+    let window: Option<u64> = .None
+    while desktop.next_event() is .Some(event) {
+        match event {
+            .MenuItem { number } => if entry(number) is .Some(chosen) {
+                match chosen {
+                    .Command { line, .. } => inputs.push(.Run { line: line.clone() })
+                    .Paste => inputs.append_move(pasted(screen))
+                    .OfSystem { .. } | .Line => {}
+                }
+            }
+            .FileOpened { path, place } => {
+                paths.push(path.clone())
+                window = window_at(screen, place, editor)
+            }
+        }
+    }
+    if !paths.is_empty() { inputs.push(.OpenPaths { paths, window }) }
+    if !screen.told.has_notified { return }
+    while desktop.clicked_notification() is .Some(number) { inputs.push(.NotificationClicked { number }) }
+}
+
+/// The window of iv at a place that somebody has dropped a file on.
+priv fn window_at(screen: Screen, place: Option<(f64, f64)>, editor: iv.Editor) -> Option<u64> needs { ui.WindowHost } {
+    let .Some((x, y)) = place else { return .None }
+    let .Some(picture) = screen.picture else { return .None }
+    window_under(Mouse { x, y }, picture, look_of(screen, editor))
+}

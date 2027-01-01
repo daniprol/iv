@@ -55,6 +55,12 @@ test("iv.cmd runs a command, and iv.key waits only when it is called", function(
   equal(type(iv.key), "function")
 end)
 
+test("iv.notify shows a message, and takes a function for a click", function()
+  iv.notify("The build is done.")
+  iv.notify("The build is done.", { title = "make", on_click = function() end })
+  fails("function expected", function() iv.notify("Done.", { on_click = "write" }) end)
+end)
+
 test("iv.picker opens the lists of iv", function()
   iv.picker.files()
   iv.picker.files("docs")

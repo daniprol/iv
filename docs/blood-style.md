@@ -80,7 +80,7 @@ pub fn Text.line_start(text: Text, line: u64) -> u64 {
 - `edit`, `vim`, `iv`, `view` and `script` have `caps: []`. If you need a file or the clock there, add a `Request`.
 - **Every manifest has `caps`.** If it's missing, everything is allowed.
 - Functions get what they need as parameters. `needs` is for real services, and for `iv.Plugins`.
-- C code only in `parser`. No `std.Unsafe` anywhere.
+- C code only in `parser` and `desktop`. No `std.Unsafe` anywhere.
 
 ## Tests
 

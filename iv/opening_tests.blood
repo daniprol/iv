@@ -1,0 +1,76 @@
+namespace iv
+
+test "a pasted text is a list of paths only if each of its parts is one" {
+    let cases: Vec<(str, Vec<Vec<str>>)> = [
+        ("/a/b.txt", [["/a/b.txt"]])
+        // A terminal that somebody drops a file on.
+        ("'/a/my notes.txt' ", [["/a/my notes.txt"]])
+        ("/a/my\\ notes.txt /a/c", [["/a/my\\ notes.txt /a/c"], ["/a/my notes.txt", "/a/c"]])
+        // A file manager.
+        ("/a/my notes.txt", [["/a/my notes.txt"]])
+        ("file:///a/my%20notes.txt\nfile:///a/c", [["/a/my notes.txt", "/a/c"]])
+    ]
+    for (text, ways) in cases { assert (text.clone(), ways_to_read_paths(text)) == (text.clone(), .Some(ways.clone())) }
+    for text in ["", "a/b.txt", "hello", "//", "/", "// a comment\nlet a = 1", "/a\nb", "https://example.com", "'"] {
+        assert (text.clone(), ways_to_read_paths(text)) == (text.clone(), .None)
+    }
+}
+
+test "a path that is pasted in Normal mode opens, and in Insert mode it is text" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        editor.handle(.Paste { text: "/a/b.txt" })
+        let assert .FindPaths { window, pasted, .. } = editor.requests.pop()?
+        editor.receive(.PathsFound { files: ["/a/b.txt"], folders: [], window, pasted })
+        assert editor.buffers[editor.current()].path == .Some("/a/b.txt")
+        editor.receive(.FileMissing { buffer: editor.buffers[editor.current()].id })
+        type_keys(mut editor, "i")
+        editor.handle(.Paste { text: "/a/b.txt" })
+        assert editor.buffers[editor.current()].text.to_str() == "/a/b.txt"
+    }
+}
+
+test "what only looks like a path is pasted after all" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("")
+        editor.handle(.Paste { text: "//comment" })
+        let assert .FindPaths { window, pasted, .. } = editor.requests.pop()?
+        editor.receive(.PathsFound { files: [], folders: [], window, pasted })
+        assert editor.buffers[0].text.to_str() == "//comment"
+    }
+}
+
+test "a dropped file opens in the window under it, and the others are in the list" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        editor.resize(80, 24)
+        editor.run("vsplit")
+        let all = editor.layout.windows()
+        let other = if all[0] == editor.windows[editor.active].id { all[1] } else { all[0] }
+        editor.handle(.OpenPaths { paths: ["/a/b"], window: .Some(other) })
+        editor.receive(.PathsFound { files: ["b", "/c", "/d"], folders: [], window: .Some(other), pasted: .None })
+        assert editor.windows[editor.active].id == other
+        assert editor.buffers[editor.current()].path == .Some("b")
+        assert editor.recent_files == ["b", "/c", "/d"]
+    }
+}
+
+test "a dropped folder opens the list of its files" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("")
+        editor.receive(.PathsFound { files: [], folders: ["/a/project"], window: .None, pasted: .None })
+        assert editor.folder == "/a/project"
+        assert editor.picker.is_open
+    }
+}
+
+test "a command from the menu runs in every mode, and closes a list that is open" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        type_keys(mut editor, "itwo")
+        editor.handle(.Run { line: "pick commands" })
+        assert editor.picker.is_open
+        editor.handle(.Run { line: "split" })
+        assert !editor.picker.is_open && editor.windows.len() == 2
+    }
+}

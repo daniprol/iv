@@ -91,6 +91,7 @@ has the shape that it would have in Blood, so that we can offer it there, and de
 | A menu of our own on a Mac. `ui` builds a fixed one; its type `ui.Menu` exists, but nothing uses it | `desktop` changes the menu after the window is open | O5 |
 | Dropped files. Only a flag for it is reserved | `desktop`, on a Mac first. On Linux, a paste of a path opens it | O5 |
 | Notifications on Linux. `ui.desktop` has them on macOS only | The program `notify-send`, which a worker runs. In the terminal, the sequence OSC 9 | O5 |
+| Bringing a window to the front on Linux. A click on a notification runs its command, but another window can still cover iv | Nothing | |
 | Pinching with two fingers | Nothing. `Cmd-Plus` does the same | |
 | Input methods on Linux under Wayland | Nothing, the help says so. It's too much for a package of ours | |
 | Letters that the font doesn't have, on Linux | iv knows the names of good fonts for Japanese, Chinese, Korean, Thai and four scripts of India, and looks for them when a text needs them. Done | O1 |

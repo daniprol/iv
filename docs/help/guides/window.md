@@ -1,4 +1,4 @@
-<!-- search: gui, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, hindi, thai, emoji, size, mac, application, dark mode, light mode -->
+<!-- search: gui, menu, menu bar, drag and drop, drop, finder, open with, notification, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, hindi, thai, emoji, size, mac, application, dark mode, light mode -->
 # In a window
 
 iv can run in a window of its own instead of the terminal.
@@ -53,6 +53,23 @@ iv.keymap.set("n", "<C-S-s>", ":wquit<CR>")
 ```
 
 `Cmd-Q`, `Cmd-H` and `Cmd-M` belong to the Mac, and `Ctrl-Q` and the Windows key to Linux. You can't use them in keymaps.
+
+## The menu on a Mac
+
+Each item of the menu runs a command that you can also type, and shows the key for it. If you give a command a key with `Cmd`, the menu shows yours. The search field in Help finds an item for you.
+
+A dot in the red button says that something isn't saved.
+
+## Files from other programs
+
+**On a Mac**, drop files on the window, and they open in the split under the mouse. Dropping them on iv in the Dock works too, and so does "Open With" in the Finder. iv works in a folder that you drop, and lists its files.
+
+**On Linux**, the window doesn't hear of dropped files yet. Copy the file in your file manager and paste it in Normal mode.
+
+## Notifications
+
+A plugin can tell you that something has ended while you look at another program, with [`iv.notify`](lua-plugin.md#telling-that-something-has-ended). On a Mac, the system asks you once whether iv may do that.
+On Linux, iv uses the program `notify-send`, which most desktops have. A click runs what the plugin has chosen for it, but on Linux the window doesn't come to the front by itself.
 
 ## Dark and light
 
