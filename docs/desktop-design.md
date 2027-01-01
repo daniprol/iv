@@ -77,7 +77,7 @@ A program that starts from the Dock or a list of apps is in no folder, and knows
 - **Programs.** macOS gives it a `PATH` without Homebrew, so `gopls` or `rg` can't be found. iv asks your shell for its `PATH` once, in the background, after the first picture. A program that iv should run before
   the answer is there waits for it.
 - **The folder.** It is your home folder, and not `/`. Opening a project goes to the folder of the project.
-- **Without a file,** the start screen shows your recent projects and files. You type to find one, and `Enter` opens it. The terminal shows the same.
+- **Without a file,** the start screen shows your recent projects and files. `Enter` opens the list of them, you type to find one, and `Enter` opens it. The terminal shows the same.
 
 ## What Blood can't do yet
 

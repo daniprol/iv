@@ -1,0 +1,115 @@
+namespace iv
+
+/// iv as it starts without a file in `/home/ada/one`, and already knows what was open before.
+priv fn started() -> Editor {
+    let editor = Editor.new()
+    editor.folder = "/home/ada/one"
+    editor.home = "/home/ada"
+    editor.recent = .Some(Recent {
+        projects: ["/home/ada/one", "/home/ada/two", "/srv/three"], files: ["/home/ada/two/src/main.blood", "/home/ada/.bashrc"]
+    })
+    editor
+}
+
+/// The reply of the workers, if they still find the same.
+priv fn answer_recent(mut editor: Editor) needs { Plugins } {
+    let recent = editor.recent.clone() ?? Recent {}
+    editor.receive(.RecentFound { recent })
+}
+
+test "Enter on the start screen shows other projects, and then files" {
+    provide { Plugins.Last } {
+        let editor = started()
+        type_keys(mut editor, "<CR>")
+        assert shown(editor) == ["two/", "three/", "main.blood", ".bashrc"]
+        assert editor.picker.results.map({ item => item.detail.clone() }) == ["~", "/srv", "~/two/src", "~"]
+        let .Some(preview) = editor.picker.preview else { assert false; return }
+        assert preview.title == "~/two" && preview.lines == ["src/main.blood"]
+    }
+}
+
+test "from the start screen to a file in another project, it takes five keys" {
+    provide { Plugins.Last } {
+        let editor = started()
+        type_keys(mut editor, "<CR>t<CR>")
+        assert editor.folder == "/home/ada/two" && editor.picker.title == "Files in two"
+        let asked = editor.requests.find({ request => request is .Search { kind: .Files, .. } })
+        let .Some(.Search { start, folder, .. }) = asked else { assert false; return }
+        assert start == "/home/ada/two" && folder == ""
+        type_keys(mut editor, "m<CR>")
+        editor.receive(.SearchFound {
+            search: editor.picker.search, matching: 1, total: 1, is_done: true
+            items: [PickerItem { text: "main.blood", choice: .Open { path: "/home/ada/two/main.blood" } }]
+        })
+        assert path_of_window(editor) == "/home/ada/two/main.blood" && !editor.picker.is_open
+    }
+}
+
+test "a recent file brings its project only if nothing else is open" {
+    provide { Plugins.Last } {
+        let first = started()
+        type_keys(mut first, "<CR>main<CR>")
+        assert path_of_window(first) == "/home/ada/two/src/main.blood" && first.folder == "/home/ada/two"
+        let later = started()
+        later.open("a.txt")
+        later.receive(.FileMissing { buffer: 2 })
+        type_keys(mut later, ":pick recent<CR>main<CR>")
+        assert path_of_window(later) == "/home/ada/two/src/main.blood" && later.folder == "/home/ada/one"
+    }
+}
+
+test "somebody can type before we know what was open" {
+    provide { Plugins.Last } {
+        let editor = started()
+        let recent = editor.recent.clone()
+        editor.recent = .None
+        type_keys(mut editor, ":projects<CR>thr<CR>")
+        assert editor.picker.is_open && editor.folder == "/home/ada/one"
+        editor.recent = recent
+        answer_recent(mut editor)
+        assert editor.folder == "/srv/three"
+    }
+}
+
+test "Enter keeps its meaning with nothing to show, in a text, and in other modes" {
+    provide { Plugins.Last } {
+        let empty = Editor.new()
+        empty.recent = .Some(Recent {})
+        type_keys(mut empty, "<CR>")
+        assert !empty.picker.is_open
+        for keys in ["ix<Esc><CR>", "i<CR>", ":<CR>"] {
+            let editor = started()
+            type_keys(mut editor, keys)
+            editor.announce()
+            assert (keys.clone(), editor.picker.is_open) == (keys.clone(), false)
+        }
+    }
+}
+
+test ":projects with a folder goes there, and says if there is none" {
+    provide { Plugins.Last } {
+        for (name, folder) in [("~/new", "/home/ada/new"), ("../two/", "/home/ada/two"), (".", "/home/ada/one"), ("/x", "/x")] {
+            let editor = started()
+            editor.run("projects $name")
+            assert (name.clone(), editor.folder.clone()) == (name.clone(), folder.clone())
+            assert editor.requests.any({ request => request is .RememberProject { .. } })
+        }
+        let editor = started()
+        editor.run("projects ~/nowhere")
+        editor.receive(.FolderMissing { path: "/home/ada/nowhere" })
+        assert editor.folder == "/home/ada/one"
+        assert !editor.picker.is_open && editor.message == "There is no folder ~/nowhere."
+    }
+}
+
+test "a project can open on the desktop, and nothing changes here" {
+    provide { Plugins.Last } {
+        for key in ["<C-s>", "<C-v>"] {
+            let editor = started()
+            type_keys(mut editor, ":projects<CR>t$key")
+            let assert .OpenDesktop { folder, path } = editor.requests.pop()?
+            assert folder == "/home/ada/two" && path is .None
+            assert editor.folder == "/home/ada/one" && !editor.picker.is_open && editor.windows.len() == 1
+        }
+    }
+}
