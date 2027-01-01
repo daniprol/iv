@@ -1,0 +1,90 @@
+/// A picture as pieces of text with colours, which JavaScript can paint without knowing anything about iv.
+namespace web
+
+@derive(std.Json)
+priv struct Piece {
+    x: u64
+    y: u64
+    text: str
+    colour: u32
+    behind: u32
+    is_bold: bool
+}
+
+@derive(std.Json)
+priv struct Drawing {
+    background: u32
+    cursor: u32
+    /// Where the cursor is, and whether it is a line, as in Insert mode, and not a block.
+    cursor_x: u64
+    cursor_y: u64
+    is_line: bool
+    pieces: Vec<Piece>
+}
+
+priv fn drawing_of(picture: view.Picture, editor: iv.Editor) -> Drawing {
+    let theme = editor.theme() ?? iv.default_theme()
+    let is_line = editor.vim.mode is .Insert | .CommandLine || editor.picker.is_open
+    let drawing = Drawing {
+        background: theme.background, cursor: theme.cursor, cursor_x: 0, cursor_y: 0, is_line, pieces: []
+    }
+    for window in picture.windows { draw_window(mut drawing, window, editor.columns, theme) }
+    let last = picture.last_line
+    let y = editor.rows - 1
+    drawing.put(0, y, last.text, theme.colour_of(last.tone), theme.background)
+    if last.aside is .Some(aside) { drawing.put(aside.x.to_u64(), y, aside.text, theme.comment, theme.background) }
+    if last.cursor_x is .Some(x) { drawing.place_cursor(x.to_u64(), y) }
+    for box in picture.boxes { draw_box(mut drawing, box, theme) }
+    drawing
+}
+
+priv fn Drawing.put(mut drawing: Drawing, x: u64, y: u64, text: str, colour: u32, behind: u32, is_bold: bool = false) {
+    if !text.is_empty() { drawing.pieces.push(Piece { x, y, text: text.clone(), colour, behind, is_bold }) }
+}
+
+priv fn Drawing.place_cursor(mut drawing: Drawing, x: u64, y: u64) {
+    drawing.cursor_x = x
+    drawing.cursor_y = y
+}
+
+priv fn draw_window(mut drawing: Drawing, window: view.WindowPicture, all_columns: u64, theme: iv.Theme) {
+    let iv.Place { column, row, columns, rows, .. } = window.place
+    for i in 0..window.rows.len() { draw_row(mut drawing, window.rows[i], column, row + i, columns, theme, theme.background) }
+    for i in 0..window.contents.len() { draw_row(mut drawing, window.contents[i].row, column, row + i, view.CONTENTS_LINE, theme, theme.background) }
+    let y = row + rows - 1
+    let (colour, behind) = if window.is_active { (theme.active_bar_text, theme.active_bar) } else { (theme.bar_text, theme.bar) }
+    drawing.put(column, y, " ".repeat(columns), colour, behind)
+    drawing.put(column, y, window.status.mode, theme.mode_text, theme.mode, true)
+    for part in window.status.parts { drawing.put(column + part.x.to_u64(), y, part.text, colour, behind, part.is_strong) }
+    if column + columns < all_columns {
+        for line in row..y { drawing.put(column + columns, line, "│", theme.frame, theme.background) }
+    }
+}
+
+priv fn draw_row(mut drawing: Drawing, row: view.Row, column: u64, y: u64, columns: u64, theme: iv.Theme, behind: u32) {
+    let behind = if row.is_cursor_line { theme.cursor_line } else { behind }
+    if row.is_cursor_line { drawing.put(column, y, " ".repeat(columns), theme.foreground, behind) }
+    for span in row.spans {
+        let is_bold = span.tone is .Matched | .Heading | .Bold
+        drawing.put(column + span.x.to_u64(), y, span.text, theme.colour_of(span.tone), if span.is_selected { theme.selection } else { behind }, is_bold)
+    }
+    for cursor in row.cursors { if cursor.is_main { drawing.place_cursor(column + cursor.x.to_u64(), y) } }
+}
+
+priv fn draw_box(mut drawing: Drawing, box: view.BoxPicture, theme: iv.Theme) {
+    let view.BoxPlace { column, row, columns, rows } = box.place
+    let behind = theme.box_background()
+    let line = "─".repeat(columns - 2)
+    drawing.put(column, row, "╭$line╮", theme.frame, behind)
+    if !box.title.is_empty() { drawing.put(column + 1, row, " ${box.title} ", theme.foreground, behind, true) }
+    for i in 0..rows - 2 {
+        let y = row + 1 + i
+        let inside = if box.line_at == .Some(i) { "├$line┤" } else { "│${" ".repeat(columns - 2)}│" }
+        drawing.put(column, y, inside, theme.frame, behind)
+        if i >= box.rows.len() { continue }
+        let is_selected = box.selected_row == .Some(i)
+        if is_selected { drawing.put(column + 1, y, " ".repeat(columns - 2), theme.foreground, theme.selection) }
+        draw_row(mut drawing, box.rows[i], column + 2, y, columns - 4, theme, if is_selected { theme.selection } else { behind })
+    }
+    drawing.put(column, row + rows - 1, "╰$line╯", theme.frame, behind)
+}

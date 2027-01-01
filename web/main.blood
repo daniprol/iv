@@ -1,0 +1,65 @@
+/// The program. Like the one for the terminal, it draws, waits, and handles what comes. The page makes `wait` return when somebody has
+/// pressed a key, and the browser goes on with everything else until then.
+namespace web
+
+/// What the page does for iv. Its JavaScript is in page/iv.js.
+pub extern service Page {
+    /// Shows a picture, as JSON.
+    fn show(picture: [u8]) -> () = "iv_page_show"
+    /// Writes the next event to `event`, as JSON, and answers its length.
+    fn wait(mut event: [u8]) -> u32 = "iv_page_wait"
+}
+
+/// What the page tells us.
+@derive(std.Json)
+priv struct Event {
+    /// `start`, `key`, `paste` or `resize`.
+    kind: str
+    name: str = ""
+    ctrl: bool = false
+    alt: bool = false
+    shift: bool = false
+    cmd: bool = false
+    columns: u64 = 80
+    rows: u64 = 24
+    /// Only for `start`: the file to open, all files by turns with their texts, and the settings.
+    files: Vec<str> = []
+    settings: str = ""
+}
+
+priv const LONGEST_EVENT: u64 = 1_000_000
+
+pub fn main() {
+    provide { Page, iv.Plugins.Last, parser.TreeSitter } {
+        let place = Vec.filled(LONGEST_EVENT, 0u8)
+        let .Some(first) = next_event(mut place) else { return }
+        let files = Map.new<str, str>()
+        for i in 0..first.files.len() / 2 { let _ = files.insert(first.files[2 * i].clone(), first.files[2 * i + 1].clone()) }
+        let session = start(files, first.name, first.settings, first.columns, first.rows)
+        loop {
+            Page.show(std.bytes.of_str(session.painted()))
+            let .Some(event) = next_event(mut place) else { break }
+            session.handle(event)
+        }
+    }
+}
+
+priv fn next_event(mut place: Vec<u8>) -> Option<Event> needs { Page } {
+    let length = Page.wait(mut place.items.slice_mut(0, place.len()))
+    try { .Some(std.json.decode<Event>(std.text.from_utf8_slice(place.view_of()[0..length.to_u64()])?)?) } catch { _ => .None }
+}
+
+pub fn Session.handle(mut session: Session, event: Event) needs { iv.Plugins, parser.TreeSitter } {
+    match event.kind {
+        "key" => {
+            let key = vim.Key { name: event.name.clone(), ctrl: event.ctrl, alt: event.alt, shift: event.shift, cmd: event.cmd }
+            session.press(.Key { key })
+        }
+        "paste" => session.press(.Paste { text: event.name.clone() })
+        "resize" => {
+            session.editor.resize(event.columns, event.rows)
+            session.catch_up()
+        }
+        _ => {}
+    }
+}

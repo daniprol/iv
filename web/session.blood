@@ -1,0 +1,112 @@
+/// One editor in a web page. It is the counterpart of `main_loop.Session`, without threads, files and programs.
+namespace web
+
+pub struct Session {
+    priv editor: iv.Editor
+    priv engine: script.Engine
+    priv code: workers.DirectCode
+    /// The files that exist here, by path.
+    priv files: Map<str, str>
+}
+
+/// How often the editor may ask for something more because of an answer.
+priv const MAX_ROUNDS: u64 = 50
+
+priv fn start(files: Map<str, str>, path: str, settings: str, columns: u64, rows: u64) -> Session needs { iv.Plugins, parser.TreeSitter } {
+    let editor = iv.Editor.new()
+    editor.folder = "/demo"
+    editor.home = "/home"
+    editor.resize(columns, rows)
+    editor.open(path)
+    let folders = script.Folders { settings: "/home/.config/iv", home: .Some("/home") }
+    let all = files.clone()
+    let _ = all.insert("/home/.config/iv/init.lua", settings.clone())
+    let jobs = script.ask_for_settings(folders, mut editor)
+    let engine = script.Engine.start(move folders, jobs, mut editor)
+    let session = Session { editor: move editor, engine: move engine, files: move all, code: workers.DirectCode.new() }
+    session.catch_up()
+    iv.Plugins.on_event(mut session.editor, .Started)
+    session.catch_up()
+    session
+}
+
+/// Answers everything that the editor asks for, until it asks for nothing more.
+pub fn Session.catch_up(mut session: Session) needs { iv.Plugins, parser.TreeSitter } {
+    for _ in 0..MAX_ROUNDS {
+        session.engine.run_calls(mut session.editor)
+        while session.editor.play_next_key() { session.engine.run_calls(mut session.editor) }
+        session.editor.announce()
+        session.engine.run_calls(mut session.editor)
+        session.editor.announce_scripts()
+        let requests = std.mem.take(mut session.editor.requests)
+        if requests.is_empty() { return }
+        for reply in move session.code.answer(requests) { session.editor.receive(reply) }
+        for request in requests { if answer(mut session.files, request) is .Some(reply) { session.editor.receive(reply) } }
+    }
+}
+
+priv fn answer(mut files: Map<str, str>, request: iv.Request) -> Option<iv.Reply> {
+    match request {
+        .ReadFile { buffer, path } => match files.get_cloned(path) {
+            .Some(text) => .Some(.FileRead { buffer, text: edit.Text.from_str(text) })
+            .None => .Some(.FileMissing { buffer })
+        }
+        .WriteFile { buffer, revision, path, text, format, .. } => {
+            let _ = files.insert(path.clone(), text.to_str())
+            .Some(.FileWritten { buffer, revision, path: path.clone(), format })
+        }
+        .StartJob { job, work } => .Some(.JobEnded { job, result: do_job(mut files, work) })
+        .Pause { pause, .. } => .Some(.PauseEnded { pause })
+        .Search { search, kind: .Files, query, .. } => .Some(find_files(files, search, query))
+        .Search { search, .. } => .Some(.SearchFound { search, items: [], matching: 0, total: 0, is_done: true })
+        .ReadPreview { path, line } => {
+            let text = edit.Text.from_str(files.get_cloned(path) ?? "")
+            let first_line = std.u64.saturating_sub(line ?? 0, iv.PREVIEW_LINES)
+            let end = std.num.min((line ?? 0) + iv.PREVIEW_LINES, text.line_count())
+            .Some(.PreviewRead { path: path.clone(), line, lines: text.lines(first_line, end), first_line })
+        }
+        _ => .None
+    }
+}
+
+priv fn do_job(mut files: Map<str, str>, work: iv.Job) -> iv.JobResult {
+    match work {
+        .ReadText { path } => match files.get_cloned(path) {
+            .Some(text) => .Text { text }
+            .None => .Missing { problem: "There is no file $path." }
+        }
+        .WriteText { path, text } => {
+            let _ = files.insert(path.clone(), text.clone())
+            .Written
+        }
+        .Run { program } => .Failed { problem: "Can't run ${program.name}: a web page has no programs." }
+    }
+}
+
+pub fn Session.press(mut session: Session, move input: iv.Input) needs { iv.Plugins, parser.TreeSitter } {
+    session.editor.handle(move input)
+    session.catch_up()
+}
+
+/// Draws once. Drawing finds out which colours are missing; the answers are there at once, so the second picture has them.
+pub fn Session.painted(mut session: Session) -> str needs { iv.Plugins, parser.TreeSitter } {
+    let picture = view.picture(mut session.editor, 1.0, 0, cells)
+    if !session.editor.requests.is_empty() {
+        session.catch_up()
+        picture = view.picture(mut session.editor, 1.0, 0, cells)
+    }
+    std.json.encode(drawing_of(picture, session.editor))
+}
+
+/// How many cells a text takes. Chinese characters and most emoji take two.
+priv fn cells(text: str) -> f64 { ui.tokens.str_width_with(text, .Unicode).to_f64() }
+
+priv fn find_files(files: Map<str, str>, search: u64, query: str) -> iv.Reply {
+    let paths: Vec<str> = []
+    for path in files.keys_view() { if path.starts_with("/demo/") { paths.push(path[6..path.len()].clone()) } }
+    let ranking = iv.rank(query, paths, .Letters, iv.MOST_RESULTS)
+    let items = ranking.best.map { i => iv.PickerItem {
+        matched: iv.matched_parts(query, paths[i], .Letters), choice: .Open { path: "/demo/${paths[i]}" }, text: paths[i].clone()
+    } }
+    .SearchFound { search, items, matching: ranking.count, total: paths.len(), is_done: true }
+}
