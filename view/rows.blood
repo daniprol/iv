@@ -67,7 +67,13 @@ priv fn rows_with(
     }
     let code = editor.code_highlights(window, lines)
     let problems = editor.problem_parts(window.buffer, lines)
-    let matches = editor.vim.shown_matches(text, lines, if is_active(editor, window) { window.selections.head() } else { std.u64.MAX })
+    let is_same_text = window.buffer == editor.windows[editor.active].buffer
+    let previewed: Option<Vec<vim.PreviewedLine>> = if is_same_text { editor.vim.previewed_lines(text, lines) } else { .None }
+    let matches = if previewed is .Some(_) {
+        []
+    } else {
+        editor.vim.shown_matches(text, lines, if is_active(editor, window) { window.selections.head() } else { std.u64.MAX })
+    }
     let first_row = window.top_row
     for i in 0..lines.len() {
         if rows.len() == most { break }
@@ -75,6 +81,7 @@ priv fn rows_with(
         let wrong = problems.get_cloned(i) ?? []
         let found = matches.get_cloned(i) ?? []
         let shown = Line.read(editor, window, text, lines[i], move highlights, move wrong, move found, mut ruler, measure)
+        if previewed is .Some(all) { shown.change_to(all[i], ruler, measure) }
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
@@ -90,6 +97,8 @@ priv struct Line {
     number: u64
     /// The position of its first character.
     position: u64
+    /// How many bytes it has in the text.
+    length: u64 = 0
     shown: vim.ShownLine
     starts: Vec<vim.RowStart>
     selected: Vec<Selected> = []
@@ -98,6 +107,8 @@ priv struct Line {
     problems: Vec<iv.ProblemPart> = []
     /// What a search has found in it, from left to right.
     matches: Vec<vim.ShownMatch> = []
+    /// It looks as it will be after the command that somebody is typing, and this is where its places have gone.
+    moves: Option<edit.Moves> = .None
 }
 
 priv fn Line.read(
@@ -111,7 +122,21 @@ priv fn Line.read(
     } else {
         []
     }
-    Line { number, position: text.line_start(number), shown, starts, selected, highlights, problems, matches }
+    Line { number, position: text.line_start(number), length: shown.content.len(), shown, starts, selected, highlights, problems, matches }
+}
+
+/// Shows what the command that somebody is typing will do with the line.
+priv fn Line.change_to(mut line: Line, previewed: vim.PreviewedLine, ruler: vim.Ruler, measure: str -> f64) {
+    line.matches = previewed.matches.map { found =>
+        vim.ShownMatch { start: line.position + found.start, end: line.position + found.end, is_current: found.is_current }
+    }
+    let content = previewed.content ?? { return }
+    line.starts = rows_of_preview(content, ruler, measure)
+    line.shown = vim.ShownLine { content: content.clone() }
+    line.highlights = moved_highlights(line.highlights, previewed.moves)
+    line.moves = .Some(previewed.moves.clone())
+    line.selected = []
+    line.problems = []
 }
 
 /// Only the active window shows cursors and selections.
@@ -125,6 +150,7 @@ priv fn Line.row(
     let start = line.starts[i]
     let is_last = i + 1 == line.starts.len()
     let end = if is_last { line.shown.content.len() } else { line.starts[i + 1].at }
+    if is_after_newline(line.shown.content, end) { end -= 1 }
     let row = Row { line: line.number, start: line.position + start.at, spans: [], is_continued: i > 0 }
     let .Some(index) = editor.index_of(window.buffer) else { return row }
     let cursor_line = editor.buffers[index].text.line_at(window.selections.head())
@@ -143,7 +169,7 @@ priv fn Line.row(
     if editor.page_in(window.buffer) is .Some(page) && page.example_at(row.start) is .Some(_) {
         row.shade = .Some(Shade { x: side_width, width: iv.PAGE_COLUMNS.to_f64() * ruler.column() })
     }
-    let indent = if i == 0 { 0.0 } else { ruler.indent(line.shown, measure) }
+    let indent = if i == 0 || is_after_newline(line.shown.content, start.at) { 0.0 } else { ruler.indent(line.shown, measure) }
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
     let characters = place_characters(line.shown, start, end, hidden, edges, ruler, measure)
@@ -192,7 +218,7 @@ priv fn Line.sign(
     if problem is .Some(severity) && !editor.options.has_numbers() {
         if severity.sign() is .Some(letter) { return .Some(Span { x: 0.0, text: letter, tone: severity.tone() }) }
     }
-    let .Some(sign) = editor.sign_at(buffer, line.position, line.position + line.shown.content.len()) else { return .None }
+    let .Some(sign) = editor.sign_at(buffer, line.position, line.position + line.length) else { return .None }
     let is_here = match sign.rows { .First => i == 0, .Last => is_last, .All => true }
     if is_here { .Some(Span { x: 0.0, text: sign.text.clone(), tone: sign.tone }) } else { .None }
 }
@@ -321,8 +347,9 @@ priv fn add_cursors(
     let is_typing = mode == .Insert || mode == .Replace
     for i in 0..selections.all.len() {
         let head = selections.all[i].head
-        if head < line.position || head > line.position + line.shown.content.len() { continue }
+        if head < line.position || head > line.position + line.length { continue }
         let at = head - line.position
+        if line.moves is .Some(moves) { at = moves.position(at, .Before) }
         let is_main = i == selections.main
         if at == line.shown.content.len() {
             if end_x is .Some(x) { row.cursors.push(Cursor { x, width: ruler.column(), is_main }) }

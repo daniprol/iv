@@ -11,6 +11,8 @@ Replace a text or a pattern with something else, in a line, in some lines or in 
 | `:s/old/new/g` | Replaces every `old` in this line |
 | `:%s//new/g` | Replaces what you have [searched for](search.md) last |
 
+While you type, the window already shows how the lines will look. Nothing has changed until you press `Enter`, and `Escape` leaves it all as it was.
+
 To replace only in some lines, select them in Visual mode and press `:`. iv writes `'<,'>` for you, which means those lines: `:'<,'>s/old/new/g`.
 There are [more ways to name lines](many-lines.md).
 

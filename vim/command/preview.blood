@@ -1,0 +1,128 @@
+/// Shows what a `:s` will do, and what a `:g` will find, while somebody still types it (the option `incsearch`).
+namespace vim
+
+/// What the command in the line means so far.
+priv struct CommandPreview {
+    lines: LineRange
+    substitution: Substitution
+    /// The new text has begun. Before that, only the matches show.
+    replaces: bool
+}
+
+/// What is different in a line while somebody types a command.
+pub struct PreviewedLine {
+    /// The line as it will be, if it changes. A newline in it starts a new one.
+    pub content: Option<str> = .None
+    /// Where the places in the line go. They count from its start.
+    pub moves: edit.Moves
+    /// What was found, or the text that takes its place. Counts from the start of the line too.
+    pub matches: Vec<ShownMatch> = []
+}
+
+/// Reads the command again after each key, and goes to its first match.
+priv fn preview_command(mut state: State, buffer: edit.Buffer) {
+    go_back_to_cursors(mut state, buffer)
+    state.command_line.preview = .None
+    state.search.found = .None
+    if !state.options.incsearch { return }
+    let preview = read_preview(mut state, buffer) catch { CommandProblem { .. } => .None } ?? { return }
+    let text = buffer.text
+    let from = text.line_start(preview.lines.first - 1)
+    let end = std.num.min(text.line_end(preview.lines.last - 1) + 1, from + PREVIEW_BYTES)
+    let found = preview.substitution.pattern.next(text, from, end, preview.substitution.around)
+    state.command_line.preview = .Some(preview)
+    let first = found ?? { return }
+    state.search.found = .Some((first.start, first.end))
+    state.cursors.all[state.cursors.main] = edit.Selection.cursor(standing_place(text, first.start))
+}
+
+/// Nothing if the line has no command that looks for something, or if that isn't there yet.
+priv fn read_preview(mut state: State, buffer: edit.Buffer) -> Option<CommandPreview> fails { CommandProblem } {
+    let line = state.command_line.text.clone()
+    let range = read_range(mut state, buffer, line)?
+    let rest = line[range.end..line.len()].clone()
+    let name = name_at_start(rest)
+    let command = line_command(name) ?? { return .None }
+    if problem_with_lines(range.lines, buffer.text) is .Some(_) { return .None }
+    let lines = lines_for(command, range, buffer)
+    let after_name = rest[name.len()..rest.len()].clone()
+    let text = (if after_name.starts_with("!") { after_name[1..after_name.len()].clone() } else { after_name }).trim_start().clone()
+    if !starts_with_delimiter(text) { return .None }
+    let pattern_stop = pattern_end(text, 1, text.byte(0))
+    match command.does {
+        .Substitute => {
+            let has_replacement = pattern_stop < text.len()
+            if pattern_stop == 1 && !has_replacement { return .None }
+            let typed = TypedCommand { name, lines, given: range.given, force: false, text: text[0..end_of_substitute(text)].clone() }
+            let read = read_substitute(mut state, typed)?
+            let pattern = compile_with_case(state, read.search, read.flags.ignores_case)?
+            let replacement = read_replacement(read.replacement)?
+            let around = around(state, buffer, [read.search.clone()])
+            .Some(CommandPreview {
+                lines: with_count(lines, read.count, buffer)?
+                substitution: Substitution { pattern, replacement, flags: read.flags, around }
+                replaces: has_replacement && !read.flags.only_counts
+            })
+        }
+        .Global => {
+            if pattern_stop == 1 { return .None }
+            let search = LastSearch { pattern: without_escapes(text[1..pattern_stop].clone(), text.byte(0)) }
+            let pattern = compile_for_command(state, search)?
+            let around = around(state, buffer, [search])
+            .Some(CommandPreview { lines, substitution: Substitution { pattern, replacement: [], flags: SubstituteFlags { all: true }, around }, replaces: false })
+        }
+        _ => .None
+    }
+}
+
+/// How these lines look while somebody types a command. They go from the top down. Nothing if no command is typed that
+/// has something to show.
+pub fn State.previewed_lines(state: State, text: edit.Text, lines: Vec<u64>) -> Option<Vec<PreviewedLine>> {
+    let preview = state.command_line.preview ?? { return .None }
+    let first = lines.get_cloned(0) ?? 0
+    // How far the last match goes. It can end in a later line than it begins.
+    let done: u64 = 0
+    if preview.substitution.pattern.can_cross_lines() {
+        for line in std.u64.saturating_sub(first, LINES_ABOVE)..first { let _ = changes_in_line(preview, text, line, mut done) }
+    }
+    .Some(lines.map { line =>
+        let changes = changes_in_line(preview, text, line, mut done)
+        previewed_line(text, line, edit.Edit { changes: move changes }, preview.replaces, state.search.found.map { move found => found.0 })
+    })
+}
+
+/// What the command replaces in a line. Positions count from the start of the line.
+priv fn changes_in_line(preview: CommandPreview, text: edit.Text, line: u64, mut done: u64) -> Vec<edit.Change> {
+    let start = text.line_start(line)
+    let end = text.line_end(line)
+    let changes: Vec<edit.Change> = []
+    // The line, or the start of it, belongs to a match that has begun above.
+    if done > start { changes.push(edit.Change { start: 0, end: std.num.min(done, end) - start, added: "" }) }
+    let is_in_range = line + 1 >= preview.lines.first && line < preview.lines.last
+    if !is_in_range || done > end || end - start > LONGEST_LINE { return changes }
+    let walk = SubstituteWalk { from: std.num.max(start, done), end: end + 1 }
+    while next_to_replace(mut walk, text, preview.substitution) is .Some(found) {
+        let change = change_for(text, found, preview.substitution)
+        done = change.end
+        changes.push(edit.Change { start: change.start - start, end: std.num.min(change.end, end) - start, added: change.added.clone() })
+    }
+    changes
+}
+
+priv fn previewed_line(text: edit.Text, line: u64, change: edit.Edit, replaces: bool, current: Option<u64>) -> PreviewedLine {
+    let start = text.line_start(line)
+    if !replaces {
+        let matches = change.changes.map { found => ShownMatch { start: found.start, end: found.end, is_current: current == .Some(start + found.start) } }
+        return PreviewedLine { moves: edit.Edit { changes: [] }.moves(), matches }
+    }
+    let moves = change.moves()
+    let content = edit.Text.from_str(text.line(line))
+    // The way back says where the new text is.
+    let matches: Vec<ShownMatch> = []
+    let back = content.apply(change)
+    for i in 0..back.changes.len() {
+        let edit.Change { start: new_start, end: new_end, .. } = back.changes[i]
+        matches.push(ShownMatch { start: new_start, end: new_end, is_current: current == .Some(start + change.changes[i].start) })
+    }
+    PreviewedLine { content: if change.changes.is_empty() { .None } else { .Some(content.to_str()) }, moves, matches }
+}
