@@ -1,0 +1,74 @@
+/// Texts as trees: a file contains functions, a function contains parameters and a block, and so on.
+///
+/// Tree-sitter builds them. It also finds its way in a text that has mistakes, as every text has while somebody
+/// types. After an edit it only reads again what has changed.
+namespace parser
+
+/// A language that Tree-sitter can read. Points to tables that are part of the program.
+@repr(transparent) @derive(Copy)
+pub struct Grammar { priv raw: u64 }
+
+/// A text as a tree. Lives in the memory of Tree-sitter, so somebody has to `close` it.
+pub struct Tree { priv raw: CTree, priv grammar: Grammar }
+
+/// A place in a text. Counts from 0, and columns in bytes.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Point { pub line: u32, pub column: u32 }
+
+/// A part of a text. `start` and `end` are positions.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Part { pub start_point: Point, pub end_point: Point, pub start: u32, pub end: u32 }
+
+/// The bytes from `start` to `old_end` were replaced, and what is there now ends at `new_end`.
+@repr(C) @derive(Copy, Eq, Show)
+pub struct TreeEdit {
+    pub start: u32, pub old_end: u32, pub new_end: u32
+    pub start_point: Point, pub old_end_point: Point, pub new_end_point: Point
+}
+
+/// Reads a text. Answers nothing if Tree-sitter can't: the text is too long, or the grammar too old or too new.
+///
+/// If `parts` isn't empty, only these parts of the text are read, as if there was nothing between them. That's for a
+/// language inside another one, such as JavaScript in HTML.
+pub fn Tree.read(grammar: Grammar, text: str, parts: Vec<Part> = []) -> Option<Tree> needs { TreeSitter } {
+    let .Some(raw) = read(grammar, text, .None, parts) else { return .None }
+    .Some(Tree { raw, grammar })
+}
+
+/// Reads the text again after edits. Tell the tree about each of them first, with `edit`. Then this is much faster than
+/// `read`. Answers whether it was possible. If not, the tree is of no use any more.
+pub fn Tree.read_again(mut tree: Tree, text: str) -> bool needs { TreeSitter } {
+    let .Some(raw) = read(tree.grammar, text, .Some(tree.raw), []) else { return false }
+    TreeSitter.delete_tree(tree.raw)
+    tree.raw = raw
+    true
+}
+
+/// The tree as people write it in queries, such as `(array (number))`. For those who write queries.
+pub fn Tree.to_str(tree: Tree) -> str needs { TreeSitter } {
+    // With room for nothing, it only says how long the text is.
+    let bytes: Vec<u8> = []
+    bytes = Vec.filled(TreeSitter.tree_text(tree.raw, mut bytes).to_u64(), 0u8)
+    let _ = TreeSitter.tree_text(tree.raw, mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Whether the text has something that doesn't belong into the language.
+pub fn Tree.has_mistakes(tree: Tree) -> bool needs { TreeSitter } { TreeSitter.has_mistakes(tree.raw) }
+
+priv fn read(grammar: Grammar, text: str, old: Option<CTree>, parts: Vec<Part>) -> Option<CTree> needs { TreeSitter } {
+    if text.len() > MAX_TEXT { return .None }
+    let parser = TreeSitter.new_parser()
+    defer TreeSitter.delete_parser(parser)
+    if !TreeSitter.set_grammar(parser, grammar) { return .None }
+    if !parts.is_empty() && !TreeSitter.set_parts(parser, parts, parts.len().to_u32()) { return .None }
+    TreeSitter.parse(parser, old, text, text.len().to_u32())
+}
+
+/// Tells the tree what has changed in its text. After that, only `read_again` makes it useful again.
+pub fn Tree.edit(tree: Tree, edit: TreeEdit) needs { TreeSitter } { TreeSitter.edit_tree(tree.raw, edit) }
+
+pub fn Tree.close(move tree: Tree) needs { TreeSitter } { TreeSitter.delete_tree(tree.raw) }
+
+/// Tree-sitter counts with 32 bits.
+priv const MAX_TEXT: u64 = 4_000_000_000

@@ -1,0 +1,60 @@
+namespace parser
+
+test "JavaScript has colours" {
+    let cases: Vec<(str, str)> = [
+        ("let a = b", "keyword:let operator:=")
+        ("f(a.b)", "function:f punctuation:( punctuation:. property:b punctuation:)")
+        ("const f = (x) => 1", "keyword:const function:f operator:= punctuation:( variable.parameter:x punctuation:) operator:=> number:1")
+        ("new Map", "keyword:new type:Map")
+        ("MAX_SIZE", "constant:MAX_SIZE")
+        ("this.#x", "variable.builtin:this punctuation:. property:#x")
+        ("/a+/g", "string:/a+/g")
+        ("@x.y class A extends B.C {}", "attribute:@ punctuation:. attribute:y keyword:class type:A keyword:extends type:B punctuation:. type:C punctuation:{}")
+    ]
+    provide { TreeSitter } { for (text, expected) in cases { assert painted("javascript", text) == expected } }
+}
+
+test "code in a template isn't painted as text" {
+    provide { TreeSitter } {
+        assert painted("javascript", "`a$${b}\\n`") == "string:`a punctuation:$${ punctuation:} string.escape:\\n string:`"
+    }
+}
+
+test "JSX has tags and attributes" {
+    provide { TreeSitter } {
+        assert painted("javascript", "<A.B c={d}>e</A.B>")
+            == "punctuation:< tag:A punctuation:. tag:B attribute:c operator:= punctuation:{ punctuation:}> punctuation:</ tag:A punctuation:. tag:B punctuation:>"
+    }
+}
+
+test "a JavaScript function includes its export, its name and its decorators" {
+    provide { TreeSitter } {
+        for text in ["export function f() {}", "export const f = () => 1;", "const f = () => 1;", "a.f = () => 1;"] {
+            assert objects("javascript", text, "function.outer") == [text.clone()]
+        }
+        assert objects("javascript", "class A { @b c() {} }", "function.outer") == ["@b c() {}"]
+        assert objects("javascript", "f(() => 1)", "function.outer") == ["() => 1"]
+        assert objects("javascript", "const f = () => 1", "function.inner") == ["1"]
+    }
+}
+
+test "a comment in JavaScript is no argument" {
+    provide { TreeSitter } { assert objects("javascript", "f(/* x */ a, ...b)", "parameter.outer") == ["a", "...b"] }
+}
+
+test "JavaScript has folds" {
+    provide { TreeSitter } {
+        assert folds("javascript", "class A {\n  b(c) {\n  }\n}") == ["{", "(c)", "{"]
+        assert folds("javascript", "<a>\n</a>") == ["<a>", "<a>"]
+    }
+}
+
+test "CSS and HTML in JavaScript are found, with all pieces of a template" {
+    let cases: Vec<(str, Vec<str>)> = [("css`a$${b}c`", ["a", "c"]), ("styled.a`b`", ["b"]), ("other`b`", [])]
+    provide { TreeSitter } {
+        let .Some(language) = language("javascript") else { assert false }
+        for (text, expected) in cases {
+            assert found(language.grammar, language.inside, text, "injection.content") == expected
+        }
+    }
+}

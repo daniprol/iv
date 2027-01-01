@@ -1,0 +1,46 @@
+/// From what a query has found to parts of a text that look the same, one after the other.
+namespace parser
+
+/// A part of a text, and what it is: an index in `query.names`, such as that of `function`.
+@derive(Copy, Eq, Show)
+pub struct Painted { pub start: u64, pub end: u64, pub name: u32 }
+
+/// What each part of the text between `start` and `end` is. They don't overlap, and parts that are nothing special
+/// are left out.
+///
+/// In `"a\n"`, the whole text is a `string`, and `\n` in it is an `escape`. What is inside wins. If a query has several names for
+/// the same part, the last pattern wins, so queries begin with what is true in general.
+pub fn Query.paint(query: Query, tree: Tree, text: str, start: u64, end: u64) -> Vec<Painted> needs { TreeSitter } {
+    if start >= end { return [] }
+    let captures = query.captures(tree, text, start, end)
+    // Only one part of a match has to be between `start` and `end`, so the others can be outside.
+    captures.retain { capture => capture.start.to_u64() < end && capture.end.to_u64() > start }
+    captures.retain { capture => capture.start < capture.end && !query.names[capture.name.to_u64()].starts_with("_") }
+    captures.sort_by { a, b => paint_order(a, b) }
+    // One number for each byte. 0 is nothing, and 1 is the first name.
+    let paint = Vec.filled(end - start, 0u32)
+    for capture in captures {
+        let first = std.num.max(capture.start.to_u64(), start) - start
+        let last = std.num.min(capture.end.to_u64(), end) - start
+        for i in first..last { paint[i] = capture.name + 1 }
+    }
+    join_bytes(paint, start)
+}
+
+/// The outer ones first, so that the inner ones paint over them.
+priv fn paint_order(a: Capture, b: Capture) -> Ordering {
+    if a.start != b.start { return a.start.cmp(b.start) }
+    if a.end != b.end { return b.end.cmp(a.end) }
+    a.pattern.cmp(b.pattern)
+}
+
+priv fn join_bytes(paint: Vec<u32>, start: u64) -> Vec<Painted> {
+    let all: Vec<Painted> = []
+    let first: u64 = 0
+    for i in 1..paint.len() + 1 {
+        if i < paint.len() && paint[i] == paint[first] { continue }
+        if paint[first] > 0 { all.push(Painted { start: start + first, end: start + i, name: paint[first] - 1 }) }
+        first = i
+    }
+    all
+}
