@@ -14,6 +14,7 @@
 - [Searching](guides/search.md)
 - [Replacing text](guides/replace.md)
 - [Changing many lines at once](guides/many-lines.md)
+- [Running other programs](guides/programs.md)
 - [Images](guides/images.md)
 - [Finding files and text](guides/picker.md)
 - [Projects and recent files](guides/projects.md)

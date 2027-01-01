@@ -32,7 +32,8 @@ SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn",
 # No `:` among the letters: a random command could write files or start programs.
 LINE_COMMANDS = [
     ":%s/e/\\r/g\r", ":%s/\\w\\+/<&>/gc\r", ":.,+3d\r", ":g/l/t.\r", ":v/x/m0\r", ":%norm A;\r", ":%sort u\r", ":2;+2j\r", ":%>\r",
-    ":g/^$/d\r", ":%s/\\n//\r", ":pu\r", ":u\r", ":$\r", "&", "g&", ":.,$retab! 3\r", ":e a.txt | 3d\r",
+    ":g/^$/d\r", ":%s/\\n//\r", ":pu\r", ":u\r", ":$\r", "&", "g&", ":.,$retab! 3\r", ":%!sort\r", "!!cat -n\r", "!jtr a-z b-za\r", ":r !echo é; echo x\r", ":!seq 30\r", ":!false\r",
+    ":%!cat /nowhere\r", ":r a.txt\r", ":2w! b.txt\r", ":w !wc\r", ":%s/e/é", ":g/f/", "\x03", ":e a.txt | 3d\r",
 ]
 COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r"]
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]

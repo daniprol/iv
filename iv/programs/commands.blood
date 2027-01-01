@@ -1,0 +1,124 @@
+/// Programs that somebody runs from the `:` line: `:!make`, `:%!sort`, `:r !date` and `:w !wc`.
+///
+/// A program never stops iv. But keys that come after `:%!sort` are for the sorted text, so they wait for it.
+namespace iv
+
+/// Programs that run now and that no key waits for, and the last one that somebody has typed.
+pub struct Programs { priv running: Vec<RunningProgram> = [], priv last: str = "" }
+
+@derive(Eq, Show)
+priv struct RunningProgram { job: u64, command: str }
+
+/// What happens with the output of a program.
+@derive(Copy, Eq, Show)
+priv enum OutputPlace {
+    /// It takes the place of these lines, which were its input.
+    InsteadOf { lines: vim.LineRange }
+    /// It goes below this line, or to the start of the text for 0.
+    Below { line: u64 }
+}
+
+/// A program that changes the text, which has to be as it was when it began.
+priv struct ProgramForText { job: u64, command: str, buffer: u64, revision: u64, place: OutputPlace }
+
+/// Long enough to build something large. `Ctrl-C` ends it sooner.
+priv const PROGRAM_MS: u64 = 3_600_000
+
+priv fn program_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "!", short: "!", run: program_command, takes_lines: true, takes_program: true
+            description: "Runs a program and shows what it writes, such as `:!make`. With lines, sends them through it: `:%!sort` sorts the whole text. `%` is the name of the file."
+        }
+        Command {
+            name: "read", short: "r", run: read_command, takes_lines: true, takes_program: true
+            description: "Puts the output of a program below the line: `:r !date`. With a name instead, puts that file there."
+        }
+    ]
+}
+
+priv fn program_command(mut editor: Editor, arguments: Arguments) {
+    let command = arguments.text.clone()
+    if arguments.force {
+        // `:!!` is the last one again, and can add something to it.
+        if editor.programs.last.is_empty() { return editor.show_problem("No program has run yet. Type one behind the !, such as :!make") }
+        command = "${editor.programs.last} $command".trim_end()
+    }
+    if command.trim().is_empty() { return editor.show_problem("Type a program behind the !, such as :!make") }
+    command = with_file_name(command, editor.buffers[editor.current()].path.clone() ?? "")
+    editor.programs.last = command.clone()
+    let lines = arguments.lines ?? {
+        start_program(mut editor, command, "")
+        return
+    }
+    change_with_program(mut editor, command, .InsteadOf { lines }, text_of_lines(editor, lines))
+}
+
+/// `:r !date`, `:r!date` or `:r notes.txt`.
+priv fn read_command(mut editor: Editor, arguments: Arguments) {
+    let here = editor.buffers[editor.current()].text.line_at(editor.windows[editor.active].selections.head()) + 1
+    let place = OutputPlace.Below { line: if arguments.lines is .Some(lines) { lines.last } else { here } }
+    let text = arguments.text.clone()
+    if program_in(arguments) is .Some(program) {
+        change_with_program(mut editor, with_file_name(program, editor.buffers[editor.current()].path.clone() ?? ""), place, "")
+    } else if text.is_empty() {
+        editor.show_problem("Type what to read, such as :r notes.txt or :r !date")
+    } else {
+        change_with_job(mut editor, .ReadText { path: text.clone() }, text, place)
+    }
+}
+
+/// `:w !wc` gives the text to a program, which doesn't change it.
+priv fn write_to_program(mut editor: Editor, program: str, lines: Option<vim.LineRange>) {
+    let all = vim.LineRange { first: 1, last: vim.shown_lines(editor.buffers[editor.current()].text) }
+    let command = with_file_name(program, editor.buffers[editor.current()].path.clone() ?? "")
+    start_program(mut editor, command, text_of_lines(editor, lines ?? all))
+}
+
+/// The program in `!date`, as it stands behind `:r ` and `:w `.
+priv fn program_in(arguments: Arguments) -> Option<str> {
+    let text = arguments.text
+    if text.starts_with("!") { .Some(text[1..text.len()].trim()) } else if arguments.force { .Some(text.clone()) } else { .None }
+}
+
+/// The lines with their newlines. The last one always has one, because many programs want that.
+priv fn text_of_lines(editor: Editor, lines: vim.LineRange) -> str {
+    let text = editor.buffers[editor.current()].text
+    "${text.slice(text.line_start(lines.first - 1), text.line_end(lines.last - 1))}\n"
+}
+
+/// Runs a program and shows its output at the end.
+priv fn start_program(mut editor: Editor, command: str, input: str) {
+    let job = editor.start_job(.Run { program: in_shell(command, input) })
+    editor.programs.running.push(RunningProgram { job, command: command.clone() })
+    editor.message = "$command is running. Ctrl-C stops it."
+}
+
+priv fn change_with_program(mut editor: Editor, command: str, place: OutputPlace, input: str) {
+    change_with_job(mut editor, .Run { program: in_shell(command, input) }, command, place)
+}
+
+priv fn change_with_job(mut editor: Editor, move work: Job, command: str, place: OutputPlace) {
+    if is_locked(mut editor) { return }
+    let current = editor.current()
+    let buffer = editor.buffers[current].id
+    let revision = editor.buffers[current].revision
+    let job = editor.start_job(move work)
+    let number = editor.next_question
+    editor.next_question += 1
+    editor.question = .Some(KeyQuestion { number, waiting: .Program { program: ProgramForText { job, command: command.clone(), buffer, revision, place } } })
+    editor.message = "$command is running. Ctrl-C stops it."
+}
+
+/// `Ctrl-C` in Normal mode. Answers false if no program runs.
+priv fn stop_programs(mut editor: Editor) -> bool {
+    if editor.programs.running.is_empty() || editor.vim.mode != .Normal { return false }
+    for program in std.mem.take(mut editor.programs.running) { editor.stop_job(program.job) }
+    editor.message = "Stopped."
+    true
+}
+
+/// A shell reads the line, so that `|`, `>` and `*` work as in a terminal.
+priv fn in_shell(command: str, input: str) -> Program {
+    Program { name: "sh", arguments: ["-c", command.clone()], input: input.clone(), time_limit_ms: PROGRAM_MS }
+}

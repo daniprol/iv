@@ -60,10 +60,12 @@ After `;`, the next one counts from the line before it: `:/start/;+3d` deletes t
 | `:sort /pattern/` | By what comes after the pattern |
 | `:sort /pattern/ r` | By what the pattern finds |
 
+`:%!sort` and the like use [another program](programs.md) for it.
+
 ## More than one command
 
 A `|` stands between two commands: `:%s/a/b/g | w` replaces, and then saves. To write a `|` in the name of a file, type `\|`.
-`:g` and `:norm` take everything behind them, also a `|`.
+`:g`, `:norm` and `:!` take everything behind them, also a `|`.
 
 `@:` runs the last command again, and `u` takes back all that it has done.
 
