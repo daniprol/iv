@@ -169,6 +169,25 @@ test "a script that waits for a key doesn't hold anything up" {
     assert session.editor.windows[0].selections.head() == 1
 }
 
+test "a script lets somebody choose from a list, and two scripts don't get in each other's way" {
+    let source = "iv.command('color', function() local texts = { 'red', 'green', 'grey' } print('chose ' .. tostring(iv.picker.choose('Colours', texts))) end)"
+    for (keys, expected) in [("<CR>", "chose 1"), ("gr<Down><CR>", "chose 2"), ("<Esc>", "chose nil"), ("blue<CR>", "")] {
+        let session = start_with("", source)
+        session.editor.run("color")
+        settle(mut session)
+        assert session.editor.picker.is_open && session.editor.picker.results.len() == 3
+        type_keys(mut session, keys)
+        assert (keys.clone(), session.editor.message.clone()) == (keys.clone(), expected.clone())
+    }
+    let session = start_with("", source)
+    session.editor.run("color")
+    session.editor.run("color")
+    settle(mut session)
+    assert session.editor.message.contains("another list is open already")
+    type_keys(mut session, "<CR>")
+    assert session.editor.message == "chose 1"
+}
+
 test "settings can wait for files, and other scripts run in the meantime" {
     let session = start_with("", "iv.on('open', function() print('opened') end) local t = iv.fs.read('/a') print(t)")
     session.files.insert("/a", "the text")
@@ -180,10 +199,25 @@ test "settings can wait for files, and other scripts run in the meantime" {
     assert session.editor.message == "the text"
 }
 
+test "a script can wait inside coroutines of its own" {
+    let session = start_with("", "")
+    session.files.insert("/a", "one ")
+    session.files.insert("/b", "two")
+    session.engine.run(mut session.editor, """
+        local function texts(paths)
+            return coroutine.wrap(function() for _, path in ipairs(paths) do coroutine.yield((iv.fs.read(path))) end end)
+        end
+        local all = ""
+        for text in texts({ "/a", "/b" }) do all = all .. text end
+        print(all)
+        """, "files")
+    settle(mut session)
+    assert session.editor.message == "one two"
+}
+
 test "waiting where that can't work says so" {
     let cases = [
         "table.sort({ 2, 1 }, function() iv.fs.read('/a') end)"
-        "coroutine.wrap(function() iv.fs.read('/a') end)()"
         "coroutine.yield()"
     ]
     for source in cases {
