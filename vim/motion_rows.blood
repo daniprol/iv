@@ -1,0 +1,164 @@
+/// Motions over the rows of the screen. A long line that wraps has several of them, and `j` goes over all in one
+/// step. These stop at each.
+namespace vim
+
+/// Where a row of a line starts.
+@derive(Copy, Eq, Show)
+priv struct ScreenRow {
+    /// The byte in the line.
+    at: u64 = 0
+    /// How many cells of the line come before it.
+    cell: u64 = 0
+    /// How far it is moved to the right, with the option `breakindent`.
+    indent: u64 = 0
+}
+
+priv fn row_motions() -> Vec<Word> {
+    [
+        motion("gj", "Down, by one row of a line that wraps.", Motion { to: row_down, column: .InRow })
+        short("g<Down>", "gj", "Down, by one row of a line that wraps.")
+        motion("gk", "Up, by one row of a line that wraps.", Motion { to: row_up, column: .InRow })
+        short("g<Up>", "gk", "Up, by one row of a line that wraps.")
+        motion("g0", "To the start of the row on the screen.", Motion { to: row_start })
+        short("g<Home>", "g0", "To the start of the row on the screen.")
+        motion("g^", "To the first character of the row on the screen that is not blank.", Motion { to: first_in_row })
+        motion("gm", "To the middle of the row on the screen.", Motion { to: middle_of_row })
+        motion("g$", "To the end of the row on the screen. With a count, of a row further down.", Motion {
+            to: row_end, reach: .Inclusive
+        })
+        motion("g<End>", "To the last character of the row on the screen that is not blank.", Motion {
+            to: last_in_row, reach: .Inclusive
+        })
+    ]
+}
+
+/// A row of the text, together with all rows of its line.
+priv struct RowInText { line: u64, rows: Vec<ScreenRow>, index: u64 }
+
+priv fn RowInText.row(place: RowInText) -> ScreenRow { place.rows[place.index] }
+
+/// The row that shows `position`.
+priv fn row_in_text(text: edit.Text, position: u64, options: Options, view: View) -> RowInText {
+    let line = text.line_at(position)
+    let rows = screen_rows(text, line, options, view)
+    let at = position - text.line_start(line)
+    let index = rows.len() - 1
+    while index > 0 && rows[index].at > at { index -= 1 }
+    RowInText { line, rows, index }
+}
+
+priv fn screen_rows(text: edit.Text, line: u64, options: Options, view: View) -> Vec<ScreenRow> {
+    // Without hints, as everything that commands measure.
+    let shown = ShownLine { content: text.line(line) }
+    // The window may have scrolled to the right. Then the row starts there.
+    if !options.wrap {
+        return [ScreenRow { at: byte_at_cell(shown.content, view.left, options.tabstop), cell: view.left, indent: 0 }]
+    }
+    let ruler = Ruler.new(view.width.to_f64(), options, cells)
+    let indent = ruler.indent(shown, cells).to_u64()
+    ruler.row_starts(shown, false, cells).map { start =>
+        ScreenRow { at: start.at, cell: start.line_x.to_u64(), indent: if start.at == 0 { 0 } else { indent } }
+    }
+}
+
+/// The character at `cell` of a row, or the last one in it. In Visual mode, the newline counts as one.
+priv fn place_in_row(text: edit.Text, place: RowInText, cell: u64, ask: Ask) -> u64 {
+    let row = place.row()
+    let line = text.line(place.line)
+    let wanted = row.cell + std.u64.saturating_sub(cell, row.indent)
+    let at = byte_in_row(line, row, wanted, ask.options.tabstop)
+    let is_last = place.index + 1 == place.rows.len()
+    let end = if is_last { line.len() } else { place.rows[place.index + 1].at }
+    let start = text.line_start(place.line)
+    if at < end || end == row.at || is_last && ask.in_visual { start + at } else { text.previous(start + end) }
+}
+
+/// The cell of the row, counted from the left edge of the window, that `gj` and `gk` aim for.
+priv fn cell_in_row(row: ScreenRow, column: Column, view: View) -> u64 {
+    match column {
+        .End => last_cell(view)
+        .Cell(cell) => std.num.min(std.u64.saturating_sub(cell + row.indent, row.cell), last_cell(view))
+    }
+}
+
+/// The last cell of a row. A window can be too narrow for any text at all.
+priv fn last_cell(view: View) -> u64 { std.u64.saturating_sub(view.width, 1) }
+
+/// After `gj` or `gk` from one place to the other: the column that `j` and the next `gj` aim for.
+priv fn column_in_row(text: edit.Text, from: u64, to: u64, column: Column, options: Options, view: View) -> Column {
+    if column == .End { return .End }
+    let cell = cell_in_row(row_in_text(text, from, options, view).row(), column, view)
+    let row = row_in_text(text, to, options, view).row()
+    .Cell(std.u64.saturating_sub(row.cell + cell, row.indent))
+}
+
+priv fn row_down(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let place = row_in_text(text, position, ask.options, ask.view)
+    let cell = cell_in_row(place.row(), ask.column, ask.view)
+    if !go_down(mut place, text, ask.times, ask) { return .None }
+    .Some(place_in_row(text, place, cell, ask))
+}
+
+/// Goes down by `count` rows, or to the last one. Answers whether there was one.
+priv fn go_down(mut place: RowInText, text: edit.Text, count: u64, ask: Ask) -> bool {
+    let last_line = shown_lines(text) - 1
+    if place.line == last_line && place.index + 1 == place.rows.len() { return false }
+    place.index += count
+    while place.index >= place.rows.len() && place.line < last_line {
+        place.index -= place.rows.len()
+        place.line += 1
+        place.rows = screen_rows(text, place.line, ask.options, ask.view)
+    }
+    place.index = std.num.min(place.index, place.rows.len() - 1)
+    true
+}
+
+priv fn row_up(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let place = row_in_text(text, position, ask.options, ask.view)
+    let cell = cell_in_row(place.row(), ask.column, ask.view)
+    if place.line == 0 && place.index == 0 { return .None }
+    let left = ask.times
+    while left > place.index && place.line > 0 {
+        left -= place.index + 1
+        place.line -= 1
+        place.rows = screen_rows(text, place.line, ask.options, ask.view)
+        place.index = place.rows.len() - 1
+    }
+    // As in Neovim, an operator wants all of the rows, or it does nothing.
+    if left > place.index && ask.for_operator { return .None }
+    place.index = std.u64.saturating_sub(place.index, left)
+    .Some(place_in_row(text, place, cell, ask))
+}
+
+priv fn row_start(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let place = row_in_text(text, position, ask.options, ask.view)
+    .Some(place_in_row(text, place, 0, ask))
+}
+
+priv fn first_in_row(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let place = row_in_text(text, position, ask.options, ask.view)
+    let last = place_in_row(text, place, ask.view.width, ask)
+    let at = place_in_row(text, place, 0, ask)
+    while at < last && is_blank(text, at) { at += 1 }
+    .Some(at)
+}
+
+priv fn middle_of_row(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let place = row_in_text(text, position, ask.options, ask.view)
+    .Some(place_in_row(text, place, ask.view.width / 2, ask))
+}
+
+priv fn row_end(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let place = row_in_text(text, position, ask.options, ask.view)
+    if ask.times > 1 { let _ = go_down(mut place, text, ask.times - 1, ask) }
+    .Some(place_in_row(text, place, last_cell(ask.view), ask))
+}
+
+priv fn last_in_row(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let .Some(at) = row_end(text, position, ask) else { return .None }
+    let start = text.line_start(text.line_at(at))
+    while at > start && (is_line_end(text, at) || is_blank(text, at)) { at = text.previous(at) }
+    .Some(at)
+}
+
+priv fn is_blank(text: edit.Text, position: u64) -> bool { position < text.len() && text.byte(position) is ' ' | '\t' }

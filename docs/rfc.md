@@ -70,7 +70,7 @@ programs, and the compiler checks that.
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
 | `parser` | Texts as trees, and what to look for in them. The only package with C code, for Tree-sitter | | nothing |
 | `lsp` | What iv and a language server say to each other, without starting one | `edit` | nothing |
-| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv`, `lsp`, `parser`, Blood's `walk` and `fuzzy` | files, programs, clock |
+| `workers` | Files, programs, search, diffs, parsing | `edit`, `vim`, `iv`, `lsp`, `parser`, Blood's `walk` and `fuzzy` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
 | `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
