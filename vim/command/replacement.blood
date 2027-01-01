@@ -1,0 +1,123 @@
+/// The second part of `:s/pattern/replacement/`, such as `\1-&` or `\u\0`.
+namespace vim
+
+/// A piece of a replacement, ready to be put together for each match.
+@derive(Eq, Show)
+priv enum ReplacementPart {
+    Text { text: str }
+    /// What `\1` to `\9` matched, or for 0 the whole match.
+    Group { number: u64 }
+    /// What comes after it is written in this case.
+    Case { case: LetterCase }
+}
+
+@derive(Copy, Eq, Show)
+priv enum LetterCase {
+    AsItIs
+    Upper
+    Lower
+    /// Only for the next character.
+    NextUpper
+    NextLower
+}
+
+/// Puts the last replacement in the place of each `~`.
+priv fn with_last_replacement(written: str, last: str) -> str {
+    let all = ""
+    let at: u64 = 0
+    while at < written.len() {
+        let character = character_at(written, at)
+        at += character.len()
+        if character == "~" {
+            all.push(last)
+        } else if character == "\\" && at < written.len() {
+            let next = character_at(written, at)
+            at += next.len()
+            // From here on, a `~` has no meaning any more.
+            all.push(if next == "~" { "~" } else { "\\$next" })
+        } else {
+            all.push(character)
+        }
+    }
+    all
+}
+
+priv fn read_replacement(written: str) -> Vec<ReplacementPart> fails { CommandProblem } {
+    if written.starts_with("\\=") { fail CommandProblem { message: "`\\=` needs Vimscript, which iv doesn't have." } }
+    let all: Vec<ReplacementPart> = []
+    let text = ""
+    let at: u64 = 0
+    while at < written.len() {
+        let character = character_at(written, at)
+        at += character.len()
+        if character == "&" {
+            push_part(mut all, mut text, .Group { number: 0 })
+        } else if character == "\\" && at < written.len() {
+            let next = character_at(written, at)
+            at += next.len()
+            match next {
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => push_part(mut all, mut text, .Group { number: (next.byte(0) - '0').to_u64() })
+                "u" => push_part(mut all, mut text, .Case { case: .NextUpper })
+                "l" => push_part(mut all, mut text, .Case { case: .NextLower })
+                "U" => push_part(mut all, mut text, .Case { case: .Upper })
+                "L" => push_part(mut all, mut text, .Case { case: .Lower })
+                "e" | "E" => push_part(mut all, mut text, .Case { case: .AsItIs })
+                // In Vim, `\n` is a zero byte. Nobody wants one, and everybody tries `\n` first.
+                "r" | "n" => text.push("\n")
+                "t" => text.push("\t")
+                _ => text.push(next)
+            }
+        } else {
+            // Enter after `Ctrl-V` is a new line too.
+            text.push(if character == "\r" { "\n" } else { character })
+        }
+    }
+    if !text.is_empty() { all.push(.Text { text }) }
+    all
+}
+
+/// Adds the text that was read so far, and then `part`.
+priv fn push_part(mut all: Vec<ReplacementPart>, mut text: str, move part: ReplacementPart) {
+    if !text.is_empty() { all.push(.Text { text: std.mem.take(mut text) }) }
+    all.push(move part)
+}
+
+/// What comes in the place of a match.
+priv fn replacement_for(text: edit.Text, found: patterns.Found, parts: Vec<ReplacementPart>) -> str {
+    let all = ""
+    let case = LetterCase.AsItIs
+    let next: Option<LetterCase> = .None
+    for part in parts {
+        let added = match part {
+            .Text { text: written } => written.clone()
+            .Group { number } => text_of_group(text, found, number)
+            .Case { case: new } => {
+                if new is .NextUpper | .NextLower { next = .Some(new) } else {
+                    case = new
+                    next = .None
+                }
+                continue
+            }
+        }
+        if added.is_empty() { continue }
+        let first = character_at(added, 0)
+        let rest = added[first.len()..added.len()].clone()
+        all.push(in_case(first, next ?? case))
+        all.push(in_case(rest, case))
+        next = .None
+    }
+    all
+}
+
+priv fn text_of_group(text: edit.Text, found: patterns.Found, number: u64) -> str {
+    if number == 0 { return text.slice(found.start, std.num.min(found.end, text_end(text))) }
+    if found.groups[number - 1] is .Some(place) { text.slice(place.0, std.num.min(place.1, text.len())) } else { "" }
+}
+
+priv fn in_case(text: str, case: LetterCase) -> str {
+    match case {
+        .AsItIs => text.clone()
+        .Upper | .NextUpper => std.text.upper(text)
+        .Lower | .NextLower => std.text.lower(text)
+    }
+}

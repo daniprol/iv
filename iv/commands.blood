@@ -8,12 +8,25 @@ pub struct Command {
     pub short: str
     /// For `:describe`.
     pub description: str
+    /// It can work on a part of the text, such as `:2,4write part.txt`.
+    pub takes_lines: bool = false
+    /// It can be done several times, or to the thing with a number, such as `:3bnext`.
+    pub takes_count: bool = false
+    /// What comes after a `!` is a program with everything that belongs to it, so a `|` doesn't end the command.
+    pub takes_program: bool = false
     pub run: fn(mut Editor, Arguments) -> ()
 }
 
-/// What stood after the name of a command. In `w! notes.txt`, `force` is true and `text` is `notes.txt`.
+/// What stood around the name of a command. In `w! notes.txt`, `force` is true and `text` is `notes.txt`.
 @derive(Eq, Show)
-pub struct Arguments { pub force: bool = false, pub text: str = "" }
+pub struct Arguments {
+    pub force: bool = false
+    pub text: str = ""
+    /// The lines before the name, as in `2,4w part.txt`.
+    pub lines: Option<vim.TypedLines> = .None
+    /// The number before the name, as in `3bnext`.
+    pub count: Option<u64> = .None
+}
 
 /// Commands about the same thing, for the help.
 pub struct CommandGroup { pub title: str, pub commands: Vec<Command> }
@@ -25,11 +38,14 @@ pub struct CommandGroup { pub title: str, pub commands: Vec<Command> }
 pub fn command_groups() -> Vec<CommandGroup> {
     let files = loading_commands()
     files.append_move(file_commands())
+    files.append_move(program_commands())
     files.append_move(recovery_commands())
+    files.append_move(open_file_commands())
     let finding = picker_commands()
     finding.append_move(project_commands())
     let looks = theme_commands()
     looks.append_move(syntax_commands())
+    files.append_move(tree_commands())
     let windows = window_commands()
     windows.append_move(preview_commands())
     let help = help_commands()
@@ -56,13 +72,52 @@ pub fn commands() -> Vec<Command> {
     all
 }
 
-/// Runs what people type after the `:`, such as `w notes.txt`.
+/// The command that somebody means who types `name`: its whole name, its short one, or something in between.
+pub fn command_named(name: str) -> Option<Command> {
+    commands().find { command => vim.is_short_for(name, command.short, command.name) }
+}
+
+/// Whether scripts and plugins can't use this name, because a command of iv or Vim has it. They may have `color` although
+/// it is a start of `colorscheme`, and then `:color` is theirs.
+pub fn has_command(name: str) -> bool {
+    vim.knows_command(name) || commands().any { command => command.name == name || command.short == name }
+}
+
+/// Runs what people type after the `:`, such as `w notes.txt` or `2,4d | w`.
 pub fn Editor.run(mut editor: Editor, line: str) {
+    if !editor.buffers[editor.current()].loading { return give_to_vim(mut editor, .Line { line: line.clone() }) }
+    // While the file loads, only commands such as `:q` make sense.
+    if command_named(split_command(line.trim()).0) is .Some(_) {
+        run_own_command(mut editor, line, .None)
+    } else {
+        editor.waiting.push(.Run { line: line.clone() })
+    }
+}
+
+/// Runs a command that Vim doesn't know. After a `|`, there can be more of any kind.
+priv fn run_own_command(mut editor: Editor, line: str, lines: Option<vim.TypedLines>) {
     let (name, arguments) = split_command(line.trim())
-    if name.is_empty() { return }
-    if commands().find({ command => command.name == name || command.short == name }) is .Some(command) {
+    let is_theirs = !has_command(name) && is_command_of_plugins(editor, name)
+    if !is_theirs && command_named(name) is .Some(command) {
+        if lines is .Some(range) {
+            if command.takes_lines {
+                let problem = vim.problem_with_lines(range, editor.buffers[editor.current()].text)
+                if problem is .Some(message) { return editor.show_problem(message) }
+                arguments.lines = lines
+            } else if command.takes_count {
+                arguments.count = .Some(range.last)
+            } else {
+                return editor.show_problem(":${command.name} doesn't work on lines.")
+            }
+        }
+        let is_program = command.takes_program && (command.name == "!" || program_in(arguments) is .Some(_))
+        let (text, rest) = if is_program { (arguments.text.clone(), "") } else { vim.split_at_bar(arguments.text) }
+        arguments.text = text.trim()
         let run = command.run
         run(mut editor, arguments)
+        if !rest.is_empty() { editor.run(rest) }
+    } else if lines is .Some(_) && is_theirs {
+        editor.show_problem(":$name doesn't work on lines.")
     } else if editor.plugin_commands.find({ command => command.name == name }) is .Some(_) {
         editor.events.push(.Command { name, arguments })
     } else if editor.script_commands.find({ command => command.name == name }) is .Some(command) {
@@ -80,8 +135,13 @@ pub fn Editor.run(mut editor: Editor, line: str) {
     }
 }
 
+priv fn is_command_of_plugins(editor: Editor, name: str) -> bool {
+    editor.plugin_commands.any { command => command.name == name } || editor.script_commands.any { command => command.name == name }
+}
+
 priv fn command_names(editor: Editor) -> Vec<str> {
     let names = commands().map { command => command.name.clone() }
+    for command in vim.line_commands() { names.push(command.name.clone()) }
     for command in editor.plugin_commands { names.push(command.name.clone()) }
     for command in editor.script_commands { names.push(command.name.clone()) }
     names
@@ -91,6 +151,8 @@ priv fn command_names(editor: Editor) -> Vec<str> {
 priv fn split_command(line: str) -> (str, Arguments) {
     let end: u64 = 0
     while end < line.len() && std.text.is_ascii_alpha(line.byte(end)) { end += 1 }
+    // `:!make` is the command `!` with the text `make`.
+    if line.starts_with("!") { end = 1 }
     let rest = line[end..line.len()].clone()
     let force = rest.starts_with("!")
     if force { rest = rest[1..rest.len()].clone() }

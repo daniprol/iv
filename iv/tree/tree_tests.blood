@@ -1,0 +1,270 @@
+namespace iv
+
+/// The workers have read a folder. In `entries`, folders have a `/` at the end.
+priv fn read(mut editor: Editor, folder: str, entries: str) needs { Plugins } {
+    let all = entries.split(" ").map { name => FolderEntry { name: "${name.trim_matches("/")}", is_folder: name.ends_with("/") } }
+    editor.receive(.FolderRead { buffer: 0, path: folder.clone(), entries: all })
+}
+
+/// An editor with the tree of `/work`. Two folders are in it, and `src` can be read.
+priv fn with_tree() -> Editor needs { Plugins } {
+    let editor = Editor.new("text")
+    editor.folder = "/work"
+    editor.resize(80, 20)
+    press_all(mut editor, "<C-n>")
+    read(mut editor, "/work", "docs/ src/ README.md")
+    editor
+}
+
+/// The workers have read a folder that somebody has unfolded.
+priv fn with_src() -> Editor needs { Plugins } {
+    let editor = with_tree()
+    press_all(mut editor, "jj<CR>")
+    read(mut editor, "/work/src", "lib/ main.ts")
+    editor
+}
+
+/// The lines of the tree, with `>` in front of the chosen one.
+priv fn tree_text(editor: Editor) -> str {
+    let shown: Vec<str> = []
+    let (chosen, _) = editor.chosen_in_tree()
+    for i in 0..editor.tree.lines.len() {
+        let line = editor.tree.lines[i]
+        let name = if line.path.is_empty() { "(new)" } else { short_name(line.path) }
+        shown.push("${if i == chosen { ">" } else { "" }}${"-".repeat(line.depth)}$name")
+    }
+    std.text.join(shown, " ")
+}
+
+/// What the workers have to do with files, in short.
+priv fn file_steps(mut editor: Editor) -> str {
+    let all: Vec<str> = []
+    for request in std.mem.take(mut editor.requests) {
+        let .CheckSteps { steps, .. } = request else { continue }
+        for step in steps {
+            all.push(match step {
+                .Move { from, to } => "$from>$to"
+                .Copy { from, to } => "$from+$to"
+                .Create { path, is_folder } => "*$path${if is_folder { "/" } else { "" }}"
+                .Delete { path } => "-$path"
+            })
+        }
+    }
+    std.text.join(all, " ").replace("/work/", "")
+}
+
+test "folders open and close, and the cursor finds its way" {
+    provide { Plugins.Last } {
+        for (keys, expected) in [
+            ("", ">work -docs -src --lib --main.ts -README.md")
+            ("l", "work -docs -src >--lib --main.ts -README.md")
+            ("h", "work -docs >-src -README.md")
+            ("Gk", "work -docs -src --lib >--main.ts -README.md")
+            ("Gkh", "work -docs >-src --lib --main.ts -README.md")
+            ("GkW", "work -docs -src >-README.md")
+            ("3G<CR>", "work -docs >-src -README.md")
+            ("/READ<CR>", "work -docs -src --lib --main.ts >-README.md")
+        ] {
+            let editor = with_src()
+            if keys.is_empty() { press_all(mut editor, "gg") } else { press_all(mut editor, keys) }
+            assert "$keys: ${tree_text(editor)}" == "$keys: $expected"
+        }
+    }
+}
+
+test "a file opens next to the tree, and the tree can go" {
+    provide { Plugins.Last } {
+        let editor = with_src()
+        press_all(mut editor, "Gk<CR>")
+        assert editor.path_of(editor.windows[editor.active].buffer) == .Some("/work/src/main.ts")
+        assert !is_in_tree(editor) && editor.windows.len() == 2
+        // Only the tree is left out: quitting the last text quits iv.
+        editor.receive(.FileRead { buffer: editor.windows[editor.active].buffer, text: edit.Text.from_str("main") })
+        press_all(mut editor, "<C-n><C-n>")
+        assert editor.tree.window is .None && editor.windows.len() == 1
+        // Everything is as it was when it opens again.
+        press_all(mut editor, "<C-n>")
+        assert editor.tree.unfolded.contains("/work/src")
+    }
+}
+
+test "the tree follows the file that somebody goes to" {
+    provide { Plugins.Last } {
+        let editor = with_tree()
+        press_all(mut editor, "<CR>")
+        editor.go_to_window(1)
+        editor.open("/work/src/lib/money.ts")
+        editor.announce()
+        read(mut editor, "/work/src", "lib/ main.ts")
+        read(mut editor, "/work/src/lib", "money.ts other.ts")
+        assert tree_text(editor) == "work -docs -src --lib >---money.ts ---other.ts --main.ts -README.md"
+    }
+}
+
+test "a folder with only one folder in it opens that too" {
+    provide { Plugins.Last } {
+        let editor = with_tree()
+        press_all(mut editor, "jj<CR>")
+        read(mut editor, "/work/src", "java/")
+        read(mut editor, "/work/src/java", "a.java b.java")
+        assert tree_text(editor) == "work -docs >-src --java ---a.java ---b.java -README.md"
+    }
+}
+
+test "somebody types the name of a new file in its line" {
+    provide { Plugins.Last } {
+        let editor = with_src()
+        press_all(mut editor, "a")
+        assert tree_text(editor) == "work -docs -src >--(new) --lib --main.ts -README.md"
+        press_all(mut editor, "hel<BS>o.ts")
+        assert editor.vim.command_line.text == "heo.ts" && file_steps(mut editor) == ""
+        // The folder changes while somebody types.
+        read(mut editor, "/work/src", "a.ts lib/ main.ts")
+        assert tree_text(editor) == "work -docs -src >--(new) --a.ts --lib --main.ts -README.md"
+        press_all(mut editor, "<CR>")
+        assert file_steps(mut editor) == "*src/heo.ts"
+        assert !editor.is_naming() && editor.vim.mode == .Normal
+    }
+}
+
+test "names say where a file goes, and what it is" {
+    provide { Plugins.Last } {
+        for (keys, expected) in [
+            ("adeep/new.ts<CR>", "*src/deep/new.ts"), ("anew/<CR>", "*src/new/"), ("a../up.ts<CR>", "*up.ts"), ("a  a b <CR>", "*src/a b")
+            ("a/etc/x<CR>", "*src/etc/x"), ("a/<CR>", ""), ("a<CR>", ""), ("a<Esc>", ""), ("a<BS>", ""), ("amain.ts<CR>", "")
+            ("Gkrindex<CR>", "src/main.ts>src/mainindex.ts"), ("Gkr<C-u>index<CR>", "src/main.ts>src/index.ts"), ("Gkr<CR>", "")
+            ("rcode<C-u>code<CR>", "src>code"), ("ggrx<CR>", "")
+        ] {
+            let editor = with_src()
+            let _ = file_steps(mut editor)
+            press_all(mut editor, keys)
+            assert "$keys: ${file_steps(mut editor)}" == "$keys: $expected"
+        }
+    }
+}
+
+test "a name that is taken stays, so that somebody can change it" {
+    provide { Plugins.Last } {
+        let editor = with_src()
+        press_all(mut editor, "amain.ts<CR>")
+        assert editor.name_hint() == .Some(NameHint { text: "main.ts exists already.", is_problem: true })
+        press_all(mut editor, "x<CR>")
+        assert file_steps(mut editor) == "*src/main.tsx"
+    }
+}
+
+test "escape and a fast key after it reach the tree" {
+    provide { Plugins.Last } {
+        let editor = with_src()
+        press_all(mut editor, "anew<M-j>")
+        assert !editor.is_naming() && tree_text(editor) == "work -docs -src >--lib --main.ts -README.md"
+    }
+}
+
+test "files move, and copies get a free name" {
+    provide { Plugins.Last } {
+        for (keys, expected) in [
+            ("Gxggp", ""), ("Gxggjp", "README.md>docs/README.md"), ("Gyggjp", "README.md+docs/README.md"), ("Gyp", "README.md+README-copy.md")
+            ("jVjyggp", "src/lib+lib src/main.ts+main.ts"), ("p", ""), ("ggd", ""), ("VGd", "-src -README.md"), ("jd", "-src/lib")
+        ] {
+            let editor = with_src()
+            let _ = file_steps(mut editor)
+            press_all(mut editor, keys)
+            assert "$keys: ${file_steps(mut editor)}" == "$keys: $expected"
+            assert editor.vim.mode == .Normal
+        }
+    }
+}
+
+test "after a change, the cursor is on the file under its new name" {
+    provide { Plugins.Last } {
+        let editor = with_src()
+        press_all(mut editor, "r<C-u>code<CR>")
+        editor.receive(.StepsChecked { question: 1, details: [""], problem: .None })
+        // One step that loses nothing needs no question.
+        assert editor.boxes.is_empty()
+        editor.receive(.StepsDone { question: 1, trashed: [], problem: .None })
+        read(mut editor, "/work", "code/ docs/ README.md")
+        read(mut editor, "/work/code", "lib/ main.ts")
+        assert tree_text(editor) == "work >-code --lib --main.ts -docs -README.md"
+        assert editor.message == "Renamed 1 folder. u takes it back."
+    }
+}
+
+priv fn changes(editor: Editor) -> Vec<Option<FileState>> { editor.tree_marks(editor.tree.lines).map { marks => marks.change } }
+
+test "a closed folder speaks for what is in it" {
+    provide { Plugins.Last } {
+        let editor = with_src()
+        editor.set_file_marks(FileMarks {
+            folder: "/work", note: "main"
+            changes: [
+                FileMark { path: "/work/src/lib/a.ts", change: .New }, FileMark { path: "/work/src/main.ts", change: .Changed }
+                FileMark { path: "/work/docs/gone.md", change: .Deleted }
+            ]
+            ignored: ["/work/README.md"]
+        })
+        assert changes(editor) == [.None, .Some(.Deleted), .None, .Some(.New), .Some(.Changed), .None]
+        press_all(mut editor, "<CR>")
+        assert changes(editor) == [.None, .Some(.Deleted), .Some(.Changed), .None]
+        assert editor.about_tree() == "src  has changes"
+        press_all(mut editor, "H")
+        assert tree_text(editor) == "work -docs >-src"
+    }
+}
+
+priv fn use_mouse(mut editor: Editor, action: MouseAction, line: u64) needs { Plugins } {
+    let .Some(window) = editor.tree.window else { return }
+    let index = editor.index_of(editor.windows[tree_index(editor) ?? 0].buffer) ?? 0
+    let position = editor.buffers[index].text.line_start(line)
+    editor.handle(.Mouse { action, window, position })
+}
+
+test "the mouse opens, and its right button has a menu" {
+    provide { Plugins.Last } {
+        let editor = with_tree()
+        use_mouse(mut editor, .Press { clicks: 1 }, 2)
+        // Two clicks don't close it again.
+        use_mouse(mut editor, .Press { clicks: 2 }, 2)
+        read(mut editor, "/work/src", "main.ts")
+        assert tree_text(editor) == "work -docs >-src --main.ts -README.md"
+        use_mouse(mut editor, .OpenMenu, 4)
+        assert editor.boxes[0].lines == ["Open", "New file…", "Rename…", "Delete…", "Cut", "Copy", "Paste", "Copy path"]
+        editor.handle(.ChooseInMenu { place: 2 })
+        assert editor.is_naming() && editor.vim.command_line.text == "README.md"
+        press_all(mut editor, "<Esc>")
+        use_mouse(mut editor, .Press { clicks: 1 }, 3)
+        assert !is_in_tree(editor) && editor.path_of(editor.windows[editor.active].buffer) == .Some("/work/src/main.ts")
+    }
+}
+
+test "borders move next to the tree" {
+    provide { Plugins.Last } {
+        let editor = with_tree()
+        let assert .Some(tree) = editor.tree.window
+        editor.go_to_window(1)
+        editor.split(.Right)
+        editor.move_border(tree, .Right, 20)
+        assert editor.places().map({ place => place.column }) == [0, 21, 51]
+        let middle = editor.places()[1].window
+        editor.move_border(middle, .Right, 40)
+        assert editor.places().map({ place => place.column }) == [0, 21, 41]
+    }
+}
+
+test "keys that come before a folder is read wait for it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("text")
+        editor.folder = "/work"
+        editor.resize(80, 20)
+        press_all(mut editor, "<C-n>jl")
+        read(mut editor, "/work", "src/ README.md")
+        press_all(mut editor, "jr<C-u>x")
+        assert !editor.is_naming()
+        read(mut editor, "/work/src", "lib/ main.ts")
+        assert tree_text(editor) == "work -src >--lib --main.ts -README.md" && editor.vim.command_line.text == "x"
+        // Somebody who doesn't want to wait.
+        press_all(mut editor, "<Esc>l<C-c>q")
+        assert editor.tree.window is .None
+    }
+}

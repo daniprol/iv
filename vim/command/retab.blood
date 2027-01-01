@@ -1,0 +1,44 @@
+/// `:retab`
+namespace vim
+
+priv fn retab_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let old_tabstop = state.options.tabstop
+    if !typed.text.trim().is_empty() {
+        let wanted = read_count(typed.text)?
+        if wanted == 0 || wanted > LARGEST_TABSTOP { fail CommandProblem { message: "A tab can be 1 to $LARGEST_TABSTOP cells wide." } }
+        state.options.tabstop = wanted
+        state.new_tabstop = .Some(wanted)
+    }
+    let changes: Vec<edit.Change> = []
+    for line in typed.lines.first - 1..typed.lines.last { add_new_blanks(mut changes, buffer.text, line, old_tabstop, state.options, typed.force) }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+    .Done
+}
+
+/// As in Vim.
+priv const LARGEST_TABSTOP: u64 = 9999
+
+/// Writes each run of blanks anew that has a tab in it, or with `all`, each one that is longer than one space.
+priv fn add_new_blanks(mut changes: Vec<edit.Change>, text: edit.Text, line: u64, old_tabstop: u64, options: Options, all: bool) {
+    let content = text.line(line)
+    let cell: u64 = 0
+    let at: u64 = 0
+    while at < content.len() {
+        let end = std.text.skip_bytes(content, at) { byte => byte is ' ' | '\t' }
+        if end == at {
+            let next = std.text.next_grapheme(content, at)
+            cell += width_of(content[at..next], cell, old_tabstop)
+            at = next
+            continue
+        }
+        let blanks = content[at..end]
+        let first_cell = cell
+        for byte in std.bytes.of_str(blanks) { cell += if byte == '\t' { old_tabstop - cell % old_tabstop } else { 1 } }
+        if blanks.contains("\t") || all && cell > first_cell + 1 {
+            let added = blanks_between(first_cell, cell, options)
+            let start = text.line_start(line)
+            if added != blanks { changes.push(edit.Change { start: start + at, end: start + end, added }) }
+        }
+        at = end
+    }
+}

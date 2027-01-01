@@ -60,4 +60,4 @@ Patterns are those of Vim. Most characters stand for themselves. These don't:
 `Up` and `Down` bring back what you have searched for before, if it begins as the line does. `Ctrl-R` and `Ctrl-W` put in the word at the cursor,
 `Ctrl-R` and `"` what you have copied. `Ctrl-W` deletes a word, `Ctrl-U` everything.
 
-See also: [Finding files and text](picker.md), [Typing in many places at once](many-cursors.md)
+See also: [Replacing text](replace.md), [Finding files and text](picker.md), [Typing in many places at once](many-cursors.md)

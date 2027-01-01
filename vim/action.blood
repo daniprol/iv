@@ -125,18 +125,18 @@ priv fn text_actions() -> Vec<Word> {
 
         action(".", "Does the last change again.", Action { run: repeat_last, once: true })
         action("u", "Takes the last change back.", Action { once: true, run: { mut state, mut buffer, command =>
-            undo(mut state, mut buffer, command, { mut buffer => buffer.undo() })
+            go_over_steps(mut state, mut buffer, command.count ?? 1, { mut buffer => buffer.undo() })
         } })
         action("<C-r>", "Does a change again that you took back.", Action { once: true, run: { mut state, mut buffer, command =>
-            undo(mut state, mut buffer, command, { mut buffer => buffer.redo() })
+            go_over_steps(mut state, mut buffer, command.count ?? 1, { mut buffer => buffer.redo() })
         } })
         short("<Undo>", "u", "Takes the last change back.")
         action("U", "Takes back all changes in the line that was changed last. Again, and they are back.", Action { once: true, run: undo_line })
         action("g-", "Goes back to the text before, in the order of time.", Action { once: true, run: { mut state, mut buffer, command =>
-            undo(mut state, mut buffer, command, { mut buffer => if buffer.step() == 0 { .None } else { buffer.go_to_step(buffer.step() - 1) } })
+            go_over_steps(mut state, mut buffer, command.count ?? 1, { mut buffer => if buffer.step() == 0 { .None } else { buffer.go_to_step(buffer.step() - 1) } })
         } })
         action("g+", "Goes to the text after, in the order of time.", Action { once: true, run: { mut state, mut buffer, command =>
-            undo(mut state, mut buffer, command, { mut buffer => buffer.go_to_step(buffer.step() + 1) })
+            go_over_steps(mut state, mut buffer, command.count ?? 1, { mut buffer => buffer.go_to_step(buffer.step() + 1) })
         } })
 
         action("v", "Selects characters. With a count, that many times as much as the last time.", Action { once: true, run: { mut state, mut buffer, command =>
@@ -177,9 +177,13 @@ priv fn text_actions() -> Vec<Word> {
         action("ga", "Says which character this is, with its number in Unicode.", Action { once: true, run: { mut state, mut buffer, _command => tell_character(state, buffer.text) } })
         action("g8", "Says which bytes this character has.", Action { once: true, run: { mut state, mut buffer, _command => tell_bytes(state, buffer.text) } })
         action("g<C-g>", "Says where the cursor is, in lines, words, characters and bytes.", Action { once: true, run: { mut state, mut buffer, _command => tell_place(state, buffer.text) } })
-        action("<C-g>", "Says which file this is, and how long.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "file" } } })
-        action("ZZ", "Saves the file if it has changed, and closes the window.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "exit" } } })
-        action("ZQ", "Closes the window without saving.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "quit!" } } })
+        action("<C-g>", "Says which file this is, and how long.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "file", lines: .None } } })
+        action("ZZ", "Saves the file if it has changed, and closes the window.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "exit", lines: .None } } })
+        action("ZQ", "Closes the window without saving.", Action { once: true, run: { mut _state, mut _buffer, _command => .Run { command: "quit!", lines: .None } } })
+        action("&", "Does the last `:s` again, on this line.", Action { once: true, run: { mut state, mut buffer, _command => run_commands(mut state, mut buffer, "&&") } })
+        action("g&", "Does the last `:s` again on all lines, with the pattern that was searched for last.", Action { once: true, run: { mut state, mut buffer, _command =>
+            run_commands(mut state, mut buffer, "%~&")
+        } })
         action(":", "Lets you type a command.", Action { once: true, run: { mut state, mut _buffer, command =>
             start_command_line(mut state, command, "")
         } })
@@ -275,6 +279,7 @@ priv fn join_lines(mut state: State, mut buffer: edit.Buffer, first: u64, last: 
         changes.push(edit.Change { start, end: start + 1 + indent, added: if needs_space { " " } else { "" } })
     }
     let line_start = buffer.text.line_start(first)
+    for waiting in mut state.waiting_lines { forget_lines(mut waiting, line_start + 1, buffer.text.line_start(last)) }
     let changes_start = buffer.text.line(first).len()
     apply(mut state, mut buffer, edit.Edit { changes: move changes })
     touch(mut state, line_start + changes_start, buffer.text.line_end(first))
@@ -282,12 +287,12 @@ priv fn join_lines(mut state: State, mut buffer: edit.Buffer, first: u64, last: 
 }
 
 /// Goes over `count` steps, each with `step`.
-priv fn undo(
-    mut state: State, mut buffer: edit.Buffer, command: Command, step: (mut edit.Buffer) -> Option<edit.Restored>,
+priv fn go_over_steps(
+    mut state: State, mut buffer: edit.Buffer, count: u64, step: (mut edit.Buffer) -> Option<edit.Restored>,
 ) -> Outcome {
     let last: Option<edit.Restored> = .None
     let step_before = buffer.step()
-    for _i in 0..(command.count ?? 1) {
+    for _i in 0..count {
         let .Some(restored) = step(mut buffer) else { break }
         last = .Some(restored)
     }
