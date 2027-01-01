@@ -32,11 +32,66 @@ priv fn page_of(path: str, source: str, columns: u64) -> Page {
 
 priv fn write_page(move writer: Writer, source: str) -> Page {
     md.parse_events(source, .Gfm) { batch, mut inlines =>
-        for event in batch.events { add_block(mut writer, event, batch, mut inlines) }
+        for i in 0..batch.events.len {
+            let start = writer.page.text.len()
+            let rows = writer.page.rows.len()
+            add_block(mut writer, batch.events[i], batch, mut inlines)
+            if writer.page.text.len() > start { add_sources(mut writer.page, batch, i, source, start, rows) }
+        }
     }
     let page = move writer.page
     if page.headings.len() > 0 { page.title = page.headings[0].text.clone() }
     page
+}
+
+/// Remembers where a block comes from. In the page it starts at `start`, maybe with an empty line, and its first row is number `row`.
+priv fn add_sources(mut page: Page, batch: md.Batch, event: u64, source: str, start: u64, row: u64) {
+    let first = start
+    while first + 1 < page.text.len() && page.text.byte(first) == '\n' { first += 1 }
+    let block = batch.sources[event]
+    // In these two, each line of the source has one of its own here, or several.
+    match batch.events[event] {
+        .Code { text, .. } => {
+            let code = batch.source_span(text)
+            let line = first
+            for position in line_starts(source, code.start, code.end) {
+                page.sources.push(SourcePlace { source: position, position: std.num.min(line, page.text.len() - 1) })
+                line = end_of_line(page.text, line) + 1
+            }
+        }
+        .Table { text, layout } => {
+            page.sources.push(SourcePlace { source: block.start, position: first })
+            let body = batch.source_span(md.Span { start: text.start + layout.body, end: text.end })
+            let lines = line_starts(source, body.start, body.end)
+            for i in 0..std.num.min(lines.len(), page.rows.len() - row) {
+                page.sources.push(SourcePlace { source: lines[i], position: page.rows[row + i].position })
+            }
+        }
+        _ => {
+            // The dot of a list, or the `>` of a quote, belongs to its text.
+            let from = block.start
+            while from > 0 && source.byte(from - 1) != '\n' { from -= 1 }
+            page.sources.push(SourcePlace { source: from, position: first })
+        }
+    }
+    page.sources.push(SourcePlace { source: block.end, position: page.text.len() - 1 })
+}
+
+/// Where the lines between two positions start.
+priv fn line_starts(text: str, start: u64, end: u64) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    let at = start
+    while at < end {
+        starts.push(at)
+        at = end_of_line(text, at) + 1
+    }
+    starts
+}
+
+priv fn end_of_line(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() && text.byte(at) != '\n' { at += 1 }
+    at
 }
 
 priv struct Writer {
@@ -57,9 +112,9 @@ priv struct Writer {
     stays_close: bool = true
 }
 
-/// `number` is that of the item that we are in. Lists with dots have none.
+/// `number` is that of the item that we are in. Lists with dots have none. An item of a list of tasks has a box.
 @derive(Copy)
-priv struct List { number: Option<u64> }
+priv struct List { number: Option<u64>, task: md.TaskState = .None }
 
 priv fn add_block(mut writer: Writer, event: md.Block, batch: md.Batch, mut inlines: md.Inlines) {
     match event {
@@ -75,7 +130,7 @@ priv fn add_block(mut writer: Writer, event: md.Block, batch: md.Batch, mut inli
             let heads = batch.columns[layout.start..layout.end].to_vec()
             add_table(mut writer, text.slice(batch.text), heads, layout.body, mut inlines)
         }
-        .Item { kind, position, .. } => start_item(mut writer, kind, position)
+        .Item { kind, position, task } => start_item(mut writer, kind, position, task)
         .EndItem => {}
         .EndList { count, .. } => {
             for _ in 0..count { let _ = writer.lists.pop() ?? List { number: .None } }
@@ -108,13 +163,14 @@ priv fn start_block(mut writer: Writer, needs_space: bool) {
     writer.quotes_before = writer.quotes
 }
 
-priv fn start_item(mut writer: Writer, kind: md.ListKind, position: md.ItemPosition) {
+priv fn start_item(mut writer: Writer, kind: md.ListKind, position: md.ItemPosition, task: md.TaskState) {
     if position is .First { .. } {
         if writer.lists.is_empty() { start_block(mut writer, true) }
         writer.lists.push(List { number: .None })
     }
     let last = writer.lists.len() - 1
     writer.lists[last].number = match kind { .Ordered { start } => .Some(start), .Bullet => .None }
+    writer.lists[last].task = task
     writer.at_item = true
 }
 
@@ -153,7 +209,10 @@ priv fn list_indent(writer: Writer) -> u64 {
 
 priv fn columns_of(text: str) -> u64 { std.text.str_width(text) }
 
-priv fn item_sign(list: List) -> str { if list.number is .Some(number) { "$number. " } else { "• " } }
+priv fn item_sign(list: List) -> str {
+    let box = match list.task { .None => "", .Unchecked => "[ ] ", .Checked => "[x] " }
+    if list.number is .Some(number) { "$number. $box" } else { "• $box" }
+}
 
 priv fn add_line_start(mut writer: Writer) {
     add_quote_bars(mut writer, writer.quotes)
@@ -278,7 +337,8 @@ priv fn add_words(mut flow: Flow, reading: Reading, words: str, own: Tone) {
 
 /// Where a link leads, as seen from `docs/help`. What isn't a page of the help is on GitHub.
 priv fn whole_target(path: str, target: str) -> str {
-    if target.contains("://") || target.starts_with("mailto:") { return target.clone() }
+    // Only the help knows where its files are. Other Markdown doesn't have a path.
+    if path.is_empty() || target.contains("://") || target.starts_with("mailto:") { return target.clone() }
     let (file, anchor) = split_target(target)
     let hash = if anchor.is_empty() { "" } else { "#$anchor" }
     if file.is_empty() { return "$path$hash" }

@@ -11,6 +11,8 @@ pub struct Span {
     pub is_selected: bool = false
     /// There is a wavy line in this colour under the text, because something is wrong with it.
     pub underline: Option<iv.Tone> = .None
+    /// The text stands on a tile in this colour, because it is the start of its code.
+    pub swatch: Option<iv.Swatch> = .None
 }
 
 /// `width` is that of the character under the cursor. The main cursor is the one that blinks.
@@ -65,12 +67,14 @@ priv fn rows_with(
     }
     let code = editor.code_highlights(window, lines)
     let problems = editor.problem_parts(window.buffer, lines)
+    let has_short_colours = editor.has_short_colours(window.buffer)
     let first_row = window.top_row
     for i in 0..lines.len() {
         if rows.len() == most { break }
         let highlights = code.get_cloned(i) ?? []
         let wrong = problems.get_cloned(i) ?? []
         let shown = Line.read(editor, window, text, lines[i], move highlights, move wrong, mut ruler, measure)
+        shown.has_short_colours = has_short_colours
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
@@ -92,6 +96,8 @@ priv struct Line {
     /// What its parts mean, for the colours.
     highlights: Vec<iv.Highlight>
     problems: Vec<iv.ProblemPart>
+    /// Whether `#fff` is a colour here.
+    has_short_colours: bool = false
 }
 
 priv fn Line.read(
@@ -141,7 +147,8 @@ priv fn Line.row(
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
     let characters = place_characters(line.shown, start, end, hidden, edges, ruler, measure)
-    add_spans(mut row, line.shown.content, line.selected, line.highlights, line.problems, characters, ruler)
+    let swatches = if editor.options.swatches { line.visible_swatches(characters) } else { [] }
+    add_spans(mut row, line.shown.content, line.selected, line.highlights, line.problems, swatches, characters, ruler)
     add_hints(mut row, line, characters, measure)
     let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
     if is_last && is_selected(line.selected, end) && after < edges.right {
@@ -264,15 +271,22 @@ priv fn add_hints(mut row: Row, line: Line, characters: Vec<Placed>, measure: st
     }
 }
 
+/// The colours that are written in a row.
+priv fn Line.visible_swatches(line: Line, characters: Vec<Placed>) -> Vec<iv.Swatch> {
+    if characters.is_empty() { return [] }
+    iv.swatches(line.shown.content, characters[0].at, characters[characters.len() - 1].end, line.has_short_colours)
+}
+
 /// Joins characters that look the same. The highlights are in the order of the line, and don't overlap.
 priv fn add_spans(
     mut row: Row, line: str, selected: Vec<Selected>, highlights: Vec<iv.Highlight>, problems: Vec<iv.ProblemPart>,
-    characters: Vec<Placed>, ruler: vim.Ruler,
+    swatches: Vec<iv.Swatch>, characters: Vec<Placed>, ruler: vim.Ruler,
 ) {
     // Where the next character would be if it simply followed the text of the last span.
     let next_x: Option<f64> = .None
     // Both lists go from left to right, so the search for a tone goes on where it has stopped.
     let next_highlight: u64 = 0
+    let next_swatch: u64 = 0
     let sweep = ProblemSweep {}
     for character in characters {
         if character.kind == .Hint { continue }
@@ -286,14 +300,17 @@ priv fn add_spans(
         let ProblemLook { underline, is_pale } = look_of_next(mut sweep, problems, character.at, character.end)
         if is_pale { tone = .Hint }
         let is_selected = is_selected(selected, character.at)
+        while next_swatch < swatches.len() && swatches[next_swatch].end <= character.at { next_swatch += 1 }
+        let has_swatch = next_swatch < swatches.len() && swatches[next_swatch].start <= character.at && !is_selected
+        let swatch: Option<iv.Swatch> = if has_swatch { .Some(swatches[next_swatch]) } else { .None }
         let last = row.spans.len()
         // With letters of different widths, a tab is not as wide as some number of spaces.
         let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
         let looks_same = follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected
-        if looks_same && row.spans[last - 1].underline == underline {
+        if looks_same && row.spans[last - 1].underline == underline && row.spans[last - 1].swatch == swatch {
             row.spans[last - 1].text.push(text)
         } else {
-            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, underline })
+            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, underline, swatch })
         }
         let text_width = if character.kind == .Space { text.len().to_f64() * ruler.column() } else { character.width }
         next_x = .Some(character.x + text_width)
