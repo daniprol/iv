@@ -32,7 +32,12 @@ priv struct Moment {
     /// What a language server says about the line.
     problem: str = ""
     message: str
+    /// What somebody types after `:` or `/`, what this line is called, and where its cursor is.
     command_line: str
+    line_name: str
+    line_cursor: u64
+    /// After a search, `3 of 14`.
+    matches: str = ""
     list: Option<ListMoment> = .None
     boxes: Vec<str> = []
 }
@@ -77,6 +82,8 @@ priv fn moment_of(editor: iv.Editor) -> Moment {
         image: if editor.image_of(buffer.id) is .Some(image) { about_image(image) } else { "" }
         problem: if editor.problem_in_line() is .Some(problem) { "${problem.severity.word()}: ${iv.first_line(problem.message)}" } else { "" }
         message: editor.message.clone(), command_line: editor.vim.command_line.text.clone()
+        line_name: name_of_line(editor.vim.command_line.kind), line_cursor: editor.vim.command_line.cursor
+        matches: if editor.vim.search.count is .Some(count) && count.all > 0 { "${count.number} of ${count.all}" } else { "" }
         list: list_moment(editor.picker)
         boxes: editor.boxes.map { box => text_of(box) }
     }
@@ -178,20 +185,37 @@ priv fn about_list(before: Option<ListMoment>, now: ListMoment) -> str {
 }
 
 priv fn about_command_line(before: Moment, now: Moment) -> str {
-    if !(before.mode is .CommandLine) { return joined([mode_name(now.mode), now.command_line.clone()]) }
-    let change = part_between(before.command_line, now.command_line)
-    spoken(if change.added.is_empty() { change.removed } else { change.added })
+    if !(before.mode is .CommandLine) { return joined([now.line_name.clone(), now.command_line.clone()]) }
+    if now.command_line != before.command_line {
+        let change = part_between(before.command_line, now.command_line)
+        let typed = spoken(if change.added.is_empty() { change.removed } else { change.added })
+        // While somebody types a pattern, the cursor of the text is already at the first match.
+        let has_found = now.line != before.line || now.column != before.column
+        return joined([move typed, if has_found { line_of(now) } else { "" }])
+    }
+    if now.line_cursor == before.line_cursor { return "" }
+    if now.line_cursor >= now.command_line.len() { return "end of line" }
+    spoken(now.command_line[now.line_cursor..std.text.next_grapheme(now.command_line, now.line_cursor)].clone())
+}
+
+priv fn name_of_line(kind: vim.LineKind) -> str {
+    match kind {
+        .Command => "command line"
+        .Search => "search"
+        .SearchBack => "search back"
+    }
 }
 
 /// About the cursor and the text around it.
 priv fn about_text(before: Moment, now: Moment) -> Vec<str> {
     let parts: Vec<str> = []
+    let has_searched = before.mode is .CommandLine && !(now.mode is .CommandLine) && !now.matches.is_empty()
     let is_loaded = before.is_loading && !now.is_loading
     if now.window != before.window || now.buffer != before.buffer || is_loaded {
         // Again once it is loaded: for a small file that comes so soon that it interrupts the name.
         parts.push(now.file.clone())
         if !now.is_loading { parts.push(numbered_line(now)) }
-    } else if before.list is .Some(_) || now.image != before.image {
+    } else if before.list is .Some(_) || now.image != before.image || has_searched {
         parts.push(numbered_line(now))
     } else if now.line_count != before.line_count {
         parts.push(about_line_count(before, now))
@@ -205,6 +229,7 @@ priv fn about_text(before: Moment, now: Moment) -> Vec<str> {
         parts.push(about_movement(before, now))
         parts.push(about_selection(before, now))
     }
+    if has_searched || now.matches != before.matches { parts.push(now.matches.clone()) }
     let is_other_line = now.buffer != before.buffer || now.line != before.line
     if is_other_line || now.hidden_lines != before.hidden_lines { parts.push(about_fold(before, now)) }
     // While somebody types, each letter can make another problem.
