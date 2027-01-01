@@ -1,0 +1,133 @@
+namespace iv
+
+/// A window of 100 × 80 pixels with an image of 1000 × 400, which is 7.6 % large when all of it is visible.
+priv fn editor_with_image(width: u64 = 1000, height: u64 = 400) -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.resize(10, 10)
+    editor.open("a.png")
+    editor.receive(found(width, height))
+    editor.order_images(CELL)
+    editor.requests.clear()
+    editor
+}
+
+priv const CELL: PixelSize = PixelSize { width: 10.0, height: 10.0 }
+
+priv fn found(width: u64, height: u64) -> Reply {
+    .ImageFound { buffer: 2, file: ImageFile { format: "PNG", width, height, size: 2000 } }
+}
+
+/// Where the whole image is now: the place of its first pixel, and how large it is.
+priv fn place_now(mut editor: Editor) -> ImagePlace {
+    let assert .Some(file) = editor.viewing.images[0].file
+    image_place(mut editor.viewing.views[0], file, PixelSize { width: 100.0, height: 80.0 })
+}
+
+test "an image first shows all of itself, in the middle and with a little room around it" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        assert place_now(mut editor) == ImagePlace { left: 12.0, top: 25.0, scale: 0.076 }
+    }
+}
+
+test "a small image isn't enlarged" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image(20, 10)
+        assert place_now(mut editor) == ImagePlace { left: 40.0, top: 35.0, scale: 1.0 }
+    }
+}
+
+test "digits set the size, and 0 shows all of it again" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "1")
+        assert place_now(mut editor) == ImagePlace { left: -450.0, top: -160.0, scale: 1.0 }
+        press_all(mut editor, "3")
+        assert editor.image_percent(1) == .Some(300)
+        press_all(mut editor, "0")
+        assert place_now(mut editor).left == 12.0
+    }
+}
+
+test "+ and - go through the same steps" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        let sizes: Vec<u64> = []
+        for key in ["+", "+", "=", "-", "-", "-", "-"] {
+            press_all(mut editor, key)
+            sizes.push(editor.image_percent(1) ?? 0)
+        }
+        assert sizes == [10, 15, 20, 15, 10, 8, 8]
+    }
+}
+
+test "the keys of Vim move, and never leave the image" {
+    provide { Plugins.Last } {
+        let cases = [
+            ("l", -463.0f64, -160.0f64), ("hh", -425.0, -160.0), ("j", -450.0, -170.0), ("k", -450.0, -150.0), ("<C-d>", -450.0, -200.0)
+            ("<Right><Down>", -463.0, -170.0), ("gg", -450.0, 0.0), ("G", -450.0, -320.0), ("Gjjj", -450.0, -320.0)
+            // The way back starts at the edge, however often somebody has pressed `j` there.
+            ("Gjjjk", -450.0, -310.0), ("<C-f><C-f><C-f><C-f>", -450.0, -320.0)
+        ]
+        for (keys, left, top) in cases {
+            let editor = editor_with_image()
+            press_all(mut editor, "1$keys")
+            let place = place_now(mut editor)
+            assert (keys.clone(), place.left, place.top) == (keys.clone(), left, top)
+        }
+    }
+}
+
+test "zooming with the mouse keeps what is under it in its place" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "1")
+        // The mouse is at 30, 20, and the image starts at -450, -160. So this is the pixel 480, 180.
+        editor.handle(.ZoomImage { window: 1, direction: .Up, x: 30.0, y: 20.0 })
+        assert editor.image_percent(1) == .Some(200)
+        assert place_now(mut editor) == ImagePlace { left: 30.0 - 2.0 * 480.0, top: 20.0 - 2.0 * 180.0, scale: 2.0 }
+    }
+}
+
+test "the mouse drags the image" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "1")
+        editor.handle(.MoveImage { window: 1, x: 7.0, y: -3.0 })
+        assert place_now(mut editor) == ImagePlace { left: -457.0, top: -157.0, scale: 1.0 }
+    }
+}
+
+test "keys that would change a text say that there is none" {
+    provide { Plugins.Last } {
+        for key in ["i", "x", "p", "v", "u", ".", "Q"] {
+            let editor = editor_with_image()
+            press_all(mut editor, key)
+            assert (key.clone(), editor.message.starts_with("This is an image."), editor.vim.mode) == (key.clone(), true, vim.Mode.Normal)
+            assert editor.buffers[editor.current()].text.len() == 0
+        }
+    }
+}
+
+test "commands and the keys for windows work as in a text" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        press_all(mut editor, "<C-w>v")
+        assert editor.windows.len() == 2
+        press_all(mut editor, ":q<CR>")
+        assert editor.windows.len() == 1
+        press_all(mut editor, "<C-g>")
+        assert editor.message.ends_with("a.png, PNG, 1000 × 400 pixels")
+        press_all(mut editor, "ZZ")
+        assert editor.quitting == .Now
+    }
+}
+
+test "somebody who was typing and clicks on an image isn't typing any more" {
+    provide { Plugins.Last } {
+        let editor = editor_with_image()
+        editor.vim.mode = .Insert
+        press_all(mut editor, "j")
+        assert editor.vim.mode == .Normal
+    }
+}
