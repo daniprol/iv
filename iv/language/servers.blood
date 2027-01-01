@@ -72,6 +72,8 @@ pub enum ServerState {
     Ready
     /// It is busy with something large, such as reading the whole project.
     Busy { percentage: Option<u64> }
+    /// It could run code of the project, and waits until somebody trusts that.
+    Untrusted
     /// None of its programs is installed.
     Missing
     /// It has ended several times by itself, and we don't start it again. `problem` is the last thing that it said.
@@ -152,6 +154,12 @@ pub fn Editor.has_server(editor: Editor, buffer: u64) -> bool {
     editor.language.followed.any { text => text.buffer == buffer && !text.servers.is_empty() }
 }
 
+/// Whether a server of this buffer waits until somebody trusts its project.
+priv fn waits_for_trust(editor: Editor, buffer: u64) -> bool {
+    let .Some(text) = editor.language.followed.find({ text => text.buffer == buffer }) else { return false }
+    editor.language.servers.any { server => server.state is .Untrusted && text.servers.contains(server.name) }
+}
+
 /// What the servers of a buffer can say while somebody types. Empty until they are ready.
 priv fn typing_help(editor: Editor, buffer: u64) -> TypingHelp {
     let all = TypingHelp {}
@@ -171,13 +179,16 @@ priv fn typing_help(editor: Editor, buffer: u64) -> TypingHelp {
 /// Whether a server looks at this buffer, or is about to. Then there is room for signs of problems before the first one comes.
 priv fn can_have_problems(editor: Editor, buffer: u64) -> bool {
     let .Some(text) = editor.language.followed.find({ text => text.buffer == buffer }) else { return false }
-    editor.language.servers.any { server => !(server.state is .Missing) && text.servers.contains(server.name) }
+    editor.language.servers.any { server => !(server.state is .Missing | .Untrusted) && text.servers.contains(server.name) }
 }
 
 /// A worker has news about a server.
 priv fn take_server_state(mut editor: Editor, move news: ServerStatus) {
     if news.state is .Failed { problem } {
         editor.show_problem("${news.name} has stopped. $problem".trim())
+    }
+    if news.state is .Untrusted {
+        editor.show_problem("${news.name} can run code of this project. If you trust the project, start it with :trust")
     }
     if news.state == .Ready { ask_hints_again(mut editor) }
     for status in mut editor.language.servers {

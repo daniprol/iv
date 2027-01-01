@@ -61,21 +61,25 @@ def tell_problems(document):
     send({"method": "textDocument/publishDiagnostics", "params": {"uri": document["uri"], "diagnostics": problems}})
 
 
-def start(iv, folder, way="works"):
-    """Opens a file for which our server is responsible. iv starts the program with this name for a file in Go."""
-    program = folder / "bin" / "gopls"
+def start(iv, folder, way="works", name="gopls", file="main.go"):
+    """Opens a file for which our server is responsible, since its program has the name that iv knows for such a file."""
+    program = folder / "bin" / name
     program.parent.mkdir()
     program.write_text(
         f"#!{sys.executable}\nimport sys\nsys.path[:0] = {sys.path!r}\nimport language_servers\nlanguage_servers.serve({way!r})\n"
     )
     program.chmod(0o755)
     (folder / "go.mod").write_text("module fake\n")
-    (folder / "main.go").write_text(TEXT)
+    (folder / file).write_text(TEXT)
     (folder / "other.go").write_text("first\none\n")
+    return open_file(iv, folder, file)
+
+
+def open_file(iv, folder, file):
     path = os.environ["PATH"]
-    os.environ["PATH"] = f"{program.parent}:{path}"
+    os.environ["PATH"] = f"{folder / 'bin'}:{path}"
     try:
-        session = Session(iv, ["main.go"], folder)
+        session = Session(iv, [file], folder)
     finally:
         os.environ["PATH"] = path
     session.wait_for("one two")
@@ -158,4 +162,21 @@ def test_starts_a_server_again_after_a_crash(iv, folder):
     session.type(":servers\r")
     session.wait_for("has stopped. the server has a fault")
     session.type("\x1b")
+    quit_without_saving(session)
+
+
+def test_asks_before_a_server_runs_code_of_a_project(iv, folder):
+    (folder / "Cargo.toml").write_text("")
+    session = start(iv, folder, name="rust-analyzer", file="main.rs")
+    session.wait_for("rust-analyzer can run code of this project.")
+    session.type("K")
+    session.wait_for("rust-analyzer waits until you trust this project with :trust.")
+    assert "1 error" not in session.screen.text()
+    session.type(":trust\r")
+    session.wait_for("1 error")
+    quit_without_saving(session)
+    # The next time it starts at once.
+    session = open_file(iv, folder, "main.rs")
+    session.wait_for("1 error")
+    assert "trust" not in session.screen.text()
     quit_without_saving(session)

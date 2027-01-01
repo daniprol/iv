@@ -3,7 +3,7 @@
 
 See mistakes while you type, go to where a name is defined, and rename it in the whole project.
 
-Install the language server for your language, and open a file. There is nothing to set up. `:servers` says whether it runs, and how to get one that you don't have.
+Install the language server for your language, and open a file. Most start at once, and some [ask first](#servers-that-run-code-of-the-project). `:servers` says whether it runs, and how to get one that you don't have.
 
 | Keys | Command | Do |
 |:--|:--|:--|
@@ -86,7 +86,15 @@ What you leave out stays as it is. To never start a server:
 iv.lsp.enable("gopls", false)
 ```
 
-**Servers start by themselves, and some run code of the project.** rust-analyzer, for example, runs its build scripts. Switch the server off before you open a project that you don't trust.
+## Servers that run code of the project
+
+Some servers build a project to understand it, and then the project decides what runs on your computer. rust-analyzer, for example, runs its build scripts. So iv asks before it starts such a server.
+
+If you trust the project, type `:trust`. iv remembers it, for this project only. If you don't, do nothing: you can read and change the files as always, only without this server.
+
+These only read the project, so they start at once: the servers for Bash, Blood, CSS, Go, HTML, JSON, Python, TypeScript 7 and YAML. All others wait for `:trust`, also those that you add.
+
+`:trust` also allows the project's [settings](settings.md#settings-for-one-project), if it has some.
 
 ## Types between the letters
 
@@ -98,7 +106,7 @@ Then iv shows the types of variables and the names of parameters inside the line
 
 ## When a server doesn't work
 
-1. `:servers` says what each one does: ready, busy, not installed, or stopped, and why.
+1. `:servers` says what each one does: ready, busy, waiting for `:trust`, not installed, or stopped, and why.
 2. `:restartservers` starts those of your file again.
 
 A server that crashes starts again by itself, a few times. One that hangs doesn't slow iv down; you only get no answers.

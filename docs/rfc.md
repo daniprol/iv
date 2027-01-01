@@ -206,6 +206,7 @@ local text = iv.fs.read("notes.txt")   -- looks like waiting, but the editor goe
   call. luna is about as fast as the original Lua, and far slower than LuaJIT on arithmetic.
 - **Plugins are trusted**, as in Neovim: what you install can read your files. A project's own `.iv.lua` only runs after you
   have allowed it, and again after it changes.
+- **Projects are not.** A language server that runs code of the project, such as rust-analyzer, starts only after `:trust`. `workers/servers/trust.blood` has the list of those that only read.
 
 ### Changing the Lua
 

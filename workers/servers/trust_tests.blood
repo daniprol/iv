@@ -1,0 +1,35 @@
+namespace workers
+
+/// Servers with one that could run code of `/work`. It is installed, and somebody has just opened a file.
+priv fn servers_to_trust() -> Servers needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/bin")?
+    std.sys.write_text("/bin/rust-analyzer", "")?
+    let setup = iv.LanguageServer { name: "rust", commands: [["rust-analyzer"]], filetypes: ["rust"] }
+    let servers = Servers { trusted_path: .Some("/state/iv/trusted_projects.json"), program_folders: ["/bin"] }
+    let text = edit.Text.from_str("")
+    take_request(mut servers, .StartServers { buffer: 2, path: "/work/a.rs", language: "rust", revision: 0, text, servers: [setup] })
+    servers
+}
+
+test "a server that runs code waits, and the answer counts for this project only" {
+    provide { std.sys.MemFs } {
+        let servers = servers_to_trust()?
+        assert is_installed(servers, "rust-analyzer") && !is_installed(servers, "clangd")
+        assert needs_trust(servers, "rust-analyzer", "/work") && !needs_trust(servers, "gopls", "/work")
+        servers.all[0].stage = .Untrusted
+        let .Nobody { problem } = who_answers(servers, 0, .Hover { position: 0 }) else { assert false }
+        assert problem == "rust waits until you trust this project with :trust."
+        take_request(mut servers, .TrustProject { buffer: 2 })
+        assert servers.all[0].stage == .Wanted && !needs_trust(servers, "rust-analyzer", "/work")
+        assert needs_trust(servers, "rust-analyzer", "/work/inside") && needs_trust(servers, "rust-analyzer", "/")
+    }
+}
+
+test "a broken list trusts nobody" {
+    provide { std.sys.MemFs } {
+        let servers = servers_to_trust()?
+        std.sys.Fs.make_dir_all("/state/iv")?
+        std.sys.write_text("/state/iv/trusted_projects.json", "[\"/work\"")?
+        assert needs_trust(servers, "rust-analyzer", "/work")
+    }
+}

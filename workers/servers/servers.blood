@@ -5,6 +5,7 @@
 ///
 /// - `processes.blood` starts the programs, and moves bytes between them and us.
 /// - `server.blood` has what we know of one server, and `texts.blood` the texts that they follow.
+/// - `trust.blood` holds back servers that run code of a project, until somebody trusts it.
 /// - `questions.blood` passes on what the editor asks, and `answers.blood` makes something of the answer that the editor understands.
 /// - `messages.blood` has what servers tell and ask on their own, and `problems.blood` the errors and warnings that they find.
 ///
@@ -18,6 +19,10 @@ priv struct Servers {
     /// Questions for servers that are still starting.
     waiting: Vec<WaitingQuestion> = []
     replies: Vec<iv.Reply> = []
+    /// The list of projects that somebody trusts. Nothing if there is no folder for it.
+    trusted_path: Option<str> = .None
+    /// Where programs are: the folders in `PATH`.
+    program_folders: Vec<str> = []
     /// The number of our own process.
     process: u32 = 0
     /// How long this thread runs already. It is the same during one round.
@@ -26,9 +31,11 @@ priv struct Servers {
 
 /// Answers requests until the channel is closed and empty.
 priv fn look_after_servers(
-    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let servers = Servers { process: std.sys.Process.pid() }
+    let servers = Servers {
+        process: std.sys.Process.pid(), trusted_path: folders.trusted_projects.clone(), program_folders: folders.programs.clone()
+    }
     let processes = Vec.new_linear<ServerProcess>()
     let started = std.time.Timer.start()
     while true {
@@ -63,6 +70,7 @@ priv fn take_request(mut servers: Servers, request: iv.Request) needs { std.sys.
             take_question_of_editor(mut servers, WaitingQuestion { question, buffer, what: what.clone(), asked_ms: servers.now_ms })
         }
         .RestartServers { buffer } => restart(mut servers, buffer)
+        .TrustProject { buffer } => trust_projects(mut servers, buffer)
         // `work` gives us only those above.
         _ => {}
     }
