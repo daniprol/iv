@@ -4,13 +4,22 @@
 /// keys, commands or file types isn't loaded at the start, but when somebody uses one of them. Until then it is only an entry in
 /// this list, a keymap and a command, so that many plugins don't make iv start later.
 ///
-/// This package only decides when to load a plugin. `script/lua/modules.blood` runs its files, and `workers/pack` gets it from Git.
+/// This file only decides when to load a plugin. `script/lua/modules.blood` runs its files, and `workers/pack` gets it from Git.
 namespace iv
 
 pub struct Pack {
     pub plugins: Vec<LuaPlugin> = []
     /// The function of a script that loads a plugin. Its argument is the name.
     pub loader: u64 = 0
+    /// Where plugins from Git are. Empty if there is no place for them.
+    pub folder: str = ""
+    pub lock_file: str = ""
+    /// What `:pluginupdate` has found. Nothing if nobody has looked yet.
+    pub updates: Option<Vec<PluginUpdate>> = .None
+    /// Somebody wants the updates as soon as they are found.
+    priv takes_updates: bool = false
+    /// What `:pluginclean` has found, and its `!` may delete.
+    priv unused: Vec<str> = []
     /// What has made us load a plugin. It happens again when the plugin is there.
     priv first_uses: Vec<FirstUse> = []
     /// The workers haven't heard of all plugins yet.
@@ -31,15 +40,17 @@ pub struct LuaPlugin {
     pub commands: Vec<str> = []
     pub filetypes: Vec<str> = []
     pub state: PluginState = .Waiting
+    /// What went wrong, if something did. The plugin may work all the same, for example if only an update failed.
+    pub problem: Option<str> = .None
 }
 
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum PluginState {
     /// Not loaded yet.
     Waiting
     Loading
     Loaded
-    Failed { problem: str }
+    Failed
 }
 
 priv struct FirstUse { plugin: str, what: Use }
@@ -116,7 +127,9 @@ pub fn Editor.start_plugin(mut editor: Editor, name: str) -> bool {
 /// The files of a plugin have run, or failed with `problem`. What somebody did to load it happens now.
 pub fn Editor.finish_plugin(mut editor: Editor, name: str, problem: Option<str>) {
     let .Some(index) = editor.pack.plugins.find_index { plugin => plugin.name == name } else { return }
-    editor.pack.plugins[index].state = if problem is .Some(text) { .Failed { problem: text.clone() } } else { .Loaded }
+    editor.pack.plugins[index].state = if problem is .Some(_) { .Failed } else { .Loaded }
+    editor.pack.plugins[index].problem = problem.clone()
+    refresh_page(mut editor, PLUGINS_PAGE)
     for use_ in move std.mem.take(mut editor.pack.first_uses) {
         if use_.plugin != name {
             editor.pack.first_uses.push(use_)
@@ -155,18 +168,34 @@ pub fn Editor.tell_of_open_files(mut editor: Editor, first_handler: u64) {
 @derive(Eq, Show)
 pub struct WantedPlugin { pub name: str, pub folder: str, pub source: Option<str>, pub version: Option<str> }
 
+/// `problem` is for the user, and names the plugin: `Can't get the plugin comment: no such repository.`
+@derive(Eq, Show)
+pub struct FailedPlugin { pub name: str, pub problem: str }
+
 /// Call this when new plugins may have come. It loads those for files that are open, and asks the workers whether all are there, in
-/// the version of the lock file. `folder` is where those from Git are.
-pub fn Editor.check_plugins(mut editor: Editor, folder: str, lock_file: str) {
+/// the version of the lock file.
+pub fn Editor.check_plugins(mut editor: Editor) {
     if !editor.pack.is_new { return }
     editor.pack.is_new = false
     let open = editor.buffers.map { buffer => buffer.id }
     for buffer in open { load_for_file(mut editor, buffer) }
     tell_taken_commands(mut editor)
-    let wanted = editor.pack.plugins.map { plugin =>
+    refresh_page(mut editor, PLUGINS_PAGE)
+    ask_to_check(mut editor, [])
+}
+
+/// Asks for plugins that are missing, and for these updates.
+priv fn ask_to_check(mut editor: Editor, move updates: Vec<PluginUpdate>) {
+    let Pack { folder, lock_file, .. } = editor.pack
+    editor.requests.push(.CheckPlugins {
+        wanted: wanted_plugins(editor.pack), updates, folder: folder.clone(), lock_file: lock_file.clone()
+    })
+}
+
+priv fn wanted_plugins(pack: Pack) -> Vec<WantedPlugin> {
+    pack.plugins.map { plugin =>
         WantedPlugin { name: plugin.name.clone(), folder: plugin.folder.clone(), source: plugin.source.clone(), version: plugin.version.clone() }
     }
-    editor.requests.push(.CheckPlugins { wanted, folder: folder.clone(), lock_file: lock_file.clone() })
 }
 
 /// A command of iv with the same name comes first, so the one of the plugin would never run. This looks at all plugins at once, because
@@ -190,19 +219,18 @@ priv fn tell_missing(mut editor: Editor, names: Vec<str>) {
 }
 
 /// The folders of these plugins are new or have changed.
-priv fn take_plugins(mut editor: Editor, changed: Vec<str>, problems: Vec<str>) {
+priv fn take_plugins(mut editor: Editor, changed: Vec<str>, failed: Vec<FailedPlugin>, problem: Option<str>) {
     if !changed.is_empty() {
         editor.message = ""
         // Your settings may use them everywhere, so the simplest thing that always works is to run everything again.
         editor.script_calls.push(.Reload { done: "Got ${in_words(changed)}." })
     }
+    let problems = failed.map { plugin => plugin.problem.clone() }
+    if problem is .Some(text) { problems.push(text.clone()) }
     if !problems.is_empty() { editor.show_problem(std.text.join(problems, " ")) }
-}
-
-/// `a, b and c`, or `7 plugins` if there are many.
-priv fn in_words(names: Vec<str>) -> str {
-    if names.len() > 4 { return "${names.len()} plugins" }
-    if names.len() < 2 { return std.text.join(names, "") }
-    let last = names.len() - 1
-    "${std.text.join(names.slice(0, last), ", ")} and ${names[last]}"
+    for plugin in failed {
+        let .Some(index) = editor.pack.plugins.find_index { other => other.name == plugin.name } else { continue }
+        editor.pack.plugins[index].problem = .Some(plugin.problem.clone())
+    }
+    refresh_page(mut editor, PLUGINS_PAGE)
 }

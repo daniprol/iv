@@ -31,7 +31,7 @@ priv fn comment(folder: str, version: Option<str> = .None) -> iv.WantedPlugin {
 @derive(Eq, Show)
 priv struct Checked { missing: Vec<str> = [], changed: Vec<str> = [], problems: Vec<str> = [] }
 
-priv fn check(folder: str, wanted: Vec<iv.WantedPlugin>) -> Checked
+priv fn check(folder: str, wanted: Vec<iv.WantedPlugin>, updates: Vec<iv.PluginUpdate> = []) -> Checked
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
@@ -39,14 +39,15 @@ priv fn check(folder: str, wanted: Vec<iv.WantedPlugin>) -> Checked
     defer { let _ = std.sync.Mutex.into_inner(move programs) }
     let replies = std.sync.Channel.unbounded<iv.Reply>()
     defer std.sync.Channel.release(replies)
-    check_plugins(wanted, "$folder/plugins", "$folder/plugins.lock", stopped, programs, replies, { => })
+    check_plugins(wanted, updates, "$folder/plugins", "$folder/plugins.lock", stopped, programs, replies, { => })
     let checked = Checked {}
     while next_reply(replies) is .Some(reply) {
         match move reply {
             .PluginsMissing { names } => checked.missing = move names
-            .PluginsChecked { changed, problems } => {
+            .PluginsChecked { changed, failed, problem } => {
                 checked.changed = move changed
-                checked.problems = move problems
+                checked.problems = failed.map { plugin => plugin.problem.clone() }
+                if problem is .Some(text) { checked.problems.push(text.clone()) }
             }
             _ => assert false
         }

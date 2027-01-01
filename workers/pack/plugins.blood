@@ -9,34 +9,63 @@ priv const AT_THE_SAME_TIME: u64 = 8
 /// Another iv may be getting the same plugins. We look this often whether it is done.
 priv const LOCK_PAUSE_MS: i64 = 200
 
-/// Answers `PluginsChecked`, and before that `PluginsMissing` if there is something to do.
-priv fn check_plugins(
-    wanted: Vec<iv.WantedPlugin>, folder: str, lock_file: str, stopped: std.sync.Mutex<Stopped>,
-    programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+/// Answers the requests that are about plugins.
+priv fn look_after_plugins(
+    request: iv.Request, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>,
+    from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
-    let problems: Vec<str> = []
-    for plugin in wanted {
-        if plugin.source is .None && !exists(plugin.folder) { problems.push("There is no folder ${plugin.folder} for a plugin.") }
+    if request is .CheckPlugins { wanted, updates, folder, lock_file } {
+        check_plugins(wanted, updates, folder, lock_file, stopped, programs, from_workers, wake)
+    } else if request is .FindPluginUpdates { wanted, folder } {
+        reply(find_updates(wanted, folder, stopped, folders_of_programs(NO_JOB, stopped, programs)), from_workers, wake)
+    } else if request is .FindUnusedPlugins { used, folder } {
+        reply(.UnusedPluginsFound { names: unused_plugins(used, folder) }, from_workers, wake)
+    } else if request is .DeletePlugins { names, folder, lock_file } {
+        reply(delete_plugins(names, folder, lock_file, stopped, folders_of_programs(NO_JOB, stopped, programs)), from_workers, wake)
     }
-    let locked = read_locked(lock_file) catch {
-        PluginProblem { text } => {
-            reply(.PluginsChecked { changed: [], problems: [text] }, from_workers, wake)
-            return
-        }
-    }
-    let missing = wanted.filter { plugin => plugin.source is .Some(_) && !is_right(plugin, locked) }
-    let changed: Vec<str> = []
-    if !missing.is_empty() {
-        reply(.PluginsMissing { names: missing.map { plugin => plugin.name.clone() } }, from_workers, wake)
-        changed = get_plugins(missing, folder, lock_file, stopped, folders_of_programs(NO_JOB, stopped, programs), mut problems)
-    }
-    reply(.PluginsChecked { changed, problems }, from_workers, wake)
 }
 
-/// Whether a plugin is there, with the commit of the lock file.
-priv fn is_right(plugin: iv.WantedPlugin, locked: Vec<iv.LockedPlugin>) -> bool needs { std.sys.Fs } {
-    let commit = commit_in(plugin.folder)
-    commit is .Some(_) && commit == iv.locked_commit(locked, plugin)
+/// What `PluginsChecked` says.
+@derive(Eq, Show)
+priv struct CheckResult { changed: Vec<str> = [], failed: Vec<iv.FailedPlugin> = [], problem: Option<str> = .None }
+
+priv fn CheckResult.add_failed(mut result: CheckResult, name: str, move problem: str) {
+    result.failed.push(iv.FailedPlugin { name: name.clone(), problem })
+}
+
+/// Answers `PluginsChecked`, and before that `PluginsMissing` if there is something to do.
+priv fn check_plugins(
+    wanted: Vec<iv.WantedPlugin>, updates: Vec<iv.PluginUpdate>, folder: str, lock_file: str, stopped: std.sync.Mutex<Stopped>,
+    programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let result = CheckResult {}
+    for plugin in wanted {
+        if plugin.source is .None && !exists(plugin.folder) { result.add_failed(plugin.name, "There is no folder ${plugin.folder} for a plugin.") }
+    }
+    try {
+        let locked = read_locked(lock_file)?
+        let missing = wanted.filter { plugin => plugin.source is .Some(_) && !is_right(plugin, wanted_commit(plugin, updates, locked)) }
+        if !missing.is_empty() {
+            reply(.PluginsMissing { names: missing.map { plugin => plugin.name.clone() } }, from_workers, wake)
+            get_plugins(missing, updates, folder, lock_file, stopped, folders_of_programs(NO_JOB, stopped, programs), mut result)?
+        }
+    } catch {
+        PluginProblem { text } => result.problem = .Some(text)
+        std.sys.IoError { path, kind, .. } => result.problem = .Some("Can't get plugins: $path: ${reason(kind)}.")
+    }
+    let CheckResult { changed, failed, problem } = move result
+    reply(.PluginsChecked { changed, failed, problem }, from_workers, wake)
+}
+
+/// Which commit a plugin should have. Nothing stands for the newest one.
+priv fn wanted_commit(plugin: iv.WantedPlugin, updates: Vec<iv.PluginUpdate>, locked: Vec<iv.LockedPlugin>) -> Option<str> {
+    if updates.find({ update => update.name == plugin.name }) is .Some(update) { return .Some(update.commit.clone()) }
+    iv.locked_commit(locked, plugin)
+}
+
+/// Whether a plugin is there, with this commit.
+priv fn is_right(plugin: iv.WantedPlugin, commit: Option<str>) -> bool needs { std.sys.Fs } {
+    commit is .Some(_) && commit_in(plugin.folder) == commit
 }
 
 /// The commit whose files are in a folder. We never use a branch there, so Git has the commit itself in this file.
@@ -57,35 +86,30 @@ priv fn read_locked(lock_file: str) -> Vec<iv.LockedPlugin> needs { std.sys.Fs }
     }
 }
 
-/// Gets these plugins, and writes down their commits. Answers the names of those that have other files now.
+/// Gets these plugins, and writes down their commits.
 priv fn get_plugins(
-    missing: Vec<iv.WantedPlugin>, folder: str, lock_file: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
-    mut problems: Vec<str>,
-) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    missing: Vec<iv.WantedPlugin>, updates: Vec<iv.PluginUpdate>, folder: str, lock_file: str, stopped: std.sync.Mutex<Stopped>,
+    programs: ProgramFolders, mut result: CheckResult,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { PluginProblem, std.sys.IoError } {
     let before = missing.map { plugin => commit_in(plugin.folder) }
-    let changed: Vec<str> = []
-    try {
-        std.sys.Fs.make_dir_all(folder)?
-        let .Some(lock) = move wait_for_lock("$folder/.lock", stopped)? else { return [] }
-        defer std.sys.Fs.Lock.release(move lock)
-        // Another iv may have written it while we waited.
-        let locked = read_locked(lock_file)?
-        let results = std.tasks.for_n_bounded(missing.len(), AT_THE_SAME_TIME) { i => get_plugin(missing[i], locked, stopped, programs) }
-        for i in 0..missing.len() {
-            match results[i] {
-                .Ready { commit } => {
-                    if before[i] != .Some(commit.clone()) { changed.push(missing[i].name.clone()) }
-                    lock_plugin(mut locked, missing[i], commit)
-                }
-                .Failed { problem } => problems.push("Can't get the plugin ${missing[i].name}: $problem")
-            }
-        }
-        if write_text(lock_file, iv.write_lock_file(locked)) is .Failed { problem } { problems.push(problem) }
-    } catch {
-        PluginProblem { text } => problems.push(text)
-        std.sys.IoError { path, kind, .. } => problems.push("Can't get plugins: $path: ${reason(kind)}.")
+    std.sys.Fs.make_dir_all(folder)?
+    let .Some(lock) = move wait_for_lock("$folder/.lock", stopped)? else { return }
+    defer std.sys.Fs.Lock.release(move lock)
+    // Another iv may have written it while we waited.
+    let locked = read_locked(lock_file)?
+    let results = std.tasks.for_n_bounded(missing.len(), AT_THE_SAME_TIME) { i =>
+        get_plugin(missing[i], wanted_commit(missing[i], updates, locked), stopped, programs)
     }
-    changed
+    for i in 0..missing.len() {
+        match results[i] {
+            .Ready { commit } => {
+                if before[i] != .Some(commit.clone()) { result.changed.push(missing[i].name.clone()) }
+                lock_plugin(mut locked, missing[i], commit)
+            }
+            .Failed { problem } => result.add_failed(missing[i].name, "Can't get the plugin ${missing[i].name}: $problem")
+        }
+    }
+    if write_text(lock_file, iv.write_lock_file(locked)) is .Failed { problem } { fail PluginProblem { text: problem.clone() } }
 }
 
 /// Waits until no other iv gets plugins. Nothing means that our iv ends.
@@ -113,11 +137,10 @@ priv fn lock_plugin(mut locked: Vec<iv.LockedPlugin>, plugin: iv.WantedPlugin, c
 priv enum GetResult { Ready { commit: str }, Failed { problem: str } }
 
 priv fn get_plugin(
-    plugin: iv.WantedPlugin, locked: Vec<iv.LockedPlugin>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
+    plugin: iv.WantedPlugin, commit: Option<str>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
 ) -> GetResult needs { std.sys.Fs, std.sys.Process } {
-    if is_right(plugin, locked) { return .Ready { commit: commit_in(plugin.folder) ?? "" } }
+    if is_right(plugin, commit) { return .Ready { commit: commit_in(plugin.folder) ?? "" } }
     try {
-        let commit = iv.locked_commit(locked, plugin)
         let folder = plugin.folder
         if exists(folder) && is_from(folder, plugin.source.clone() ?? "", stopped, programs)? {
             take_version(folder, plugin.version, commit, stopped, programs)?
@@ -138,13 +161,22 @@ priv fn get_plugin(
 priv fn is_from(folder: str, source: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> bool
     needs { std.sys.Fs, std.sys.Process } fails { PluginProblem, std.sys.IoError } {
     if !exists("$folder/.git") { fail PluginProblem { text: "there is something else in $folder." } }
-    if !run_git(folder, ["status", "--porcelain"], stopped, programs)?.is_empty() {
+    if has_changes(folder, stopped, programs)? {
         fail PluginProblem { text: "you have changed its files in $folder. Copy them somewhere else, and delete that folder." }
     }
     let address = run_git(folder, ["remote", "get-url", "origin"], stopped, programs)?.trim()
     if address == source { return true }
     std.sys.Fs.remove_tree(folder)?
     false
+}
+
+/// Whether somebody has changed files of a plugin, or even made a commit there. Git keeps a list of where each commit that was ever
+/// in the folder came from, and only those made there say `commit`.
+priv fn has_changes(folder: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { PluginProblem } {
+    if !run_git(folder, ["status", "--porcelain"], stopped, programs)?.is_empty() { return true }
+    let commits = run_git(folder, ["log", "--walk-reflogs", "--grep-reflog=^commit", "--max-count=1", "--format=%h"], stopped, programs)?
+    !commits.trim().is_empty()
 }
 
 priv fn download(
