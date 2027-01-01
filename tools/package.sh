@@ -12,7 +12,14 @@ case "$(uname -s) $(uname -m)" in
     "Darwin arm64")
         system=macos-arm64
         blood build app.main --release -o "$folder/bin/iv"
-        blood build app_window.main --release -o "$folder/bin/iv-window" ;;
+        blood build app_window.main --release -o target/iv-window
+        tools/make_app.sh target/iv-window "$folder"
+        # Not a link, because macOS would not see that the program belongs to the app.
+        cat >"$folder/bin/iv-window" <<'SCRIPT'
+#!/bin/sh
+exec "$HOME/Applications/iv.app/Contents/MacOS/iv-window" "$@"
+SCRIPT
+        chmod +x "$folder/bin/iv-window" ;;
     # With musl, everything is inside the program, so it runs on every Linux, old or new. Without BLOOD_CPU=generic, it
     # would need a processor from about 2013 or later. There is no iv-window: it needs libraries that few computers have.
     "Linux x86_64")
@@ -34,9 +41,11 @@ if [ -f /usr/share/doc/musl-dev/copyright ]; then cp /usr/share/doc/musl-dev/cop
 version=$("$folder/bin/iv" --version)
 version=${version#iv }
 archive=iv-$version-$system.tar.gz
-tar -czf "$folder/$archive" -C "$folder" bin licences
 cp install.sh "$folder/"
 cd "$folder"
+set -- bin licences
+if [ -d iv.app ]; then set -- "$@" iv.app; fi
+tar -czf "$archive" "$@"
 # macOS has `shasum`, and most of Linux has `sha256sum`.
 if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi >checksums.txt
 cat checksums.txt
