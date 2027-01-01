@@ -1,0 +1,67 @@
+/// The plugin as iv sees it: what it hears of, and what it does then.
+namespace git_signs
+
+/// The name of our signs and of our comparison.
+priv const NAME: str = "git_signs"
+
+pub layer Plugin: iv.Plugins needs { iv.Plugins } {
+    // What a layer remembers has to be in a mutex. There is only one thread here, so nobody ever waits for it.
+    let state: std.sync.Mutex<State> = std.sync.Mutex.new(State {})
+
+    fn on_key(mut editor: iv.Editor, key: vim.Key) -> bool { iv.Plugins.on_key(mut editor, key) }
+
+    fn on_event(mut editor: iv.Editor, event: iv.Event) -> () {
+        state.with { mut state => hear(mut state, mut editor, event) }
+        iv.Plugins.on_event(mut editor, event)
+    }
+}
+
+priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
+    match event {
+        .Started => introduce(mut editor)
+        .Opened { buffer } => look_up(mut state, mut editor, buffer)
+        .Saved { buffer } => if is_new_to_us(state, editor, buffer) { look_up(mut state, mut editor, buffer) }
+        .Closed { buffer } => forget(mut state, mut editor, buffer)
+        .FileChanged { path } => look_again(mut state, mut editor, path)
+        .Compared { buffer, name, differences } if name == NAME => show(mut state, mut editor, buffer, differences)
+        .JobEnded { job, result } => {
+            continue_looking_up(mut state, mut editor, job, result)
+            finish_action(mut state, mut editor, job, result)
+        }
+        .Command { name, arguments } => run_command(mut state, mut editor, name, arguments.force)
+        _ => {}
+    }
+}
+
+/// Adds our commands and suggests keys.
+priv fn introduce(mut editor: iv.Editor) {
+    editor.add_command("gitnext", "Goes to the next change in this file. After the last one comes the first.")
+    editor.add_command("gitprevious", "Goes to the change before the cursor. Before the first one comes the last.")
+    editor.add_command("gitpreview", "Shows what the change at the cursor has replaced, in a box.")
+    editor.add_command("gitstage", "Stages the change at the cursor, for the next commit. With !, all changes of the file.")
+    editor.add_command("gitrestore", "Takes the change at the cursor back. With !, all changes of the file. Undo brings them back.")
+    editor.add_command("gitblame", "Shows the commit that the line of the cursor comes from.")
+    for mode in [vim.Mode.Normal, vim.Mode.Visual, vim.Mode.VisualLine, vim.Mode.VisualBlock] {
+        suggest_key(mut editor, mode, "]c", "gitnext", "To the next Git change")
+        suggest_key(mut editor, mode, "[c", "gitprevious", "To the previous Git change")
+    }
+}
+
+priv fn suggest_key(mut editor: iv.Editor, mode: vim.Mode, keys: str, command: str, description: str) {
+    editor.keymaps.set_default(iv.Keymap {
+        mode, keys: vim.keys(keys), target: .Command { line: command.clone() }, description: description.clone()
+    })
+}
+
+priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, force: bool) {
+    match name {
+        "gitnext" => act(mut state, mut editor, .Go { direction: .Next })
+        "gitprevious" => act(mut state, mut editor, .Go { direction: .Previous })
+        "gitpreview" => act(mut state, mut editor, .Preview)
+        "gitstage" => act(mut state, mut editor, .Stage { all: force })
+        "gitrestore" => act(mut state, mut editor, .Restore { all: force })
+        "gitblame" => act(mut state, mut editor, .Blame)
+        // A command of somebody else.
+        _ => {}
+    }
+}

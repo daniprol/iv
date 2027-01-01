@@ -72,6 +72,7 @@ programs, and the compiler checks that.
 | `workers` | Files, programs, search, diffs, parsing | `edit`, `iv`, `parser`, Blood's `walk` and `fuzzy` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
+| `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
 | `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
 

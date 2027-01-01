@@ -11,7 +11,7 @@ iv is at its very beginning. Today it opens a file in the terminal, moves with `
 
 ## Install
 
-The first version isn't out yet. Once it is, this line installs it on macOS and Linux, after asking:
+This line installs iv on macOS and Linux, after asking. It is an early preview, so don't use it for your only copy of something important.
 
 ```sh
 curl -fsSL https://github.com/daniprol/iv/releases/latest/download/install.sh | sh
@@ -21,7 +21,7 @@ curl -fsSL https://github.com/daniprol/iv/releases/latest/download/install.sh | 
 
 ## Try it
 
-Until then, or to change iv, build it yourself. You need macOS 15 on Apple silicon or Linux, with Clang 16 or newer. In a clone of this repository:
+To change iv, build it yourself. You need macOS 15 on Apple silicon or Linux, with Clang 16 or newer. In a clone of this repository:
 
 ```sh
 tools/install_blood.sh
@@ -63,6 +63,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `window` | The window on the desktop |
 | `main_loop` | What the terminal and the desktop do in the same way |
 | `app`, `app_window` | The programs `iv` and `iv-window`, which put them together |
+| `plugins` | Plugins in Blood that come with iv, such as the Git signs |
 
 - [docs/rfc.md](docs/rfc.md): how iv is built, and why
 - [docs/speed.md](docs/speed.md): how fast iv is, next to Neovim, Helix and Zed
