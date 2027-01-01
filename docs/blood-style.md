@@ -146,3 +146,5 @@ Found another one? Add a line.
 | Answer `.None`, `.Lines` or a stored function from an `if` or `match` | Blood doesn't know the type | Say it: `let place: Option<u64> = if ..` |
 | Match a range, `'a'..'z'` | There are no such patterns | Compare in an `if`, or list the cases |
 | Show a value when an `assert` fails | `assert` takes no message | `assert (if is_right { "" } else { details }) == ""`, because both sides of `==` are shown |
+| Keep a closure that uses a variable around it, `let short = { path => .. base .. }` | `unsupported closure` | Write it where you call it, or a `priv fn` with one more parameter |
+| Put a range into a struct or a signature, `std.Range<u64>` | The type is refused | A small struct of your own, such as `NewLines { first, end }` |

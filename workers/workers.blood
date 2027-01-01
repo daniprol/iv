@@ -19,6 +19,7 @@ pub struct Folders {
     pub settings: str = ""
     /// Where we keep whether the system was dark or light.
     priv look: Option<str> = .None
+    priv trash: Option<Trash> = .None
     priv programs: ProgramFolders = ProgramFolders {}
     /// Our own `PATH`.
     priv path: str = ""
@@ -31,6 +32,7 @@ pub fn folders() -> Folders needs { std.sys.Env } {
         recent: std.sys.state_dir().map { move folder => "$folder/iv/recent" }
         home: std.sys.Env.var("HOME") ?? "", settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
         look: std.sys.state_dir().map { move folder => "$folder/iv/look" }
+        trash: find_trash(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "", std.os.macos())
         programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
     }
 }
@@ -96,7 +98,7 @@ pub fn work(
         let newest_pause: u64 = 0
         let pause_end: Option<u64> = .None
         while next_request_before(to_workers, pause_end, newest_pause) is .Some(request) {
-            if request is .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent | .FindFile { .. } | .EndPause { .. } | .ShowNotification { .. } {
+            if request is .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent | .FindFile { .. } | .EndPause { .. } | .ShowNotification { .. } | .CheckSteps { .. } | .DoSteps { .. } {
                 if request is .EndPause { .. } { pause_end = .None }
                 let _ = waiting.try_send(move request)
                 forget_ended_tasks(mut jobs)
@@ -147,13 +149,18 @@ pub fn work(
 priv fn do_waiting_job(
     waiting: std.sync.Channel<iv.Request>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
     programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Process } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     if request is .StartJob { job, work } {
         reply(.JobEnded { job, result: do_job(job, work, stopped, programs) }, from_workers, wake)
     } else if request is .EndPause { pause } {
         reply(.PauseEnded { pause }, from_workers, wake)
+    } else if request is .CheckSteps { question, steps, to_trash } {
+        reply(check_steps(question, steps, if to_trash { folders.trash } else { .None }), from_workers, wake)
+    } else if request is .DoSteps { question, steps, to_trash } {
+        // A large copy takes a while, and here nobody has to wait for it.
+        reply(do_steps(question, steps, if to_trash { folders.trash } else { .None }), from_workers, wake)
     } else if request is .OpenDesktop { folder, path } && open_desktop(folder, path) is .Some(problem) {
         reply(.DesktopFailed { problem }, from_workers, wake)
     } else if request is .ShowNotification { notification } && show_notification(notification, stopped) {

@@ -52,6 +52,15 @@ their frame are empty there.
 Two boxes that belong together share the line between them: `shares` in `BoxPicture`. In a list of files, folders are `.Comment`, so that the names stand out.
 An empty list says why it is empty: `Nothing matches.`
 
+## Before iv changes files
+
+`:w` in a folder asks first, in a box called `folder plan`. Anything that changes files outside of the text should ask in the same way:
+
+- The title says how much happens: `Delete 1 file, rename 3 files?` One line for each file follows.
+- What people may regret comes first. Deleting is `.Removed`, a new name `.Changed`, and everything new `.Added`, as in the text.
+- Only `y` says yes, and only when somebody presses it while the box is there. Enter, macros, clicks and pastes don't.
+- `n` goes back, changes nothing, and keeps the text.
+
 ## Messages
 
 - A message is one sentence in the last line. It goes away with the next one.
