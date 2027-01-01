@@ -78,6 +78,7 @@ programs, and the compiler checks that.
 | `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
 | `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
+| `web` | iv in a web page, with files in memory | `view`, `iv`, `script`, `workers`, `parser` | the page |
 
 Everything else is a folder inside one of these. A new package needs
 a reason like "other permissions" or "other C code", not "it's a different subject".

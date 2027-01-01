@@ -1,0 +1,112 @@
+/// Files in memory. They are gone when somebody closes the page.
+namespace web
+
+/// By whole path, such as `/home/you/drip/README.md`.
+priv struct Files { texts: Map<str, str> = Map.new() }
+
+pub fn Files.write(mut files: Files, path: str, text: str) { let _ = files.texts.insert(path.clone(), text.clone()) }
+
+/// Answers requests about files and programs. Nothing means that nobody waits for an answer, or that somebody else gives it.
+pub fn Files.answer(mut files: Files, request: iv.Request) -> Option<iv.Reply> {
+    match request {
+        .ReadFile { buffer, path } => match files.texts.get_cloned(path) {
+            .Some(text) => .Some(.FileRead { buffer, text: edit.Text.from_str(text) })
+            .None => .Some(if files.has_folder(path) { files.read_folder(buffer, path) } else { .FileMissing { buffer } })
+        }
+        .ReadFolder { buffer, path } => .Some(files.read_folder(buffer, path))
+        .FindFile { paths } => .Some(.FileFound { path: paths.find { path => files.texts.contains(path) } })
+        .FindPaths { ways, window, pasted } => .Some(files.find_paths(ways, window, pasted))
+        .CheckSteps { question, .. } => .Some(.StepsChecked { question, details: [], problem: .Some(FOLDERS_STAY) })
+        .DoSteps { question, .. } => .Some(.StepsDone { question, trashed: [], problem: .Some(FOLDERS_STAY) })
+        .MakePage { version, text } => .Some(.PageMade { version, page: iv.page_from_markdown(text.to_str(), version.columns) })
+        .WriteFile { buffer, revision, path, text, format, .. } => {
+            files.write(path, text.to_str())
+            .Some(.FileWritten { buffer, revision, path: path.clone(), format })
+        }
+        .StartJob { job, work } => .Some(.JobEnded { job, result: do_job(mut files, work) })
+        .Search { search, kind, folder, query, .. } => .Some(match kind {
+            .Files => find_files(files, search, folder, query)
+            .Text => find_text(files, search, folder, query)
+        })
+        .ReadPreview { path, line } => .Some(workers.preview_of(path, line, files.texts.get_cloned(path) ?? ""))
+        // The page has no shell, and no plugins from Git.
+        .StartTerminal { buffer, .. } => .Some(.TerminalEnded { buffer, end: .NotStarted { problem: NO_PROGRAMS } })
+        .ResizeTerminal { .. } | .TypeInTerminal { .. } => .None
+        .CheckPlugins { .. } => .Some(.PluginsChecked { changed: [], failed: [], in_blood: [], problem: .None })
+        .FindPluginUpdates { .. } => .Some(.PluginUpdatesFound { updates: [], problems: [] })
+        .FindUnusedPlugins { .. } => .Some(.UnusedPluginsFound { names: [] })
+        .DeletePlugins { names, .. } => .Some(.PluginsDeleted { names: names.clone(), problems: [] })
+        // The editor doesn't ask for it here, and pastes what was copied in iv.
+        .ReadClipboard { question, .. } => .Some(.ClipboardRead { question, text: .None })
+        // Language servers are programs, and a page can't start any.
+        .AskServers { question, .. } => .Some(.ServerAnswered { question, revision: 0, answer: .Nothing })
+        .StartServers { .. } | .LeaveServers { .. } | .TellSaved { .. } | .RestartServers { .. } | .TrustProject { .. } => .None
+        .OpenDesktop { .. } => .Some(.DesktopFailed { problem: "This iv is in a web page, and can't open another window." })
+        // `workers.DirectCode` answers these.
+        .FollowCode { .. } | .FindColours { .. } | .FindObjects { .. } | .FindFolds { .. } | .FindIndents { .. } => .None
+        // The session does.
+        .Pause { .. } | .EndPause { .. } => .None
+        // Nothing survives the page, nobody else changes the files, and none of them is an image.
+        .Edited { .. } | .Closed { .. } | .KeepText { .. } | .FindLostText { .. } | .DeleteLostText { .. } | .Compare { .. }
+            | .StopComparing { .. } | .WatchFile { .. } | .UnwatchFile { .. } | .StopSearch | .MakeFolder { .. } | .FindRecent
+            | .RememberProject { .. } | .FindLook | .StopJob { .. } | .DrawImage { .. }
+            | .FileMoved { .. } | .RememberFile { .. } | .Copy { .. } | .ShowNotification { .. } => .None
+    }
+}
+
+priv const FOLDERS_STAY: str = "This iv is in a web page, where files can't get another name or go away."
+
+priv const NO_PROGRAMS: str = "This iv is in a web page, which has no programs."
+
+priv fn do_job(mut files: Files, work: iv.Job) -> iv.JobResult {
+    match work {
+        .ReadText { path } => match files.texts.get_cloned(path) {
+            .Some(text) => .Text { text }
+            .None => .Missing { problem: "Can't open $path: no such file." }
+        }
+        .ReadFirstText { paths } => {
+            for i in 0..paths.len() { if files.texts.get_cloned(paths[i]) is .Some(text) { return .FirstText { place: i, text } } }
+            .Missing { problem: "There is none of these files: ${std.text.join(paths, ", ")}." }
+        }
+        .WriteText { path, text } => {
+            files.write(path, text)
+            .Written
+        }
+        .Run { program } => .Failed { problem: "Can't run ${program.name}. $NO_PROGRAMS" }
+    }
+}
+
+/// The paths in a folder of the project, without the project itself: `src/server.ts`. With "", all of them.
+priv fn paths_in(files: Files, folder: str) -> Vec<str> {
+    let start = "$FOLDER/"
+    let paths: Vec<str> = []
+    for path in files.texts.keys_view() {
+        if !path.starts_with(start) { continue }
+        let short = path[start.len()..path.len()].clone()
+        if folder.is_empty() || short.starts_with("$folder/") { paths.push(short) }
+    }
+    paths
+}
+
+priv fn find_files(files: Files, search: u64, folder: str, query: str) -> iv.Reply {
+    let paths = paths_in(files, folder)
+    let ranking = iv.rank(query, paths, .Letters, iv.MOST_RESULTS)
+    let items: Vec<iv.PickerItem> = []
+    for i in ranking.best {
+        items.push(iv.PickerItem {
+            matched: iv.matched_parts(query, paths[i], .Letters), choice: .Open { path: "$FOLDER/${paths[i]}" }, text: paths[i].clone()
+        })
+    }
+    .SearchFound { search, items, matching: ranking.count, total: paths.len(), is_done: true }
+}
+
+priv fn find_text(files: Files, search: u64, folder: str, query: str) -> iv.Reply {
+    let paths = paths_in(files, folder)
+    let items: Vec<iv.PickerItem> = []
+    let problem = ""
+    for path in paths {
+        let whole_path = "$FOLDER/$path"
+        problem = workers.add_lines_with(query, whole_path, path, files.texts.get_cloned(whole_path) ?? "", mut items)
+    }
+    .SearchFound { search, matching: items.len(), items, total: paths.len(), is_done: true, problem }
+}
