@@ -1,0 +1,54 @@
+/// Places in a text. We count bytes from the start of the text. The protocol counts lines, and in a line the units of UTF-16, as
+/// JavaScript does: `é` is one and an emoji is two. Newer servers can count bytes instead.
+namespace lsp
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Position { pub line: u64, pub character: u64 }
+
+/// `end` is the first place after it.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Range { pub start: Position, pub end: Position }
+
+/// How a server counts in a line.
+@derive(Copy, Eq, Show)
+pub enum Counting { Bytes, Utf16 }
+
+pub fn to_lsp(text: edit.Text, position: u64, counting: Counting) -> Position {
+    let line = text.line_at(position)
+    let start = text.line_start(line)
+    let character = match counting {
+        .Bytes => position - start
+        .Utf16 => std.text.utf16_count(text.slice(start, position))
+    }
+    Position { line, character }
+}
+
+/// The position in bytes. A place that the text doesn't have becomes the nearest one before it: servers say "up to line 1000" for the
+/// whole text, and may know an older text than we do.
+pub fn from_lsp(text: edit.Text, place: Position, counting: Counting) -> u64 {
+    if place.line >= text.line_count() { return text.len() }
+    text.line_start(place.line) + column_from_lsp(text.line(place.line), place.character, counting)
+}
+
+/// The same inside one line: how many bytes are before `character`.
+pub fn column_from_lsp(line: str, character: u64, counting: Counting) -> u64 {
+    match counting {
+        .Bytes => line.floor_char_boundary(std.num.min(character, line.len()))
+        .Utf16 => {
+            let left = character
+            let at: u64 = 0
+            while at < line.len() {
+                let decoded = std.text.decode_char(line, at)
+                let units: u64 = if decoded.len == 4 { 2 } else { 1 }
+                if units > left { break }
+                left -= units
+                at += decoded.len
+            }
+            at
+        }
+    }
+}
+
+pub fn range_to_lsp(text: edit.Text, start: u64, end: u64, counting: Counting) -> Range {
+    Range { start: to_lsp(text, start, counting), end: to_lsp(text, end, counting) }
+}

@@ -1,0 +1,344 @@
+/// The list of completions, and the parameters of a call. What the server says is made up here.
+namespace iv
+
+/// Somebody types at the end of a file whose server completes, also after a `.`.
+priv fn typing_editor(text: str) -> Editor needs { Plugins } {
+    let editor = served_editor(text)
+    let typing = TypingHelp { completes: true, completion_starts: ["."], parameter_starts: ["(", ","] }
+    editor.receive(.ServerChanged { server: "gopls", folder: "", state: .Ready, typing })
+    press_keys(mut editor, "GA")
+    editor
+}
+
+priv fn completion(name: str, start: Option<u64> = .None, more_edits: edit.Edit = edit.Edit { changes: [] }) -> Completion {
+    Completion { start, more_edits: more_edits.clone(), kind: "function", ..completion_of_word(name) }
+}
+
+priv fn answer_names(mut editor: Editor, names: Vec<str>, is_incomplete: bool = false) needs { Plugins } {
+    answer_last(mut editor, .Completions { completions: names.map { name => completion(name) }, is_incomplete })
+}
+
+/// The names in the list, with a `>` before the chosen one. "" if there is no list.
+priv fn listed(editor: Editor) -> str {
+    let .Some(box) = editor.boxes.find { box => box.name == "completion" } else { return "" }
+    let names: Vec<str> = []
+    for i in 0..box.lines.len() { names.push("${if box.selected == .Some(i) { ">" } else { "" }}${box.lines[i]}") }
+    std.text.join(names, " ")
+}
+
+priv fn questions(mut editor: Editor) -> Vec<Question> {
+    let all: Vec<Question> = []
+    for request in move std.mem.take(mut editor.requests) { if request is .AskServers { what, .. } { all.push(what.clone()) } }
+    all
+}
+
+test "asks once for a word, and searches in the answer" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("x := ")
+        press_keys(mut editor, "r")
+        assert questions(mut editor) == [.Completions { position: 6, typed: .None }]
+        press_keys(mut editor, "e")
+        assert questions(mut editor).is_empty()
+        press_keys(mut editor, "<BS>e")
+        editor.receive(.ServerAnswered { question: 1, revision: 1, answer: .Completions {
+            completions: [completion("fare"), completion("print"), completion("read"), completion("return")], is_incomplete: false
+        } })
+        // What starts with the letters comes first, and then the order of the server counts.
+        assert listed(editor) == "read return fare"
+        press_keys(mut editor, "t")
+        assert listed(editor) == "return" && questions(mut editor).is_empty()
+        press_keys(mut editor, "x")
+        assert listed(editor) == ""
+        press_keys(mut editor, "<BS>")
+        assert listed(editor) == "return"
+        // All of it is there.
+        press_keys(mut editor, "urn")
+        assert listed(editor) == ""
+    }
+}
+
+test "opens after letters and the characters of the server, and nowhere else" {
+    provide { Plugins.Last } {
+        let cases: Vec<(str, Vec<Question>)> = [
+            ("a", [.Completions { position: 1, typed: .None }])
+            ("é", [.Completions { position: 2, typed: .None }])
+            (".", [.Completions { position: 1, typed: .Some(".") }])
+            (";", []), (" ", []), ("1", []), ("1e", []), ("<CR>", [])
+        ]
+        for (keys, expected) in cases {
+            let editor = typing_editor("")
+            press_keys(mut editor, keys)
+            assert "$keys ${std.text.show(questions(mut editor))}" == "$keys ${std.text.show(expected)}"
+        }
+        let editor = typing_editor("")
+        assert editor.options.set("completion", .Number { number: 1 }) == .Some("The option completion has to be true or false.")
+        assert editor.options.set("completion", .Switch { on: false }) is .None
+        press_keys(mut editor, "a")
+        assert questions(mut editor).is_empty()
+        press_keys(mut editor, "<C-x><C-o>")
+        assert questions(mut editor).len() == 1
+    }
+}
+
+test "asks for a name if the server had nothing to say about the character before it" {
+    provide { Plugins.Last } {
+        for letter_first in [true, false] {
+            let editor = typing_editor("x")
+            press_keys(mut editor, ".")
+            if letter_first { press_keys(mut editor, "a") }
+            editor.receive(.ServerAnswered { question: 1, revision: 1, answer: .Nothing })
+            if !letter_first { press_keys(mut editor, "a") }
+            editor.announce()
+            assert questions(mut editor) == [.Completions { position: 2, typed: .Some(".") }, .Completions { position: 3, typed: .None }]
+            // Once is enough.
+            editor.receive(.ServerAnswered { question: 2, revision: 2, answer: .Nothing })
+            press_keys(mut editor, "b")
+            assert questions(mut editor).is_empty()
+        }
+        // Somebody doesn't want the list.
+        let editor = typing_editor("x")
+        press_keys(mut editor, ".")
+        answer_names(mut editor, ["all"])
+        let _ = questions(mut editor)
+        press_keys(mut editor, "<C-e>a")
+        assert listed(editor) == "" && questions(mut editor).is_empty()
+    }
+}
+
+test "a late answer is for nobody if somebody has gone on" {
+    provide { Plugins.Last } {
+        for keys in [" ", "<Esc>", "<C-e>", "<BS>", "<Left>", "<Left><Left>", "<Esc>:new<CR>i"] {
+            let editor = typing_editor("x := ")
+            press_keys(mut editor, "r")
+            // `Ctrl-E` is only for a list that is there.
+            if keys == "<C-e>" { answer_names(mut editor, ["rest"]) }
+            press_keys(mut editor, keys)
+            editor.receive(.ServerAnswered { question: 1, revision: 1, answer: .Completions { completions: [completion("return")], is_incomplete: false } })
+            assert (keys.clone(), listed(editor)) == (keys.clone(), "")
+        }
+    }
+}
+
+test "asks again with each letter if the answer wasn't complete" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("")
+        press_keys(mut editor, "r")
+        answer_names(mut editor, ["rain", "read"], true)
+        let _ = questions(mut editor)
+        press_keys(mut editor, "e")
+        // Until the answer is there, the list that we have is better than none.
+        assert listed(editor) == "read"
+        assert questions(mut editor) == [.Completions { position: 2, typed: .None }]
+        // Somebody chooses before it comes. Then it is too late.
+        press_keys(mut editor, "<C-n>")
+        editor.receive(.ServerAnswered { question: 2, revision: 2, answer: .Completions { completions: [completion("rewrite")], is_incomplete: false } })
+        assert listed(editor) == ">read"
+    }
+}
+
+test "keys choose, take and close" {
+    provide { Plugins.Last } {
+        let cases: Vec<(str, str)> = [
+            ("<C-y>", "read"), ("<Tab>", "read"), ("<C-n><C-y>", "read"), ("<C-n><CR>", "read")
+            ("<C-n><C-n><CR>", "return"), ("<Down><Down><Tab>", "return"), ("<C-p><C-y>", "return"), ("<Up><Up><C-y>", "read")
+            // Behind the last one is none.
+            ("<C-n><C-n><C-n><CR>", "re\n\n")
+            ("<CR>", "re\n\n"), ("<C-e>", "re"), ("<C-e><Tab>", "re\t"), ("<Esc>", "re"), ("<C-n><Esc>", "re"), ("<C-n>a", "rea")
+        ]
+        for (keys, expected) in cases {
+            let editor = typing_editor("")
+            press_keys(mut editor, "re")
+            answer_names(mut editor, ["read", "return"])
+            press_keys(mut editor, keys)
+            assert "$keys ${text_of(editor)}" == "$keys $expected"
+        }
+        // Nothing is left to complete, so a tab is a tab.
+        let editor = typing_editor("")
+        press_keys(mut editor, "int")
+        answer_names(mut editor, ["int", "int8"])
+        press_keys(mut editor, "<Tab>")
+        assert text_of(editor) == "int\t"
+    }
+}
+
+test "a list for a text that has changed means nothing" {
+    provide { Plugins.Last } {
+        for has_answer in [true, false] {
+            let editor = typing_editor("one two three\n")
+            press_keys(mut editor, "re")
+            if has_answer { answer_names(mut editor, ["read"]) }
+            assert editor.change(2, edit.Edit.delete(0, 14))
+            if !has_answer { answer_names(mut editor, ["read"]) }
+            press_keys(mut editor, "<Tab>")
+            assert "$has_answer ${text_of(editor)} ${listed(editor)}" == "$has_answer e\t\n "
+        }
+    }
+}
+
+test "a completion is a part of what was typed" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("one\n")
+        press_keys(mut editor, "<CR>re")
+        answer_names(mut editor, ["return"])
+        press_keys(mut editor, "<C-y> x<Esc>")
+        assert text_of(editor) == "one\nreturn x\n" && listed(editor) == ""
+        press_keys(mut editor, "o<Esc>.")
+        press_keys(mut editor, "uuu")
+        assert text_of(editor) == "one\n"
+    }
+}
+
+test "replaces what the server says, and adds the import" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("package main\nx := background-")
+        press_keys(mut editor, "c")
+        let import: edit.Edit = edit.Edit.insert(13, "import \"css\"\n")
+        answer_last(mut editor, .Completions { completions: [
+            completion("background-clip", .Some(18)), completion("background-color", .Some(18), import)
+        ], is_incomplete: false })
+        assert listed(editor) == "background-clip background-color"
+        press_keys(mut editor, "o<C-y>")
+        assert text_of(editor) == "package main\nimport \"css\"\nx := background-color"
+        // The typing goes on behind it, as one step for undo.
+        press_keys(mut editor, "!<Esc>")
+        assert text_of(editor) == "package main\nimport \"css\"\nx := background-color!"
+        press_keys(mut editor, "u")
+        assert text_of(editor) == "package main\nx := background-"
+    }
+}
+
+test "an import that the server only tells later still finds its place" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("use a;\n")
+        press_keys(mut editor, "<CR>Ha")
+        answer_names(mut editor, ["HashMap"])
+        let _ = questions(mut editor)
+        press_keys(mut editor, "<C-y>")
+        // The question comes before the edit, because the server has to know the text that it was about.
+        let first = editor.requests[0]
+        let .AskServers { what, .. } = first else { assert false }
+        assert what == .ExplainCompletion { list: 1, completion: 0, at_once: true }
+        press_keys(mut editor, "::new()")
+        let more_edits = edit.Edit.insert(0, "use b;\n")
+        editor.receive(.ServerAnswered { question: 2, revision: 4, answer: .Completion { completion: completion("HashMap", .None, more_edits) } })
+        assert text_of(editor) == "use b;\nuse a;\nHashMap::new()\n"
+        press_keys(mut editor, ";<Esc>u")
+        assert text_of(editor) == "use a;\n"
+    }
+}
+
+test "says more about the row where somebody stops" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("")
+        press_keys(mut editor, "re")
+        answer_names(mut editor, ["read", "return"])
+        let _ = questions(mut editor)
+        press_keys(mut editor, "<C-n><C-n>")
+        assert questions(mut editor) == [
+            .ExplainCompletion { list: 1, completion: 0, at_once: false }, .ExplainCompletion { list: 1, completion: 1, at_once: false }
+        ]
+        let about: Answer = .Completion { completion: Completion { explanation: "Goes **back**.", ..completion("return") } }
+        // The one before, and then the one that is chosen.
+        editor.receive(.ServerAnswered { question: 2, revision: 2, answer: about.clone() })
+        assert editor.boxes.len() == 1
+        editor.receive(.ServerAnswered { question: 3, revision: 2, answer: about.clone() })
+        assert editor.boxes[1].name == "explanation" && editor.boxes[1].lines == ["Goes back."]
+        press_keys(mut editor, "<C-n>")
+        assert editor.boxes.len() == 1
+        press_keys(mut editor, "<Esc>")
+        assert editor.boxes.is_empty()
+    }
+}
+
+test "shows a part of a long list, with marks for what is matched and what is old" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("x")
+        press_keys(mut editor, ".")
+        let names: Vec<Completion> = Vec.from_fn(20, { i => completion("name$i") })
+        names[0] = Completion { detail: "(a int)", ..names[0].clone() }
+        names[1] = Completion { is_deprecated: true, ..names[1].clone() }
+        answer_last(mut editor, .Completions { completions: names, is_incomplete: false })
+        press_keys(mut editor, "nm")
+        let box = editor.boxes[0].clone()
+        assert box.lines.len() == 8 && box.lines[0] == "name0  (a int)" && box.details[0] == "function"
+        assert box.anchor == .Text { position: 2, side: .Below } && box.part_of == .Some(ListPart { first: 0, total: 20 })
+        assert box.highlights.filter({ highlight => highlight.line < 2 }) == [
+            Highlight { line: 0, start: 0, end: 1, tone: .Matched }, Highlight { line: 0, start: 2, end: 3, tone: .Matched }
+            Highlight { line: 0, start: 5, end: 14, tone: .Comment }, Highlight { line: 1, start: 0, end: 5, tone: .Comment }
+        ]
+        for _ in 0..9 { press_keys(mut editor, "<C-n>") }
+        assert editor.boxes[0].part_of == .Some(ListPart { first: 1, total: 20 }) && editor.boxes[0].selected == .Some(7)
+        // The width stays, although only short names are left.
+        press_keys(mut editor, "19")
+        assert editor.boxes[0].lines == ["name19"] && editor.boxes[0].least_columns == box.least_columns
+    }
+}
+
+test "finds words of the text without a server" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("total = 12\ntail = total + tall\n\ntaller")
+        press_keys(mut editor, "jji")
+        press_keys(mut editor, "ta")
+        assert listed(editor) == ""
+        press_keys(mut editor, "<C-n>")
+        // The closest one comes first.
+        assert listed(editor) == ">tall tail taller"
+        press_keys(mut editor, "<C-n><CR>")
+        assert text_of(editor) == "total = 12\ntail = total + tall\ntail\ntaller"
+        press_keys(mut editor, " zz<C-n>")
+        assert listed(editor) == "" && editor.message == "There is nothing to complete here."
+    }
+}
+
+test "looks only at the text near the cursor, and never at a part of a name" {
+    let filling = "é ".repeat(30_000)
+    let text = edit.Text.from_str("far $filling near ab near2 ${"some_name ".repeat(20_000)}")
+    let start = "far $filling near ".len()
+    assert words_around(text, start, start + 2) == ["near", "é", "near2", "some_name"]
+}
+
+priv fn hint(editor: Editor) -> str {
+    let .Some(box) = editor.boxes.find { box => box.name == "parameters" } else { return "" }
+    let part = box.highlights[0]
+    "${box.lines[0][0..part.start]}[${box.lines[0][part.start..part.end]}]${box.lines[0][part.end..box.lines[0].len()]}"
+}
+
+test "shows the parameters of a call until it ends" {
+    provide { Plugins.Last } {
+        let editor = typing_editor("add")
+        press_keys(mut editor, "(")
+        assert questions(mut editor) == [.Parameters { position: 4 }]
+        answer_last_parameters(mut editor, 1, .Parameters { parameters: Parameters { text: "add(a, b)", start: 4, end: 5 } })
+        assert hint(editor) == "add([a], b)"
+        // A name can't end a parameter.
+        press_keys(mut editor, "xy")
+        assert !questions(mut editor).any { question => question is .Parameters { .. } }
+        press_keys(mut editor, ",")
+        assert questions(mut editor) == [.Parameters { position: 7 }]
+        answer_last_parameters(mut editor, 3, .Parameters { parameters: Parameters { text: "add(a, b)", start: 7, end: 8 } })
+        assert hint(editor) == "add(a, [b])"
+        assert editor.boxes[0].anchor == .Text { position: 4, side: .Above } && editor.boxes[0].rows == 3
+        press_keys(mut editor, "1)")
+        answer_last_parameters(mut editor, 4, .Nothing)
+        assert hint(editor) == ""
+        // By hand, and Escape.
+        press_keys(mut editor, "<Left><C-s>")
+        answer_last_parameters(mut editor, 5, .Parameters { parameters: Parameters { text: "add(a, b)", start: 7, end: 8 } })
+        assert hint(editor) == "add(a, [b])"
+        press_keys(mut editor, "<Esc>")
+        assert hint(editor) == ""
+    }
+}
+
+priv fn answer_last_parameters(mut editor: Editor, question: u64, move answer: Answer) needs { Plugins } {
+    editor.receive(.ServerAnswered { question, revision: 1, answer })
+}
+
+test "a long line of parameters shows the next one" {
+    let parameters = Parameters { text: "add(first, second, third)", start: 11, end: 17 }
+    assert part_around_next(parameters, 30.0) == parameters
+    let Parameters { text, start, end } = part_around_next(parameters, 12.0)
+    assert text == "…st, second, third)" && text[start..end] == "second"
+    // What makes no sense does no harm.
+    assert part_around_next(Parameters { text: "日本", start: 1, end: 9 }, 2.0).end == 0
+}

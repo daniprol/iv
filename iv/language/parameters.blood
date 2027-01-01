@@ -1,0 +1,114 @@
+/// The parameters of a call, while somebody types it.
+namespace iv
+
+/// What the editor remembers about the box with the parameters.
+@derive(Copy)
+pub struct ParameterHint {
+    /// The last question, until its answer is there.
+    priv question: Option<u64> = .None
+    /// Somebody has asked for it with a key, so iv also says if there is nothing.
+    priv is_wanted: bool = false
+    priv shown: Option<ShownHint> = .None
+}
+
+/// Where the box is, and for which place in the text we have asked last.
+@derive(Copy)
+priv struct ShownHint { buffer: u64, position: u64, cursor: u64 }
+
+/// Runs after each key and click. `typed` is the character that somebody has typed just now.
+///
+/// The server knows where a call ends, so we ask it again while the box is open. Letters of a name can't change which parameter it
+/// is, so most keys don't cost a question.
+priv fn follow_call(mut editor: Editor, typed: Option<str>) {
+    if editor.vim.mode != .Insert {
+        close_parameters(mut editor)
+        return
+    }
+    let Window { buffer, selections, .. } = editor.windows[editor.active]
+    let cursor = selections.head()
+    if editor.parameters.shown is .Some(shown) {
+        if shown.buffer != buffer {
+            close_parameters(mut editor)
+        } else if shown.cursor != cursor {
+            editor.parameters.shown = .Some(ShownHint { cursor, ..shown })
+            let is_in_name = if typed is .Some(character) { is_in_name(character.byte(0)) } else { false }
+            if !is_in_name { ask_for_parameters(mut editor, false) }
+        }
+        return
+    }
+    let .Some(character) = typed else { return }
+    if editor.options.completion && typing_help(editor, buffer).parameter_starts.contains(character) {
+        ask_for_parameters(mut editor, false)
+    }
+}
+
+priv fn ask_for_parameters(mut editor: Editor, is_wanted: bool) {
+    let position = editor.windows[editor.active].selections.head()
+    editor.parameters.is_wanted = is_wanted
+    editor.parameters.question = ask_question(mut editor, .Parameters { position })
+}
+
+/// The command for somebody who wants to see them.
+priv fn parameters_command(mut editor: Editor) {
+    if editor.vim.mode != .Insert { return }
+    ask_for_parameters(mut editor, true)
+    if editor.parameters.question is .None { editor.show_problem(why_no_server(editor)) }
+}
+
+priv fn close_parameters(mut editor: Editor) {
+    editor.close_box("parameters")
+    editor.parameters = ParameterHint {}
+}
+
+priv fn take_parameters(mut editor: Editor, asked: AskedServer, answer: Answer) {
+    if editor.parameters.question != .Some(asked.question) { return }
+    editor.parameters.question = .None
+    let Window { buffer, selections, .. } = editor.windows[editor.active]
+    if editor.vim.mode != .Insert || buffer != asked.buffer { return }
+    let .Parameters { parameters } = answer else {
+        if editor.parameters.is_wanted { editor.message = "There is no call at the cursor." }
+        close_parameters(mut editor)
+        return
+    }
+    let cursor = selections.head()
+    let position = if editor.parameters.shown is .Some(shown) { place_of_hint(editor, shown.position, cursor) } else { cursor }
+    editor.parameters.shown = .Some(ShownHint { buffer, position, cursor })
+    show_parameters(mut editor, parameters, position)
+}
+
+/// The box stays where it is while somebody types on in the same line.
+priv fn place_of_hint(editor: Editor, old: u64, cursor: u64) -> u64 {
+    let text = editor.buffers[editor.current()].text
+    if old <= cursor && text.line_at(old) == text.line_at(cursor) { old } else { cursor }
+}
+
+priv const PARAMETER_COLUMNS: u64 = 80
+
+priv fn show_parameters(mut editor: Editor, parameters: Parameters, position: u64) {
+    // Four columns are for the frame.
+    let columns = std.num.min(editor.columns, PARAMETER_COLUMNS)
+    let Parameters { text, start, end } = part_around_next(parameters, std.u64.saturating_sub(columns, 4).to_f64())
+    let box = FloatingBox {
+        name: "parameters", lines: [text], highlights: [Highlight { line: 0, start, end, tone: .Bold }], is_list: true
+        anchor: .Text { position, side: .Above }, columns, rows: 3
+    }
+    editor.close_box("parameters")
+    // Below the list of completions, which people look at while they choose.
+    let _ = editor.boxes.insert(0, box) ?? ()
+}
+
+/// Leaves out the start of a long line until the next parameter can be seen.
+priv fn part_around_next(parameters: Parameters, width: f64) -> Parameters {
+    let Parameters { text, start, end } = parameters
+    // What a server says could be wrong.
+    if end < start || end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return Parameters { text: text.clone(), start: 0, end: 0 }
+    }
+    // One column is for a `…` at the end.
+    if vim.cells(text[0..end].clone()) < width { return parameters.clone() }
+    let cut: u64 = 0
+    while cut < start && vim.cells("…${text[cut..end]}") >= width { cut = std.text.next_grapheme(text, cut) }
+    // A letter with an accent can reach over the start of the parameter.
+    let sign = "…"
+    Parameters { text: "$sign${text[cut..text.len()]}", start: std.u64.saturating_sub(start, cut) + sign.len(), end: std.u64.saturating_sub(end, cut) + sign.len() }
+}

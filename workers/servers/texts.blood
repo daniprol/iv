@@ -1,0 +1,138 @@
+/// The open texts that servers follow. From the moment when a server hears of a text, it believes us and not the file on the disk.
+namespace workers
+
+priv struct OpenText {
+    buffer: u64
+    /// A whole path, as all paths here.
+    path: str
+    uri: str
+    language: str
+    revision: u64
+    text: edit.Text
+    edited_ms: u64
+    /// Places in `Servers.all`.
+    servers: Vec<u64>
+}
+
+priv fn text_of(servers: Servers, buffer: u64) -> Option<u64> { servers.texts.find_index { text => text.buffer == buffer } }
+
+priv fn text_with(servers: Servers, uri: str) -> Option<u64> {
+    let path = lsp.path_of(uri) ?? return .None
+    servers.texts.find_index { text => text.path == path }
+}
+
+/// A text is open, or has another language or path now. Starts the servers that it needs.
+priv fn follow_text(
+    mut servers: Servers, buffer: u64, path: str, language: str, revision: u64, text: edit.Text, wanted: Vec<iv.LanguageServer>,
+) needs { std.sys.Fs } {
+    close_text(mut servers, buffer)
+    let uri = lsp.uri_of(path)
+    let places: Vec<u64> = []
+    for setup in wanted { places.push(find_or_add(mut servers, setup, path)) }
+    let opened = OpenText {
+        buffer, path: path.clone(), uri, language: language.clone(), revision, text: text.clone(), edited_ms: servers.now_ms
+        servers: places
+    }
+    for server in opened.servers {
+        if servers.all[server].stage == .Ready { open_in(mut servers.all[server], opened) }
+    }
+    servers.texts.push(opened)
+}
+
+/// The server for a file. There is one for each project.
+priv fn find_or_add(mut servers: Servers, setup: iv.LanguageServer, path: str) -> u64 needs { std.sys.Fs } {
+    // A file that a server has sent us to is a part of its world, also if it belongs to another project.
+    let knows = servers.all.find_index { server => server.setup.name == setup.name && server.visited.contains(path) }
+    if knows is .Some(server) { return server }
+    let folder = folder_of_project(path, setup.project_files)
+    let same = servers.all.find_index { server => server.setup.name == setup.name && server.folder == folder }
+    if same is .Some(server) {
+        // Somebody has changed the settings.
+        if servers.all[server].setup != setup {
+            servers.all[server].setup = setup.clone()
+            start_again(mut servers.all[server])
+        }
+        return server
+    }
+    servers.all.push(Server { setup: setup.clone(), folder })
+    servers.all.len() - 1
+}
+
+/// The closest folder with the first of these files. If there is none, the closest with the second one, and so on. Without any, it is
+/// the folder of the file.
+priv fn folder_of_project(path: str, project_files: Vec<str>) -> str needs { std.sys.Fs } {
+    let own = std.path.parent(path) ?? "/"
+    for name in project_files {
+        let folder = own.clone()
+        loop {
+            if std.sys.Fs.exists(std.path.join(folder, name)) ?? false { return folder }
+            let parent = std.path.parent(folder) ?? break
+            if parent == folder { break }
+            folder = parent
+        }
+    }
+    own
+}
+
+/// Tells a server about a text, as it is now.
+priv fn open_in(mut server: Server, text: OpenText) {
+    server.edits += 1
+    server.opened.push(text.buffer)
+    send_message(mut server, lsp.opened(text.uri, text.language, text.revision, text.text))
+    // What it has said about the file before belongs to the text now.
+    for known in mut server.problems { if known.uri == text.uri { known.is_told = false } }
+}
+
+priv fn edit_text(mut servers: Servers, buffer: u64, revision: u64, edit: edit.Edit) {
+    let .Some(i) = text_of(servers, buffer) else { return }
+    // The text may have come with this edit already.
+    if revision <= servers.texts[i].revision { return }
+    for server in servers.texts[i].servers {
+        if !servers.all[server].opened.contains(buffer) { continue }
+        servers.all[server].edits += 1
+        match servers.all[server].abilities.sync {
+            .Nothing => {}
+            .WholeText => if !servers.all[server].unsent.contains(buffer) { servers.all[server].unsent.push(buffer) }
+            .Changes => {
+                let counting = servers.all[server].abilities.counting
+                send_message(mut servers.all[server], lsp.changed(servers.texts[i].uri, revision, servers.texts[i].text, edit, counting))
+            }
+        }
+    }
+    let _ = servers.texts[i].text.apply(edit)
+    servers.texts[i].revision = revision
+    servers.texts[i].edited_ms = servers.now_ms
+}
+
+/// For servers that want the whole text after an edit. They get it once, even if there were many edits since the last round.
+priv fn send_whole_texts(mut servers: Servers) {
+    for server in mut servers.all {
+        for buffer in std.mem.take(mut server.unsent) {
+            for text in servers.texts {
+                if text.buffer == buffer { send_message(mut server, lsp.replaced(text.uri, text.revision, text.text)) }
+            }
+        }
+    }
+}
+
+priv fn tell_saved(mut servers: Servers, buffer: u64) {
+    send_whole_texts(mut servers)
+    let .Some(i) = text_of(servers, buffer) else { return }
+    for server in servers.texts[i].servers {
+        if !servers.all[server].opened.contains(buffer) || !servers.all[server].abilities.hears_of_saving { continue }
+        send_message(mut servers.all[server], lsp.saved(servers.texts[i].uri))
+        // It looks at the whole project now, and we want to hear of it soon.
+        servers.all[server].active_ms = servers.now_ms
+    }
+}
+
+priv fn close_text(mut servers: Servers, buffer: u64) {
+    let .Some(i) = text_of(servers, buffer) else { return }
+    for server in servers.texts[i].servers {
+        if !servers.all[server].opened.contains(buffer) { continue }
+        servers.all[server].opened.retain { other => other != buffer }
+        servers.all[server].unsent.retain { other => other != buffer }
+        send_message(mut servers.all[server], lsp.closed(servers.texts[i].uri))
+    }
+    servers.texts.retain { text => text.buffer != buffer }
+}

@@ -54,7 +54,7 @@ test "the position stays visible, however long the path is" {
         (2, "… ")
         (0, "")
     ]
-    for (columns, expected) in cases { assert (columns, status(mut editor, columns)) == (columns, expected.clone()) }
+    for (columns, expected) in cases { assert status(mut editor, columns) == expected }
 }
 
 test "only the active window shows the mode" {
@@ -103,4 +103,40 @@ test "keys that wait and selected lines stand at the right of the last line" {
     // A message says more.
     editor.message = "Twenty-two characters."
     assert last_line(editor, 1.0, vim.cells).aside is .None
+}
+
+test "the status line counts what is wrong, as long as there is room" {
+    let editor = iv.Editor.new("one")
+    editor.buffers[0].path = .Some("src/a.txt")
+    find(mut editor, [problem(0, 1), problem(1, 2), problem(2, 3, .Warning), problem(0, 3, .Hint)])
+    let cases = [
+        (56u64, " NORMAL  src/a.txt      2 errors  1 warning   1:1  100% ")
+        (51, " NORMAL  …c/a.txt  2 errors  1 warning   1:1  100% ")
+        (38, " NORMAL  src/a.txt  2E 1W   1:1  100% ")
+        (37, " NORMAL  …c/a.txt  2E 1W   1:1  100% ")
+        (29, " NORMAL  …a.txt  2E 1W   1:1 ")
+        (28, " NORMAL  src/a.txt      1:1 ")
+    ]
+    for (columns, expected) in cases { assert status(mut editor, columns) == expected }
+    find(mut editor, [problem(0, 1, .Warning), problem(1, 2, .Warning)])
+    assert status(mut editor, 50).contains("2 warnings")
+    find(mut editor, [problem(0, 1)])
+    assert status(mut editor, 50).contains("1 error ")
+    find(mut editor, [])
+    assert !status(mut editor, 50).contains("error")
+}
+
+test "a busy language server stands at the right of the last line" {
+    let editor = iv.Editor.new("")
+    editor.resize(40, 5)
+    editor.language.servers = [
+        iv.ServerStatus { name: "gopls", folder: "", state: .Ready }
+        iv.ServerStatus { name: "rust-analyzer", folder: "", state: .Busy { percentage: .Some(45) } }
+    ]
+    assert last_line(editor, 1.0, vim.cells).aside == .Some(StatusPart { x: 22.0, text: "rust-analyzer 45%" })
+    editor.language.servers[1].state = .Busy { percentage: .None }
+    assert last_line(editor, 1.0, vim.cells).aside == .Some(StatusPart { x: 18.0, text: "rust-analyzer is busy" })
+    // Keys that wait matter more.
+    editor.vim.pending = vim.keys("2d")
+    assert last_line(editor, 1.0, vim.cells).aside == .Some(StatusPart { x: 37.0, text: "2d" })
 }

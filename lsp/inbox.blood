@@ -1,0 +1,66 @@
+/// How messages travel. Each is a JSON text, and a few lines before it say how long that is:
+///
+///     Content-Length: 38
+///
+///     {"jsonrpc":"2.0","method":"initialized"}
+///
+/// A server writes them one after the other, and we read whatever part of them is there.
+namespace lsp
+
+/// What a server has written, until a message is complete.
+pub struct Inbox {
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Up to here, the bytes are used.
+    priv start: u64 = 0
+}
+
+pub fn Inbox.new() -> Inbox { Inbox {} }
+
+/// No server has a reason to send more than this at once. A wrong length must not fill the memory.
+priv const LONGEST_MESSAGE: u64 = 200_000_000
+
+pub fn Inbox.add(mut inbox: Inbox, written: [u8]) { inbox.bytes.push_bytes(written) }
+
+/// The next message, if all of it is there. What isn't a message, such as a warning that a server prints, is left out.
+pub fn Inbox.next(mut inbox: Inbox) -> Option<Message> {
+    while true {
+        let head_start = inbox.start
+        let all = inbox.bytes.len()
+        let head_end = std.bytes.find(inbox.bytes, head_start, all, END_OF_HEAD)
+        if head_end == all { break }
+        let start = head_end + END_OF_HEAD.len()
+        let .Some(length) = content_length(std.text.from_utf8_lossy(inbox.bytes.view_range(head_start, head_end))) else {
+            inbox.start = start
+            continue
+        }
+        if all - start < length { break }
+        inbox.start = start + length
+        if read_message(inbox.bytes.view_range(start, start + length)) is .Some(message) { return .Some(message) }
+    }
+    inbox.forget_used()
+    .None
+}
+
+priv const END_OF_HEAD: [u8; 4] = b"\r\n\r\n"
+
+priv fn Inbox.forget_used(mut inbox: Inbox) {
+    if inbox.start == 0 { return }
+    inbox.bytes.consume(inbox.start)
+    inbox.start = 0
+}
+
+/// The number in `Content-Length: 38`. The other line that the protocol knows is always the same.
+priv fn content_length(head: str) -> Option<u64> {
+    for line in head.lines() {
+        let colon = line.find(":") ?? continue
+        // Something else may stand before it, if a server prints a line of its own.
+        let name = line[0..colon].clone()
+        if !std.text.ascii_lower_str(name).ends_with("content-length") { continue }
+        let length = std.text.parse_u64(line[colon + 1..line.len()].trim()) ?? continue
+        if length <= LONGEST_MESSAGE { return .Some(length) }
+    }
+    .None
+}
+
+/// Puts the lines in front of a message that we send.
+pub fn with_length(message: str) -> str { "Content-Length: ${message.len()}\r\n\r\n$message" }

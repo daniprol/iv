@@ -1,0 +1,114 @@
+/// Changes that a server wants: for a new name, for a repair, for a tidy text.
+namespace lsp
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct TextEdit { pub range: Range, pub new_text: str }
+
+/// All changes of one file. They belong to the same text, and their order doesn't matter.
+@derive(Eq, Show)
+pub struct FileEdits {
+    pub uri: str
+    /// The version of the text that they are for, if the server says so.
+    pub version: Option<u64>
+    pub edits: Vec<TextEdit>
+}
+
+/// Changes of several files that belong together.
+pub struct ProjectEdit {
+    pub files: Vec<FileEdits> = []
+    /// The server also wants to make, rename or delete files, which iv can't do yet.
+    pub touches_files: bool = false
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WorkspaceEdit {
+    /// The older form.
+    changes: Option<Map<str, Vec<TextEdit>>>
+    document_changes: Option<Vec<DocumentChange>>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct DocumentChange {
+    /// `create`, `rename` or `delete`. Changes of a text don't have it.
+    kind: Option<str>
+    text_document: Option<OptionalVersion>
+    edits: Vec<TextEdit> = []
+}
+
+@derive(std.Json)
+priv struct OptionalVersion { uri: str, version: Option<u64> }
+
+pub fn ask_rename(id: u64, uri: str, position: Position, name: str) -> str {
+    let params = AskRename { text_document: TextName { uri: uri.clone() }, position, new_name: name.clone() }
+    question(id, "textDocument/rename", std.json.encode(params))
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AskRename { text_document: TextName, position: Position, new_name: str }
+
+pub fn read_project_edit(result: str) -> ProjectEdit fails { std.json.Bad } {
+    let all = ProjectEdit {}
+    let .Some(edit) = std.json.decode<Option<WorkspaceEdit>>(result)? else { return all }
+    // A server that sends both means the same with them.
+    if edit.document_changes is .Some(changes) {
+        for change in changes {
+            if change.kind is .Some(_) { all.touches_files = true }
+            let .Some(text) = change.text_document else { continue }
+            all.add(text.uri, text.version, change.edits)
+        }
+    } else if edit.changes is .Some(changes) {
+        changes.for_each { uri, edits => all.add(uri, .None, edits) }
+    }
+    all
+}
+
+/// A file can come twice.
+priv fn ProjectEdit.add(mut all: ProjectEdit, uri: str, version: Option<u64>, edits: Vec<TextEdit>) {
+    for file in mut all.files {
+        if file.uri == uri {
+            file.edits.append_cloned(edits)
+            return
+        }
+    }
+    all.files.push(FileEdits { uri: uri.clone(), version, edits: edits.clone() })
+}
+
+/// `tab_width` and `uses_tabs` are for servers without settings of their own.
+pub fn ask_format(id: u64, uri: str, tab_width: u64, uses_tabs: bool) -> str {
+    let options = FormatOptions { tab_size: tab_width, insert_spaces: !uses_tabs }
+    let params = AskFormat { text_document: TextName { uri: uri.clone() }, options }
+    question(id, "textDocument/formatting", std.json.encode(params))
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AskFormat { text_document: TextName, options: FormatOptions }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct FormatOptions { tab_size: u64, insert_spaces: bool }
+
+pub fn read_text_edits(result: str) -> Vec<TextEdit> fails { std.json.Bad } {
+    std.json.decode<Option<Vec<TextEdit>>>(result)? ?? []
+}
+
+/// One edit of ours with all the changes, or nothing if two of them overlap. Then the server is wrong.
+pub fn edit_from(text: edit.Text, edits: Vec<TextEdit>, counting: Counting) -> Option<edit.Edit> {
+    let changes: Vec<edit.Change> = []
+    for wanted in edits {
+        let start = from_lsp(text, wanted.range.start, counting)
+        let end = from_lsp(text, wanted.range.end, counting)
+        let added = wanted.new_text.replace("\r\n", "\n")
+        // What changes nothing would only move cursors.
+        if start == end && added.is_empty() || end > start && text.slice(start, end) == added { continue }
+        changes.push(edit.Change { start, end, added })
+    }
+    // Several insertions at the same place keep their order.
+    changes.sort_by { a, b => a.start.cmp(b.start) }
+    let all = edit.Edit { changes }
+    if all.fits(text) { .Some(all) } else { .None }
+}

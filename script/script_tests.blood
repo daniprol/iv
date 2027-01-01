@@ -294,6 +294,16 @@ test "settings of a project run after yours, also if yours have to wait" {
     assert session.editor.message == "" && session.editor.options.vim.tabstop == 5
 }
 
+test "trusting a project for its language server needs no settings" {
+    let session = open("", [(INIT, "")])
+    session.editor.script_calls.push(.Trust { may_be_missing: true })
+    settle(mut session)
+    assert session.editor.message == ""
+    session.editor.script_calls.push(.Trust { may_be_missing: false })
+    settle(mut session)
+    assert session.editor.message != ""
+}
+
 test "settings of a project only run when they are trusted, and again only if they didn't change" {
     let files: Vec<(str, str)> = [(INIT, "iv.opt.tabstop = 2"), ("/project/.iv.lua", "iv.opt.tabstop = 5")]
     let session = open("", files)
@@ -344,4 +354,21 @@ test "a script can wait for a motion, or take what is selected" {
         type_keys(mut session, keys)
         assert (keys.clone(), session.editor.message.clone()) == (keys.clone(), expected.clone())
     }
+}
+
+test "iv.lsp.config changes what it names, and leaves the rest" {
+    let session = start_with("", """
+        iv.lsp.config("gopls", { settings = { gopls = { staticcheck = true, depth = 2, tags = { "a", "b" }, none = {} } } })
+        iv.lsp.enable("pyright", false)
+        """)
+    let gopls = session.editor.language.own_servers.find { server => server.name == "gopls" }
+    let .Some(server) = gopls else { assert false }
+    assert server.commands == [["gopls"]] && server.filetypes == ["go"]
+    let settings = std.json.decode<std.json.Value>(server.settings)?
+    let own = settings.get("gopls")?
+    let tags = own.get("tags")?
+    let depth = own.get("depth")?
+    let none = own.get("none")?
+    assert (tags.encode(), depth.encode(), none.encode()) == ("[\"a\",\"b\"]", "2", "{}")
+    assert session.editor.language.own_servers.any { server => server.name == "pyright" && !server.is_on }
 }

@@ -12,7 +12,7 @@ pub fn Ruler.rows_of_line(
     // Without wrapping, we don't have to read the line.
     if !ruler.options.wrap { return [RowStart { at: 0, line_x: 0.0 }] }
     if ruler.known is .Some(known) && known.line == number && known.room_at_end == room_at_end { return known.starts.clone() }
-    let starts = ruler.row_starts(text.line(number), room_at_end, measure)
+    let starts = ruler.row_starts(ruler.line(text, number), room_at_end, measure)
     ruler.known = .Some(KnownLine { line: number, room_at_end, starts: starts.clone() })
     starts
 }
@@ -20,7 +20,7 @@ pub fn Ruler.rows_of_line(
 /// The rows of a line. Without the option `wrap`, that is always one.
 ///
 /// `room_at_end` asks for an empty row if the line fills its last one, for a cursor that stands after the line.
-pub fn Ruler.row_starts(ruler: Ruler, line: str, room_at_end: bool, measure: str -> f64) -> Vec<RowStart> {
+pub fn Ruler.row_starts(ruler: Ruler, line: ShownLine, room_at_end: bool, measure: str -> f64) -> Vec<RowStart> {
     let starts = Vec.new<RowStart>()
     starts.push(RowStart { at: 0, line_x: 0.0 })
     if !ruler.options.wrap { return starts }
@@ -31,7 +31,8 @@ pub fn Ruler.row_starts(ruler: Ruler, line: str, room_at_end: bool, measure: str
     let line_x: f64 = 0.0
     // The last place in this row where a word starts. As in Neovim, the space after a word has to fit too.
     let word: Option<RowStart> = .None
-    while at < line.len() {
+    let length = line.content.len()
+    while at < length {
         if at == row.at && ruler.simple_row_end(line, at, ruler.width - x) is .Some(end) {
             row = RowStart { at: end, line_x: line_x + (end - at).to_f64() * ruler.column() }
             starts.push(row)
@@ -42,7 +43,7 @@ pub fn Ruler.row_starts(ruler: Ruler, line: str, room_at_end: bool, measure: str
         }
         let character = ruler.character(line, at, line_x, measure)
         // A tab ends at the edge. A row has at least one character, also in a window that is too narrow for it.
-        let fits = x + character.width <= ruler.width || character.kind == .Tab && x < ruler.width
+        let fits = x + character.full_width() <= ruler.width || character.kind == .Tab && x < ruler.width
         if !fits && at > row.at {
             row = RowStart { at, line_x }
             if word is .Some(start) { row = start }
@@ -53,37 +54,37 @@ pub fn Ruler.row_starts(ruler: Ruler, line: str, room_at_end: bool, measure: str
             word = .None
             continue
         }
-        x += character.width
-        line_x += character.width
+        x += character.full_width()
+        line_x += character.full_width()
         at = character.end
-        if ruler.options.linebreak && can_break_after(line.byte(at - 1)) { word = .Some(RowStart { at, line_x }) }
+        if ruler.options.linebreak && can_break_after(line.content.byte(at - 1)) { word = .Some(RowStart { at, line_x }) }
     }
     if room_at_end && at > row.at && x + ruler.column() > ruler.width { starts.push(RowStart { at, line_x }) }
     starts
 }
 
 /// Where a row ends that starts at byte `start` and has `room` for text, if that is easy to say: all its characters
-/// are ASCII and equally wide, and the line goes on after it. Otherwise nothing.
+/// are ASCII and equally wide, there are no hints, and the line goes on after it. Otherwise nothing.
 ///
 /// It gives the same answer as looking at one character after the other, but for a line of 1 MB that takes 5 ms, and
 /// this 0.7 ms.
-priv fn Ruler.simple_row_end(ruler: Ruler, line: str, start: u64, room: f64) -> Option<u64> {
-    if !ruler.is_monospaced || room < ruler.column() { return .None }
+priv fn Ruler.simple_row_end(ruler: Ruler, line: ShownLine, start: u64, room: f64) -> Option<u64> {
+    if !ruler.is_monospaced || room < ruler.column() || !line.hints.is_empty() { return .None }
     let end = start + (room / ruler.column()).to_u64()
-    if end >= line.len() || !is_plain_ascii(line, start, end + 1) { return .None }
+    if end >= line.content.len() || !is_plain_ascii(line.content, start, end + 1) { return .None }
     if !ruler.options.linebreak { return .Some(end) }
     let word = end
-    while word > start && !can_break_after(line.byte(word - 1)) { word -= 1 }
+    while word > start && !can_break_after(line.content.byte(word - 1)) { word -= 1 }
     .Some(if word > start { word } else { end })
 }
 
 /// The byte of the character at `x` in the row that starts at `start` and ends before byte `end`. Right of the
 /// last character, that is `end`.
-pub fn Ruler.byte_at(ruler: Ruler, line: str, start: RowStart, end: u64, x: f64, measure: str -> f64) -> u64 {
+pub fn Ruler.byte_at(ruler: Ruler, line: ShownLine, start: RowStart, end: u64, x: f64, measure: str -> f64) -> u64 {
     let RowStart { at, line_x } = start
     while at < end {
         let character = ruler.character(line, at, line_x, measure)
-        line_x += character.width
+        line_x += character.full_width()
         if line_x - start.line_x > x { return at }
         at = character.end
     }
@@ -91,11 +92,12 @@ pub fn Ruler.byte_at(ruler: Ruler, line: str, start: RowStart, end: u64, x: f64,
 }
 
 /// How far the rows after the first one are moved to the right: as far as the line itself, with the option `breakindent`.
-pub fn Ruler.indent(ruler: Ruler, line: str, measure: str -> f64) -> f64 {
+pub fn Ruler.indent(ruler: Ruler, line: ShownLine, measure: str -> f64) -> f64 {
     if !ruler.options.breakindent { return 0.0 }
     let x: f64 = 0.0
     let at: u64 = 0
-    while at < line.len() && (line.byte(at) == ' ' || line.byte(at) == '\t') {
+    let content = line.content
+    while at < content.len() && (content.byte(at) == ' ' || content.byte(at) == '\t') {
         let character = ruler.character(line, at, x, measure)
         x += character.width
         at = character.end

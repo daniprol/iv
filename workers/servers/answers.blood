@@ -1,0 +1,195 @@
+/// Makes something that the editor understands of the answers of servers. Above all, servers count lines and columns, and the editor
+/// positions.
+namespace workers
+
+/// `edits` is how many edits the server had heard of when we asked.
+priv fn read_answer(
+    mut servers: Servers, server: u64, question: u64, buffer: u64, what: iv.Question, edits: u64, result: str,
+) -> iv.Answer
+    needs { std.sys.Fs } fails { std.json.Bad } {
+    let .Some(text) = text_of(servers, buffer) else { return .Nothing }
+    let counting = servers.all[server].abilities.counting
+    let is_current = edits == servers.all[server].edits
+    match what {
+        .Hover { .. } => {
+            let found = lsp.read_hover(result)?
+            if found.is_empty() { .Nothing } else { .Hover { text: found } }
+        }
+        .Places { .. } => .Places { places: places_from(mut servers, server, lsp.read_places(result)?) }
+        .Symbols | .ProjectSymbols { .. } => .Symbols { symbols: symbols_from(mut servers, server, text, lsp.read_symbols(result)?) }
+        .Rename { .. } => {
+            if !is_current { return out_of_date() }
+            file_changes(servers, server, lsp.read_project_edit(result)?)
+        }
+        .Format => {
+            if !is_current { return out_of_date() }
+            let edits = lsp.read_text_edits(result)?
+            file_changes(servers, server, lsp.ProjectEdit { files: [lsp.FileEdits { uri: servers.texts[text].uri.clone(), version: .None, edits }] })
+        }
+        .Actions { .. } => {
+            let actions = lsp.read_actions(result)?
+            let shown = actions.map { action =>
+                iv.FoundAction { title: action.title.clone(), is_preferred: action.is_preferred, disabled: action.disabled.clone() }
+            }
+            servers.all[server].actions = actions
+            .Actions { actions: shown }
+        }
+        .Completions { .. } => {
+            let lsp.Completions { items, is_incomplete } = lsp.read_completions(result)?
+            items.sort_by { a, b => a.order.cmp(b.order) }
+            let completions = items.map { item => completion_from(item, servers.texts[text].text, counting) }
+            remember_completions(mut servers.all[server], OfferedCompletions { question, items })
+            .Completions { completions, is_incomplete }
+        }
+        .ExplainCompletion { .. } => {
+            .Completion { completion: completion_from(lsp.read_completion(result)?, servers.texts[text].text, counting) }
+        }
+        .Parameters { .. } => match lsp.read_parameters(result)? {
+            .Some(lsp.Parameters { text: line, start, end }) => .Parameters { parameters: iv.Parameters { text: line.clone(), start, end } }
+            .None => .Nothing
+        }
+        .Hints { .. } => {
+            // The positions are for an older text. The editor asks again.
+            if !is_current { return .Nothing }
+            let open = servers.texts[text].text
+            let hints = lsp.read_hints(result)?.map { hint =>
+                vim.Hint { position: lsp.from_lsp(open, hint.position, counting), text: hint.text.clone() }
+            }
+            .Hints { hints }
+        }
+        // `finish_action` reads these.
+        .RunAction { .. } => .Done
+    }
+}
+
+priv fn out_of_date() -> iv.Answer { .Failed { problem: "The text has changed in the meantime. Try again." } }
+
+/// Keeps the last file that we have read, because most answers have many places in the same one.
+priv struct LastFile { uri: str = "", text: edit.Text = edit.Text.from_str("") }
+
+/// The text of a file, open or not. Empty if nobody can read it.
+priv fn LastFile.text(mut last: LastFile, servers: Servers, uri: str) -> edit.Text needs { std.sys.Fs } {
+    if last.uri != uri {
+        last.uri = uri.clone()
+        last.text = if text_with(servers, uri) is .Some(i) { servers.texts[i].text.clone() } else { read_saved(uri) }
+    }
+    last.text.clone()
+}
+
+/// What is in a file.
+priv fn read_saved(uri: str) -> edit.Text needs { std.sys.Fs } {
+    let path = lsp.path_of(uri) ?? ""
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PREVIEWED) catch { std.sys.IoError { .. } => return edit.Text.from_str("") }
+    edit.Text.from_str(decode(move bytes).text)
+}
+
+/// Remembers that a server has sent somebody to a file, so that it also answers questions there.
+priv fn Server.visit(mut server: Server, uri: str) {
+    let path = lsp.path_of(uri) ?? return
+    if !path.starts_with("${server.folder}/") && !server.visited.contains(path) { server.visited.push(path) }
+}
+
+priv fn places_from(mut servers: Servers, server: u64, found: Vec<lsp.Location>) -> Vec<iv.FoundPlace> needs { std.sys.Fs } {
+    let counting = servers.all[server].abilities.counting
+    let last = LastFile {}
+    let all: Vec<iv.FoundPlace> = []
+    for lsp.Location { uri, range } in found {
+        let path = lsp.path_of(uri) ?? continue
+        servers.all[server].visit(uri)
+        let text = last.text(servers, uri)
+        let (line, column) = line_and_column(text, range.start, counting)
+        all.push(iv.FoundPlace { path, line, column, content: text.line(line) })
+    }
+    all
+}
+
+/// In bytes, and never outside of the text.
+priv fn line_and_column(text: edit.Text, position: lsp.Position, counting: lsp.Counting) -> (u64, u64) {
+    let place = lsp.from_lsp(text, position, counting)
+    let line = text.line_at(place)
+    (line, place - text.line_start(line))
+}
+
+priv fn symbols_from(mut servers: Servers, server: u64, text: u64, found: Vec<lsp.Symbol>) -> Vec<iv.FoundSymbol>
+    needs { std.sys.Fs } {
+    let counting = servers.all[server].abilities.counting
+    let last = LastFile {}
+    let all: Vec<iv.FoundSymbol> = []
+    for symbol in found {
+        let uri = symbol.uri.clone() ?? servers.texts[text].uri.clone()
+        let path = lsp.path_of(uri) ?? continue
+        servers.all[server].visit(uri)
+        let (line, column) = line_and_column(last.text(servers, uri), symbol.range.start, counting)
+        all.push(iv.FoundSymbol {
+            name: symbol.name.clone(), kind: symbol.kind.clone(), container: symbol.container.clone(), path, line, column
+        })
+    }
+    all
+}
+
+priv fn completion_from(item: lsp.Completion, text: edit.Text, counting: lsp.Counting) -> iv.Completion {
+    let start: Option<u64> = if item.replaced is .Some(range) { .Some(lsp.from_lsp(text, range.start, counting)) } else { .None }
+    iv.Completion {
+        label: item.label.clone(), detail: item.detail.clone(), kind: item.kind.clone(), filter: item.filter.clone()
+        added: item.added.clone(), start
+        more_edits: lsp.edit_from(text, item.more_edits, counting) ?? edit.Edit { changes: [] }
+        explanation: item.explanation.clone(), is_deprecated: item.is_deprecated
+    }
+}
+
+/// The edits for the editor, or why there are none.
+priv fn file_changes(servers: Servers, server: u64, wanted: lsp.ProjectEdit) -> iv.Answer needs { std.sys.Fs } {
+    if wanted.touches_files {
+        return .Failed { problem: "This would make, rename or delete files, which iv can't do yet." }
+    }
+    let name = servers.all[server].setup.name.clone()
+    let files: Vec<iv.FileChange> = []
+    for file in wanted.files {
+        let path = lsp.path_of(file.uri) ?? continue
+        let open = text_with(servers, file.uri)
+        let text = if open is .Some(i) { servers.texts[i].text.clone() } else { read_saved(file.uri) }
+        let edit = lsp.edit_from(text, file.edits, servers.all[server].abilities.counting) ?? {
+            return .Failed { problem: "$name wants two changes at the same place, so iv has changed nothing." }
+        }
+        if edit.changes.is_empty() { continue }
+        let buffer: Option<u64> = if open is .Some(i) { .Some(servers.texts[i].buffer) } else { .None }
+        let revision = if open is .Some(i) { servers.texts[i].revision } else { 0 }
+        files.push(iv.FileChange { path, buffer, revision, edit })
+    }
+    .Edits { files }
+}
+
+/// Does what somebody has chosen: one of the last actions.
+priv fn run_action(mut servers: Servers, server: u64, question: u64, place: u64) needs { std.sys.Fs } {
+    if place >= servers.all[server].actions.len() {
+        answer_editor(mut servers, question, .Nothing)
+        return
+    }
+    let action = servers.all[server].actions[place].clone()
+    let now_ms = servers.now_ms
+    if action.edit is .None && servers.all[server].abilities.resolves_actions {
+        ask_question(mut servers.all[server], .ActionEdit { question }, now_ms, lsp.ask_action(servers.all[server].next_id, action))
+    } else {
+        finish_action(mut servers, server, question, action) catch {
+            std.json.Bad { .. } => answer_editor(mut servers, question, .Failed { problem: "iv doesn't understand this action." })
+        }
+    }
+}
+
+/// An action can have an edit, a command, or both. A command changes texts by asking us to do it.
+priv fn finish_action(mut servers: Servers, server: u64, question: u64, action: lsp.Action)
+    needs { std.sys.Fs } fails { std.json.Bad } {
+    let now_ms = servers.now_ms
+    if action.edit is .Some(json) {
+        let answer = file_changes(servers, server, lsp.read_project_edit(json)?)
+        answer_editor(mut servers, question, answer)
+        if action.command is .Some(command) {
+            // Nobody waits for the end of this second part.
+            ask_question(mut servers.all[server], .Command { question: 0 }, now_ms, lsp.ask_command(servers.all[server].next_id, command))
+        }
+    } else if action.command is .Some(command) {
+        ask_question(mut servers.all[server], .Command { question }, now_ms, lsp.ask_command(servers.all[server].next_id, command))
+    } else {
+        answer_editor(mut servers, question, .Nothing)
+    }
+}

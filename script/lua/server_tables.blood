@@ -1,0 +1,47 @@
+/// Turning the table that `iv.lsp.config` gets into something that iv understands.
+namespace script
+
+/// The names are those of Neovim, so that people can copy what they have.
+impl luna.FromLua for ServerSettings {
+    fn from_lua(v: luna.Value, heap: luna.Heap) -> ServerSettings fails { luna.Wrong } {
+        let all = ServerSettings {}
+        let table: Map<str, luna.Value> = luna.FromLua.from_lua(v, heap)?
+        for (name, value) in table.entries() {
+            match name {
+                "cmd" => all.command = .Some(luna.FromLua.from_lua(value, heap)?)
+                "filetypes" => all.filetypes = .Some(luna.FromLua.from_lua(value, heap)?)
+                "root_markers" => all.project_files = .Some(luna.FromLua.from_lua(value, heap)?)
+                "settings" => all.settings = .Some(json_of(value, heap)?)
+                "init_options" => all.start_options = .Some(json_of(value, heap)?)
+                _ => fail luna.Wrong { text: "there is no '$name' for a server. Use cmd, filetypes, root_markers, settings or init_options" }
+            }
+        }
+        all
+    }
+}
+
+/// A table with a first item is a list, and every other one an object. `depth` stops at a table that contains itself.
+priv fn json_of(value: luna.Value, heap: luna.Heap, depth: u64 = 0) -> str fails { luna.Wrong } {
+    if depth > 50 { fail luna.Wrong { text: "these settings are too deep" } }
+    match value {
+        .Nil => "null"
+        .Bool(on) => "$on"
+        .Number(number) => if number == number.floor() && number.abs() < 1e15 { "${number.to_i64()}" } else { "$number" }
+        .Text(_) => {
+            let text: str = luna.FromLua.from_lua(value, heap)?
+            std.json.encode(text)
+        }
+        .Table(table) => {
+            let parts: Vec<str> = []
+            if heap.get(table, .Number(1.0)) != .Nil {
+                let items: Vec<luna.Value> = luna.FromLua.from_lua(value, heap)?
+                for item in items { parts.push(json_of(item, heap, depth + 1)?) }
+                return "[${std.text.join(parts, ",")}]"
+            }
+            let fields: Map<str, luna.Value> = luna.FromLua.from_lua(value, heap)?
+            for (name, field) in fields.entries() { parts.push("${std.json.encode(name)}:${json_of(field, heap, depth + 1)?}") }
+            "{${std.text.join(parts, ",")}}"
+        }
+        _ => fail luna.Wrong { text: "settings can only have texts, numbers, true, false and tables" }
+    }
+}
