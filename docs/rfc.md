@@ -200,12 +200,13 @@ local text = iv.fs.read("notes.txt")   -- looks like waiting, but the editor goe
 
 ### Changing the Lua
 
-Only the package `script` knows which Lua we use. Three rules keep it that way, and the build checks the first two:
+Only the package `script` knows which Lua we use. Three rules keep it that way, and `tools/check.sh` checks the first two:
 
 - No other manifest names `luna`, and no public function or field of `script` has a type of luna in it. The rest of iv sees an `Engine`,
   the editor, and texts **(tried)**.
-- The files that talk to luna are few: making the machine, turning values into Blood and back, and keeping functions for later.
-  The functions behind `iv.*` are ordinary Blood functions with ordinary types, such as `fn insert(mut editor: iv.Editor, text: str)`.
+- Only the folder `script/lua` talks to luna: making the machine, turning values into Blood and back, and registering functions.
+  What the functions behind `iv.*` do is in `script/api`, in ordinary Blood with ordinary types. `script/engine.blood` decides what
+  runs when, and doesn't know luna either.
 - The tests of the Lua API are Lua scripts. They would test another Lua in the same way.
 
 Going to Blood's `lua` would then change `script` and nothing else in iv. What it would cost today:

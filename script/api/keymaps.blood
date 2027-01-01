@@ -1,0 +1,95 @@
+/// Keymaps and commands that scripts add.
+namespace script
+
+/// What a keymap does, as a script says it.
+priv enum KeymapTarget { Function { function: u64 }, Keys { written: str } }
+
+priv fn set_keymap(
+    mut editor: iv.Editor, modes: Vec<str>, written: str, target: KeymapTarget, description: str, set_at: Option<iv.ScriptLine>,
+) fails { Mistake } {
+    let keys = read_keys(written)?
+    for mode in modes_named(modes)? {
+        editor.keymaps.set(iv.Keymap {
+            mode, keys: keys.clone(), target: target_of(target), description: description.clone(), set_at: set_at.clone()
+        })
+    }
+}
+
+priv fn remove_keymap(mut editor: iv.Editor, modes: Vec<str>, written: str) fails { Mistake } {
+    let keys = read_keys(written)?
+    for mode in modes_named(modes)? {
+        if !editor.keymaps.remove(mode, keys) { fail Mistake { text: "there is no keymap for $written in mode ${letter_of(mode)}" } }
+    }
+}
+
+priv fn read_keys(written: str) -> Vec<vim.Key> fails { Mistake } {
+    if written.is_empty() { fail Mistake { text: "a keymap needs at least one key" } }
+    vim.keys(written)
+}
+
+/// `:write<CR>` and `<Cmd>write<CR>` run a command. Everything else is keys.
+priv fn target_of(target: KeymapTarget) -> iv.Target {
+    match target {
+        .Function { function } => .Script { function }
+        .Keys { written } => if command_in(written) is .Some(line) { .Command { line } } else { .Keys { keys: vim.keys(written) } }
+    }
+}
+
+priv fn command_in(written: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(written)
+    let start: u64 = if lower.starts_with("<cmd>") { 5 } else if lower.starts_with(":") { 1 } else { return .None }
+    // Only if the command is all there is: `:write<CR>jj` goes on with other keys.
+    let rest = lower[start..lower.len()]
+    if !rest.ends_with("<cr>") || rest.len() < 5 { return .None }
+    let line = written[start..written.len() - 4].clone()
+    if line.contains("<") { .None } else { .Some(line) }
+}
+
+/// Modes have the letters of Neovim. `v` stands for all three Visual modes.
+priv fn modes_named(letters: Vec<str>) -> Vec<vim.Mode> fails { Mistake } {
+    let modes: Vec<vim.Mode> = []
+    for letter in letters {
+        match letter {
+            "n" => modes.push(.Normal)
+            "i" => modes.push(.Insert)
+            "v" | "x" => for mode in [vim.Mode.Visual, vim.Mode.VisualLine, vim.Mode.VisualBlock] { modes.push(mode) }
+            "o" => modes.push(.OperatorPending)
+            "c" => modes.push(.CommandLine)
+            _ => fail Mistake { text: "there is no mode '$letter'. Use n, i, v, o or c" }
+        }
+    }
+    modes
+}
+
+priv fn letter_of(mode: vim.Mode) -> str {
+    match mode {
+        .Normal => "n"
+        .Insert => "i"
+        .Replace => "R"
+        .Visual => "v"
+        .VisualLine => "V"
+        .VisualBlock => "<C-v>"
+        .OperatorPending => "o"
+        .CommandLine => "c"
+    }
+}
+
+priv fn add_command(
+    mut editor: iv.Editor, name: str, function: u64, description: str, set_at: Option<iv.ScriptLine>,
+) fails { Mistake } {
+    if name.is_empty() || !only_letters(name) { fail Mistake { text: "the name of a command has only letters from a to z" } }
+    if iv.commands().find({ command => command.name == name || command.short == name }) is .Some(_) {
+        fail Mistake { text: "iv has a command $name already" }
+    }
+    editor.script_commands.retain { old => old.name != name }
+    editor.script_commands.push(iv.ScriptCommand {
+        name: name.clone(), description: description.clone(), function, set_at: set_at.clone()
+    })
+}
+
+priv fn only_letters(name: str) -> bool {
+    for i in 0..name.len() {
+        if !std.text.is_ascii_alpha(name.byte(i)) { return false }
+    }
+    true
+}

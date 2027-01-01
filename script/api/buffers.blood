@@ -1,0 +1,136 @@
+/// What scripts can do with an open text.
+///
+/// Positions count bytes from the start of the text, from 0. Lines count from 1 in Lua, like everything that is
+/// in a Lua table, and from 0 in the rest of iv. This file is the border between the two.
+namespace script
+
+/// What a script did wrong, in words for its author. The line of the script is added later.
+pub struct Mistake { pub text: str }
+
+/// Where an open buffer is in `editor.buffers`.
+priv fn index_of(editor: iv.Editor, buffer: u64) -> u64 fails { Mistake } {
+    let .Some(index) = editor.index_of(buffer) else { fail Mistake { text: "this buffer is closed" } }
+    index
+}
+
+/// The same, for functions that change its text.
+priv fn index_to_change(editor: iv.Editor, buffer: u64) -> u64 fails { Mistake } {
+    let index = index_of(editor, buffer)?
+    if editor.buffers[index].loading {
+        fail Mistake { text: "the file is still loading. Use iv.on(\"open\", ..) to change it when it is there" }
+    }
+    index
+}
+
+priv fn buffer_text(editor: iv.Editor, buffer: u64, start: Option<u64>, end: Option<u64>) -> str fails { Mistake } {
+    let index = index_of(editor, buffer)?
+    let from = start ?? 0
+    let to = end ?? editor.buffers[index].text.len()
+    check_range(editor.buffers[index].text, from, to)?
+    editor.buffers[index].text.slice(from, to)
+}
+
+priv fn buffer_length(editor: iv.Editor, buffer: u64) -> u64 fails { Mistake } {
+    editor.buffers[index_of(editor, buffer)?].text.len()
+}
+
+priv fn buffer_path(editor: iv.Editor, buffer: u64) -> Option<str> fails { Mistake } {
+    editor.buffers[index_of(editor, buffer)?].path.clone()
+}
+
+priv fn is_changed(editor: iv.Editor, buffer: u64) -> bool fails { Mistake } {
+    editor.buffers[index_of(editor, buffer)?].is_changed()
+}
+
+priv fn line_count(editor: iv.Editor, buffer: u64) -> u64 fails { Mistake } {
+    vim.shown_lines(editor.buffers[index_of(editor, buffer)?].text)
+}
+
+/// Line `line` without its newline, or nothing if there is no such line.
+priv fn line(editor: iv.Editor, buffer: u64, line: u64) -> Option<str> fails { Mistake } {
+    let index = index_of(editor, buffer)?
+    if line == 0 || line > vim.shown_lines(editor.buffers[index].text) { return .None }
+    .Some(editor.buffers[index].text.line(line - 1))
+}
+
+/// The lines from `first` to `last`. Lines that don't exist are left out.
+priv fn lines(editor: iv.Editor, buffer: u64, first: Option<u64>, last: Option<u64>) -> Vec<str> fails { Mistake } {
+    let index = index_of(editor, buffer)?
+    let count = vim.shown_lines(editor.buffers[index].text)
+    let from = std.num.max(first ?? 1, 1)
+    let to = std.num.min(last ?? count, count)
+    if from > to { return [] }
+    let text = editor.buffers[index].text
+    text.slice(text.line_start(from - 1), text.line_end(to - 1)).split("\n")
+}
+
+/// The position where line `line` starts.
+priv fn line_start(editor: iv.Editor, buffer: u64, line: u64) -> u64 fails { Mistake } {
+    let index = index_of(editor, buffer)?
+    check_line(editor.buffers[index].text, line)?
+    editor.buffers[index].text.line_start(line - 1)
+}
+
+/// The position after the last character of line `line`.
+priv fn line_end(editor: iv.Editor, buffer: u64, line: u64) -> u64 fails { Mistake } {
+    let index = index_of(editor, buffer)?
+    check_line(editor.buffers[index].text, line)?
+    editor.buffers[index].text.line_end(line - 1)
+}
+
+/// The line of a position.
+priv fn line_at(editor: iv.Editor, buffer: u64, position: u64) -> u64 fails { Mistake } {
+    let index = index_of(editor, buffer)?
+    check_position(editor.buffers[index].text, position)?
+    editor.buffers[index].text.line_at(position) + 1
+}
+
+/// Replaces several ranges at once. Each is a start, an end and the new text, with positions from before the change.
+priv fn change(mut editor: iv.Editor, buffer: u64, move changes: Vec<(u64, u64, str)>) fails { Mistake } {
+    let index = index_to_change(editor, buffer)?
+    let sorted: Vec<edit.Change> = []
+    for (start, end, added) in move changes {
+        check_range(editor.buffers[index].text, start, end)?
+        sorted.push(edit.Change { start, end, added })
+    }
+    sorted.sort_by_key { change => change.start }
+    if !editor.change(buffer, edit.Edit { changes: move sorted }) { fail Mistake { text: "these changes overlap" } }
+}
+
+// ---- Marks ----
+
+/// Marks of scripts have names of their own, so that they don't get in the way of Vim's.
+priv fn mark_name(name: str) -> str { "lua/$name" }
+
+priv fn mark(editor: iv.Editor, buffer: u64, name: str) -> Option<u64> fails { Mistake } {
+    editor.buffers[index_of(editor, buffer)?].marks.get(mark_name(name))
+}
+
+priv fn set_mark(mut editor: iv.Editor, buffer: u64, name: str, position: u64) fails { Mistake } {
+    let index = index_to_change(editor, buffer)?
+    check_position(editor.buffers[index].text, position)?
+    editor.buffers[index].marks.set(mark_name(name), position)
+}
+
+priv fn remove_mark(mut editor: iv.Editor, buffer: u64, name: str) fails { Mistake } {
+    let index = index_of(editor, buffer)?
+    editor.buffers[index].marks.remove(mark_name(name))
+}
+
+// ---- What can be wrong with a number from a script ----
+
+priv fn check_position(text: edit.Text, position: u64) fails { Mistake } {
+    if position > text.len() { fail Mistake { text: "position $position is after the end of the text, which is ${text.len()}" } }
+    if !text.is_between_characters(position) { fail Mistake { text: "position $position is in the middle of a character" } }
+}
+
+priv fn check_range(text: edit.Text, start: u64, end: u64) fails { Mistake } {
+    if start > end { fail Mistake { text: "the range starts at $start and ends before that, at $end" } }
+    check_position(text, start)?
+    check_position(text, end)?
+}
+
+priv fn check_line(text: edit.Text, line: u64) fails { Mistake } {
+    let count = vim.shown_lines(text)
+    if line == 0 || line > count { fail Mistake { text: "there is no line $line. The first is 1, and the last is $count" } }
+}

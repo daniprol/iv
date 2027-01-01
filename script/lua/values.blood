@@ -1,0 +1,122 @@
+/// Turning what iv has into what Lua has, and back.
+namespace script
+
+/// Several Lua values: the arguments for a function, or what it answers.
+priv struct Values { all: Vec<Item> }
+
+/// One of them. Lua has one type of number, and an object of ours is a kind and a number.
+priv enum Item {
+    Nil
+    Yes
+    Text { text: str }
+    Event { event: EventTable }
+    Ran { ran: RanTable }
+    Ranges { all: Vec<(u64, u64)> }
+}
+
+@derive(luna.ToLua)
+priv struct EventTable { name: str, buffer: luna.Object }
+
+@derive(luna.ToLua)
+priv struct RanTable { code: u64, output: str, error_output: str }
+
+impl luna.ToLua for Values {
+    fn to_lua(x: Values, mut heap: luna.Heap) -> luna.Value fails { luna.Wrong } {
+        if x.all.is_empty() { .Nil } else { item_to_lua(x.all[0], mut heap)? }
+    }
+    fn to_values(x: Values, mut heap: luna.Heap, mut out: Vec<luna.Value>) -> () fails { luna.Wrong } {
+        for item in x.all { out.push(item_to_lua(item, mut heap)?) }
+    }
+}
+
+priv fn item_to_lua(item: Item, mut heap: luna.Heap) -> luna.Value fails { luna.Wrong } {
+    match item {
+        .Nil => .Nil
+        .Yes => .Bool(true)
+        .Text { text } => luna.ToLua.to_lua(text, mut heap)?
+        .Event { event } => luna.ToLua.to_lua(event, mut heap)?
+        .Ranges { all } => luna.ToLua.to_lua(all, mut heap)?
+        .Ran { ran } => luna.ToLua.to_lua(ran, mut heap)?
+    }
+}
+
+/// What a script sees of what we give it.
+priv fn values_of(given: Given, buffer_kind: u32) -> Values {
+    let all: Vec<Item> = match given {
+        .Nothing => []
+        .Text { text } => [.Text { text: text.clone() }]
+        .Event { event } => [.Event { event: event_table(event, buffer_kind) }]
+        .Key { key } => [.Text { text: key.written() }]
+        .Picked { all } => if all.is_empty() { [.Nil] } else {
+            [.Ranges { all: all.map { part => (part.start, part.end) } }, .Text { text: name_of_shape(all[0].shape) }]
+        }
+        .JobResult { result } => match result {
+            .Text { text } => [.Text { text: text.clone() }]
+            .Written => [.Yes]
+            .Ran { exit_code, output, error_output } => {
+                [.Ran { ran: RanTable { code: exit_code, output: output.clone(), error_output: error_output.clone() } }]
+            }
+            // As functions of Lua do it: nothing, and then why.
+            .Failed { problem } | .Missing { problem } => [.Nil, .Text { text: problem.clone() }]
+        }
+    }
+    Values { all: move all }
+}
+
+priv fn event_table(event: iv.ScriptEvent, buffer_kind: u32) -> EventTable {
+    EventTable { name: event.name.clone(), buffer: luna.Object { kind: buffer_kind, id: event.buffer.to_u32() } }
+}
+
+priv fn name_of_shape(shape: vim.Shape) -> str {
+    match shape {
+        .Characters => "characters"
+        .Lines => "lines"
+        .Block => "block"
+    }
+}
+
+/// `true`, a number or a text, for an option.
+priv fn option_value(mut vm: luna.Vm<World>, argument: u64) -> iv.Value fails { luna.Error } {
+    let given: luna.Value = vm.arg(argument)?
+    match given {
+        .Bool(on) => .Switch { on }
+        .Number(_) => .Number { number: vm.arg(argument)? }
+        .Text(_) => .Text { text: vm.arg(argument)? }
+        _ => fail vm.fault("an option can't have this kind of value")
+    }
+}
+
+/// One text, or a table with several.
+priv fn texts(mut vm: luna.Vm<World>, argument: u64) -> Vec<str> fails { luna.Error } {
+    let given: luna.Value = vm.arg(argument)?
+    if given is .Table(_) { return vm.arg(argument)? }
+    let text: str = vm.arg(argument)?
+    [text]
+}
+
+/// Keeps a Lua function that is an argument. Answers its number.
+priv fn keep_function(mut vm: luna.Vm<World>, argument: u64) -> u64 fails { luna.Error } {
+    let function: luna.Value = vm.arg(argument)?
+    if !(function is .Function(_) | .Native(_)) { fail vm.bad_argument(argument, "function expected") }
+    let pin = vm.pin(function)
+    vm.world.functions.push(pin)
+    vm.world.functions.len() - 1
+}
+
+/// Gives the script what a function of iv answered, or its mistake with the line of the script.
+priv fn answer<T: luna.ToLua>(mut vm: luna.Vm<World>, move result: Result<T, Mistake>) fails { luna.Error } {
+    match move result {
+        .Ok(value) => vm.give(value)?
+        .Err(mistake) => fail vm.fault(mistake.text)
+    }
+}
+
+/// The line of the script that called the running function.
+priv fn script_line(vm: luna.Vm<World>) -> Option<iv.ScriptLine> {
+    // `init.lua:12: `, and nothing if it wasn't called by a script directly.
+    let parts = vm.state.position(1).split(":")
+    if parts.len() < 3 { return .None }
+    let line: Option<u64> = try std.num.parse_u64(parts[parts.len() - 2])
+    let .Some(line) = line else { return .None }
+    .Some(iv.ScriptLine { file: std.text.join(parts.slice(0, parts.len() - 2), ":"), line })
+}
