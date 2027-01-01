@@ -19,7 +19,10 @@ Both take `--yes`, for scripts that can't answer. To edit a file that is called 
 - A Mac with Apple silicon and macOS 15 or later, or Linux on x86-64 or arm64, old or new.
 - You don't need Blood, or the rights of an administrator.
 
-On a Mac, you also get [iv in a window](window.md), as an app in the folder `Applications` of your home folder. On Linux, you have to build that yourself for now.
+You also get [iv in a window](window.md):
+
+- **On a Mac,** as an app in the folder `Applications` of your home folder.
+- **On Linux,** if the computer has a desktop such as GNOME or KDE. iv is then among your apps, and under "Open with" in the file manager. A server only gets iv for the terminal. If the installer guesses wrong, add `--window` or `--no-window`. Updates keep your choice.
 
 ## Where things are
 
@@ -27,6 +30,7 @@ On a Mac, you also get [iv in a window](window.md), as an app in the folder `App
 |:--|:--|:--|
 | `~/.local/bin/iv` | The program | deletes it |
 | `~/.local/bin/iv-window`, `~/Applications/iv.app` | iv in a window, on a Mac | deletes them |
+| `~/.local/bin/iv-window`, `~/.local/share/applications/iv.desktop`, `~/.local/share/icons/hicolor/scalable/apps/iv.svg` | iv in a window, on Linux | deletes them |
 | `~/.local/share/iv/installed-files` | The list of files that the installer has brought | deletes it |
 | `~/.config/iv` | Your settings | leaves it |
 | `~/.local/state/iv` | Texts that you hadn't saved when iv crashed | leaves it |
@@ -45,6 +49,7 @@ curl -fsSL https://github.com/daniprol/iv/releases/latest/download/install.sh | 
 
 ## If something goes wrong
 
+- **"You only get iv for the terminal"** on Linux. The window needs glibc 2.34 or later, so Ubuntu 22.04, Debian 12, Fedora 35 or anything newer, and a few libraries that every desktop has. The installer shows what is missing.
 - **A new version doesn't start on your computer.** The installer tries it before it replaces the old one, so you still have that.
 - **There is another iv in the same folder,** for example one that you have built yourself. The installer leaves it alone and stops. Move it away, or choose another folder.
 - **`iv update` says that iv didn't come from the installer.** Then something else has installed it, such as a package manager. Use that to update it.

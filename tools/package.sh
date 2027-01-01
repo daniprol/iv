@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds iv for this kind of computer, and packs it in target/release as a download for install.sh.
-# The workflow `release` runs it on each system. On Linux it needs the package musl-dev.
+# The workflow `release` runs it on each system. On Linux it needs the package musl-dev, and Docker.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -20,16 +20,20 @@ case "$(uname -s) $(uname -m)" in
 exec "$HOME/Applications/iv.app/Contents/MacOS/iv-window" "$@"
 SCRIPT
         chmod +x "$folder/bin/iv-window" ;;
-    # With musl, everything is inside the program, so it runs on every Linux, old or new. Without BLOOD_CPU=generic, it
-    # would need a processor from about 2013 or later. There is no iv-window: it needs libraries that few computers have.
-    "Linux x86_64")
-        system=linux-x86_64
-        BLOOD_CPU=generic blood build app.main --release --target x86_64-linux-musl -o "$folder/bin/iv" ;;
-    "Linux aarch64")
-        system=linux-arm64
-        BLOOD_CPU=generic blood build app.main --release --target aarch64-linux-musl -o "$folder/bin/iv" ;;
+    "Linux x86_64") system=linux-x86_64 ;;
+    "Linux aarch64") system=linux-arm64 ;;
     *) echo "There are no downloads for $(uname -s) on $(uname -m)." >&2; exit 1 ;;
 esac
+
+if [ "$(uname -s)" = Linux ]; then
+    # With musl, everything is inside the program, so it runs on every Linux, old or new. Without BLOOD_CPU=generic, it
+    # would need a processor from about 2013 or later.
+    BLOOD_CPU=generic blood build app.main --release --target "$(uname -m)-linux-musl" -o "$folder/bin/iv"
+    tools/build_linux_window.sh "$folder/bin/iv-window"
+    mkdir -p "$folder/share/applications" "$folder/share/icons/hicolor/scalable/apps"
+    cp app_window/iv.desktop "$folder/share/applications/"
+    cp art/icon.svg "$folder/share/icons/hicolor/scalable/apps/iv.svg"
+fi
 
 # The licences of iv, and of what is inside the program.
 toolchain=$HOME/.blood/toolchains/v$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' workspace.blood)
@@ -45,7 +49,9 @@ archive=iv-$version-$system.tar.gz
 cp install.sh "$folder/"
 cd "$folder"
 set -- bin licences
-if [ -d iv.app ]; then set -- "$@" iv.app; fi
+for more in iv.app share; do
+    if [ -d "$more" ]; then set -- "$@" "$more"; fi
+done
 tar -czf "$archive" "$@"
 # macOS has `shasum`, and most of Linux has `sha256sum`.
 if command -v sha256sum >/dev/null; then sha256sum "$archive"; else shasum -a 256 "$archive"; fi >checksums.txt
