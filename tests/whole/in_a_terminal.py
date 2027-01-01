@@ -34,15 +34,25 @@ def test_fits_every_size(iv, folder):
     assert session.exit_code() == 0
 
 
-def test_survives_tiny_sizes(iv, folder):
-    (folder / "a.txt").write_text("some text with a tab\there\n" * 100)
-    session = Session(iv, ["a.txt"], folder)
-    for rows, columns in [(1, 1), (2, 2), (1, 80), (24, 1), (24, 80)]:
+def test_works_in_a_terminal_of_any_size(iv, folder):
+    """Splits and moves the cursor while the terminal changes its size, down to one cell."""
+    file = folder / "a.txt"
+    file.write_text("some words\twith 漢字\n" * 30)
+    session = Session(iv, [str(file)], folder)
+    session.wait_for("some words")
+    session.type("\x17v\x17s")
+    for i, (rows, columns) in enumerate([(1, 1), (2, 3), (3, 200), (50, 2), (5, 20), (24, 80)]):
         session.resize(rows, columns)
-        session.type("jl")
+        # Keys that scroll, the wheel, and a click. Two clicks in the same place would select a word.
+        column = 1 + i % 2
+        session.type(f"\x04\x1b[<65;1;1M\x1b[<0;{column};1M\x1b[<0;{column};1mjl\x15")
+    session.type("ihello")
+    session.wait_for("INSERT")
+    session.type("\x1b")
     session.wait_for("NORMAL")
-    session.type(":q\r")
+    session.type(":w\r:qa\r")
     assert session.exit_code() == 0
+    assert "hello" in file.read_text()
 
 
 def test_puts_the_cursor_after_wide_letters(iv, folder):

@@ -10,6 +10,8 @@ pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs {
     terminal.HostSys, std.os.Libc, std.os.ExitCleanup
 } {
     screen.measure(mut editor)
+    apply_mouse_option(mut screen, editor.options.mouse)
+    send_copied(mut screen, mut editor)
     let picture = view.picture(mut editor, 1.0, 0, cells)
     let highlight = cursor_line_style(screen.runtime.ground)
     screen.runtime.set_cursor_shape(cursor_shape(editor.vim.mode))
@@ -21,17 +23,22 @@ pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs {
     )
     // If this fails, the terminal is gone, and `is_open` says so.
     let _ = screen.runtime.flush(mut screen.host)
+    screen.picture = .Some(move picture)
 }
 
 priv fn draw_picture(mut grid: terminal.Grid, picture: view.Picture, columns: u64, rows: u64, highlight: terminal.Style) {
     // Until a window shows a cursor, there is none.
     terminal.set_cursor(mut grid, 0, 0, false)
     if columns == 0 || rows == 0 { return }
+    // `tui` has its own colour behind everything. We want the one of the terminal.
+    let empty = " ".repeat(columns)
+    for y in 0..rows { let _ = terminal.put_str_clipped(mut grid, 0, y, columns, empty, plain(.Default)) }
     for window in picture.windows { draw_window(mut grid, window, columns, highlight) }
     let _ = terminal.put_str_clipped(mut grid, 0, rows - 1, columns, picture.last_line.text, plain(.Default))
     if picture.last_line.cursor_x is .Some(x) {
         terminal.set_cursor(mut grid, std.num.min(x.to_u64(), columns - 1), rows - 1, true)
     }
+    for box in picture.boxes { draw_box(mut grid, box) }
 }
 
 priv fn draw_window(mut grid: terminal.Grid, window: view.WindowPicture, columns: u64, highlight: terminal.Style) {
@@ -87,6 +94,33 @@ priv fn draw_status(mut grid: terminal.Grid, window: view.WindowPicture, y: u64)
     let _ = terminal.put_str_clipped(mut grid, column, y, width, window.status.left, style)
     let right_width = std.num.min(cells(window.status.right).to_u64(), width)
     let _ = terminal.put_str_clipped(mut grid, column + width - right_width, y, right_width, window.status.right, style)
+}
+
+priv fn draw_box(mut grid: terminal.Grid, box: view.BoxPicture) {
+    let view.BoxPlace { column, row, columns, rows } = box.place
+    let frame = style_of(.LineNumber)
+    let line = "─".repeat(columns - 2)
+    let _ = terminal.put_str_clipped(mut grid, column, row, columns, "╭$line╮", frame)
+    if !box.title.is_empty() {
+        let _ = terminal.put_str_clipped(mut grid, column + 1, row, columns - 2, " ${box.title} ", plain(.Default))
+    }
+    for i in 0..rows - 2 {
+        let y = row + 1 + i
+        let _ = terminal.put_str_clipped(mut grid, column, y, columns, "│${" ".repeat(columns - 2)}│", frame)
+        if i >= box.rows.len() { continue }
+        let is_selected = box.selected_row == .Some(i)
+        if is_selected {
+            let style = terminal.Style { attr: terminal.ATTR_REVERSE, ..plain(.Default) }
+            let _ = terminal.put_str_clipped(mut grid, column + 1, y, columns - 2, " ".repeat(columns - 2), style)
+        }
+        for span in box.rows[i].spans {
+            let style = style_of(span.tone)
+            if is_selected { style.attr = terminal.ATTR_REVERSE }
+            let x = span.x.to_u64()
+            let _ = terminal.put_str_clipped(mut grid, column + 2 + x, y, columns - 4 - x, span.text, style)
+        }
+    }
+    let _ = terminal.put_str_clipped(mut grid, column, row + rows - 1, columns, "╰$line╯", frame)
 }
 
 /// How many cells a text takes. Chinese characters and most emoji take two.

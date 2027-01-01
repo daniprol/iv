@@ -1,0 +1,44 @@
+/// Which character is under the mouse.
+namespace view
+
+/// The window at a column and a row of the screen: its place in `picture.windows`. Nothing on a status line, and
+/// nothing on a box.
+pub fn Picture.window_at(picture: Picture, column: u64, row: u64) -> Option<u64> {
+    for box in picture.boxes {
+        let BoxPlace { column: left, row: top, columns, rows } = box.place
+        if left <= column && column < left + columns && top <= row && row < top + rows { return .None }
+    }
+    picture.windows.find_index { window =>
+        let iv.Place { column: left, row: top, columns, rows, .. } = window.place
+        left <= column && column < left + columns && top <= row && row + 1 < top + rows
+    }
+}
+
+/// The position of the character at `x` in a row of a window. `x` counts from the left edge of the window, in the
+/// unit of `measure`. Below the last row, we take that one. Right of a line, the answer is its end.
+pub fn WindowPicture.position_at(
+    picture: WindowPicture, editor: iv.Editor, row: u64, x: f64, column_width: f64, measure: str -> f64,
+) -> u64 {
+    let .Some(w) = editor.window_index(picture.id) else { return 0 }
+    let .Some(b) = editor.index_of(editor.windows[w].buffer) else { return 0 }
+    if picture.rows.is_empty() { return 0 }
+    let text = editor.buffers[b].text
+    let shown = picture.rows[std.num.min(row, picture.rows.len() - 1)]
+    // The text may have changed since this picture was drawn.
+    let line = std.num.min(shown.line, text.line_count() - 1)
+    let line_start = text.line_start(line)
+    let content = text.line(line)
+    let ruler = editor.windows[w].ruler(editor.options, text, column_width, measure)
+    let starts = editor.windows[w].row_starts(text, line, mut ruler, measure)
+    let i = starts.len() - 1
+    while i > 0 && line_start + starts[i].at > shown.start { i -= 1 }
+    let is_last = i + 1 == starts.len()
+    let end = if is_last { content.len() } else { starts[i + 1].at }
+    let numbers_width = iv.number_columns(editor.options, text).to_f64() * column_width
+    let indent = if i == 0 { 0.0 } else { ruler.indent(content, measure) }
+    let hidden = editor.windows[w].left.to_f64() * column_width
+    let text_x = std.num.max(x - numbers_width - indent, 0.0) + hidden
+    let position = line_start + ruler.byte_at(content, starts[i], end, text_x, measure)
+    // The end of a row that goes on is the start of the next row, so take the character before it.
+    if position == line_start + end && !is_last { text.previous(position) } else { position }
+}
