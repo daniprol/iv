@@ -82,6 +82,14 @@ a reason like "other permissions" or "other C code", not "it's a different subje
 **Two programs.** The desktop frontend links against graphics libraries. `iv` in the terminal must start without loading them,
 so `iv-window` is a program of its own, and `iv --window` starts it.
 
+**How iv starts.** One command, and the terminal is the normal case, since that is where people type it:
+
+| You type | You get |
+|:--|:--|
+| `iv notes.txt` | iv in the terminal |
+| `iv --window notes.txt` | iv in a window. The menu of the desktop and the file manager start the same |
+| `iv --headless` (later) | iv without a screen: first for scripts and tests, later as the server for editing over SSH |
+
 **The name `iv` is the public API.** A Blood plugin writes `iv.Editor` and `iv.Plugins`, and a Lua plugin writes `iv.opt`.
 Blood has no imports, so a package name is part of every call. Names stay short, and no package has the name of an obvious
 variable: a parameter called `editor` would hide a package called `editor` **(tried, it is an error)**.
