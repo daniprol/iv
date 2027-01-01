@@ -1,0 +1,82 @@
+namespace iv
+
+/// An editor with some JSON. Nobody has asked for its colours yet.
+priv fn with_json(text: str) -> Editor {
+    let editor = Editor.new(text)
+    editor.run("filetype json")
+    editor.requests = []
+    editor
+}
+
+/// What the editor has asked the workers since the last time, in short.
+priv fn asked(mut editor: Editor) -> Vec<str> {
+    std.mem.take(mut editor.requests).map { request =>
+        match request {
+            .FollowCode { language, revision, .. } => "follow $language from $revision"
+            .Edited { revision, .. } => "edited to $revision"
+            .FindColours { start, end, .. } => "colours from $start to $end"
+            _ => "something else"
+        }
+    }
+}
+
+/// The colours of each line, such as `0-3 Number`.
+priv fn colours_of(editor: Editor) -> Vec<Vec<str>> {
+    let lines = editor.buffers[0].text.line_count()
+    editor.code_highlights(editor.windows[0], 0, lines).map { line =>
+        line.map { part => "${part.start}-${part.end} ${part.tone}" }
+    }
+}
+
+test "a worker is asked once, and again after an edit" {
+    provide { Plugins.Last } {
+        let editor = with_json("[1]")
+        editor.want_colours(0, 0, 3)
+        assert asked(mut editor) == ["follow json from 0", "colours from 0 to 3"]
+        editor.want_colours(0, 0, 3)
+        assert asked(mut editor) == []
+        assert editor.change(1, edit.Edit.insert(1, "2, "))
+        editor.announce()
+        editor.want_colours(0, 0, 6)
+        // It has the text already, so the edit is enough.
+        assert asked(mut editor) == ["edited to 1", "colours from 0 to 6"]
+    }
+}
+
+test "a text without a language has no colours" {
+    let editor = Editor.new("[1]")
+    editor.want_colours(0, 0, 3)
+    assert asked(mut editor) == []
+    assert colours_of(editor) == []
+}
+
+test "until the worker answers, the colours are a guess" {
+    provide { Plugins.Last } {
+        let editor = with_json("[1,\n2]")
+        assert colours_of(editor)[1].contains("0-1 Tone.Number")
+        // Here the worker has the last word, even if it says something strange.
+        editor.receive(.ColoursFound {
+            window: editor.windows[0].id, buffer: 1, revision: 0, start: 0, end: 6
+            parts: [ColouredPart { start: 1, end: 5, tone: .Comment }]
+        })
+        assert colours_of(editor) == [["1-3 Tone.Comment"], ["0-1 Tone.Comment"]]
+    }
+}
+
+test "colours move along with the text, also if they come late" {
+    provide { Plugins.Last } {
+        let editor = with_json("[12]")
+        editor.want_colours(0, 0, 4)
+        assert editor.change(1, edit.Edit.insert(0, "\n"))
+        editor.announce()
+        // The answer to the question from before the edit.
+        editor.receive(.ColoursFound {
+            window: editor.windows[0].id, buffer: 1, revision: 0, start: 0, end: 4
+            parts: [ColouredPart { start: 1, end: 3, tone: .Number }]
+        })
+        assert editor.change(1, edit.Edit.insert(4, "3"))
+        editor.announce()
+        // The new digit looks like the number that it was typed into.
+        assert colours_of(editor)[1] == ["1-4 Tone.Number"]
+    }
+}
