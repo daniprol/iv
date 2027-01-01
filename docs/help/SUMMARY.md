@@ -8,3 +8,5 @@
 - [Mouse, pasting and the shell](guides/mouse.md)
 - [Your settings](guides/settings.md)
 - [Writing a Lua plugin](guides/lua-plugin.md)
+- [Git signs](guides/git.md)
+- [Writing a plugin in Blood](guides/blood-plugins.md)
