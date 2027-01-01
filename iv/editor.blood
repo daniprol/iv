@@ -27,10 +27,13 @@ pub struct Editor {
     pub requests: Vec<Request> = []
     /// For the package `script`, taken out in the same way.
     pub script_calls: Vec<ScriptCall> = []
+    /// Whoever started a job takes its result out of here.
+    pub ended_jobs: Vec<EndedJob> = []
     pub quitting: Quitting = Quitting.No
     /// What came in while the file was still loading. It is handled after that.
     priv waiting: Vec<Input> = []
     priv next_buffer: u64 = 2
+    priv next_job: u64 = 1
 }
 
 /// Whether iv is about to end.
@@ -100,15 +103,25 @@ pub fn Editor.insert(mut editor: Editor, added: str) {
     move_other_windows(mut editor, edits_before)
 }
 
-/// Changes any open buffer, and moves the cursors of all windows that show it. Answers the edit that
-/// undoes it, or nothing if the buffer is closed or still loading.
-pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> Option<edit.Edit> {
-    let .Some(index) = editor.index_of(buffer) else { return .None }
-    if editor.buffers[index].loading { return .None }
-    for i in 0..editor.windows.len() {
-        if editor.windows[i].buffer == buffer { editor.windows[i].selections.follow(edit) }
+/// Changes any open buffer, and moves the cursors of all windows that show it. Answers whether that was
+/// possible: the buffer may be closed or still loading, and the edit may not fit.
+pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> bool {
+    let .Some(index) = editor.index_of(buffer) else { return false }
+    if editor.buffers[index].loading || !edit.fits(editor.buffers[index].text) { return false }
+    let cursors = cursors_in(editor, buffer)
+    for window in mut editor.windows {
+        if window.buffer != buffer { continue }
+        window.selections.follow(edit)
+        window.selections.merge()
     }
-    .Some(editor.buffers[index].apply(move edit))
+    editor.buffers[index].apply(move edit, mut cursors)
+    true
+}
+
+/// The cursors that undo brings back: those of the active window, if it shows the buffer.
+priv fn cursors_in(editor: Editor, buffer: u64) -> edit.Selections {
+    let active = editor.windows[editor.active]
+    if active.buffer == buffer { active.selections.clone() } else { edit.Selections.one(0) }
 }
 
 /// Vim has moved the cursors of the active window itself. This moves those of other windows with the same
@@ -120,15 +133,23 @@ priv fn move_other_windows(mut editor: Editor, edits_before: u64) {
         for e in edits_before..editor.buffers[current].new_edits.len() {
             editor.windows[i].selections.follow(editor.buffers[current].new_edits[e])
         }
+        editor.windows[i].selections.merge()
     }
 }
 
 /// Tells workers and plugins what has changed. Call it after everything that can change a text.
 pub fn Editor.announce_edits(mut editor: Editor) needs { Plugins } {
+    end_steps(mut editor)
     let changed = send_edits(mut editor)
     for buffer in changed { Plugins.on_edit(mut editor, buffer) }
     // Plugins may have changed something too. They aren't asked again, since that might never end.
     let _ = send_edits(mut editor)
+}
+
+/// What keys and scripts have changed until now is one step of undo, unless somebody is still typing.
+priv fn end_steps(mut editor: Editor) {
+    if editor.vim.is_typing() { return }
+    for buffer in mut editor.buffers { buffer.end_step() }
 }
 
 /// Makes requests of all new edits. Answers the buffers that had some.

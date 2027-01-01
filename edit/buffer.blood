@@ -4,28 +4,132 @@ namespace edit
 pub struct Buffer {
     /// Stays the same as long as the buffer is open, and is never used again.
     pub id: u64
+    /// Read it as you like. To change it, call `apply`, or nobody hears of it.
     pub text: Text
+    pub marks: Marks = Marks {}
     pub path: Option<str> = .None
-    /// Goes up by one with every edit. Workers say which revision their answer is about.
+    /// Goes up by one with every edit, also with undo. Workers say which revision their answer is about.
     pub revision: u64 = 0
-    /// The revision that is in the file.
+    /// The `text_revision` that is in the file.
     pub saved_revision: u64 = 0
-    /// The revision that is on its way to the file.
+    /// The `text_revision` that is on its way to the file.
     pub saving_revision: Option<u64> = .None
     /// The file hasn't been read yet, so `text` is empty and must not change.
     pub loading: bool = false
     /// Edits that the editor hasn't passed on yet to workers and plugins.
     pub new_edits: Vec<Edit> = []
+    priv history: History = History {}
+    /// What the latest edits did to positions. The last one led to `revision`.
+    priv past_moves: Vec<Moves> = []
 }
+
+/// How many edits a buffer remembers for late answers. It can be twice as many, so that not every edit
+/// has to clean up.
+priv const PAST_MOVES: u64 = 1000
 
 pub fn Buffer.new(id: u64, text: str) -> Buffer { Buffer { id, text: Text.from_str(text) } }
 
-pub fn Buffer.is_changed(buffer: Buffer) -> bool { buffer.revision != buffer.saved_revision }
+/// Every new change to a buffer goes through here. Takes the selections along, but doesn't merge them, so
+/// that you can change the text at one cursor after the other.
+///
+/// All edits until the next `end_step` are one step, which undo takes back at once.
+pub fn Buffer.apply(mut buffer: Buffer, move edit: Edit, mut selections: Selections) {
+    if edit.changes.is_empty() { return }
+    start_step(mut buffer.history, selections)
+    selections.follow(edit)
+    let back = change_text(mut buffer, move edit)
+    add_to_step(mut buffer.history, move back, buffer.revision)
+}
 
-/// Every change to a buffer goes through here. Answers the edit that undoes it.
-pub fn Buffer.apply(mut buffer: Buffer, move edit: Edit) -> Edit {
+/// Ends a step of undo. Does nothing if nothing has changed since the last one.
+pub fn Buffer.end_step(mut buffer: Buffer) { buffer.history.is_open = false }
+
+/// What undo and redo tell about the step that they went over.
+@derive(Eq, Show)
+pub struct Restored {
+    /// Where the cursors were before somebody made this step.
+    pub selections: Selections
+    /// Where each changed place starts now.
+    pub changed: Vec<u64>
+}
+
+/// Takes the last step back. Answers nothing if there is none.
+pub fn Buffer.undo(mut buffer: Buffer) -> Option<Restored> {
+    buffer.end_step()
+    if buffer.history.current == 0 { return .None }
+    .Some(flip_step(mut buffer, buffer.history.current))
+}
+
+/// Does the step again that was undone last. Answers nothing if there is none.
+pub fn Buffer.redo(mut buffer: Buffer) -> Option<Restored> {
+    buffer.end_step()
+    let .Some(step) = buffer.history.steps[buffer.history.current].redo else { return .None }
+    .Some(flip_step(mut buffer, step))
+}
+
+/// Goes to how the text was after step `step`, on whatever branch that is. Answers what undo or redo would
+/// for the last step on the way, or nothing if there is no such step or we are there already.
+pub fn Buffer.go_to_step(mut buffer: Buffer, step: u64) -> Option<Restored> {
+    buffer.end_step()
+    if step > buffer.last_step() { return .None }
+    let restored: Option<Restored> = .None
+    for next in way_to(buffer.history, step) { restored = .Some(flip_step(mut buffer, next)) }
+    restored
+}
+
+/// The number of the step that the text is at. 0 is the text as it was opened.
+pub fn Buffer.step(buffer: Buffer) -> u64 { buffer.history.current }
+
+/// The highest number that a step has.
+pub fn Buffer.last_step(buffer: Buffer) -> u64 { buffer.history.steps.len() - 1 }
+
+/// The revision at which the text was first as it is now. Undo goes back to an earlier one.
+pub fn Buffer.text_revision(buffer: Buffer) -> u64 { buffer.history.steps[buffer.history.current].revision }
+
+/// Whether the text is another one than in the file. After undoing everything since the last save, it isn't.
+pub fn Buffer.is_changed(buffer: Buffer) -> bool { buffer.text_revision() != buffer.saved_revision }
+
+/// Where a position in the text of an older revision is now. For answers of workers, which may have seen an
+/// older text. Answers nothing if that was too long ago.
+pub fn Buffer.position_now(buffer: Buffer, position: u64, revision: u64, side: Side) -> Option<u64> {
+    let known = buffer.past_moves.len()
+    if revision > buffer.revision || buffer.revision - revision > known { return .None }
+    let now = position
+    for i in known - (buffer.revision - revision)..known { now = buffer.past_moves[i].position(now, side) }
+    .Some(now)
+}
+
+/// Undoes the current step, or does one again that comes right after it.
+priv fn flip_step(mut buffer: Buffer, step: u64) -> Restored {
+    let is_undo = step == buffer.history.current
+    let Back { edit, marks } = take_back(mut buffer.history, step)
+    let changed = edit.moves().all.map { move_ => move_.new_start }
+    let selections = buffer.history.steps[step].before.clone()
+    if is_undo {
+        let parent = buffer.history.steps[step].parent
+        buffer.history.steps[parent].redo = .Some(step)
+        buffer.history.current = parent
+    } else {
+        // The places before the step, in the text after it.
+        for selection in mut selections.all {
+            selection.anchor = edit.move_position(selection.anchor, .Before)
+            selection.head = edit.move_position(selection.head, .Before)
+        }
+        selections.merge()
+        buffer.history.current = step
+    }
+    buffer.history.steps[step].back = change_text(mut buffer, move edit)
+    restore_marks(mut buffer.marks, move marks)
+    Restored { selections: move selections, changed: move changed }
+}
+
+/// Changes the text, and everything that has to hear of it. Answers the way back.
+priv fn change_text(mut buffer: Buffer, move edit: Edit) -> Back {
+    let marks = move_marks(mut buffer.marks, buffer.text, edit)
     let undo = buffer.text.apply(edit)
     buffer.revision += 1
+    if buffer.past_moves.len() == 2 * PAST_MOVES { buffer.past_moves.drop_front(PAST_MOVES) }
+    buffer.past_moves.push(edit.moves())
     buffer.new_edits.push(move edit)
-    undo
+    Back { edit: move undo, marks: move marks }
 }

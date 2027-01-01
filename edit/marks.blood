@@ -1,0 +1,72 @@
+/// Positions that move along with the text: Vim's marks, signs, diagnostics, folds.
+namespace edit
+
+/// The marks of a buffer, each under a name. Vim's own are single characters, such as `a`. Every other
+/// feature starts its names with its own, such as `git_signs/12`, and keeps what belongs to a mark itself.
+pub struct Marks { priv all: Map<str, Mark> = Map.new() }
+
+@derive(Copy)
+priv struct Mark { position: u64, side: Side }
+
+/// Sets a mark, or moves the one that has this name already. `side` says where the mark goes if somebody
+/// types exactly there.
+pub fn Marks.set(mut marks: Marks, name: str, position: u64, side: Side = .After) {
+    marks.all.insert(name.clone(), Mark { position, side })
+}
+
+/// Where a mark is, or nothing if it was never set or its line has been deleted. Undo brings it back then.
+pub fn Marks.get(marks: Marks, name: str) -> Option<u64> { marks.all.lookup(name).map { move mark => mark.position } }
+
+pub fn Marks.remove(mut marks: Marks, name: str) { let _ = marks.all.remove(name) }
+
+/// Removes all marks of a feature, such as `git_signs/`.
+pub fn Marks.remove_all(mut marks: Marks, start_of_name: str) {
+    marks.all.retain { name, _ => !name.starts_with(start_of_name) }
+}
+
+/// The names and positions of all marks of a feature, or of every mark with `""`. In no particular order.
+pub fn Marks.list(marks: Marks, start_of_name: str) -> Vec<(str, u64)> {
+    let found: Vec<(str, u64)> = []
+    marks.all.for_each { name, mark =>
+        if name.starts_with(start_of_name) { found.push((name.clone(), mark.position)) }
+    }
+    found
+}
+
+/// Takes the marks along with an edit. `text` is the text before it. Answers the marks that went away with
+/// their line, with their places in `text`.
+priv fn move_marks(mut marks: Marks, text: Text, edit: Edit) -> Vec<(str, Mark)> {
+    let lost: Vec<(str, Mark)> = []
+    if marks.all.is_empty() { return lost }
+    for change in edit.changes {
+        if deleted_lines(text, change) is .Some((start, end)) {
+            marks.all.for_each { name, mark =>
+                if mark.position >= start && mark.position < end { lost.push((name.clone(), mark)) }
+            }
+            marks.all.retain { _, mark => mark.position < start || mark.position >= end }
+        }
+    }
+    let moves = edit.moves()
+    marks.all.for_each_mut { _, mut mark => mark.position = moves.position(mark.position, mark.side) }
+    lost
+}
+
+/// Brings marks back, except those that somebody has set again in the meantime.
+priv fn restore_marks(mut marks: Marks, move lost: Vec<(str, Mark)>) {
+    for entry in move lost {
+        let (name, mark) = entry
+        if !marks.all.contains(name) { marks.all.insert(name, mark) }
+    }
+}
+
+/// From where to where whole lines disappear, if a change does that. A replaced line is not a deleted one.
+priv fn deleted_lines(text: Text, change: Change) -> Option<(u64, u64)> {
+    if change.start == change.end || !change.added.is_empty() { return .None }
+    let first = text.line_at(change.start)
+    let last = text.line_at(change.end)
+    if first == last { return .None }
+    if change.start == text.line_start(first) { return .Some((change.start, text.line_start(last))) }
+    // What is left of the first line gets the end of the last one. If nothing is left of that, it is gone too.
+    let end = if change.end == text.line_end(last) { change.end + 1 } else { text.line_start(last) }
+    .Some((text.line_start(first + 1), end))
+}
