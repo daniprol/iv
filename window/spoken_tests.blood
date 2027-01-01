@@ -1,0 +1,161 @@
+namespace window
+
+priv fn type_keys(mut editor: iv.Editor, written: str) {
+    provide { iv.Plugins.Last } {
+        for key in move vim.keys(written) { editor.handle(.Key { key }) }
+    }
+}
+
+/// What somebody hears after each of these keys, with ` / ` in between.
+priv fn heard(mut editor: iv.Editor, keys: Vec<str>) -> str {
+    let all: Vec<str> = []
+    for written in keys {
+        let before = moment_of(editor)
+        type_keys(mut editor, written)
+        all.push(what_to_say(before, moment_of(editor)))
+    }
+    joined_with(all, " / ")
+}
+
+test "going to another line says the line" {
+    let editor = iv.Editor.new("one\n\nthree\nfour\n")
+    assert heard(mut editor, ["j", "j", "gg", "G", "k"]) == "empty line / three / line 1, one / line 4, four / three"
+}
+
+test "one step in a line says the character, and a longer one the word" {
+    let editor = iv.Editor.new("Port = (80 + 1)\n")
+    assert heard(mut editor, ["w", "l", "w", "W", "0", "l", "$"]) == "equals / space / left paren / plus / Port / o / right paren"
+}
+
+test "typing says the letters, the signs, and the modes" {
+    let editor = iv.Editor.new("")
+    assert heard(mut editor, ["i", "a", "(", " ", "B", "<BS>", "<CR>", "x", "<Left>", "<Right>", "<Esc>"])
+        == "insert mode / a / left paren / space / capital B / capital B / empty line / x / x / end of line / normal mode"
+}
+
+test "commands say what they have deleted and added" {
+    let editor = iv.Editor.new("some more words\ntwo\nthree\n")
+    assert heard(mut editor, ["dw", "x", "u", "dd", "P", "yyp", "cw", "é"])
+        == "deleted some  / deleted m / m / 1 fewer line, two / 1 more line, more words / 1 more line, more words / deleted more, insert mode / é"
+}
+
+test "selecting says what is selected now, and what isn't any more" {
+    let editor = iv.Editor.new("one\ntwo\n")
+    assert heard(mut editor, ["v", "l", "h", "j", "<Esc>"]) == "visual mode / n, selected / o, not selected / two, selected / normal mode"
+}
+
+test "an operator that waits for its motion says nothing" {
+    let editor = iv.Editor.new("one two\n")
+    assert heard(mut editor, ["d", "<Esc>", "zz"]) == " /  / "
+}
+
+test "a closed fold says how many lines it hides" {
+    let editor = iv.Editor.new("def one():\n    a\n    b\n\nc")
+    editor.run("filetype python")
+    type_keys(mut editor, "zc")
+    let before = moment_of(editor)
+    provide { iv.Plugins.Last } { editor.receive(.FoldsFound { question: 1, revision: 0, folds: [iv.Fold { start: 0, end: 22 }] }) }
+    assert what_to_say(before, moment_of(editor)) == "2 hidden lines"
+    assert heard(mut editor, ["j", "k", "zo", "j"]) == "line 4, empty line / line 1, def one():, 2 hidden lines / fold open /     a"
+}
+
+test "a command line says what is typed, and then the message or the new line" {
+    let editor = iv.Editor.new("one\ntwo\nthree\n")
+    assert heard(mut editor, [":", "3", "<BS>", "<Esc>", ":nonsense", "<CR>"])
+        == "command line / 3 / 3 / normal mode / command line, nonsense / There is no command nonsense."
+}
+
+test "the picker says its title and the best item, and then each item that somebody goes to" {
+    let editor = iv.Editor.new("one\n")
+    let items = ["apple", "banana", "cherry"].map { name => iv.PickerItem { text: name.clone(), choice: .Answer { number: 0 } } }
+    let before = moment_of(editor)
+    editor.open_picker("Fruit", .List { items })
+    assert what_to_say(before, moment_of(editor)) == "Fruit, apple, 1 of 3"
+    assert heard(mut editor, ["<Down>", "ch", "x", "<Esc>"]) == "banana, 2 of 3 / cherry, 1 of 1 / nothing matches / line 1, one"
+}
+
+test "a picker that is still searching doesn't say each item that it finds" {
+    let before = ListMoment { title: "Files", query: "", item: "a.txt", place: 0, count: 2, is_done: true }
+    let searching = ListMoment { query: "b", item: "ab.txt", is_done: false, ..before.clone() }
+    let done = ListMoment { item: "b.txt", count: 1, is_done: true, ..searching.clone() }
+    assert about_list(.Some(before), searching) == ""
+    assert about_list(.Some(searching), done) == "b.txt, 1 of 1"
+}
+
+test "a box says its text, and a list in a box the line that stands out" {
+    let editor = iv.Editor.new("one\n")
+    let before = moment_of(editor)
+    editor.show_box(iv.FloatingBox { name: "card", title: "Help", lines: ["first", "second"] })
+    let with_card = moment_of(editor)
+    assert what_to_say(before, with_card) == "Help\nfirst\nsecond"
+    editor.show_box(iv.FloatingBox { name: "list", lines: ["first", "second"], selected: .Some(1) })
+    assert what_to_say(with_card, moment_of(editor)) == "second, 2 of 2"
+}
+
+test "a file says its name, and its first line when that is there" {
+    let editor = iv.Editor.new("one\n")
+    let before = moment_of(editor)
+    editor.open("/a/notes.txt")
+    let loading = moment_of(editor)
+    let b = editor.current()
+    editor.buffers[b].text = edit.Text.from_str("hello\n")
+    editor.buffers[b].loading = false
+    assert what_to_say(before, loading) == "/a/notes.txt"
+    assert what_to_say(loading, moment_of(editor)) == "/a/notes.txt, line 1, hello"
+}
+
+test "the part that differs never cuts a character" {
+    let cases = [
+        ("", "a", "", "a"), ("ab", "aXb", "", "X"), ("aXb", "ab", "X", ""), ("aa", "aaa", "", "a")
+        ("é", "è", "é", "è"), ("aéb", "aèb", "é", "è"), ("日本", "日木", "本", "木"), ("same", "same", "", "")
+    ]
+    for (old, new, removed, added) in cases {
+        assert part_between(old, new) == Changed { removed: removed.clone(), added: added.clone() }
+    }
+}
+
+test "completions say nothing until somebody chooses one" {
+    let editor = iv.Editor.new("one\n")
+    let list = iv.FloatingBox { name: "completion", lines: ["open", "openat"], details: ["function"], is_list: true, part_of: .Some(iv.ListPart { first: 3, total: 9 }) }
+    let before = moment_of(editor)
+    editor.show_box(list.clone())
+    let with_list = moment_of(editor)
+    assert what_to_say(before, with_list) == ""
+    editor.show_box(iv.FloatingBox { selected: .Some(0), ..list.clone() })
+    // Choosing one writes it in the text, and saying that too would be twice the same.
+    let chosen = Moment { mode: .Insert, line_text: "open one", column: 4, ..moment_of(editor) }
+    assert what_to_say(Moment { mode: .Insert, ..with_list.clone() }, chosen) == "open, function, 4 of 9"
+}
+
+test "a line says its problem, but not while somebody types" {
+    let before = moment_of(iv.Editor.new("one\n"))
+    let broken = Moment { line: 1, line_text: "two", problem: "error: unknown name", ..before.clone() }
+    assert what_to_say(before, broken) == "two, error: unknown name"
+    assert what_to_say(broken, Moment { problem: "warning: unused", ..broken.clone() }) == "warning: unused"
+    let typing = Moment { mode: .Insert, problem: "", ..broken.clone() }
+    assert what_to_say(typing, Moment { problem: "error: unknown name", ..typing.clone() }) == ""
+}
+
+test "a picker that is still looking says its title at once" {
+    let editor = iv.Editor.new("one\n")
+    let before = moment_of(editor)
+    provide { iv.Plugins.Last } { editor.open_picker("Files", .Files { folder: "" }) }
+    assert what_to_say(before, moment_of(editor)) == "Files"
+}
+
+test "a page of the help says its title" {
+    let editor = iv.Editor.new("one\n")
+    let before = moment_of(editor)
+    provide { iv.Plugins.Last } { editor.run("help mouse") }
+    assert what_to_say(before, moment_of(editor)) == "Links: Enter. Back: Ctrl-O. All pages: gO. Close: q. Help, Options, Mouse, line 1, Mouse"
+}
+
+test "an image says its name and its size" {
+    let editor = iv.Editor.new("one\n")
+    editor.open("/a/cat.png")
+    let loading = moment_of(editor)
+    provide { iv.Plugins.Last } {
+        editor.receive(.ImageFound { buffer: editor.buffers[editor.current()].id, file: iv.ImageFile { format: "PNG", width: 640, height: 480, size: 1000 } })
+    }
+    assert what_to_say(loading, moment_of(editor)) == "/a/cat.png, image, 640 by 480 pixels"
+}

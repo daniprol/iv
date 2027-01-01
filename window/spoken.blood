@@ -1,0 +1,290 @@
+/// What a screen reader says after a key: the line, the word or the letter where the cursor is now, what was deleted, the item
+/// of a list, a message.
+///
+/// macOS can't find that out from the text alone: to it, `dw`, `:s` and a file that changed on the disk all look the same. So iv
+/// compares what somebody knew who only listens with what is true now, and says the difference.
+namespace window
+
+/// What somebody knows who only listens.
+@derive(Eq, Show)
+priv struct Moment {
+    /// The `id`s of the window and of the text in it.
+    window: u64
+    buffer: u64
+    file: str
+    is_loading: bool
+    mode: vim.Mode
+    /// The line of the cursor, and how many there are.
+    line: u64
+    line_count: u64
+    line_text: str
+    /// Where the cursor is in `line_text`, in bytes.
+    column: u64
+    /// How many lines are hidden after it, in a closed fold.
+    hidden_lines: u64 = 0
+    /// The character and the word at the cursor.
+    character: str
+    word: str
+    /// How many bytes are selected.
+    selected: u64
+    /// What there is to say about an image. Then there are no lines.
+    image: str = ""
+    /// What a language server says about the line.
+    problem: str = ""
+    message: str
+    command_line: str
+    list: Option<ListMoment> = .None
+    boxes: Vec<str> = []
+}
+
+/// What somebody knows about the picker.
+@derive(Eq, Show)
+priv struct ListMoment {
+    title: str
+    query: str
+    item: str
+    /// The place of the item, from 0, and how many there are.
+    place: u64
+    count: u64
+    /// Nobody looks for better items any more.
+    is_done: bool
+}
+
+/// The longest line that we compare before and after a key. Files without line breaks can have one of many megabytes.
+priv const LONGEST_LINE: u64 = 100_000
+/// Nobody listens to more than that at once.
+priv const MOST_SPOKEN: u64 = 2000
+
+priv fn moment_of(editor: iv.Editor) -> Moment {
+    let window = editor.windows[editor.active]
+    let buffer = editor.buffers[editor.current()]
+    let text = buffer.text
+    let selection = window.selections.all[window.selections.main]
+    let head = std.num.min(selection.head, text.len())
+    let line = text.line_at(head)
+    let start = text.line_start(line)
+    let end = text.line_end(line)
+    let is_at_end = head >= end
+    Moment {
+        window: window.id, buffer: buffer.id, is_loading: buffer.loading, mode: editor.vim.mode
+        file: spoken_name(editor, buffer)
+        line, line_count: vim.shown_lines(text), column: head - start
+        line_text: text.slice(start, text.boundary_before(std.num.min(end, start + LONGEST_LINE)))
+        hidden_lines: window.folds.hidden.last(line) - line
+        character: if is_at_end { "" } else { text.slice(head, text.next(head)) }
+        word: if is_at_end { "" } else { word_around(text, head) }
+        selected: if editor.vim.mode.is_visual() { selection.end() - selection.start() } else { 0 }
+        image: if editor.image_of(buffer.id) is .Some(image) { about_image(image) } else { "" }
+        problem: if editor.problem_in_line() is .Some(problem) { "${problem.severity.word()}: ${iv.first_line(problem.message)}" } else { "" }
+        message: editor.message.clone(), command_line: editor.vim.command_line.clone()
+        list: list_moment(editor.picker)
+        boxes: editor.boxes.map { box => text_of(box) }
+    }
+}
+
+/// What somebody calls a file, or a page of the help.
+priv fn spoken_name(editor: iv.Editor, buffer: edit.Buffer) -> str {
+    if editor.page_name(buffer.id) is .Some(name) { return name.replace(" ›", ",") }
+    if buffer.path is .Some(path) { editor.shown_path(path) } else { "no name" }
+}
+
+priv fn about_image(image: iv.OpenImage) -> str {
+    if !image.problem.is_empty() { return image.problem.clone() }
+    if image.file is .Some(file) { "image, ${file.width} by ${file.height} pixels" } else { "image" }
+}
+
+priv fn word_around(text: edit.Text, position: u64) -> str {
+    let word = iv.word_at(text, position)
+    text.slice(word.anchor, text.next(word.head))
+}
+
+priv fn list_moment(picker: iv.Picker) -> Option<ListMoment> {
+    if !picker.is_open { return .None }
+    let item = match picker.results.get_cloned(picker.selected) {
+        .Some(item) => item_text(item)
+        .None => ""
+    }
+    .Some(ListMoment {
+        title: picker.title.clone(), query: picker.query.clone(), item, place: picker.selected, count: picker.matching
+        is_done: picker.progress is .Done
+    })
+}
+
+priv fn item_text(item: iv.PickerItem) -> str {
+    if item.detail.is_empty() { item.text.clone() } else { "${item.text}, ${item.detail}" }
+}
+
+/// A list says only the line that stands out. Completions have none until somebody chooses one, so they don't disturb anybody who
+/// types. Any other box says everything.
+priv fn text_of(box: iv.FloatingBox) -> str {
+    if box.selected is .Some(line) {
+        let detail = box.details.get_cloned(line) ?? ""
+        let (first, total) = if box.part_of is .Some(part) { (part.first, part.total) } else { (0u64, box.lines.len()) }
+        return joined([box.lines.get_cloned(line) ?? "", detail, "${first + line + 1} of $total"])
+    }
+    if box.is_list { return "" }
+    let all = box.title.clone()
+    for line in box.lines {
+        if !all.is_empty() { all.push("\n") }
+        all.push(line)
+    }
+    all
+}
+
+/// What to say now, or "" if nothing that matters has changed.
+priv fn what_to_say(before: Moment, now: Moment) -> str {
+    let parts: Vec<str> = []
+    if now.message != before.message { parts.push(now.message.clone()) }
+    for box in now.boxes { if !before.boxes.contains(box) { parts.push(box.clone()) } }
+    // A chosen completion is in the text at once. Once is enough to hear it.
+    let has_completed = is_typing(now) && parts.any { part => !part.is_empty() }
+    if now.list is .Some(list) {
+        parts.push(about_list(before.list, list))
+    } else if now.mode is .CommandLine {
+        parts.push(about_command_line(before, now))
+    } else if !has_completed {
+        parts.append_move(about_text(before, now))
+    }
+    // After a command such as `:42` or `:w`, the line or the message says enough.
+    let is_enough = before.mode is .CommandLine && parts.any { part => !part.is_empty() }
+    if has_new_mode(before, now) && !(now.mode is .CommandLine) && !is_enough { parts.push(mode_name(now.mode)) }
+    joined(parts)
+}
+
+priv fn has_new_mode(before: Moment, now: Moment) -> bool { mode_name(before.mode) != mode_name(now.mode) }
+
+priv fn joined(parts: Vec<str>) -> str {
+    let all = ""
+    for part in parts {
+        if part.is_empty() { continue }
+        // A message is a sentence already.
+        if !all.is_empty() { all.push(if all.ends_with(".") { " " } else { ", " }) }
+        all.push(part)
+    }
+    all[0..std.text.floor_char_boundary(all, std.num.min(all.len(), MOST_SPOKEN))].clone()
+}
+
+priv fn about_list(before: Option<ListMoment>, now: ListMoment) -> str {
+    if before is .None && !now.is_done { return now.title.clone() }
+    let has_moved = before is .Some(known) && known.place != now.place
+    // While somebody types, the first item changes many times before the best one is there.
+    let has_news = now.is_done && before != .Some(now.clone())
+    // Again with the first item, because that usually comes so soon that it interrupts the title.
+    let is_first = now.query.is_empty() && !(before is .Some(known) && known.is_done)
+    let title = if is_first { now.title.clone() } else { "" }
+    if !has_moved && !has_news { return "" }
+    if now.count == 0 { return joined([title, "nothing matches"]) }
+    joined([title, now.item.clone(), "${now.place + 1} of ${now.count}"])
+}
+
+priv fn about_command_line(before: Moment, now: Moment) -> str {
+    if !(before.mode is .CommandLine) { return joined([mode_name(now.mode), now.command_line.clone()]) }
+    let change = part_between(before.command_line, now.command_line)
+    spoken(if change.added.is_empty() { change.removed } else { change.added })
+}
+
+/// About the cursor and the text around it.
+priv fn about_text(before: Moment, now: Moment) -> Vec<str> {
+    let parts: Vec<str> = []
+    let is_loaded = before.is_loading && !now.is_loading
+    if now.window != before.window || now.buffer != before.buffer || is_loaded {
+        // Again once it is loaded: for a small file that comes so soon that it interrupts the name.
+        parts.push(now.file.clone())
+        if !now.is_loading { parts.push(numbered_line(now)) }
+    } else if before.list is .Some(_) || now.image != before.image {
+        parts.push(numbered_line(now))
+    } else if now.line_count != before.line_count {
+        parts.push(about_line_count(before, now))
+        parts.push(line_of(now))
+    } else if now.line != before.line {
+        parts.push(if is_next_to(now.line, before.line) { line_of(now) } else { numbered_line(now) })
+        parts.push(about_selection(before, now))
+    } else if now.line_text != before.line_text {
+        parts.push(about_change(before, now))
+    } else if now.column != before.column && !has_new_mode(before, now) {
+        parts.push(about_movement(before, now))
+        parts.push(about_selection(before, now))
+    }
+    let is_other_line = now.buffer != before.buffer || now.line != before.line
+    if is_other_line || now.hidden_lines != before.hidden_lines { parts.push(about_fold(before, now)) }
+    // While somebody types, each letter can make another problem.
+    if !is_typing(now) && (is_other_line || now.problem != before.problem) { parts.push(now.problem.clone()) }
+    parts
+}
+
+priv fn is_typing(moment: Moment) -> bool { moment.mode is .Insert | .Replace }
+
+priv fn is_next_to(line: u64, other: u64) -> bool { std.num.max(line, other) - std.num.min(line, other) == 1 }
+
+priv fn line_of(moment: Moment) -> str {
+    if moment.line_text.trim().is_empty() { "empty line" } else { moment.line_text.clone() }
+}
+
+priv fn numbered_line(moment: Moment) -> str {
+    if moment.image.is_empty() { "line ${moment.line + 1}, ${line_of(moment)}" } else { moment.image.clone() }
+}
+
+/// In the words of Vim. Somebody who types only hears the new line.
+priv fn about_line_count(before: Moment, now: Moment) -> str {
+    if is_typing(now) { return "" }
+    if now.line_count > before.line_count { return counted(now.line_count - before.line_count, "more") }
+    counted(before.line_count - now.line_count, "fewer")
+}
+
+priv fn counted(number: u64, word: str) -> str { "$number $word ${if number == 1 { "line" } else { "lines" }}" }
+
+priv fn about_change(before: Moment, now: Moment) -> str {
+    let change = part_between(before.line_text, now.line_text)
+    if !change.added.is_empty() { return spoken(change.added) }
+    if is_typing(before) && is_typing(now) { spoken(change.removed) } else { "deleted ${spoken(change.removed)}" }
+}
+
+priv fn about_fold(before: Moment, now: Moment) -> str {
+    if now.hidden_lines > 0 { return counted(now.hidden_lines, "hidden") }
+    let has_opened = now.buffer == before.buffer && now.line == before.line && now.line_count == before.line_count
+    if has_opened { "fold open" } else { "" }
+}
+
+/// One step says the character, and a longer one the word.
+priv fn about_movement(before: Moment, now: Moment) -> str {
+    if now.character.is_empty() { return "end of line" }
+    let first = std.num.min(before.column, now.column)
+    let last = std.num.max(before.column, now.column)
+    if last > now.line_text.len() { return spoken(now.word) }
+    let is_one_step = std.text.next_grapheme(now.line_text, first) >= last
+    spoken(if is_one_step { now.character } else { now.word })
+}
+
+priv fn about_selection(before: Moment, now: Moment) -> str {
+    if !before.mode.is_visual() || !now.mode.is_visual() { return "" }
+    if now.selected > before.selected { "selected" } else { "not selected" }
+}
+
+priv fn mode_name(mode: vim.Mode) -> str {
+    match mode {
+        // While an operator waits for its motion, nothing has happened yet.
+        .Normal | .OperatorPending => "normal mode"
+        .Insert => "insert mode"
+        .Replace => "replace mode"
+        .Visual => "visual mode"
+        .VisualLine => "visual line mode"
+        .VisualBlock => "visual block mode"
+        .CommandLine => "command line"
+    }
+}
+
+/// The part in which two texts differ.
+@derive(Eq, Show)
+priv struct Changed { removed: str, added: str }
+
+priv fn part_between(old: str, new: str) -> Changed {
+    let shorter = std.num.min(old.len(), new.len())
+    let start: u64 = 0
+    while start < shorter && old.byte(start) == new.byte(start) { start += 1 }
+    // Two characters can begin with the same byte.
+    start = std.text.floor_char_boundary(old, start)
+    let same_end: u64 = 0
+    while same_end < shorter - start && old.byte(old.len() - 1 - same_end) == new.byte(new.len() - 1 - same_end) { same_end += 1 }
+    while !std.text.is_char_boundary(old, old.len() - same_end) || !std.text.is_char_boundary(new, new.len() - same_end) { same_end -= 1 }
+    Changed { removed: old[start..old.len() - same_end].clone(), added: new[start..new.len() - same_end].clone() }
+}

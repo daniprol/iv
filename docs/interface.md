@@ -133,3 +133,10 @@ Look at it, and don't only read the code. In the terminal and in the desktop win
 - with 80 columns, with 30, and with three windows next to each other
 - with nothing in it, with one thing, and with far too much
 - with a path, a name and a message that are too long, and with letters such as `é` and `日本`
+
+## For people who listen
+
+Somebody with a screen reader hears what has changed after each key. `window/spoken.blood` finds that out by itself for the text, the modes, messages, the picker and boxes. So use these, and a new feature can be heard too.
+
+- In a list, set which line is selected. Otherwise, the whole box is read out.
+- What only a colour or a place shows has to be in words somewhere.

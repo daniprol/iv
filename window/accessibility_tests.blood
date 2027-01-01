@@ -1,0 +1,94 @@
+namespace window
+
+/// What a screen reader sees of an editor with 40 columns and 8 rows.
+priv fn seen(mut editor: iv.Editor) -> Vec<Element> {
+    editor.resize(40, 8)
+    let look = small_look(editor, "")
+    let picture = make_drawing(mut look, mut editor, ten_each).0
+    elements_of(picture, editor, look)
+}
+
+test "a window is a text field without a text, and then its visible lines" {
+    let editor = iv.Editor.new("one\ntwo\n")
+    let elements = seen(mut editor)
+    assert elements.map { element => element.label.clone() } == ["no name", "one", "two"]
+    let field = elements[0]
+    assert field.role == .TextField
+    assert field.id == KEYS
+    assert field.place == Area { x: MARGIN, y: 0.0, width: 400.0, height: 120.0 }
+    assert elements[2].place == Area { x: MARGIN, y: 20.0, width: 400.0, height: 20.0 }
+}
+
+test "a line that wraps is one element, as high as its rows" {
+    let editor = iv.Editor.new("${"long ".repeat(20)}\ntwo\n")
+    let elements = seen(mut editor)
+    assert elements.len() == 3
+    assert elements[1].place.height == 60.0
+    assert elements[2].place.y == 60.0
+}
+
+test "only the lines that are visible are there, and each keeps its id when the text scrolls" {
+    let editor = iv.Editor.new("line\n".repeat(1000))
+    editor.press_keys("500Gzt")
+    let before = seen(mut editor)
+    assert before.len() < 10
+    editor.press_keys("<C-e>")
+    assert seen(mut editor)[1].id == before[2].id
+}
+
+/// The names of what gets the keys. There always has to be one, or VoiceOver says something by itself.
+priv fn names_of_keys(elements: Vec<Element>) -> Vec<str> {
+    elements.filter({ element => element.id == KEYS }).map({ element => element.label.clone() })
+}
+
+test "the command line and the picker get the keys while they are open" {
+    let editor = iv.Editor.new("one\n")
+    editor.press_keys(":set")
+    let elements = seen(mut editor)
+    assert names_of_keys(elements) == ["command line"]
+    assert elements.find({ element => element.id == TYPED }) is .Some(typed) && typed.label == "set"
+    editor.press_keys("<Esc>")
+    let items = ["apple", "banana"].map { name => iv.PickerItem { text: name.clone(), choice: .Answer { number: 0 } } }
+    editor.open_picker("Fruit", .List { items })
+    type_keys(mut editor, "<Down>")
+    let picking = seen(mut editor)
+    assert names_of_keys(picking) == ["Fruit"]
+    let found = picking.filter { element => element.role is .ListItem }
+    assert found.map { element => element.label.clone() } == ["apple", "banana"]
+    assert found.map { element => element.is_selected } == [false, true]
+    assert found.map { element => element.number } == [1, 2]
+    assert found.all { element => element.parent == LIST && element.total == 2 }
+    // Their places count from the corner of the list.
+    assert found.map { element => element.place.x } == [0.0, 0.0]
+    assert found[1].place.y - found[0].place.y == 20.0
+}
+
+test "a message is an element of its own" {
+    let editor = iv.Editor.new("one\n")
+    editor.message = "Saved."
+    assert seen(mut editor).find({ element => element.id == MESSAGE }) is .Some(message) && message.label == "Saved."
+}
+
+test "the system hears only of what has changed, and of everything if something comes or goes" {
+    let editor = iv.Editor.new("one\n")
+    editor.press_keys(":")
+    let first = seen(mut editor)
+    editor.press_keys("w")
+    let typed = seen(mut editor)
+    assert changes_between(first, typed).elements.map { element => element.id } == [TYPED]
+    assert changes_between(typed, typed).elements.is_empty()
+    editor.press_keys("<Esc>")
+    let closed = changes_between(typed, seen(mut editor))
+    assert closed.removed == [1, TYPED]
+    assert closed.elements.map { element => element.id } == [KEYS, LINES]
+}
+
+test "the start screen has its first steps, without the logo" {
+    let editor = iv.Editor.new()
+    editor.resize(80, 24)
+    let look = small_look(editor, "")
+    let picture = make_drawing(mut look, mut editor, ten_each).0
+    let .Some(steps) = elements_of(picture, editor, look).find({ element => element.id == FIRST_STEPS }) else { assert false; return }
+    assert steps.label.contains("finds a file")
+    assert !steps.label.contains("█")
+}

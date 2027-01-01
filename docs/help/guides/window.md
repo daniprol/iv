@@ -1,4 +1,4 @@
-<!-- search: gui, menu, menu bar, drag and drop, drop, finder, open with, notification, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, hindi, thai, emoji, size, mac, application, dark mode, light mode -->
+<!-- search: gui, menu, menu bar, drag and drop, drop, finder, open with, notification, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, hindi, thai, emoji, size, mac, application, dark mode, light mode, voiceover, screen reader, accessibility, a11y, blind, speech -->
 # In a window
 
 iv can run in a window of its own instead of the terminal.
@@ -82,6 +82,29 @@ iv.opt.theme = "gruvbox-dark,gruvbox-light"
 With one name, the theme always stays: `blood` is iv's dark one, and `blood-light` the light one. [Themes](themes.md) has all of them.
 
 On Linux, this works with GNOME, KDE and others that tell programs what you have chosen. Without an answer, iv is dark.
+
+## With VoiceOver
+
+On a Mac, iv works with VoiceOver, the screen reader of the system. `Cmd-F5` turns it on. iv says what a key has done:
+
+| You | You hear |
+|:--|:--|
+| go to another line | the line, and its number after a jump such as `G` |
+| go along a line | the letter after one step, and the word after a longer one, such as `w` |
+| type or delete | what you typed, or what is gone |
+| change the mode | the mode |
+| close a fold | how many lines are hidden now |
+| select | what is at the cursor, and whether it is selected |
+| choose from a list, such as `Ctrl-P` | the item, and its place in the list |
+| do anything else | the message that iv shows |
+
+Signs such as `(` have names when you go to them or type them. Inside a line, VoiceOver decides which ones it reads: see "Punctuation" in the VoiceOver Utility, under Verbosity.
+
+The keys of VoiceOver itself, `Ctrl-Option` with an arrow, go through the texts, lists and messages of the window.
+
+If you stop after the first key of a command, such as `g`, you hear which keys can come next. Your next key ends that, and `:set nokeyhints` turns it off.
+
+On Linux, screen readers can't read the window yet. Use iv in a terminal that works with yours.
 
 ## Started from the Dock or a list of apps
 

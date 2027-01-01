@@ -96,7 +96,7 @@ has the shape that it would have in Blood, so that we can offer it there, and de
 | Input methods on Linux under Wayland | Nothing, the help says so. It's too much for a package of ours | |
 | Letters that the font doesn't have, on Linux | iv knows the names of good fonts for Japanese, Chinese, Korean, Thai and four scripts of India, and looks for them when a text needs them. Done | O1 |
 | Font features on Linux, such as `ss01` | Ligatures work where a font has them under `calt`, as most fonts for code do. Others don't | |
-| Screen readers on Linux | Nothing. On a Mac and Windows, `ui` has what we need | O6 |
+| Screen readers on Linux | Nothing, the help says so. On a Mac, `ui` passes on what `window/accessibility.blood` tells it, but it knows nothing of letters and words in a text, so iv says those itself. Done | O6 |
 | Some SVG: round gradients, style sheets, masks and filters | We show what Blood's `svg` can, and a line that says what is missing | O4 |
 
 ## The parts
