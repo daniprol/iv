@@ -1,0 +1,88 @@
+/// Signs: marks in the column left of the line numbers, for example next to changed lines.
+namespace iv
+
+/// A sign next to every line that the text from `start` up to `end` touches. Both can be the same position, for a
+/// single line.
+@derive(Eq, Show)
+pub struct Sign {
+    pub start: u64
+    pub end: u64
+    /// As wide as one letter.
+    pub text: str
+    pub tone: Tone
+}
+
+/// The signs that a feature has set in a buffer.
+priv struct SignList {
+    buffer: u64
+    name: str
+    signs: Vec<Sign>
+    /// The revision of the text that the positions are for.
+    revision: u64
+}
+
+/// Replaces the signs of a feature in a buffer. They move along with the text until the next call. `name` is the
+/// name of your feature, such as `git_signs`.
+///
+/// Even an empty list makes room for signs, so that the text doesn't jump when the first one comes.
+/// `remove_signs` takes the room away.
+pub fn Editor.set_signs(mut editor: Editor, buffer: u64, name: str, move signs: Vec<Sign>) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let list = SignList { buffer, name: name.clone(), signs, revision: editor.buffers[index].revision }
+    // Each feature keeps its place, since the first one wins if two want the same line.
+    match editor.sign_lists.find_index({ old => old.buffer == buffer && old.name == name }) {
+        .Some(i) => editor.sign_lists[i] = move list
+        .None => editor.sign_lists.push(move list)
+    }
+}
+
+pub fn Editor.remove_signs(mut editor: Editor, buffer: u64, name: str) {
+    editor.sign_lists.retain { list => list.buffer != buffer || list.name != name }
+}
+
+/// The sign next to the line that goes from `line_start` to `line_end`, if there is one.
+pub fn Editor.sign_at(editor: Editor, buffer: u64, line_start: u64, line_end: u64) -> Option<Sign> {
+    for list in editor.sign_lists {
+        if list.buffer != buffer { continue }
+        for sign in list.signs {
+            // A sign that ends where this line starts belongs to the line before, unless it is only this position.
+            let ends_before = sign.end < line_start || sign.end == line_start && sign.start < line_start
+            if sign.start <= line_end && !ends_before { return .Some(sign.clone()) }
+        }
+    }
+    .None
+}
+
+/// How many columns the signs of a buffer take.
+pub fn Editor.sign_columns(editor: Editor, buffer: u64) -> u64 {
+    let is_shown = match editor.options.signcolumn {
+        .Yes => true
+        .No => false
+        .Auto => editor.sign_lists.find({ list => list.buffer == buffer }) is .Some(_)
+    }
+    if is_shown { 2 } else { 0 }
+}
+
+/// Moves signs along with the edits since the last time.
+priv fn move_signs(mut editor: Editor) {
+    for list in mut editor.sign_lists {
+        for buffer in editor.buffers {
+            if buffer.id == list.buffer && buffer.revision != list.revision { follow_edits(mut list, buffer) }
+        }
+    }
+}
+
+priv fn follow_edits(mut list: SignList, buffer: edit.Buffer) {
+    let moved: Vec<Sign> = []
+    for sign in list.signs {
+        let start = buffer.position_now(sign.start, list.revision, .Before)
+        let end = buffer.position_now(sign.end, list.revision, .Before)
+        let .Some(new_start) = start else { continue }
+        let .Some(new_end) = end else { continue }
+        // All its text is deleted.
+        if new_start == new_end && sign.start != sign.end { continue }
+        moved.push(Sign { start: new_start, end: new_end, text: sign.text.clone(), tone: sign.tone })
+    }
+    list.signs = moved
+    list.revision = buffer.revision
+}
