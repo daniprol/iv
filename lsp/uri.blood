@@ -1,14 +1,16 @@
 /// The protocol names files with addresses such as `file:///home/ana/my%20notes.txt`.
 namespace lsp
 
-/// `path` is a whole path, from the root on.
+/// `path` is a whole path, from the root on. On Windows, the address of `C:/notes.txt` is `file:///C:/notes.txt`.
 pub fn uri_of(path: str) -> str {
     let parts = path.split("/").map { part =>
         let encoded = ""
         std.url.encode_component(mut encoded, part)
         encoded
     }
-    "file://${std.text.join(parts, "/")}"
+    let written = std.text.join(parts, "/")
+    // `//server/share` has the two slashes already. The colon of a disk was encoded with the rest, and servers don't expect that.
+    if std.os.windows() { if path.starts_with("//") { "file:$written" } else { "file:///${written.replace("%3A", ":")}" } } else { "file://$written" }
 }
 
 /// The path of a file, or nothing if the address isn't one of a file here. Servers also have texts of their own, such as the
@@ -17,5 +19,14 @@ pub fn path_of(uri: str) -> Option<str> {
     if !uri.starts_with("file://") { return .None }
     let path = ""
     std.url.decode_segment(uri[7..uri.len()], mut path) catch { std.Malformed { .. } => return .None }
+    if std.os.windows() { return path_on_windows(path) }
     if path.starts_with("/") { .Some(path) } else { .None }
+}
+
+/// What comes after `file://` is `/c:/notes.txt`, or `server/share/notes.txt` for a file on another computer. iv writes the letter of
+/// a disk large, and many servers write it small.
+priv fn path_on_windows(path: str) -> Option<str> {
+    if !path.starts_with("/") { return if path.is_empty() { .None } else { .Some("//$path") } }
+    if path.len() < 3 || path.byte(2) != ':' { return .None }
+    .Some("${path[1..2].upper()}${path[2..path.len()]}")
 }

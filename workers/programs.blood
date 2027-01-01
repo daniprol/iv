@@ -19,9 +19,9 @@ priv const SHELL_MS: u64 = 5_000
 /// The shell writes the `PATH` after this. What its settings print may come before.
 priv const MARK: str = "iv-path:"
 
-/// Reads the variables. A terminal always says with `TERM` which one it is.
+/// Reads the variables. A terminal always says with `TERM` which one it is. On Windows, all programs get the same `PATH`.
 priv fn program_folders() -> ProgramFolders needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("TERM") is .Some(_) { return ProgramFolders {} }
+    if std.os.windows() || std.sys.Env.var_non_empty("TERM") is .Some(_) { return ProgramFolders {} }
     let usual = if std.os.macos() { "/bin/zsh" } else { "/bin/sh" }
     ProgramFolders {
         shell: .Some(std.sys.Env.var_non_empty("SHELL") ?? usual.clone())
@@ -56,18 +56,26 @@ priv fn find_program(name: str, folders: ProgramFolders) -> str needs { std.sys.
     for variable in folders.variables {
         if !variable.starts_with("PATH=") { continue }
         let path = variable[5..variable.len()].clone()
-        for folder in path.split(":") {
-            let file = "$folder/$name"
-            if !folder.is_empty() && is_executable(file) { return file }
+        for folder in std.path.split_paths(path) {
+            for file_name in file_names(name) {
+                let file = "$folder/$file_name"
+                if !folder.is_empty() && is_executable(file) { return file }
+            }
         }
     }
     name.clone()
+}
+
+/// Windows finds `git.exe` if somebody writes `git`, and `npm.cmd` for `npm`.
+priv fn file_names(name: str) -> Vec<str> {
+    if std.os.windows() { ["$name.exe", "$name.cmd", "$name.bat", name.clone()] } else { [name.clone()] }
 }
 
 priv fn is_executable(file: str) -> bool needs { std.sys.Fs } {
     try {
         // `stat` tells about a link itself, and not about what it stands for.
         let state = std.sys.Fs.stat(std.sys.Fs.resolve(file)?)?
-        state.kind == .File && state.mode & 0o111 != 0
+        // Windows has no such permission. There, the end of the name says it.
+        state.kind == .File && (std.os.windows() || state.mode & 0o111 != 0)
     } catch { std.sys.IoError { .. } => false }
 }
