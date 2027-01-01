@@ -10,6 +10,8 @@ help="Installs iv, or updates it.
 
     --yes           doesn't ask, for scripts
     --folder PATH   where the program goes, instead of ~/.local/bin
+    --window        on Linux: iv in a window too, also where the installer finds no desktop
+    --no-window     on Linux: only iv for the terminal
     --help          this text
 
 With curl, put them after \`sh -s --\`:
@@ -20,11 +22,14 @@ With curl, put them after \`sh -s --\`:
 downloads=${IV_DOWNLOADS:-https://github.com/daniprol/iv/releases/latest/download}
 # The full path of each installed file, one per line. `iv uninstall` deletes these, and `iv update` needs to know whether
 # iv came from here or, for example, from a package manager.
-installed_files=${XDG_DATA_HOME:-$HOME/.local/share}/iv/installed-files
-# iv in a window, for the Dock and Spotlight. `iv-window` in the other folder is a small script that starts it.
+data_folder=${XDG_DATA_HOME:-$HOME/.local/share}
+installed_files=$data_folder/iv/installed-files
+# iv in a window on a Mac, for the Dock and Spotlight. There, `iv-window` is a small script that starts it.
 mac_app=$HOME/Applications/iv.app
 
 yes=false
+# Whether iv in a window comes too. Without an answer, `choose_window` decides.
+window=
 folder=
 unpacked=
 
@@ -34,18 +39,26 @@ main() {
     system=$(name_of_system)
     find_newest_version
     choose_folder
+    choose_window
     if [ -z "$current" ]; then show_logo; fi
     ask_to_install
     download
     put_in_place
     echo "iv $version is installed."
     if [ -z "$current" ]; then make_it_easy_to_start; fi
+    if $window; then
+        echo "In a window: iv --window notes.txt, or iv among the apps of your desktop."
+    elif [ -n "$current" ] && has_desktop; then
+        echo "iv can open in a window too. To get that, run the installer with --window: https://github.com/daniprol/iv#install"
+    fi
 }
 
 read_arguments() {
     while [ $# -gt 0 ]; do
         case $1 in
             --yes) yes=true ;;
+            --window) window=true ;;
+            --no-window) window=false ;;
             --folder)
                 [ $# -gt 1 ] || stop "--folder needs a path."
                 folder=$2
@@ -98,6 +111,34 @@ choose_folder() {
     current=$("$folder/iv" --version 2>/dev/null </dev/null) || current="iv that doesn't start"
 }
 
+# Sets `window`. A server only gets iv for the terminal. An update brings what was there before.
+choose_window() {
+    case $system in linux-*) ;; *) window=true ;; esac
+    if [ -n "$window" ]; then return; fi
+    window=false
+    if [ -n "$current" ]; then
+        if has_window; then window=true; fi
+    elif has_desktop; then
+        window=true
+    fi
+}
+
+has_window() { grep -qxF "$folder/iv-window" "$installed_files" 2>/dev/null; }
+
+has_desktop() {
+    if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then return 0; fi
+    # Without these, somebody may still be logged in from another computer. Each desktop has a file here, for the login screen.
+    old_ifs=$IFS
+    IFS=:
+    for shared in ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
+        for session in "$shared"/wayland-sessions/*.desktop "$shared"/xsessions/*.desktop; do
+            if [ -e "$session" ]; then IFS=$old_ifs; return 0; fi
+        done
+    done
+    IFS=$old_ifs
+    return 1
+}
+
 # The same as art/logo.txt, since this script has to be a single file. A test compares them.
 show_logo() {
     case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in
@@ -132,13 +173,15 @@ stop_if_not_ours() {
 }
 
 ask_to_install() {
-    if [ "$current" = "iv $version" ]; then
+    with_window=
+    case $system in linux-*) if $window; then with_window=", also in a window for your desktop"; fi ;; esac
+    if [ "$current" = "iv $version" ] && { ! $window || has_window; }; then
         echo "You have iv $version, and there is nothing newer."
         exit
     elif [ -n "$current" ]; then
-        question="You have $current, in $folder. Replace it with iv $version?"
+        question="You have $current, in $folder. Replace it with iv $version$with_window?"
     else
-        question="Install iv $version in $folder?"
+        question="Install iv $version in $folder$with_window?"
     fi
     ask "$question" || stop "Nothing was changed."
 }
@@ -166,6 +209,26 @@ download() {
     [ "$(checksum_of "$unpacked/$archive")" = "$checksum" ] || stop "The download is damaged. Please try again."
     tar -xzf "$unpacked/$archive" -C "$unpacked"
     "$unpacked/bin/iv" --version >/dev/null </dev/null || stop "iv $version doesn't run on this computer, so nothing was changed."
+    case $system in linux-*) prepare_window ;; esac
+}
+
+# What belongs to the window on Linux: `iv-window`, and in `share` its entry for the menu and its icon.
+prepare_window() {
+    # Unlike `iv`, it uses libraries of the system. This only loads them, and opens nothing.
+    if $window && ! "$unpacked/bin/iv-window" --version >/dev/null 2>&1 </dev/null; then
+        window=false
+        echo "You only get iv for the terminal, because iv in a window doesn't start on this computer:" >&2
+        ldd "$unpacked/bin/iv-window" 2>&1 | grep 'not found' >&2 || true
+    fi
+    if $window; then
+        # With full paths, since the desktop may not look in our folders, or only after the next login.
+        menu_entry=$unpacked/share/applications/iv.desktop
+        sed -e "s|^Exec=.*|Exec=\"$folder/iv-window\" %f|" \
+            -e "s|^Icon=.*|Icon=$data_folder/icons/hicolor/scalable/apps/iv.svg|" "$menu_entry" >"$unpacked/iv.desktop"
+        mv "$unpacked/iv.desktop" "$menu_entry"
+    else
+        rm -rf "$unpacked/bin/iv-window" "$unpacked/share"
+    fi
 }
 
 checksum_of() {
@@ -186,12 +249,18 @@ put_in_place() {
         rm -rf "$mac_app"
         mv "$unpacked/iv.app" "$mac_app"
     fi
+    if [ -d "$unpacked/share" ]; then
+        cp -R "$unpacked/share/." "$data_folder/"
+        # So that file managers offer iv under "Open with". Not every desktop has or needs this.
+        update-desktop-database "$data_folder/applications" 2>/dev/null || true
+    fi
 }
 
 # Where everything goes that we have unpacked. The programs come first, since `choose_folder` looks at the first line.
 list_new_files() {
     for file in "$unpacked"/bin/*; do echo "$folder/${file##*/}"; done
     if [ -d "$unpacked/iv.app" ]; then echo "$mac_app"; fi
+    if [ -d "$unpacked/share" ]; then (cd "$unpacked/share" && find . -type f) | sed "s|^\.|$data_folder|"; fi
 }
 
 # After the first installation: says how to start iv, and offers to put its folder in the PATH.

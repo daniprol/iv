@@ -11,7 +11,8 @@ import tarfile
 import time
 from pathlib import Path
 
-INSTALLER = Path(__file__).parents[2] / "install.sh"
+PROJECT = Path(__file__).parents[2]
+INSTALLER = PROJECT / "install.sh"
 SYSTEM = {"Linux x86_64": "linux-x86_64", "Linux aarch64": "linux-arm64", "Darwin arm64": "macos-arm64"}[
     f"{platform.system()} {platform.machine()}"
 ]
@@ -31,11 +32,15 @@ class Computer:
         # No variables with folders, so that the tests see the ones that most people have.
         self.environment = {
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8", "HOME": str(self.home), "SHELL": shell,
+            # No desktop here, even if there is one on this computer.
+            "XDG_DATA_DIRS": str(folder / "nothing"),
             "IV_DOWNLOADS": self.downloads.as_uri(),
         }
 
-    def release(self, version, program, with_app=False):
-        """Makes `program` the newest version. It is a path, or the text of a script. For a Mac there is an app too."""
+    def release(self, version, program, with_app=False, window=None):
+        """Makes `program` the newest version. It is a path, or the text of a script.
+
+        For a Mac there is an app too, and for Linux the program `window` with its entry for the menu."""
         bin_folder = self.downloads / version / "bin"
         bin_folder.mkdir(parents=True)
         if isinstance(program, Path):
@@ -43,9 +48,19 @@ class Computer:
         else:
             (bin_folder / "iv").write_text(program)
         (bin_folder / "iv").chmod(0o755)
+        share = self.downloads / version / "share"
+        if window:
+            (bin_folder / "iv-window").write_text(window)
+            (bin_folder / "iv-window").chmod(0o755)
+            (share / "applications").mkdir(parents=True)
+            shutil.copy(PROJECT / "app_window/iv.desktop", share / "applications")
+            (share / "icons/hicolor/scalable/apps").mkdir(parents=True)
+            shutil.copy(PROJECT / "art/icon.svg", share / "icons/hicolor/scalable/apps/iv.svg")
         name = f"iv-{version}-{SYSTEM}.tar.gz"
         with tarfile.open(self.downloads / name, "w:gz") as archive:
             archive.add(bin_folder, "bin")
+            if window:
+                archive.add(share, "share")
             if with_app:
                 app = self.downloads / version / "iv.app/Contents"
                 app.mkdir(parents=True)
@@ -253,6 +268,75 @@ def test_replaces_no_other_app(_iv, folder):
     code, output = computer.install("--yes")
     assert code == 1 and "not from this installer" in output, output
     assert computer.files() == []
+
+
+WINDOW_FILES = [
+    ".local/bin/iv", ".local/bin/iv-window", ".local/share/applications/iv.desktop",
+    ".local/share/icons/hicolor/scalable/apps/iv.svg", ".local/share/iv/installed-files",
+]
+
+
+def files_without_cache(computer):
+    """Some computers make a list of all menu entries, `mimeinfo.cache`. It belongs to the desktop."""
+    return [file for file in computer.files() if not file.endswith("mimeinfo.cache")]
+
+
+def only_on_linux(test):
+    """On a Mac the window is an app, and always comes along."""
+    return test if platform.system() == "Linux" else lambda iv, folder: None
+
+
+@only_on_linux
+def test_brings_the_window_to_a_desktop(iv, folder):
+    computer = Computer(folder, shell="/bin/unknown")
+    sessions = folder / "shared/wayland-sessions"
+    sessions.mkdir(parents=True)
+    (sessions / "gnome.desktop").write_text("")
+    computer.environment["XDG_DATA_DIRS"] = f"/nowhere:{folder / 'shared'}"
+    computer.release(version_of(iv), Path(iv), window=fake(version_of(iv)))
+    code, output = computer.install(answers=["y"])
+    assert code == 0 and "also in a window for your desktop?" in output, output
+    assert files_without_cache(computer) == WINDOW_FILES
+    entry = (computer.home / ".local/share/applications/iv.desktop").read_text()
+    assert f'\nExec="{computer.home}/.local/bin/iv-window" %f\n' in entry, entry
+    assert f"\nIcon={computer.home}/.local/share/icons/hicolor/scalable/apps/iv.svg\n" in entry, entry
+    code, output = computer.run(str(computer.program), "uninstall", "--yes")
+    assert code == 0 and files_without_cache(computer) == [], output
+
+
+@only_on_linux
+def test_brings_no_window_to_a_server(_iv, folder):
+    computer = Computer(folder, shell="/bin/unknown")
+    computer.release("1.0.0", fake("1.0.0"), window=fake("1.0.0"))
+    _, output = computer.install("--yes")
+    assert computer.files() == [".local/bin/iv", ".local/share/iv/installed-files"], output
+
+
+@only_on_linux
+def test_an_update_keeps_the_choice_about_the_window(_iv, folder):
+    computer = Computer(folder, shell="/bin/unknown")
+    computer.environment["DISPLAY"] = ":0"
+    computer.release("1.0.0", fake("1.0.0"), window=fake("1.0.0"))
+    computer.install("--yes", "--no-window")
+    computer.release("2.0.0", fake("2.0.0"), window=fake("2.0.0"))
+    _, output = computer.install("--yes")
+    assert "iv-window" not in str(computer.files()) and "--window" in output, output
+    # Also without a newer version, and then it stays.
+    computer.install("--yes", "--window")
+    assert files_without_cache(computer) == WINDOW_FILES
+    computer.release("3.0.0", fake("3.0.0"), window=fake("3.0.0"))
+    computer.install("--yes")
+    assert version_of(computer.home / ".local/bin/iv-window") == "3.0.0"
+
+
+@only_on_linux
+def test_installs_the_rest_if_the_window_does_not_start(_iv, folder):
+    """For example on a system without the libraries that it needs."""
+    computer = Computer(folder, shell="/bin/unknown")
+    computer.release("1.0.0", fake("1.0.0"), window="#!/bin/sh\nexit 127\n")
+    code, output = computer.install("--yes", "--window")
+    assert code == 0 and "only get iv for the terminal" in output, output
+    assert computer.files() == [".local/bin/iv", ".local/share/iv/installed-files"]
 
 
 def test_uninstalls_only_what_the_installer_brought(iv, folder):
