@@ -53,6 +53,11 @@ pub struct Editor {
     priv sign_lists: Vec<SignList> = []
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
+    /// What waits for a worker that reads code.
+    priv question: Option<KeyQuestion> = .None
+    priv next_question: u64 = 1
+    /// The text for which Vim's keys know the indentation.
+    priv indented: Option<IndentedText> = .None
     /// What language servers have told us.
     pub language: Language = Language {}
     /// What could stand where somebody is typing, and the parameters of the call there.
@@ -220,7 +225,7 @@ pub fn Editor.insert(mut editor: Editor, added: str) {
     if editor.buffers[current].loading { return }
     let edits_before = editor.buffers[current].new_edits.len()
     editor.vim.type_text(added, mut editor.buffers[current], mut editor.windows[editor.active].selections)
-    move_other_windows(mut editor, edits_before)
+    follow_new_edits(mut editor, edits_before)
 }
 
 /// Changes any open buffer, and moves the cursors of all windows that show it. Answers whether that was
@@ -233,11 +238,14 @@ pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> b
         if window.buffer != buffer { continue }
         window.selections.follow(edit)
         window.selections.merge()
+        move_folds(mut window, edit)
     }
     if editor.windows[editor.active].buffer == buffer { editor.vim.follow(edit) }
     editor.buffers[index].apply(move edit, mut cursors)
     for window in mut editor.windows {
-        if window.buffer == buffer { window.keep_cursors_in_text(editor.buffers[index].text) }
+        if window.buffer != buffer { continue }
+        window.keep_cursors_in_text(editor.buffers[index].text)
+        find_hidden_lines(mut window, editor.buffers[index])
     }
     true
 }
@@ -249,14 +257,18 @@ priv fn cursors_in(editor: Editor, buffer: u64) -> edit.Selections {
 }
 
 /// Vim has moved the cursors of the active window itself. This moves those of other windows with the same
-/// buffer. `edits_before` is how many new edits there were before.
-priv fn move_other_windows(mut editor: Editor, edits_before: u64) {
+/// buffer, and the folds of all. `edits_before` is how many new edits there were before.
+priv fn follow_new_edits(mut editor: Editor, edits_before: u64) {
     let current = editor.current()
     for i in 0..editor.windows.len() {
-        if i == editor.active || editor.windows[i].buffer != editor.buffers[current].id { continue }
-        for e in edits_before..editor.buffers[current].new_edits.len() {
-            editor.windows[i].selections.follow(editor.buffers[current].new_edits[e])
+        let new_edits = editor.buffers[current].new_edits.len()
+        if editor.windows[i].buffer != editor.buffers[current].id || edits_before == new_edits { continue }
+        for e in edits_before..new_edits {
+            move_folds(mut editor.windows[i], editor.buffers[current].new_edits[e])
+            if i != editor.active { editor.windows[i].selections.follow(editor.buffers[current].new_edits[e]) }
         }
+        find_hidden_lines(mut editor.windows[i], editor.buffers[current])
+        if i == editor.active { continue }
         editor.windows[i].keep_cursors_in_text(editor.buffers[current].text)
         editor.windows[i].selections.merge()
     }

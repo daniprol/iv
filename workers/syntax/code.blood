@@ -22,11 +22,21 @@ priv struct Code {
 @derive(Copy)
 priv struct Wish { window: u64, buffer: u64, start: u64, end: u64 }
 
+/// The requests `FindObjects` and `FindFolds`. Somebody has typed `daf` or `zc` and waits, so each of them gets an answer,
+/// even if it is empty.
+priv struct Question { number: u64, buffer: u64, about: About }
+
+priv enum About {
+    Objects { positions: Vec<u64> }
+    Folds { position: Option<u64> }
+}
+
 /// Everything that this thread remembers.
 priv struct CodeReader {
     all: Vec<Code> = []
     /// At most one for each window.
     wishes: Vec<Wish> = []
+    questions: Vec<Question> = []
     grammars: Vec<OpenLanguage> = []
 }
 
@@ -38,10 +48,30 @@ priv fn read_code(requests: std.sync.Channel<iv.Request>, from_workers: std.sync
         note(mut reader, first)
         // Nobody needs the colours of a text that has changed again already.
         while requests.try_recv().ok() is .Some(next) { note(mut reader, next) }
+        for question in std.mem.take(mut reader.questions) { reply(answer_to(mut reader, question), from_workers, wake) }
         for wish in std.mem.take(mut reader.wishes) {
             if find_colours(mut reader, wish) is .Some(answer) { reply(answer, from_workers, wake) }
         }
     }
+    close_reader(move reader)
+}
+
+priv fn answer_to(mut reader: CodeReader, question: Question) -> iv.Reply needs { parser.TreeSitter } {
+    let revision: u64 = 0
+    for code in reader.all { if code.buffer == question.buffer { revision = code.revision } }
+    match question.about {
+        .Objects { positions } => {
+            let objects = find_objects(mut reader, question.buffer, positions)
+            .ObjectsFound { question: question.number, revision, objects: move objects }
+        }
+        .Folds { position } => {
+            let folds = find_folds(mut reader, question.buffer, position)
+            .FoldsFound { question: question.number, revision, folds: move folds }
+        }
+    }
+}
+
+priv fn close_reader(move reader: CodeReader) needs { parser.TreeSitter } {
     let CodeReader { all, grammars, .. } = move reader
     for code in move all { close_code(move code) }
     for language in move grammars { close_language(move language) }
@@ -58,6 +88,10 @@ priv fn note(mut reader: CodeReader, request: iv.Request) needs { parser.TreeSit
     } else if request is .FindColours { window, buffer, start, end } {
         reader.wishes.retain { wish => wish.window != window }
         reader.wishes.push(Wish { window, buffer, start, end })
+    } else if request is .FindObjects { question, buffer, positions } {
+        reader.questions.push(Question { number: question, buffer, about: .Objects { positions: positions.clone() } })
+    } else if request is .FindFolds { question, buffer, position } {
+        reader.questions.push(Question { number: question, buffer, about: .Folds { position } })
     }
 }
 
