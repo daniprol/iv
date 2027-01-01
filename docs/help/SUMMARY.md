@@ -24,6 +24,7 @@
 - [Typing in many places at once](guides/many-cursors.md)
 - [Counting up, and breaking long lines](guides/small-changes.md)
 - [Mouse, pasting and the shell](guides/mouse.md)
+- [Editing files from a script](guides/headless.md)
 
 ## Code
 
