@@ -19,13 +19,14 @@ Both take `--yes`, for scripts that can't answer. To edit a file that is called 
 - A Mac with Apple silicon and macOS 15 or later, or Linux on x86-64 or arm64, old or new.
 - You don't need Blood, or the rights of an administrator.
 
-On a Mac, you also get [iv in a window](window.md). On Linux, you have to build that yourself for now.
+On a Mac, you also get [iv in a window](window.md), as an app in the folder `Applications` of your home folder. On Linux, you have to build that yourself for now.
 
 ## Where things are
 
 | Place | What it is | `iv uninstall` |
 |:--|:--|:--|
 | `~/.local/bin/iv` | The program | deletes it |
+| `~/.local/bin/iv-window`, `~/Applications/iv.app` | iv in a window, on a Mac | deletes them |
 | `~/.local/share/iv/installed-files` | The list of files that the installer has brought | deletes it |
 | `~/.config/iv` | Your settings | leaves it |
 | `~/.local/state/iv` | Texts that you hadn't saved when iv crashed | leaves it |

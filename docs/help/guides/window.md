@@ -27,7 +27,7 @@ languages until then.
 
 ## With an icon
 
-**On a Mac**, turn the program into an app, and put it with your other apps. Then it has iv's icon, and Spotlight finds it:
+**On a Mac**, [the installer](install.md) brings an app with iv's icon, and Spotlight finds it. If you have built iv yourself, this makes the app:
 
 ```sh
 tools/make_app.sh target/iv-window ~/Applications
