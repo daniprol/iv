@@ -37,7 +37,6 @@ def make_files() -> dict[str, str]:
     lines = [f'    HelpSource {{ path: "{path}", source: {name} }}\n' for path, name in names]
     files["all.blood"] = (
         "/// Made by tools/help/make_pages.py.\nnamespace iv\n\n"
-        "/// A page as somebody wrote it, in Markdown.\npriv struct HelpSource { path: str, source: str }\n\n"
         f"priv fn help_sources() -> Vec<HelpSource> {{ [\n{''.join(lines)}] }}\n"
     )
     return files

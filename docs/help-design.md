@@ -127,7 +127,7 @@ and every search.
   can't be out of date. Each option belongs to a group, such as "Tabs and indentation", and a group is a page. So no page lists 300 options.
 - **Lua functions** describe themselves where they are registered: name, arguments, description. The editor gets this as plain data, so help doesn't know which Lua we use.
 - **Who set it.** Options, keymaps and commands from Lua remember the file and the line. We show the last one, not a history.
-- **Plugins** can bring pages too (not built yet): a folder `docs/` with the same kind of Markdown. A worker reads them when help opens for the first time, and results show the name of the plugin.
+- **Plugins** bring pages too: their `README.md`, and a folder `docs/` with the same kind of Markdown. A worker reads them each time when the help opens, and results show the name of the plugin. See `iv/help/plugin_pages.blood`.
 
 ## Writing a page
 
