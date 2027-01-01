@@ -104,6 +104,22 @@ def test_shows_problems_and_repairs(iv, folder):
     quit_without_saving(session)
 
 
+def test_the_mouse_goes_to_a_definition(iv, folder):
+    """With Ctrl and a click, and with the menu of the right button."""
+    ctrl, right = 16, 2
+    session = start(iv, folder)
+    session.wait_for("1 error")
+    session.type(f"G\x1b[<{ctrl};1;3M\x1b[<{ctrl};1;3m")
+    session.wait_for("other.go")
+    session.type("\x0f")
+    session.wait_for("one two")
+    session.type(f"\x1b[<{right};1;3M")
+    session.wait_for("Go to definition       gd")
+    session.type("j\r")
+    session.wait_for("other.go")
+    quit_without_saving(session)
+
+
 def test_explains_goes_and_comes_back(iv, folder):
     session = start(iv, folder)
     session.wait_for("1 error")
