@@ -1,0 +1,110 @@
+/// Buffers in Lua: `iv.api.buffer():line(1)`.
+///
+/// A script only has the number of a buffer. If the buffer is closed, the functions in `script/api` say so.
+namespace script
+
+priv fn add_buffer_functions(mut vm: luna.Vm<World>) {
+    vm.world.buffer_kind = vm.new_kind("Buffer")
+
+    add(mut vm, "iv.api.buffer", "()", "The buffer of the active window.") { mut vm => try {
+        let id = vm.world.editor.buffers[vm.world.editor.current()].id
+        vm.give(buffer_object(vm, id))?
+    } }
+    add(mut vm, "iv.api.buffers", "()", "A table with all open buffers.") { mut vm => try {
+        let all: Vec<luna.Object> = []
+        for buffer in vm.world.editor.buffers { all.push(buffer_object(vm, buffer.id)) }
+        vm.give(all)?
+    } }
+
+    add_method(
+        mut vm, "buffer:text", "(start, end)"
+        "The text from one position to another, or all of it. A position is the number of bytes before it."
+    ) { mut vm => try {
+        let (id, start, end): (u64, Option<u64>, Option<u64>) = (this(mut vm)?, vm.arg(2)?, vm.arg(3)?)
+        answer(mut vm, try buffer_text(vm.world.editor, id, start, end))?
+    } }
+    add_method(mut vm, "buffer:length", "()", "How many bytes the text has. This is also the position of its end.") { mut vm => try {
+        let id = this(mut vm)?
+        answer(mut vm, try buffer_length(vm.world.editor, id))?
+    } }
+    add_method(mut vm, "buffer:path", "()", "The file of the buffer, or nil if it has none.") { mut vm => try {
+        let id = this(mut vm)?
+        answer(mut vm, try buffer_path(vm.world.editor, id))?
+    } }
+    add_method(mut vm, "buffer:is_changed", "()", "Whether there is something that isn't saved.") { mut vm => try {
+        let id = this(mut vm)?
+        answer(mut vm, try is_changed(vm.world.editor, id))?
+    } }
+
+    add_method(mut vm, "buffer:line", "(number)", "A line without its newline, or nil if there is no such line. The first line is 1.") { mut vm => try {
+        let (id, number): (u64, u64) = (this(mut vm)?, vm.arg(2)?)
+        answer(mut vm, try line(vm.world.editor, id, number))?
+    } }
+    add_method(mut vm, "buffer:lines", "(first, last)", "A table with the lines from one number to another, or with all lines.") { mut vm => try {
+        let (id, first, last): (u64, Option<u64>, Option<u64>) = (this(mut vm)?, vm.arg(2)?, vm.arg(3)?)
+        answer(mut vm, try lines(vm.world.editor, id, first, last))?
+    } }
+    add_method(mut vm, "buffer:line_count", "()", "How many lines the text has.") { mut vm => try {
+        let id = this(mut vm)?
+        answer(mut vm, try line_count(vm.world.editor, id))?
+    } }
+    add_method(mut vm, "buffer:line_start", "(number)", "The position where a line starts.") { mut vm => try {
+        let (id, number): (u64, u64) = (this(mut vm)?, vm.arg(2)?)
+        answer(mut vm, try line_start(vm.world.editor, id, number))?
+    } }
+    add_method(mut vm, "buffer:line_end", "(number)", "The position after the last character of a line.") { mut vm => try {
+        let (id, number): (u64, u64) = (this(mut vm)?, vm.arg(2)?)
+        answer(mut vm, try line_end(vm.world.editor, id, number))?
+    } }
+    add_method(mut vm, "buffer:line_at", "(position)", "The number of the line that a position is in.") { mut vm => try {
+        let (id, position): (u64, u64) = (this(mut vm)?, vm.arg(2)?)
+        answer(mut vm, try line_at(vm.world.editor, id, position))?
+    } }
+
+    add_method(
+        mut vm, "buffer:replace", "(start, end, text)"
+        "Replaces the text from one position to another. To insert, make both the same. To delete, use an empty text."
+    ) { mut vm => try {
+        let id = this(mut vm)?
+        let replaced: (u64, u64, str) = (vm.arg(2)?, vm.arg(3)?, vm.arg(4)?)
+        answer(mut vm, try change(mut vm.world.editor, id, [replaced]))?
+    } }
+    add_method(
+        mut vm, "buffer:change", "({ { start, end, text }, .. })"
+        "Replaces several ranges at once. All positions are those from before the change, so you don't have to move them."
+    ) { mut vm => try {
+        let id = this(mut vm)?
+        let changes: Vec<(u64, u64, str)> = vm.arg(2)?
+        answer(mut vm, try change(mut vm.world.editor, id, changes))?
+    } }
+
+    add_method(mut vm, "buffer:mark", "(name)", "The position of a mark, or nil if it isn't set or its line was deleted.") { mut vm => try {
+        let (id, name): (u64, str) = (this(mut vm)?, vm.arg(2)?)
+        answer(mut vm, try mark(vm.world.editor, id, name))?
+    } }
+    add_method(mut vm, "buffer:set_mark", "(name, position)", "Sets a mark. It stays at the same place of the text when something before it changes.") { mut vm => try {
+        let (id, name, position): (u64, str, u64) = (this(mut vm)?, vm.arg(2)?, vm.arg(3)?)
+        answer(mut vm, try set_mark(mut vm.world.editor, id, name, position))?
+    } }
+    add_method(mut vm, "buffer:remove_mark", "(name)", "Removes a mark.") { mut vm => try {
+        let (id, name): (u64, str) = (this(mut vm)?, vm.arg(2)?)
+        answer(mut vm, try remove_mark(mut vm.world.editor, id, name))?
+    } }
+}
+
+priv fn buffer_object(vm: luna.Vm<World>, id: u64) -> luna.Object {
+    luna.Object { kind: vm.world.buffer_kind, id: id.to_u32() }
+}
+
+/// Gives buffers or windows a function, and describes it. `name` is `buffer:` or `window:`, and then its name.
+priv fn add_method(
+    mut vm: luna.Vm<World>, name: str, arguments: str, description: str,
+    function: fn(mut luna.Vm<World>) -> Result<(), luna.Error>,
+) {
+    let parts = name.split(":")
+    vm.method(if parts[0] == "buffer" { vm.world.buffer_kind } else { vm.world.window_kind }, parts[1], function)
+    describe(mut vm, name, arguments, description)
+}
+
+/// The number of the buffer or window that stands before the colon.
+priv fn this(mut vm: luna.Vm<World>) -> u64 fails { luna.Error } { vm.this()?.to_u64() }

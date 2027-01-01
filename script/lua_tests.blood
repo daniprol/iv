@@ -1,0 +1,96 @@
+/// Runs the tests that are written in Lua, in `script/tests`, and those of the plugins in `docs/lua/plugins`.
+namespace script
+
+/// What test scripts use. A test that fails doesn't stop the others.
+priv const TEST_FUNCTIONS: str = r#"
+problems, count = {}, 0
+function test(title, run)
+  count = count + 1
+  local ok, problem = pcall(run)
+  if not ok then problems[#problems + 1] = title .. ": " .. tostring(problem) end
+end
+function equal(got, expected)
+  if got ~= expected then error("got " .. tostring(got) .. ", expected " .. tostring(expected), 2) end
+end
+function fails(expected, run)
+  local ok, problem = pcall(run)
+  if ok then error("it didn't fail", 2) end
+  if not tostring(problem):find(expected, 1, true) then error("got the message " .. tostring(problem), 2) end
+end
+-- Shows a text in the active window, with the cursor at its start.
+function show(text)
+  local buffer = iv.api.buffer()
+  buffer:replace(0, buffer:length(), text)
+  iv.api.window():set_cursor(0)
+end
+"#
+
+/// Fails with the titles and messages of the tests that fail.
+priv fn run_lua_test(name: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let session = open("", [])
+    session.engine.run(mut session.editor, TEST_FUNCTIONS, "test functions")
+    session.engine.run(mut session.editor, std.sys.Fs.read_text("script/tests/$name.lua")?, "$name.lua")
+    settle(mut session)
+    session.engine.run(mut session.editor, "if count > 0 then print(#problems .. ' failed\\n' .. table.concat(problems, '\\n')) end", "result")
+    assert session.editor.message == "0 failed"
+}
+
+test "buffers in Lua" { provide { std.sys.Host } { run_lua_test("buffers")? } }
+test "windows in Lua" { provide { std.sys.Host } { run_lua_test("windows")? } }
+test "everything else in Lua" { provide { std.sys.Host } { run_lua_test("general")? } }
+
+test "every function for Lua has a description, and a test in Lua" {
+    provide { std.sys.Host } {
+        let tests = ""
+        for name in ["buffers", "windows", "general"] { tests.push(std.sys.Fs.read_text("script/tests/$name.lua")?) }
+        let session = open("", [])
+        assert session.editor.script_functions.len() > 30
+        for function in session.editor.script_functions {
+            // `buffer:text` is called as `buffer:text(..)` or as `iv.api.buffer():text(..)`.
+            let parts = function.name.split(":")
+            let called = if parts.len() == 2 { ":${parts[1]}(" } else { function.name.clone() }
+            assert (function.name.clone(), tests.contains(called)) == (function.name.clone(), true)
+            assert (function.name.clone(), function.description.ends_with(".")) == (function.name.clone(), true)
+        }
+    }
+}
+
+test "the examples in the help work" {
+    provide { std.sys.Host } {
+        for page in ["settings", "lua-plugin"] {
+            // Before the first line of Lua, and then between two examples, there is other text.
+            let parts = std.sys.Fs.read_text("docs/help/guides/$page.md")?.split("```lua\n")
+            assert parts.len() > 3
+            for part in parts.slice(1, parts.len()) {
+                let session = open("one \ntwo", [])
+                session.engine.run(mut session.editor, part.split("```")[0], page)
+                settle(mut session)
+                assert !session.editor.message.contains("$page:")
+            }
+        }
+    }
+}
+
+test "the sorting and trimming examples of the help do what they say" {
+    provide { std.sys.Host } {
+        let sort = example("lua-plugin", 1)?
+        let sorting = start_with("b\na\nc", sort)
+        type_keys(mut sorting, "Vj<Space>s")
+        assert text_of(sorting) == "a\nb\nc"
+        type_keys(mut sorting, "u")
+        assert text_of(sorting) == "b\na\nc"
+
+        let shouting = start_with("one two", example("lua-plugin", 4)?)
+        type_keys(mut shouting, "<Space>ue")
+        assert text_of(shouting) == "ONE two"
+
+        let trimming = start_with("a  \n b\n\t\nc ", example("settings", 3)?)
+        type_keys(mut trimming, ":trim<CR>")
+        assert text_of(trimming) == "a\n b\n\nc"
+    }
+}
+
+/// The Lua of an example in the help, counted from 1.
+priv fn example(page: str, number: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("docs/help/guides/$page.md")?.split("```lua\n")[number].split("```")[0].clone()
+}

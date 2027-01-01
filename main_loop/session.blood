@@ -9,21 +9,27 @@ pub struct Session {
     priv engine: script.Engine
 }
 
-/// Starts to read the file, runs the settings meanwhile, and waits a moment for the file. The editor should know
+/// Starts to read the file, runs the settings as soon as they are there, and waits a moment for the file. The editor should know
 /// already how large the screen is.
 pub fn start(
     move editor: iv.Editor, path: Option<str>,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
-) -> Session needs { std.sys.Fs, std.sys.Env, iv.Plugins } {
+) -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Clock, iv.Plugins } {
     match path {
         .Some(file) => editor.open(file)
         .None => editor.requests.push(.FindLostText { buffer: editor.buffers[0].id })
     }
+    let folders = find_folders()
+    let settings = script.ask_for_settings(folders, mut editor)
+    // The workers read all files while we get Lua ready.
     workers.submit(mut editor.requests, to_workers)
-    let engine = script.Engine.new()
-    run_settings(mut engine, mut editor)
+    let engine = script.Engine.start(folders, settings, mut editor)
+    run_settings(mut engine, mut editor, to_workers, from_workers)
     iv.Plugins.on_event(mut editor, .Started)
-    if path is .Some(_) && workers.next_reply_within(from_workers, FIRST_PICTURE_MS) is .Some(reply) { editor.receive(reply) }
+    // The start of a large file may be there already.
+    let current = editor.current()
+    let has_nothing_to_show = editor.buffers[current].loading && editor.buffers[current].text.len() == 0
+    if has_nothing_to_show && workers.next_reply_within(from_workers, FIRST_PICTURE_MS) is .Some(reply) { editor.receive(reply) }
     Session { editor: move editor, engine: move engine }
 }
 
@@ -35,8 +41,14 @@ pub fn Session.catch_up(
     while workers.next_reply(from_workers) is .Some(reply) { session.editor.receive(reply) }
     session.engine.run_calls(mut session.editor)
     session.editor.announce()
+    // Scripts can wait for the same events, and change something themselves.
+    session.engine.run_calls(mut session.editor)
+    session.editor.announce_scripts()
     workers.submit(mut session.editor.requests, to_workers)
 }
+
+/// Cleans up after scripts. Call it when the picture is drawn and nobody waits.
+pub fn Session.rest(mut session: Session) { session.engine.rest() }
 
 pub fn Session.handle(mut session: Session, move inputs: Vec<iv.Input>) needs { iv.Plugins } {
     for input in move inputs {

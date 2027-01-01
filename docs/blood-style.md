@@ -130,6 +130,8 @@ All of these are from Blood 0.0.30.
 | Call a method `copy` | `not_built_yet: ownership` | Say what it does: `send_copied` |
 | Add to a `str` with `text += more` | `invalid_operator`: `str` has no `+` | `text.push(more)`, or `"$text$more"` |
 | Cut a `str` inside a character, `text[0..n]` | The program stops there | Look for the boundary first, or work with `[u8]` |
+| Take one item out of a list with `list.remove(i)` | It fails with `NotFound`, so the caller has to deal with that | `find` it, and then `retain` the others |
+| Go through what a function answers, `for key in vim.keys(..)`, and keep the items | `moved_read_param` | `for key in move vim.keys(..)` |
 | Read a variable such as HOME in a `fork` | `worker_violation`: the C function behind it isn't safe there | Read it before the `fork`, as `workers.folders()` does |
 | Change something inside an `Option` | There is no `is .Some(mut x)` | A struct with its own "nothing", such as `Picker.is_open`. Or `.clone()` it, change it, and put it back |
 
