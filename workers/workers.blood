@@ -20,6 +20,7 @@ pub struct Folders {
     /// Where we keep whether the system was dark or light.
     priv look: Option<str> = .None
     priv trash: Option<Trash> = .None
+    priv shell: str = "/bin/sh"
     priv programs: ProgramFolders = ProgramFolders {}
     /// Our own `PATH`.
     priv path: str = ""
@@ -33,7 +34,7 @@ pub fn folders() -> Folders needs { std.sys.Env } {
         home: std.sys.Env.var("HOME") ?? "", settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
         look: std.sys.state_dir().map { move folder => "$folder/iv/look" }
         trash: find_trash(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "", std.os.macos())
-        programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
+        shell: std.sys.Env.var("SHELL") ?? "/bin/sh", programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
     }
 }
 
@@ -64,7 +65,7 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 pub fn work(
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
     folders: Folders, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, parser.TreeSitter } {
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys } {
     let for_files = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_files)
     let for_search = std.sync.Channel.unbounded<iv.Request>()
@@ -77,6 +78,8 @@ pub fn work(
     defer std.sync.Channel.release(for_images)
     let for_servers = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_servers)
+    let for_terminals = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_terminals)
     // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
     // and each task takes one.
     let waiting = std.sync.Channel.unbounded<iv.Request>()
@@ -94,15 +97,22 @@ pub fn work(
         let serving = fork { look_after_servers(for_servers, from_workers, folders, stopped, programs, wake) }
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        // Most people open no terminal, so the job that looks after all of them starts with the first one.
+        let has_terminals = false
         // The newest `Pause`, and when it ends.
         let newest_pause: u64 = 0
         let pause_end: Option<u64> = .None
         while next_request_before(to_workers, pause_end, newest_pause) is .Some(request) {
-            if request is .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent | .FindFile { .. } | .EndPause { .. } | .ShowNotification { .. } | .CheckSteps { .. } | .DoSteps { .. } {
+            if request is .StartTerminal { .. } | .ResizeTerminal { .. } | .TypeInTerminal { .. } {
+                let _ = for_terminals.try_send(request.clone())
+                if has_terminals { continue }
+                has_terminals = true
+            }
+            if request is .StartTerminal { .. } | .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent | .FindFile { .. } | .EndPause { .. } | .ShowNotification { .. } | .CheckSteps { .. } | .DoSteps { .. } {
                 if request is .EndPause { .. } { pause_end = .None }
                 let _ = waiting.try_send(move request)
                 forget_ended_tasks(mut jobs)
-                jobs.push_linear(fork { do_waiting_job(waiting, folders, stopped, programs, from_workers, wake) })
+                jobs.push_linear(fork { do_waiting_job(waiting, for_terminals, folders, stopped, programs, from_workers, wake) })
             } else if request is .Pause { pause, milliseconds } {
                 newest_pause = pause
                 pause_end = .Some(std.sys.Clock.now() + milliseconds * 1_000_000)
@@ -120,7 +130,10 @@ pub fn work(
                 let _ = for_servers.try_send(move request)
             } else {
                 // Who follows a text has to hear of its edits, and of its end.
-                if request is .Closed { .. } { let _ = for_images.try_send(request.clone()) }
+                if request is .Closed { .. } {
+                    let _ = for_images.try_send(request.clone())
+                    if has_terminals { let _ = for_terminals.try_send(request.clone()) }
+                }
                 if request is .Edited { .. } | .Closed { .. } {
                     let _ = for_comparing.try_send(request.clone())
                     let _ = for_code.try_send(request.clone())
@@ -136,6 +149,7 @@ pub fn work(
         std.sync.Channel.close(for_images)
         std.tasks.Task.join_ok(move images)
         std.sync.Channel.close(for_servers)
+        std.sync.Channel.close(for_terminals)
         std.tasks.Task.join_ok(move serving)
         std.tasks.Task.join_ok(move code)
         std.tasks.Task.join_ok(move comparing)
@@ -147,9 +161,9 @@ pub fn work(
 }
 
 priv fn do_waiting_job(
-    waiting: std.sync.Channel<iv.Request>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
+    waiting: std.sync.Channel<iv.Request>, for_terminals: std.sync.Channel<iv.Request>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
     programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, pty.PtySys } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     if request is .StartJob { job, work } {
@@ -157,6 +171,9 @@ priv fn do_waiting_job(
         reply(.JobEnded { job, result }, from_workers, wake)
     } else if request is .EndPause { pause } {
         reply(.PauseEnded { pause }, from_workers, wake)
+    } else if request is .StartTerminal { .. } {
+        // It is the first one. This goes on until iv ends, and takes the request from a channel of its own.
+        look_after_terminals(for_terminals, from_workers, folders.shell, wake)
     } else if request is .CheckSteps { question, steps, to_trash } {
         reply(check_steps(question, steps, if to_trash { folders.trash } else { .None }), from_workers, wake)
     } else if request is .DoSteps { question, steps, to_trash } {

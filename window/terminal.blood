@@ -1,0 +1,84 @@
+/// The mouse in the window of a program that has asked for it, such as `htop`. With Shift, it is for iv, as in other terminals.
+namespace window
+
+/// A program that knows that a button is down. Until it is up, the mouse is for this program, wherever it goes.
+@derive(Copy, Eq, Show)
+priv struct Held { window: u64, button: iv.TerminalButton, row: u64, column: u64 }
+
+/// Answers whether a program gets what somebody does with the mouse.
+priv fn give_to_program(
+    mut mouse: Mouse, input: ui.Input, button: ui.Button, with_shift: bool, picture: view.Picture, look: Look, editor: iv.Editor
+    mut inputs: Vec<iv.Input>
+) -> bool {
+    match input {
+        .Down { x, y } => {
+            let here = Mouse { x: x.to_f64(), y: y.to_f64(), ..mouse }
+            let .Some((window, row, column)) = program_under(here, with_shift, picture, look, editor) else { return false }
+            let held = Held { window, button: button_of(button), row, column }
+            mouse = Mouse { held: .Some(held), ..here }
+            inputs.push(click_of(held, .Press))
+            true
+        }
+        .Move { x, y } => {
+            let .Some(held) = mouse.held else { return false }
+            mouse.x = x.to_f64()
+            mouse.y = y.to_f64()
+            let (row, column) = nearest_cell(held, mouse, picture, look)
+            // A program counts in cells, and most movements are shorter.
+            if (row, column) == (held.row, held.column) { return true }
+            let moved = Held { row, column, ..held }
+            mouse.held = .Some(moved)
+            inputs.push(click_of(moved, .Move))
+            true
+        }
+        .Up { .. } | .Cancel => {
+            let .Some(held) = std.mem.take(mut mouse.held) else { return false }
+            inputs.push(click_of(held, .Release))
+            true
+        }
+        .Wheel { dy, .. } => {
+            // `ui` doesn't say where the mouse is, but it was there before.
+            let .Some((window, row, column)) = program_under(mouse, with_shift, picture, look, editor) else {
+                mouse.turned = 0.0
+                return false
+            }
+            // A trackpad sends many small movements. Each line of them is one turn of the wheel.
+            mouse.turned += dy.to_f64()
+            let lines = (mouse.turned / look.font.line_height).trunc()
+            mouse.turned -= lines * look.font.line_height
+            let wheel = Held { window, button: if lines > 0.0 { .WheelDown } else { .WheelUp }, row, column }
+            for _ in 0..lines.abs().to_u64() { inputs.push(click_of(wheel, .Press)) }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn click_of(held: Held, action: iv.TerminalClickAction) -> iv.Input {
+    let Held { window, button, row, column } = held
+    .ProgramMouse { window, click: iv.TerminalClick { button, action, row, column } }
+}
+
+priv fn button_of(button: ui.Button) -> iv.TerminalButton { match button { .Left => .Left, .Middle => .Middle, .Right => .Right } }
+
+/// The `id` of the window, and the row and the column of its cell, if the mouse is for the program there.
+priv fn program_under(
+    mouse: Mouse, with_shift: bool, picture: view.Picture, look: Look, editor: iv.Editor,
+) -> Option<(u64, u64, u64)> {
+    if with_shift || !editor.options.mouse { return .None }
+    let .Some((column, row)) = cell_under(mouse, look) else { return .None }
+    let .Some(i) = picture.window_at(column, row) else { return .None }
+    let window = picture.windows[i]
+    if !editor.has_mouse_for_program(window.id) { return .None }
+    .Some((window.id, row - window.place.row, column - window.place.column))
+}
+
+/// The row and the column in the window of `held` that are nearest to the mouse.
+priv fn nearest_cell(held: Held, mouse: Mouse, picture: view.Picture, look: Look) -> (u64, u64) {
+    let .Some(window) = picture.windows.find({ window => window.id == held.window }) else { return (held.row, held.column) }
+    let place = window.place
+    let row = std.num.max(((mouse.y - y_of(look, place.row)) / look.font.line_height).floor(), 0.0)
+    let column = std.num.max(((mouse.x - x_of(look, place.column)) / look.font.column_width).floor(), 0.0)
+    // The last row is the status line.
+    (std.num.min(row.to_u64(), place.rows - 2), std.num.min(column.to_u64(), place.columns - 1))
+}

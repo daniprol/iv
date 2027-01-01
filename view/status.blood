@@ -29,7 +29,7 @@ pub fn status_line(editor: iv.Editor, window: iv.Window, column_width: f64, meas
     let buffer = editor.buffers[index]
     let width = window.columns.to_f64() * column_width
     let file = if buffer.path is .Some(path) { editor.shown_path(path) } else { "[no name]" }
-    let name = without_hidden(editor.page_name(buffer.id) ?? file)
+    let name = without_hidden(editor.page_name(buffer.id) ?? editor.terminal_name(buffer.id) ?? file)
     let mark = (if buffer.loading { " [loading]" } else if buffer.is_changed() { " [+]" } else { "" }).clone()
     let is_active = editor.windows[editor.active].id == window.id
     if is_active && editor.vim.recording is .Some(register) { mark.push(" [recording @$register]") }
@@ -41,7 +41,9 @@ pub fn status_line(editor: iv.Editor, window: iv.Window, column_width: f64, meas
     if measure("$mode $name$mark $right") > width { right = shortened("$position ", width, measure) }
     let room = width - measure(right)
     // The last part of a path says the most.
-    let file = name[name_start(name)..name.len()].clone()
+    // The name of a program can be a whole command, and a `/` in it says nothing.
+    let has_folders = !editor.is_terminal(buffer.id)
+    let file = name[(if has_folders { name_start(name) } else { 0 })..name.len()].clone()
     let count = editor.count_problems(buffer.id)
     // If there are folders before it, a `…` stands for them.
     let left_width = measure("$mode ${if name == file { "" } else { "…" }}$file$mark  ")
@@ -59,7 +61,7 @@ pub fn status_line(editor: iv.Editor, window: iv.Window, column_width: f64, meas
     if !problems.is_empty() { room -= measure("$problems   ") }
     if measure("$mode $file$mark ") > room { mode = "" }
     let name_room = room - measure(if problems.is_empty() { "$mode $mark " } else { "$mode $mark  " })
-    if name_room > 0.0 { add_file(mut line, shortened(name, name_room, measure), mark, measure("$mode "), measure) }
+    if name_room > 0.0 { add_name(mut line, shortened(name, name_room, measure), has_folders, mark, measure("$mode "), measure) }
     if !problems.is_empty() { line.parts.push(StatusPart { x: room, text: problems }) }
     line.parts.push(StatusPart { x: width - measure(right), text: right })
     line.mode = mode
@@ -87,8 +89,8 @@ priv fn problems_text(count: iv.ProblemCount, room: f64, measure: str -> f64) ->
 }
 
 /// Adds the folder, the name and the mark of a file, from `x` on. The name stands out.
-priv fn add_file(mut line: StatusLine, path: str, mark: str, x: f64, measure: str -> f64) {
-    let start = name_start(path)
+priv fn add_name(mut line: StatusLine, path: str, has_folders: bool, mark: str, x: f64, measure: str -> f64) {
+    let start = if has_folders { name_start(path) } else { 0 }
     let folder = path[0..start].clone()
     let name = path[start..path.len()].clone()
     let after_folder = x + measure(folder)
@@ -108,6 +110,8 @@ priv fn name_start(path: str) -> u64 {
 
 /// What stands at the right edge: where the cursor is, or how large an image is and how much it is enlarged.
 priv fn place_texts(editor: iv.Editor, window: iv.Window, text: edit.Text) -> (str, str) {
+    // The program has its own cursor, and nobody counts its lines.
+    if editor.vim.mode == .Terminal && is_active(editor, window) { return ("", "") }
     let .Some(image) = editor.image_of(window.buffer) else { return (position_text(window, text), percent_text(window, text)) }
     if !image.problem.is_empty() { return ("", "") }
     let size = if image.file is .Some(file) { "${file.width} × ${file.height}" } else { "" }
@@ -166,6 +170,7 @@ priv fn mode_name(state: vim.State) -> str {
         .VisualBlock => "V-BLOCK"
         .OperatorPending => "PENDING"
         .CommandLine => if state.command_line.kind == .Command { "COMMAND" } else { "SEARCH" }
+        .Terminal => "TERMINAL"
     }
 }
 
@@ -221,7 +226,7 @@ priv fn aside_text(editor: iv.Editor) -> str {
             let (first, last) = (text.line_at(std.num.min(anchor, head)), text.line_at(std.num.max(anchor, head)))
             if first == last { "" } else { "${last - first + 1} lines" }
         }
-        .Normal | .Insert | .Replace | .OperatorPending | .CommandLine => busy_server(editor)
+        .Normal | .Insert | .Replace | .OperatorPending | .CommandLine | .Terminal => busy_server(editor)
     }
 }
 

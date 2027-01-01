@@ -15,6 +15,7 @@ priv fn mouse_input(mut screen: Screen, event: terminal.Event, editor: iv.Editor
     let .Mouse { kind, button, col: column, row, mods, .. } = event else { return .None }
     let before = screen.hand
     screen.hand = (column, row)
+    if program_click(screen, editor, event) is .Some((window, click)) { return .Some(.ProgramMouse { window, click }) }
     let is_drag = kind == terminal.MOUSE_DRAG && button == LEFT
     if (is_drag || is_wheel(kind)) && place_of_image(screen, editor, column, row, is_drag) is .Some(place) {
         let size = screen.images.size
@@ -41,6 +42,37 @@ priv fn mouse_input(mut screen: Screen, event: terminal.Event, editor: iv.Editor
     }
     let .Some((window, _)) = screen.under_mouse(editor, column, row, .None) else { return .None }
     .Some(.Scroll { window, rows: WHEEL_ROWS, direction })
+}
+
+/// The mouse in the screen of a program that has asked for it. With Shift, it is for iv.
+priv fn program_click(screen: Screen, editor: iv.Editor, event: terminal.Event) -> Option<(u64, iv.TerminalClick)> {
+    let .Mouse { kind, button, col: column, row, mods, .. } = event else { return .None }
+    if kind == terminal.MOUSE_MOVE || kind > terminal.MOUSE_SCROLL_DOWN { return .None }
+    let .Some(picture) = screen.picture else { return .None }
+    let .Some(i) = picture.window_at(column.to_u64(), row.to_u64()) else { return .None }
+    let window = picture.windows[i]
+    if mods & terminal.MOD_SHIFT != 0 || !editor.has_mouse_for_program(window.id) { return .None }
+    let action = if kind == terminal.MOUSE_RELEASE {
+        iv.TerminalClickAction.Release
+    } else if kind == terminal.MOUSE_DRAG {
+        iv.TerminalClickAction.Move
+    } else {
+        iv.TerminalClickAction.Press
+    }
+    let pressed = if kind == terminal.MOUSE_SCROLL_UP {
+        iv.TerminalButton.WheelUp
+    } else if kind == terminal.MOUSE_SCROLL_DOWN {
+        iv.TerminalButton.WheelDown
+    } else if button == LEFT {
+        iv.TerminalButton.Left
+    } else if button == 1 {
+        iv.TerminalButton.Middle
+    } else if button == 2 {
+        iv.TerminalButton.Right
+    } else {
+        return .None
+    }
+    .Some((window.id, iv.TerminalClick { button: pressed, action, row: row.to_u64() - window.place.row, column: column.to_u64() - window.place.column }))
 }
 
 priv const LEFT: u8 = 0

@@ -1,0 +1,130 @@
+/// Turns the cells of a terminal into lines of text, and parts of them that look different.
+namespace workers
+
+/// Remembers what the editor knows already, so that each line above the screen goes there only once.
+priv struct ScreenReader {
+    /// How many lines have left the screen since the program has started.
+    sent: u64 = 0
+    /// How many of them are still there.
+    history: u64 = 0
+    /// Keeps the rows that don't change, and makes the others again.
+    picture: vt.Snapshot = vt.Snapshot.empty()
+}
+
+/// Sends everything again next time.
+pub fn ScreenReader.start_again(mut reader: ScreenReader) { reader.sent = 0 }
+
+pub fn ScreenReader.read(mut reader: ScreenReader, mut screen: vt.Terminal) -> iv.TerminalOutput {
+    let scrolled: Vec<iv.TerminalLine> = []
+    // A program such as `htop` has a second screen, and the lines above the first one wait until it ends.
+    if !screen.is_alt_screen() {
+        reader.history = screen.scrollback_len()
+        let all = screen.primary.evicted_rows + reader.history
+        let new = std.num.min(std.u64.saturating_sub(all, reader.sent), reader.history)
+        scrolled = lines_above(mut screen, new)
+        reader.sent = all
+    }
+    screen.snapshot_into(mut reader.picture)
+    let modes = screen.modes()
+    iv.TerminalOutput {
+        scrolled: move scrolled, screen: reader.picture.rows.map { row => line_of_row(row) }, history: reader.history
+        cursor: cursor_of(reader.picture.cursor), title: screen.title().clone()
+        wants_mouse: modes.mouse_tracking != .None || screen.is_alt_screen() && modes.alt_scroll
+    }
+}
+
+/// The last `count` lines above the screen.
+priv fn lines_above(mut screen: vt.Terminal, count: u64) -> Vec<iv.TerminalLine> {
+    let lines: Vec<iv.TerminalLine> = []
+    let picture = vt.Snapshot.empty()
+    let rows = screen.rows()
+    while lines.len() < count {
+        // The picture shows `rows` lines, and it can be higher up, as if somebody had scrolled.
+        let left = count - lines.len()
+        screen.scroll(.Bottom)
+        screen.scroll(.Delta(left.to_i64()))
+        screen.snapshot_into(mut picture)
+        for row in picture.rows.slice(0, std.num.min(rows, left)) { lines.push(line_of_row(row)) }
+    }
+    screen.scroll(.Bottom)
+    lines
+}
+
+priv fn line_of_row(row: vt.RowSnapshot) -> iv.TerminalLine {
+    let line = iv.TerminalLine { text: "" }
+    let column: u64 = 0
+    let next_background: u64 = 0
+    for run in row.runs {
+        add_empty_cells(mut line, row.bg_spans, mut next_background, column, run.start_col)
+        add_text(mut line, run.text, look_of(run.style))
+        column = run.end_col
+    }
+    let end = if row.bg_spans.is_empty() { column } else { row.bg_spans[row.bg_spans.len() - 1].end_col }
+    add_empty_cells(mut line, row.bg_spans, mut next_background, column, end)
+    line
+}
+
+/// Cells without a letter, from column `start` up to `end`. They may still have a background.
+priv fn add_empty_cells(mut line: iv.TerminalLine, backgrounds: Vec<vt.BgSpan>, mut next: u64, start: u64, end: u64) {
+    let column = start
+    while column < end {
+        while next < backgrounds.len() && backgrounds[next].end_col <= column { next += 1 }
+        let look = iv.Look {}
+        let part_end = end
+        if next < backgrounds.len() {
+            let vt.BgSpan { start_col, end_col, color } = backgrounds[next]
+            if start_col > column {
+                part_end = std.num.min(start_col, end)
+            } else {
+                part_end = std.num.min(end_col, end)
+                look.background = colour_of(color)
+            }
+        }
+        add_text(mut line, " ".repeat(part_end - column), look)
+        column = part_end
+    }
+}
+
+priv fn add_text(mut line: iv.TerminalLine, text: str, look: iv.Look) {
+    let start = line.text.len()
+    line.text.push(text)
+    if look == (iv.Look {}) { return }
+    let end = line.text.len()
+    let last = line.parts.len()
+    if last > 0 && line.parts[last - 1].end == start && line.parts[last - 1].look == look {
+        line.parts[last - 1].end = end
+    } else {
+        line.parts.push(iv.LookPart { start, end, look })
+    }
+}
+
+priv fn look_of(style: vt.Style) -> iv.Look {
+    iv.Look {
+        letters: colour_of(style.fg()), background: colour_of(style.bg())
+        is_bold: style.has_attr(vt.ATTR_BOLD), is_dim: style.has_attr(vt.ATTR_DIM), is_italic: style.has_attr(vt.ATTR_ITALIC)
+        is_underlined: style.underline() != .None, is_struck: style.has_attr(vt.ATTR_STRIKE), is_reversed: style.has_attr(vt.ATTR_REVERSE)
+    }
+}
+
+priv fn colour_of(colour: vt.Color) -> iv.LetterColour {
+    match colour {
+        .Default => .Own
+        .Rgb { r, g, b } => .Exact { rgb: r.to_u32() << 16 | g.to_u32() << 8 | b.to_u32() }
+        .Indexed(number) if number < 16 => .Named { number }
+        .Indexed(number) => .Exact { rgb: palette_colour(number.to_u32()) }
+    }
+}
+
+/// The colours from 16 on are the same in all terminals: a cube with six steps of red, green and blue, and then 24 greys.
+priv fn palette_colour(number: u32) -> u32 {
+    if number >= 232 { return (8 + 10 * (number - 232)) * 0x010101 }
+    let place = number - 16
+    cube_step(place / 36) << 16 | cube_step(place / 6 % 6) << 8 | cube_step(place % 6)
+}
+
+priv fn cube_step(step: u32) -> u32 { if step == 0 { 0 } else { 55 + 40 * step } }
+
+priv fn cursor_of(cursor: vt.CursorSnapshot) -> Option<iv.ProgramCursor> {
+    let .Visible { row, col, shape, .. } = cursor else { return .None }
+    .Some(iv.ProgramCursor { row, column: col, shape: match shape { .Block => .Block, .Underline => .Underline, .Bar => .Bar } })
+}

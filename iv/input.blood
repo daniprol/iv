@@ -9,6 +9,8 @@ pub enum Input {
     Paste { text: str }
     /// `position` is the character under the mouse, in the text that the window shows.
     Mouse { action: MouseAction, window: u64, position: u64 }
+    /// The mouse in the screen of a program: see `Editor.has_mouse_for_program`.
+    ProgramMouse { window: u64, click: TerminalClick }
     /// The mouse wheel, or two fingers.
     Scroll { window: u64, rows: u64, direction: Scrolling }
     /// Somebody moves or zooms an image with the mouse. `x` and `y` are in pixels of the screen: how far, and where the mouse is.
@@ -100,7 +102,7 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.waits_for_worker() {
-        if !(input is .Mouse { .. } | .OpenHelp { .. }) { editor.waiting.push(move input) }
+        if !(input is .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. }) { editor.waiting.push(move input) }
         return
     }
     if press_on_plan(mut editor, input) { return }
@@ -122,6 +124,7 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
         .Mouse { action, window, position } => handle_mouse(mut editor, action, window, position)
         .Run { line } => editor.run(line)
         .NotificationClicked { number } => run_clicked(mut editor, number)
+        .ProgramMouse { window, click } => click_in_program(mut editor, window, click)
         .OpenHelp { target } => if !target.is_empty() { editor.open_help(target) }
         .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit | .FrontChanged { .. } | .OpenPaths { .. } => {}
     }
@@ -132,6 +135,7 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     suggest_keys(mut editor, has_key_box)
     // The next key is for the text as the command of a plugin has left it.
     tell_plugins(mut editor)
+    leave_program_if_gone(mut editor)
 }
 
 /// The character that a key has just put before the cursor. Nothing if it did something else. `revision` is that of the text before the key.
@@ -172,6 +176,7 @@ pub fn Editor.press_keys(mut editor: Editor, written: str) {
 }
 
 priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
+    if press_in_terminal(mut editor, key) { return }
     if wait_for_answer(mut editor, key) { return }
     if press_on_image(mut editor, key) { return }
     if editor.vim.wants_code(key) && ask_for_objects(mut editor, key) { return }
@@ -180,7 +185,10 @@ priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
 
 priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
     let current = editor.current()
-    if editor.buffers[current].locked { return press_in_locked(mut editor, key) }
+    if editor.buffers[current].locked {
+        press_in_locked(mut editor, key)
+        return go_back_after_command(mut editor)
+    }
     let edits_before = editor.buffers[current].new_edits.len()
     let Window { id, top_line, rows, left, .. } = editor.windows[editor.active]
     editor.vim.view = vim.View { window: id, top_line, height: rows, width: active_ruler(editor).width.to_u64(), left }
@@ -246,6 +254,8 @@ priv fn paste(mut editor: Editor, text: str) {
     } else if editor.vim.mode == .CommandLine {
         // The command line has one line.
         editor.vim.type_in_command_line(text.replace("\n", " "))
+    } else if editor.vim.mode == .Terminal {
+        editor.requests.push(.TypeInTerminal { buffer: editor.windows[editor.active].buffer, input: .Paste { text: text.clone() } })
     } else {
         editor.insert(text)
     }

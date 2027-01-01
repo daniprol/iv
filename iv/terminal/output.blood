@@ -1,0 +1,152 @@
+/// Puts what a program shows into the text of its buffer.
+namespace iv
+
+/// If more lines than this are new, they are one change and not one each.
+priv const MOST_CHANGED_LINES: u64 = 200
+
+priv fn show_output(mut editor: Editor, buffer: u64, move output: TerminalOutput) {
+    let .Some(at) = terminal_index(editor, buffer) else { return }
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let followers = windows_at_program(editor, at)
+    let TerminalOutput { scrolled, screen, history, cursor, title, wants_mouse } = move output
+    let cursor_row = if cursor is .Some(place) { place.row } else { 0 }
+    while screen.len() > cursor_row + 1 && screen[screen.len() - 1].text.is_empty() { screen.truncate(screen.len() - 1) }
+    let new = move scrolled
+    // The worker keeps only so many lines. If all of them are new, those that we have aren't there any more, or have other ends.
+    let old_rows = editor.terminals.open[at].first_row
+    let kept = if new.len() == history { 0 } else { std.num.min(history - new.len(), old_rows) }
+    let first_row = kept + new.len()
+    if new.len() != history { drop_first_lines(mut editor, index, at, old_rows - kept) }
+    new.append_move(move screen)
+    replace_lines(mut editor, index, at, kept, new)
+    editor.terminals.open[at].first_row = first_row
+    editor.terminals.open[at].cursor = cursor
+    editor.terminals.open[at].cursor_line = first_row + cursor_row
+    editor.terminals.open[at].title = title
+    editor.terminals.open[at].wants_mouse = wants_mouse
+    for w in followers { go_to_program_cursor(mut editor, w, at) }
+}
+
+/// The windows that go on with the program: those whose cursor is in the same line as that of the program. Somebody who reads
+/// something else isn't disturbed.
+priv fn windows_at_program(editor: Editor, at: u64) -> Vec<u64> {
+    let OpenTerminal { buffer, cursor_line, .. } = editor.terminals.open[at]
+    let all: Vec<u64> = []
+    for w in 0..editor.windows.len() {
+        let window = editor.windows[w]
+        if window.buffer != buffer { continue }
+        let is_busy = w == editor.active && (!editor.vim.pending.is_empty() || !(editor.vim.mode is .Normal | .Terminal))
+        let text = editor.buffers[editor.index_of(buffer) ?? 0].text
+        let is_there = window.selections.all.len() == 1 && text.line_at(window.selections.head()) == cursor_line
+        if is_there && !is_busy || w == editor.active && editor.vim.mode == .Terminal { all.push(w) }
+    }
+    all
+}
+
+/// Shows the whole screen of the program, with the cursor where the program has it.
+priv fn go_to_program_cursor(mut editor: Editor, w: u64, at: u64) {
+    let .Some(index) = editor.index_of(editor.windows[w].buffer) else { return }
+    let OpenTerminal { first_row, cursor, cursor_line, .. } = editor.terminals.open[at]
+    let text = editor.buffers[index].text
+    let line = std.num.min(cursor_line, vim.shown_lines(text) - 1)
+    let column = if cursor is .Some(place) { place.column } else { 0 }
+    let position = text.line_start(line) + byte_at_column(text.line(line), column)
+    editor.windows[w].selections = edit.Selections.one(position)
+    editor.windows[w].move_cursor(editor.buffers[index].text, position, .Normal)
+    editor.windows[w].set_top(TextRow { line: first_row, row: 0 })
+    editor.windows[w].left = 0
+}
+
+/// The character at a column, or the end of the line.
+priv fn byte_at_column(line: str, column: u64) -> u64 {
+    let at: u64 = 0
+    let x: f64 = 0.0
+    while at < line.len() {
+        let next = std.text.next_grapheme(line, at)
+        x += vim.cells(line[at..next].clone())
+        if x > column.to_f64() { return at }
+        at = next
+    }
+    at
+}
+
+priv fn drop_first_lines(mut editor: Editor, index: u64, at: u64, count: u64) {
+    if count == 0 { return }
+    let end = editor.buffers[index].text.line_start(count)
+    change_output(mut editor, index, edit.Edit.delete(0, end))
+    editor.terminals.open[at].looks.drop_front(count)
+    for window in mut editor.windows {
+        if window.buffer == editor.terminals.open[at].buffer { window.top_line = std.u64.saturating_sub(window.top_line, count) }
+    }
+}
+
+/// Makes all lines from line `first` on say what is in `new`. Only what is different changes, so that cursors and marks stay where they are.
+priv fn replace_lines(mut editor: Editor, index: u64, at: u64, first: u64, move new: Vec<TerminalLine>) {
+    let changes: Vec<edit.Change> = []
+    let text = editor.buffers[index].text
+    let old_count = editor.terminals.open[at].looks.len() - first
+    let both = std.num.min(old_count, new.len())
+    for i in 0..both {
+        let start = text.line_start(first + i)
+        let old = text.slice(start, text.line_end(first + i))
+        if old == new[i].text { continue }
+        changes.push(if changes.len() < MOST_CHANGED_LINES { change_in_line(start, old, new[i].text) } else {
+            // One change for all the rest, instead of thousands.
+            edit.Change { start, end: text.len(), added: lines_to_text(new, i) }
+        })
+        if changes.len() > MOST_CHANGED_LINES { break }
+    }
+    if changes.len() <= MOST_CHANGED_LINES && old_count != new.len() {
+        changes.push(edit.Change { start: if old_count > both { text.line_start(first + both) } else { text.len() }, end: text.len(), added: lines_to_text(new, both) })
+    }
+    if !changes.is_empty() { change_output(mut editor, index, edit.Edit { changes }) }
+    editor.terminals.open[at].looks.truncate(first)
+    for line in move new { editor.terminals.open[at].looks.push(line.parts) }
+}
+
+/// The lines from number `first` on. Each of them ends with a newline, the last one too.
+priv fn lines_to_text(lines: Vec<TerminalLine>, first: u64) -> str {
+    let all = ""
+    for i in first..lines.len() {
+        all.push(lines[i].text)
+        all.push("\n")
+    }
+    all
+}
+
+/// Leaves the start and the end of a line alone, as far as they are the same. `start` is the position of the line.
+priv fn change_in_line(start: u64, old: str, new: str) -> edit.Change {
+    let most = std.num.min(old.len(), new.len())
+    let same: u64 = 0
+    while same < most && old.byte(same) == new.byte(same) { same += 1 }
+    while !old.is_char_boundary(same) || !new.is_char_boundary(same) { same -= 1 }
+    let same_end: u64 = 0
+    while same_end < most - same && old.byte(old.len() - 1 - same_end) == new.byte(new.len() - 1 - same_end) { same_end += 1 }
+    while !old.is_char_boundary(old.len() - same_end) || !new.is_char_boundary(new.len() - same_end) { same_end -= 1 }
+    edit.Change { start: start + same, end: start + old.len() - same_end, added: new[same..new.len() - same_end].clone() }
+}
+
+/// For what iv itself says below the output of a program.
+priv fn add_last_line(mut editor: Editor, at: u64, text: str) {
+    let .Some(index) = editor.index_of(editor.terminals.open[at].buffer) else { return }
+    let followers = windows_at_program(editor, at)
+    let line = "[$text]"
+    change_output(mut editor, index, edit.Edit.insert(editor.buffers[index].text.len(), "$line\n"))
+    let look = Look { is_dim: true, is_italic: true }
+    editor.terminals.open[at].looks.push([LookPart { start: 0, end: line.len(), look }])
+    editor.terminals.open[at].cursor_line = editor.terminals.open[at].looks.len() - 1
+    for w in followers { go_to_program_cursor(mut editor, w, at) }
+}
+
+/// Like `Editor.change`, for a text that nobody may change but its program. Undo, the workers and plugins don't hear of it.
+priv fn change_output(mut editor: Editor, index: u64, move edit: edit.Edit) {
+    move_windows(mut editor, editor.buffers[index].id, edit)
+    editor.buffers[index].apply_output(move edit)
+    settle_windows(mut editor, index)
+}
+
+/// How the parts of some lines look. Nothing if the buffer isn't a terminal.
+pub fn Editor.looks_of_lines(editor: Editor, buffer: u64, lines: Vec<u64>) -> Vec<Vec<LookPart>> {
+    let .Some(at) = terminal_index(editor, buffer) else { return [] }
+    lines.map { line => editor.terminals.open[at].looks.get_cloned(line) ?? [] }
+}
