@@ -20,7 +20,8 @@
 - [Recording keys](guides/macros.md)
 - [Typing in many places at once](guides/many-cursors.md)
 - [Counting up, and breaking long lines](guides/small-changes.md)
-- [Mouse, pasting and the shell](guides/mouse.md)
+- [Copying and pasting](guides/clipboard.md)
+- [Mouse and the shell](guides/mouse.md)
 
 ## Code
 

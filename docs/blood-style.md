@@ -150,3 +150,4 @@ Found another one? Add a line.
 | Show a value when an `assert` fails | `assert` takes no message | `assert (if is_right { "" } else { details }) == ""`, because both sides of `==` are shown |
 | Keep a closure that uses a variable around it, `let short = { path => .. base .. }` | `unsupported closure` | Write it where you call it, or a `priv fn` with one more parameter |
 | Put a range into a struct or a signature, `std.Range<u64>` | The type is refused | A small struct of your own, such as `NewLines { first, end }` |
+| End a program that has left a copy of itself behind, such as `xclip`, with `IoChild.abort` | That ends the copy too, since both are in one process group | `IoChild.detach` once it has succeeded |

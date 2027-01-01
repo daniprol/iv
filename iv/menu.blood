@@ -1,0 +1,114 @@
+/// The menu of the right button: a few things that somebody may want to do here, each with its key. So the menu teaches
+/// the keys, and nothing is only in the menu.
+namespace iv
+
+pub const MENU: str = "menu"
+
+priv struct MenuItem { text: str, target: Target, keys: str }
+
+/// Opens the menu below a position of the text in the active window.
+priv fn open_menu(mut editor: Editor, position: u64) {
+    if editor.image_of(editor.buffers[editor.current()].id) is .Some(_) { return }
+    let items = menu_items(editor)
+    let lines = items.map { item => item.text.clone() }
+    let details = items.map { item => item.keys.clone() }
+    let rows = items.len() + 2
+    editor.menu = items
+    editor.show_box(FloatingBox {
+        name: MENU, lines, details, is_list: true, closes_on_key: true, anchor: .Text { position, side: .Below }, rows
+    })
+}
+
+/// What the menu of the active window has.
+priv fn menu_items(editor: Editor) -> Vec<MenuItem> {
+    let buffer = editor.buffers[editor.current()]
+    let has_selection = is_visual(editor.vim.mode)
+    let items: Vec<MenuItem> = []
+    if editor.has_server(buffer.id) {
+        if !has_selection {
+            items.push(menu_command(editor, "Go to definition", "definition", ""))
+            items.push(menu_command(editor, "Find references", "references", ""))
+            items.push(menu_command(editor, "Rename…", "rename", ""))
+        }
+        items.push(menu_command(editor, "Repairs and changes…", "action", ""))
+    }
+    if has_selection {
+        items.push(menu_command(editor, "Copy", "clipboard copy", copy_key(editor, "y")))
+        if !buffer.locked { items.push(menu_command(editor, "Cut", "clipboard cut", copy_key(editor, "d"))) }
+    } else if editor.vim.mode == .Normal {
+        items.push(menu_keys("Find this word", "*"))
+    }
+    if !buffer.locked { items.push(menu_keys("Paste", paste_keys(editor))) }
+    items.push(menu_command(editor, "Select all", "selectall", "ggVG"))
+    items
+}
+
+priv fn menu_keys(text: str, keys: str) -> MenuItem {
+    MenuItem { text: text.clone(), target: .Keys { keys: vim.keys(keys) }, keys: keys.clone() }
+}
+
+/// Shows the keys that the settings have for the command, or `others` if there are none.
+priv fn menu_command(editor: Editor, text: str, line: str, others: str) -> MenuItem {
+    let mode = if is_visual(editor.vim.mode) { vim.Mode.Visual } else { editor.vim.mode }
+    let target = Target.Command { line: line.clone() }
+    let keys = if editor.keymaps.all.find({ keymap => keymap.mode == mode && keymap.target == target }) is .Some(found) {
+        written_keys(found.keys)
+    } else if editor.is_desktop && system_keys().find({ key => key.command == line }) is .Some(key) {
+        shown_key(key)
+    } else {
+        others.clone()
+    }
+    MenuItem { text: text.clone(), target, keys }
+}
+
+priv fn written_keys(keys: Vec<vim.Key>) -> str { std.text.join(keys.map { key => key.written() }, "") }
+
+/// `y` only reaches the clipboard if the option `clipboard` says so.
+priv fn copy_key(editor: Editor, key: str) -> str {
+    if editor.options.vim.clipboard == .Named { "\"+$key" } else { key.clone() }
+}
+
+/// Before the cursor, where somebody has clicked, or in the place of what is selected.
+priv fn paste_keys(editor: Editor) -> str {
+    if editor.vim.is_typing() { "<C-r>+" } else if is_visual(editor.vim.mode) { "\"+p" } else { "\"+P" }
+}
+
+/// Keys for an open menu. Answers false for all others. They close the menu and do what they always do, also those that the
+/// menu shows.
+priv fn press_in_menu(mut editor: Editor, key: vim.Key) -> bool {
+    let .Some(i) = editor.boxes.find_index({ box => box.name == MENU }) else { return false }
+    let last = editor.boxes[i].lines.len() - 1
+    let selected = editor.boxes[i].selected
+    match key.written() {
+        "<Down>" | "<C-n>" | "j" => editor.boxes[i].selected = .Some(if selected is .Some(now) { std.num.min(now + 1, last) } else { 0 })
+        "<Up>" | "<C-p>" | "k" => editor.boxes[i].selected = .Some(if selected is .Some(now) { std.u64.saturating_sub(now, 1) } else { last })
+        "<Esc>" | "<C-[>" | "<C-c>" => editor.close_box(MENU)
+        "<CR>" => {
+            let .Some(place) = selected else { return false }
+            choose_in_menu(mut editor, place)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn choose_in_menu(mut editor: Editor, place: u64) {
+    if !editor.boxes.any({ box => box.name == MENU }) { return }
+    editor.close_box(MENU)
+    let items = std.mem.take(mut editor.menu)
+    if place < items.len() { run_target(mut editor, items[place].target) }
+}
+
+priv fn menu_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "menu", short: "menu", run: { mut editor, _ => open_menu_at_cursor(mut editor) }
+            description: "Opens the menu of the right mouse button at the cursor. j and k go through it, and Enter chooses."
+        }
+    ]
+}
+
+priv fn open_menu_at_cursor(mut editor: Editor) {
+    open_menu(mut editor, editor.windows[editor.active].selections.head())
+    if editor.boxes.find_index({ box => box.name == MENU }) is .Some(i) { editor.boxes[i].selected = .Some(0) }
+}

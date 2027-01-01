@@ -1,16 +1,80 @@
 /// Which character is under the mouse.
 namespace view
 
-/// The window at a column and a row of the screen: its place in `picture.windows`. Nothing on a status line, and
-/// nothing on a box.
-pub fn Picture.window_at(picture: Picture, column: u64, row: u64) -> Option<u64> {
-    for box in picture.boxes {
+/// What a button of the mouse can go down on. Each has the `id` of its window.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    /// The text, with its line numbers and signs.
+    Text { window: u64 }
+    StatusLine { window: u64 }
+    /// The line on the right of the window.
+    Line { window: u64 }
+    /// An item in the list of the picker: its place in the results.
+    PickerItem { place: u64 }
+    /// The rest of the list, such as what somebody has typed.
+    PickerList
+    PickerPreview
+    MenuItem { place: u64 }
+    /// The last line of the screen, or another box.
+    Nothing
+}
+
+/// What is at a column and a row of the screen.
+pub fn Picture.target_at(picture: Picture, column: u64, row: u64) -> Target {
+    // The last one is on top.
+    for i in 0..picture.boxes.len() {
+        let box = picture.boxes[picture.boxes.len() - 1 - i]
         let BoxPlace { column: left, row: top, columns, rows } = box.place
-        if left <= column && column < left + columns && top <= row && row < top + rows { return .None }
+        if left <= column && column < left + columns && top <= row && row < top + rows { return target_in_box(box, row - top) }
     }
-    picture.windows.find_index { window =>
+    for window in picture.windows {
         let iv.Place { column: left, row: top, columns, rows, .. } = window.place
-        left <= column && column < left + columns && top <= row && row + 1 < top + rows
+        let has_row = top <= row && row < top + rows
+        // At the right edge of the screen there is no line.
+        let has_neighbour = picture.windows.any { other => other.place.column > left + columns }
+        if has_row && column == left + columns && has_neighbour { return .Line { window: window.id } }
+        if !has_row || column < left || column >= left + columns { continue }
+        return if row + 1 == top + rows { .StatusLine { window: window.id } } else { .Text { window: window.id } }
+    }
+    .Nothing
+}
+
+/// What is in a row of a box, counted with its frame.
+priv fn target_in_box(box: BoxPicture, row: u64) -> Target {
+    let is_inside = 0 < row && row + 1 < box.place.rows
+    match box.clicks {
+        .Nothing => .Nothing
+        .PickerPreview => .PickerPreview
+        .Menu => if is_inside { .MenuItem { place: row - 1 } } else { .Nothing }
+        .PickerList { first_row, first, count } => {
+            let has_item = is_inside && first_row < row && row <= first_row + count
+            if has_item { .PickerItem { place: first + row - 1 - first_row } } else { .PickerList }
+        }
+    }
+}
+
+/// The window whose text is at a column and a row of the screen: its place in `picture.windows`.
+pub fn Picture.window_at(picture: Picture, column: u64, row: u64) -> Option<u64> {
+    let .Text { window: id } = picture.target_at(column, row) else { return .None }
+    picture.windows.find_index { window => window.id == id }
+}
+
+/// How far a row of the screen is above or below the text of a window. Nothing if it is next to the text.
+pub fn WindowPicture.past_edge(window: WindowPicture, row: i64) -> Option<(iv.Scrolling, u64)> {
+    let first = window.place.row.to_i64()
+    // The last row of a place is the status line.
+    let status_line = first + window.place.rows.to_i64() - 1
+    if row < first { return .Some((.Up, (first - row).to_u64())) }
+    if row >= status_line { return .Some((.Down, (row - status_line + 1).to_u64())) }
+    .None
+}
+
+/// What dragging does after the button has gone down on a border. Nothing for a text.
+pub fn Target.move_border(target: Target, column: u64, row: u64) -> Option<iv.Input> {
+    match target {
+        .StatusLine { window } => .Some(.MoveBorder { window, direction: .Down, to: row })
+        .Line { window } => .Some(.MoveBorder { window, direction: .Right, to: column })
+        .Text { .. } | .PickerItem { .. } | .PickerList | .PickerPreview | .MenuItem { .. } | .Nothing => .None
     }
 }
 

@@ -11,6 +11,7 @@ pub linear struct Screen {
     priv clicks: Clicks
     /// The column and the row where the mouse was last.
     priv hand: (u32, u32)
+    priv held: Held
     /// Whether the terminal tells us what the mouse does.
     priv has_mouse: bool
     /// The colour that we have given to the cursor of the terminal.
@@ -37,7 +38,7 @@ pub fn open() -> Screen needs {
     runtime.set_ground_follow(true)
     Screen {
         host: move host, wake: terminal.WakeChannel.open(), runtime: move runtime
-        picture: .None, clicks: Clicks {}, hand: (0, 0), has_mouse: true, cursor_colour: .None, images: Images {}
+        picture: .None, clicks: Clicks {}, hand: (0, 0), held: Held {}, has_mouse: true, cursor_colour: .None, images: Images {}
         terminal_name: std.sys.Env.var("TERM") ?? ""
     }
 }
@@ -54,7 +55,7 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup
 } {
     // After the byte of Escape we wait a little: it can also be the start of an arrow key.
-    let deadline = screen.runtime.keys.wait_deadline(0)
+    let deadline = screen.runtime.keys.wait_deadline(screen.held.repeat_at)
     screen.runtime.compact_rx()
     let received: [u8; 4096] = [0; 4096]
     // If this fails, the terminal is gone, and `is_open` says so.
@@ -76,6 +77,9 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
             to_input(event, screen.runtime.rx.view_of())
         }
         if move input is .Some(found) { inputs.push(move found) }
+    }
+    if inputs.is_empty() && screen.held.repeat_at > 0 && screen.host.now() >= screen.held.repeat_at {
+        if drag_held(mut screen, editor) is .Some(found) { inputs.push(found.clone()) }
     }
     // What `tui` wants to switch on after that. If this fails, the terminal is gone, and `is_open` says so.
     let _ = screen.host.apply(mut screen.runtime.modes)

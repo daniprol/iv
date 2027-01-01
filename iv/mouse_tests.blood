@@ -78,3 +78,178 @@ test "the wheel scrolls the window under the mouse, and the message stays" {
         assert editor.message == "Saved."
     }
 }
+
+test "a click after an operator says how far it goes" {
+    let cases = [
+        ("d", 4u64, "two")
+        ("2\"ac", 4, "two")
+        ("y", 4, "one two")
+        // `f` waits for a letter, so the click ends the command.
+        ("df", 4, "one two")
+        ("3", 4, "one two")
+        ("g", 4, "one two")
+    ]
+    provide { Plugins.Last } {
+        for (keys, position, text) in cases {
+            let editor = Editor.new("one two")
+            for key in move vim.keys(keys) { editor.handle(.Key { key }) }
+            click(mut editor, 1, position)
+            assert (keys.clone(), editor.buffers[0].text.to_str()) == (keys.clone(), text.clone())
+            assert editor.vim.pending.is_empty() && editor.vim.mode is .Normal | .Insert
+        }
+    }
+}
+
+test "a click in another window forgets the operator" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        editor.split(.Right)
+        editor.handle(.Key { key: vim.Key.new("d") })
+        editor.handle(.Mouse { action: .Press { clicks: 1 }, window: 1, position: 4 })
+        assert editor.vim.mode == .Normal && editor.buffers[0].text.to_str() == "one two"
+        editor.handle(.Key { key: vim.Key.new("w") })
+        assert editor.buffers[0].text.to_str() == "one two"
+        editor.handle(.Key { key: vim.Key.new("d") })
+        editor.handle(.GoToWindow { window: 2 })
+        assert editor.vim.mode == .Normal && editor.windows[editor.active].id == 2
+    }
+}
+
+test "after a double click, dragging selects whole words" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two three four")
+        click(mut editor, 2, 5)
+        let cases = [(9u64, 4u64, 12u64), (12, 4, 12), (6, 4, 6), (1, 6, 0), (2, 6, 0), (16, 4, 17)]
+        for (position, anchor, head) in cases {
+            drag(mut editor, position)
+            assert (position, editor.windows[0].selections.all[0]) == (position, edit.Selection { anchor, head })
+        }
+        click(mut editor, 1, 5)
+        drag(mut editor, 9)
+        assert editor.windows[0].selections.all == [edit.Selection { anchor: 5, head: 9 }]
+    }
+}
+
+test "the text follows a mouse that is held below or above it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("line\n".repeat(50))
+        editor.resize(80, 12)
+        click(mut editor, 1, 0)
+        for _i in 0u64..3 { editor.handle(.Mouse { action: .DragPast { direction: .Down, rows: 2 }, window: 1, position: 46 }) }
+        assert editor.windows[0].top_line == 6
+        // The last visible row, which is line 15.
+        assert editor.windows[0].selections.all == [edit.Selection { anchor: 0, head: 76 }]
+        for _i in 0u64..40 { editor.handle(.Mouse { action: .DragPast { direction: .Down, rows: 2 }, window: 1, position: 46 }) }
+        assert editor.buffers[0].text.line_at(editor.windows[0].selections.head()) == 49
+        assert editor.windows[0].top_line == 40
+        for _i in 0u64..40 { editor.handle(.Mouse { action: .DragPast { direction: .Up, rows: 2 }, window: 1, position: 1 }) }
+        assert editor.windows[0].top_line == 0 && editor.windows[0].selections.all == [edit.Selection { anchor: 0, head: 1 }]
+    }
+}
+
+test "the wheel scrolls to the side, also from an empty line" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("\n${"0123456789".repeat(20)}\nend")
+        editor.handle(.ScrollSideways { window: 1, columns: 6, direction: .Right })
+        assert editor.windows[0].left == 0
+        editor.options.vim.wrap = false
+        editor.handle(.ScrollSideways { window: 1, columns: 6, direction: .Right })
+        assert editor.windows[0].left == 6
+        assert editor.windows[0].selections.head() == 7
+        editor.handle(.ScrollSideways { window: 1, columns: 9, direction: .Left })
+        assert editor.windows[0].left == 0
+    }
+}
+
+/// The `id` of each window, with its columns and rows.
+priv fn sizes_now(editor: Editor) -> Vec<(u64, u64, u64)> {
+    editor.places().map { place => (place.window, place.columns, place.rows) }
+}
+
+test "dragging a border changes two windows" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        editor.resize(81, 22)
+        editor.split(.Right)
+        assert sizes_now(editor) == [(2, 40, 21), (1, 40, 21)]
+        editor.handle(.MoveBorder { window: 2, direction: .Right, to: 50 })
+        assert sizes_now(editor) == [(2, 50, 21), (1, 30, 21)]
+        editor.handle(.MoveBorder { window: 2, direction: .Right, to: 0 })
+        assert sizes_now(editor) == [(2, 2, 21), (1, 78, 21)]
+        editor.handle(.MoveBorder { window: 2, direction: .Right, to: 200 })
+        assert sizes_now(editor) == [(2, 78, 21), (1, 2, 21)]
+        // There is nothing on the right of the last window, and nothing below.
+        editor.handle(.MoveBorder { window: 1, direction: .Right, to: 10 })
+        editor.handle(.MoveBorder { window: 1, direction: .Down, to: 10 })
+        editor.handle(.MoveBorder { window: 9, direction: .Down, to: 10 })
+        assert sizes_now(editor) == [(2, 78, 21), (1, 2, 21)]
+    }
+}
+
+test "Alt and a click adds a cursor, and a second one takes it away" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two\nthree")
+        let add = MouseAction.AddCursor
+        editor.handle(.Mouse { action: add, window: 1, position: 4 })
+        editor.handle(.Mouse { action: add, window: 1, position: 99 })
+        assert heads(editor) == [0, 4, 12] && editor.windows[0].selections.head() == 12
+        editor.handle(.Key { key: vim.Key.new("x") })
+        assert editor.buffers[0].text.to_str() == "ne wo\nthre"
+        editor.handle(.Mouse { action: add, window: 1, position: 3 })
+        assert heads(editor) == [0, 9]
+        editor.handle(.Mouse { action: add, window: 1, position: 0 })
+        editor.handle(.Mouse { action: add, window: 1, position: 9 })
+        assert heads(editor) == [9]
+    }
+}
+
+priv fn heads(editor: Editor) -> Vec<u64> { editor.windows[0].selections.all.map { selection => selection.head } }
+
+test "the middle button pastes where it is pressed" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        editor.handle(.Mouse { action: .Paste, window: 1, position: 4 })
+        assert editor.requests.any { request => request is .ReadClipboard { question: 1, what: .Selected } }
+        // What somebody types comes after it.
+        for key in move vim.keys("x") { editor.handle(.Key { key }) }
+        editor.receive(.ClipboardRead { question: 1, text: .Some("and ") })
+        assert editor.buffers[0].text.to_str() == "one and wo"
+    }
+}
+
+test "the right button opens a menu, and keeps what is selected" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        editor.handle(.Mouse { action: .OpenMenu, window: 1, position: 4 })
+        assert menu_lines(editor) == ["Find this word", "Paste", "Select all"]
+        assert editor.windows[0].selections.head() == 4
+        click(mut editor, 2, 5)
+        assert menu_lines(editor).is_empty() && editor.vim.mode == .Visual
+        editor.handle(.Mouse { action: .OpenMenu, window: 1, position: 6 })
+        assert menu_lines(editor) == ["Copy", "Cut", "Paste", "Select all"]
+        assert editor.boxes[0].details == ["y", "d", "\"+p", "ggVG"]
+        editor.handle(.ChooseInMenu { place: 1 })
+        assert editor.buffers[0].text.to_str() == "one " && editor.vim.registers.copied == .Some("two")
+        assert menu_lines(editor).is_empty()
+        // It is gone, so this is too late.
+        editor.handle(.ChooseInMenu { place: 0 })
+        assert editor.vim.mode == .Normal
+    }
+}
+
+priv fn menu_lines(editor: Editor) -> Vec<str> {
+    if editor.boxes.find({ box => box.name == MENU }) is .Some(menu) { menu.lines.clone() } else { [] }
+}
+
+test "keys go through the menu, and others close it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        editor.run("menu")
+        for key in move vim.keys("jj<CR>") { editor.handle(.Key { key }) }
+        assert editor.vim.mode is .Visual | .VisualLine && menu_lines(editor).is_empty()
+        for key in move vim.keys("<Esc>0:menu<CR><Esc>") { editor.handle(.Key { key }) }
+        assert menu_lines(editor).is_empty() && editor.buffers[0].text.to_str() == "one two"
+        for key in move vim.keys("0:menu<CR>x") { editor.handle(.Key { key }) }
+        assert menu_lines(editor).is_empty() && editor.buffers[0].text.to_str() == "ne two"
+    }
+}

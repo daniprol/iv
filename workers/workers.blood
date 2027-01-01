@@ -23,6 +23,7 @@ pub struct Folders {
     priv programs: ProgramFolders = ProgramFolders {}
     /// Our own `PATH`.
     priv path: str = ""
+    priv clipboard: Clipboard = Clipboard {}
 }
 
 pub fn folders() -> Folders needs { std.sys.Env } {
@@ -34,6 +35,7 @@ pub fn folders() -> Folders needs { std.sys.Env } {
         look: std.sys.state_dir().map { move folder => "$folder/iv/look" }
         trash: find_trash(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "", std.os.macos())
         programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
+        clipboard: find_clipboard()
     }
 }
 
@@ -58,7 +60,7 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 ///
 /// This thread only hands the work out. One other thread deals with the files of all buffers, in the order of the
 /// requests, so that nothing overtakes a save. One compares texts, one searches, one finds the colours of
-/// code, one talks to language servers, and one draws images and pages: they only hear of what they need, and may drop what is out of date. Each job gets
+/// code, one talks to language servers, one draws images and pages, and one looks after the clipboard: they only hear of what they need, and may drop what is out of date. Each job gets
 /// a thread of its own, since a program may run for a long time. At the
 /// end, we wait for the files, and stop programs that still run.
 pub fn work(
@@ -75,6 +77,8 @@ pub fn work(
     defer std.sync.Channel.release(for_code)
     let for_images = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_images)
+    let for_clipboard = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_clipboard)
     let for_servers = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_servers)
     // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
@@ -91,6 +95,7 @@ pub fn work(
         let comparing = fork { compare_texts(for_comparing, from_workers, wake) }
         let code = fork { read_code(for_code, from_workers, wake) }
         let images = fork { draw_images(for_images, from_workers, wake) }
+        let copying = fork { look_after_clipboard(for_clipboard, from_workers, folders.clipboard, wake) }
         let serving = fork { look_after_servers(for_servers, from_workers, folders, stopped, programs, wake) }
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -116,6 +121,8 @@ pub fn work(
                 let _ = for_code.try_send(move request)
             } else if request is .DrawImage { .. } | .MakePage { .. } {
                 let _ = for_images.try_send(move request)
+            } else if request is .Copy { .. } | .ReadClipboard { .. } {
+                let _ = for_clipboard.try_send(move request)
             } else if is_for_servers(request) {
                 let _ = for_servers.try_send(move request)
             } else {
@@ -134,6 +141,8 @@ pub fn work(
         std.sync.Channel.close(for_comparing)
         std.sync.Channel.close(for_code)
         std.sync.Channel.close(for_images)
+        std.sync.Channel.close(for_clipboard)
+        std.tasks.Task.join_ok(move copying)
         std.tasks.Task.join_ok(move images)
         std.sync.Channel.close(for_servers)
         std.tasks.Task.join_ok(move serving)

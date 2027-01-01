@@ -7,19 +7,115 @@ pub enum MouseAction {
     Press { clicks: u64 }
     /// The mouse moves while the left button is down.
     Drag
+    /// The same, but the mouse is above or below the text of the window, and the text should follow. `rows` says how far.
+    /// The position is in the first or the last row.
+    DragPast { direction: Scrolling, rows: u64 }
+    /// `Ctrl` and a click. On a Mac's desktop it is `Cmd`.
+    GoToDefinition
+    /// `Alt` and a click. A second one in the same place takes the cursor away.
+    AddCursor
+    /// The middle button.
+    Paste
+    /// The right button.
+    OpenMenu
+}
+
+/// The keys that somebody holds while the button goes down. `goes` is the one for `.GoToDefinition`.
+@derive(Copy)
+pub struct HeldKeys { pub shift: bool = false, pub goes: bool = false, pub alt: bool = false }
+
+/// What the left button does when it goes down on a text. With Shift, a click selects up to there, as in other programs. Many
+/// terminals keep Shift to themselves.
+pub fn MouseAction.of_click(editor: Editor, window: u64, clicks: u64, keys: HeldKeys) -> MouseAction {
+    let is_active = editor.windows[editor.active].id == window
+    if keys.goes { .GoToDefinition } else if keys.alt { .AddCursor } else if keys.shift && is_active { .Drag } else { .Press { clicks } }
+}
+
+/// The last time that the left button went down.
+@derive(Copy, Eq, Show)
+priv struct Pressed {
+    /// Two clicks have selected a word, so dragging selects whole words.
+    is_on_word: bool = false
+    word: edit.Selection = edit.Selection { anchor: 0, head: 0 }
 }
 
 priv fn handle_mouse(mut editor: Editor, action: MouseAction, window: u64, position: u64) {
     // Somebody types a command, and the text isn't there to be clicked on.
     if editor.vim.mode == .CommandLine { return }
+    let is_active = editor.windows[editor.active].id == window
     match action {
         .Press { clicks } => {
+            if is_active && finish_operator(mut editor, position) { return }
+            stop_command(mut editor)
             editor.go_to_window(window)
             if editor.windows[editor.active].id != window || clicks == 1 && follow_clicked(mut editor, position) { return }
             press_button(mut editor, clicks, position)
         }
-        .Drag => if editor.windows[editor.active].id == window { drag_to(mut editor, position) }
+        .Drag => if is_active { drag_to(mut editor, position) }
+        .DragPast { direction, rows } => if is_active { drag_past(mut editor, position, direction, rows) }
+        .GoToDefinition => if go_to_click(mut editor, window, position) && !follow_clicked(mut editor, position) { editor.run("definition") }
+        .AddCursor => if is_active { add_cursor(mut editor, position) } else { let _ = go_to_click(mut editor, window, position) }
+        .Paste => if go_to_click(mut editor, window, position) { paste_selected(mut editor) }
+        .OpenMenu => {
+            if !is_active || !is_selected(editor, position) { let _ = go_to_click(mut editor, window, position) }
+            if editor.windows[editor.active].id == window { open_menu(mut editor, position) }
+        }
     }
+}
+
+/// Puts the cursor there. Answers false if the window is closed.
+priv fn go_to_click(mut editor: Editor, window: u64, position: u64) -> bool {
+    stop_command(mut editor)
+    editor.go_to_window(window)
+    if editor.windows[editor.active].id != window { return false }
+    press_button(mut editor, 1, position)
+    true
+}
+
+/// One more cursor, which is the main one from now on. If there is one already, it goes away, but not the last one.
+priv fn add_cursor(mut editor: Editor, position: u64) {
+    stop_command(mut editor)
+    let w = editor.active
+    let b = editor.current()
+    editor.buffers[b].end_step()
+    let before = editor.windows[w].selections.clone()
+    let all = before.all.map { selection => edit.Selection.cursor(selection.head) }
+    all.push(edit.Selection.cursor(nearest_character(editor.buffers[b].text, position)))
+    editor.windows[w].selections = edit.Selections { main: all.len() - 1, all }
+    // This also keeps it on a character, as the mode wants it.
+    editor.windows[w].move_cursor(editor.buffers[b].text, editor.windows[w].selections.head(), editor.vim.mode)
+    let is_old = editor.windows[w].selections.all.len() == before.all.len()
+    if !is_old || before.all.len() == 1 { return }
+    let gone = editor.windows[w].selections.head()
+    editor.windows[w].selections.all.retain { selection => selection.head != gone }
+    editor.windows[w].selections.main = editor.windows[w].selections.all.len() - 1
+}
+
+/// Whether a position belongs to what is selected.
+priv fn is_selected(editor: Editor, position: u64) -> bool {
+    if !is_visual(editor.vim.mode) { return false }
+    let text = editor.buffers[editor.current()].text
+    let whole_lines = editor.vim.mode == .VisualLine
+    editor.windows[editor.active].selections.all.any { selection =>
+        let first = if whole_lines { text.line_start(text.line_at(selection.start())) } else { selection.start() }
+        let last = if whole_lines { text.line_end(text.line_at(selection.end())) } else { selection.end() }
+        first <= position && position <= last
+    }
+}
+
+/// `d` and then a click deletes up to there, as with any other motion.
+priv fn finish_operator(mut editor: Editor, position: u64) -> bool {
+    let at = nearest_character(editor.buffers[editor.current()].text, position)
+    if !editor.vim.takes_click(at) { return false }
+    press_in_vim(mut editor, vim.Key.new("LeftMouse"))
+    true
+}
+
+/// Forgets keys that wait for more, such as `2d`, and what is selected. Insert mode goes on.
+priv fn stop_command(mut editor: Editor) {
+    editor.keymaps.pending.clear()
+    editor.vim.pending.clear()
+    if !editor.vim.is_typing() { editor.vim.leave_mode() }
 }
 
 /// A click on a link of the help opens it.
@@ -35,16 +131,17 @@ priv fn press_button(mut editor: Editor, clicks: u64, position: u64) {
     let b = editor.current()
     // What is typed after a click is a step of its own for undo.
     editor.buffers[b].end_step()
-    editor.vim.pending.clear()
-    if is_visual(editor.vim.mode) { editor.vim.mode = .Normal }
     let at = nearest_character(editor.buffers[b].text, position)
     editor.windows[w].selections = edit.Selections.one(at)
     editor.windows[w].move_cursor(editor.buffers[b].text, at, editor.vim.mode)
+    editor.pressed = Pressed {}
     // After a fourth click it starts again.
     match clicks % 3 {
         2 => {
             editor.vim.mode = .Visual
-            editor.windows[w].selections.all[0] = word_at(editor.buffers[b].text, editor.windows[w].selections.head())
+            let word = word_at(editor.buffers[b].text, editor.windows[w].selections.head())
+            editor.windows[w].selections.all[0] = word
+            editor.pressed = Pressed { is_on_word: true, word }
         }
         0 if clicks > 0 => editor.vim.mode = .VisualLine
         _ => {}
@@ -59,6 +156,45 @@ priv fn drag_to(mut editor: Editor, position: u64) {
     if at == editor.windows[w].selections.head() { return }
     if !is_visual(editor.vim.mode) { editor.vim.mode = .Visual }
     editor.windows[w].move_cursor(editor.buffers[b].text, at, editor.vim.mode)
+    select_whole_words(mut editor)
+}
+
+/// Scrolls, and selects up to the row that appears at the edge.
+priv fn drag_past(mut editor: Editor, position: u64, direction: Scrolling, rows: u64) {
+    drag_to(mut editor, position)
+    // The button went down in this row, and the mouse has only left it. There is nothing to select yet.
+    if !is_visual(editor.vim.mode) { editor.vim.mode = .Visual }
+    let w = editor.active
+    let b = editor.current()
+    let old_top = editor.windows[w].top()
+    editor.scroll(editor.windows[w].id, rows, direction)
+    let ruler = active_ruler(editor)
+    let text = editor.buffers[b].text
+    // The last line stays at the bottom. There is nothing to select further down.
+    let last_top = std.num.max(editor.windows[w].last_full_top(text, mut ruler), old_top)
+    if editor.windows[w].top() > last_top { editor.windows[w].set_top(last_top) }
+    let from = editor.windows[w].row_at(text, editor.windows[w].selections.head(), mut ruler, vim.cells)
+    let top = editor.windows[w].top()
+    let edge = match direction {
+        .Up => top
+        .Down => editor.windows[w].rows_down(text, top, std.u64.saturating_sub(editor.windows[w].rows, 1), mut ruler, vim.cells)
+    }
+    if edge != from { editor.windows[w].move_cursor_to(text, edge, editor.vim.mode, mut ruler, vim.cells) }
+    select_whole_words(mut editor)
+}
+
+/// After a double click, both ends of the selection are ends of words.
+priv fn select_whole_words(mut editor: Editor) {
+    let Pressed { is_on_word, word } = editor.pressed
+    let main = editor.windows[editor.active].selections.all[0]
+    // Since the double click, a key may have selected something else.
+    if !is_on_word || editor.vim.mode != .Visual || main.anchor != word.anchor && main.anchor != word.head { return }
+    let other = word_at(editor.buffers[editor.current()].text, main.head)
+    editor.windows[editor.active].selections.all[0] = if other.anchor < word.anchor {
+        edit.Selection { anchor: word.head, head: other.anchor }
+    } else {
+        edit.Selection { anchor: word.anchor, head: std.num.max(other.head, word.head) }
+    }
 }
 
 /// The text may have changed since the frontend looked, so the position may be after its end, or inside a character.

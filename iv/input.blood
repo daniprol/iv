@@ -11,6 +11,12 @@ pub enum Input {
     Mouse { action: MouseAction, window: u64, position: u64 }
     /// The mouse wheel, or two fingers.
     Scroll { window: u64, rows: u64, direction: Scrolling }
+    /// The wheel to the side, or two fingers. Only does something if long lines don't wrap.
+    ScrollSideways { window: u64, columns: u64, direction: Sideways }
+    /// Somebody drags the line on the right of a window, or with `.Down`, its status line. `to` is a column or a row of the screen.
+    MoveBorder { window: u64, direction: Direction, to: u64 }
+    /// A click on the status line of a window.
+    GoToWindow { window: u64 }
     /// Somebody moves or zooms an image with the mouse. `x` and `y` are in pixels of the screen: how far, and where the mouse is.
     MoveImage { window: u64, x: f64, y: f64 }
     ZoomImage { window: u64, direction: Scrolling, x: f64, y: f64 }
@@ -23,6 +29,11 @@ pub enum Input {
     FrontChanged { is_in_front: bool }
     /// Somebody has clicked on a notification. See `Editor.notify`.
     NotificationClicked { number: u64 }
+    /// A click on an item of the picker. `place` counts from the first result.
+    PressItem { place: u64, clicks: u64 }
+    /// The wheel over the list of the picker, or over its preview.
+    ScrollPicker { rows: u64, direction: Scrolling, in_preview: bool }
+    ChooseInMenu { place: u64 }
     /// A click on the contents of the help.
     OpenHelp { target: str }
     /// Somebody closes the window of the desktop, with the mouse or a key of the system.
@@ -32,6 +43,14 @@ pub enum Input {
 pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
     if input is .Scroll { window, rows, direction } {
         editor.scroll(window, rows, direction)
+        return
+    }
+    if input is .ScrollSideways { window, columns, direction } {
+        turn_wheel_sideways(mut editor, window, columns, direction)
+        return
+    }
+    if input is .MoveBorder { window, direction, to } {
+        editor.move_border(window, direction, to)
         return
     }
     if input is .MoveImage { window, x, y } {
@@ -100,11 +119,13 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.waits_for_worker() {
-        if !(input is .Mouse { .. } | .OpenHelp { .. }) { editor.waiting.push(move input) }
+        if !(input is .Mouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .ChooseInMenu { .. }) { editor.waiting.push(move input) }
         return
     }
     if press_on_plan(mut editor, input) { return }
     if input is .Key { key } && press_on_card(mut editor, key) { return }
+    if input is .ChooseInMenu { place } { return choose_in_menu(mut editor, place) }
+    if input is .Key { key } && press_in_menu(mut editor, key) { return }
     let has_key_box = editor.boxes.any { box => box.name == NEXT_KEYS }
     close_after_key(mut editor)
     let typed_key: Option<vim.Key> = if input is .Key { key } && editor.vim.mode == .Insert { .Some(key.clone()) } else { .None }
@@ -123,7 +144,12 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
         .Run { line } => editor.run(line)
         .NotificationClicked { number } => run_clicked(mut editor, number)
         .OpenHelp { target } => if !target.is_empty() { editor.open_help(target) }
-        .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit | .FrontChanged { .. } | .OpenPaths { .. } => {}
+        .GoToWindow { window } => if editor.vim.mode != .CommandLine {
+            stop_command(mut editor)
+            editor.go_to_window(window)
+        }
+        .Scroll { .. } | .ScrollSideways { .. } | .MoveBorder { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit | .FrontChanged { .. }
+            | .OpenPaths { .. } | .PressItem { .. } | .ScrollPicker { .. } | .ChooseInMenu { .. } => {}
     }
     let typed = typed_character(editor, typed_key, revision)
     follow_snippet(mut editor)
@@ -174,6 +200,8 @@ pub fn Editor.press_keys(mut editor: Editor, written: str) {
 priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
     if wait_for_answer(mut editor, key) { return }
     if press_on_image(mut editor, key) { return }
+    editor.vim.options = editor.options.vim
+    if editor.asks_for_clipboard && editor.vim.wants_clipboard(key) { return ask_for_clipboard(mut editor, key) }
     if editor.vim.wants_code(key) && ask_for_objects(mut editor, key) { return }
     press_in_vim_now(mut editor, key)
 }

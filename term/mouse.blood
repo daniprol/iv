@@ -9,6 +9,20 @@ priv struct Clicks { count: u64 = 0, column: u32 = 0, row: u32 = 0, time: u64 = 
 priv const DOUBLE_CLICK: u64 = 500_000_000
 /// How far one step of the wheel scrolls, as in Neovim.
 priv const WHEEL_ROWS: u64 = 3
+priv const WHEEL_COLUMNS: u64 = 6
+/// In a list, each step selects the next item.
+priv const WHEEL_ITEMS: u64 = 1
+/// While somebody holds the mouse above or below a window, its text scrolls this often, in nanoseconds.
+priv const SCROLL_PAUSE: u64 = 50_000_000
+
+/// What the left button went down on, as long as it is down.
+@derive(Copy)
+priv struct Held {
+    target: view.Target = view.Target.Nothing
+    row: u32 = 0
+    /// When the text scrolls again although the mouse doesn't move. 0 if it doesn't.
+    repeat_at: u64 = 0
+}
 
 /// What the mouse does, in the words of the editor. Nothing if it doesn't matter, such as a move without a button.
 priv fn mouse_input(mut screen: Screen, event: terminal.Event, editor: iv.Editor) -> Option<iv.Input> {
@@ -16,62 +30,119 @@ priv fn mouse_input(mut screen: Screen, event: terminal.Event, editor: iv.Editor
     let before = screen.hand
     screen.hand = (column, row)
     let is_drag = kind == terminal.MOUSE_DRAG && button == LEFT
+    // A terminal may have kept it to itself that the button went up.
+    if !is_drag && !is_wheel(kind) { screen.held = Held {} }
+    if is_drag && is_on_border(screen.held.target) { return screen.held.target.move_border(column.to_u64(), row.to_u64()) }
     if (is_drag || is_wheel(kind)) && place_of_image(screen, editor, column, row, is_drag) is .Some(place) {
         let size = screen.images.size
         return .Some(if is_drag { drag_image(place, before, screen.hand, size) } else { turn_wheel_on_image(place, screen.hand, kind, mods, size) })
     }
-    if kind == terminal.MOUSE_PRESS && button == LEFT {
-        screen.clicks = next_clicks(screen.clicks, column, row, screen.host.now())
-        if contents_under_mouse(screen, column, row) is .Some(target) { return .Some(.OpenHelp { target }) }
-        let .Some((window, position)) = screen.under_mouse(editor, column, row, .None) else { return .None }
-        return .Some(.Mouse { action: .Press { clicks: screen.clicks.count }, window, position })
-    }
-    if kind == terminal.MOUSE_DRAG && button == LEFT {
-        // Selecting goes on in the same window, also if the mouse has left it.
-        let active = editor.windows[editor.active].id
-        let .Some((window, position)) = screen.under_mouse(editor, column, row, .Some(active)) else { return .None }
-        return .Some(.Mouse { action: .Drag, window, position })
-    }
-    let direction = if kind == terminal.MOUSE_SCROLL_UP {
-        iv.Scrolling.Up
-    } else if kind == terminal.MOUSE_SCROLL_DOWN {
-        iv.Scrolling.Down
-    } else {
-        return .None
-    }
-    let .Some((window, _)) = screen.under_mouse(editor, column, row, .None) else { return .None }
-    .Some(.Scroll { window, rows: WHEEL_ROWS, direction })
+    if is_drag { return drag_held(mut screen, editor) }
+    if kind == terminal.MOUSE_PRESS && button == LEFT { return press_left(mut screen, editor, mods) }
+    if kind == terminal.MOUSE_PRESS { return press_other(screen, editor, button) }
+    if is_wheel(kind) { turn_wheel(screen, editor, kind, mods) } else { .None }
 }
 
 priv const LEFT: u8 = 0
+priv const MIDDLE: u8 = 1
+priv const RIGHT: u8 = 2
 
-priv fn is_wheel(kind: u8) -> bool { kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN }
+priv fn is_wheel(kind: u8) -> bool {
+    kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN || is_sideways(kind)
+}
+
+priv fn is_sideways(kind: u8) -> bool { kind == terminal.MOUSE_SCROLL_LEFT || kind == terminal.MOUSE_SCROLL_RIGHT }
+
+/// With Shift, a wheel goes sideways.
+priv fn goes_sideways(kind: u8, mods: u8) -> bool { is_sideways(kind) || mods & terminal.MOD_SHIFT != 0 }
+
+priv fn is_back(kind: u8) -> bool { kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_LEFT }
+
+priv fn is_on_border(target: view.Target) -> bool { target is .StatusLine { .. } | .Line { .. } }
+
+priv fn press_left(mut screen: Screen, editor: iv.Editor, mods: u8) -> Option<iv.Input> {
+    let (column, row) = screen.hand
+    screen.clicks = next_clicks(screen.clicks, column, row, screen.host.now())
+    let .Some(picture) = screen.picture else { return .None }
+    let target = picture.target_at(column.to_u64(), row.to_u64())
+    screen.held = Held { target, row }
+    if picture.contents_at(column.to_u64(), row.to_u64()) is .Some(opens) { return .Some(.OpenHelp { target: opens }) }
+    match target {
+        .Text { window } => {
+            let keys = iv.HeldKeys {
+                shift: mods & terminal.MOD_SHIFT != 0, goes: mods & terminal.MOD_CTRL != 0, alt: mods & terminal.MOD_ALT != 0
+            }
+            let action = iv.MouseAction.of_click(editor, window, screen.clicks.count, keys)
+            .Some(.Mouse { action, window, position: screen.position_in(editor, window)? })
+        }
+        .StatusLine { window } => .Some(.GoToWindow { window })
+        .PickerItem { place } => .Some(.PressItem { place, clicks: screen.clicks.count })
+        .MenuItem { place } => .Some(.ChooseInMenu { place })
+        .Line { .. } | .PickerList | .PickerPreview | .Nothing => .None
+    }
+}
+
+/// The middle and the right button.
+priv fn press_other(screen: Screen, editor: iv.Editor, button: u8) -> Option<iv.Input> {
+    let .Some(picture) = screen.picture else { return .None }
+    let .Text { window } = picture.target_at(screen.hand.0.to_u64(), screen.hand.1.to_u64()) else { return .None }
+    let action = match button {
+        MIDDLE => iv.MouseAction.Paste
+        RIGHT => iv.MouseAction.OpenMenu
+        _ => return .None
+    }
+    .Some(.Mouse { action, window, position: screen.position_in(editor, window)? })
+}
+
+/// Selecting goes on in the window where it has started, also if the mouse has left it.
+priv fn drag_held(mut screen: Screen, editor: iv.Editor) -> Option<iv.Input> {
+    screen.held.repeat_at = 0
+    let .Text { window } = screen.held.target else { return .None }
+    let position = screen.position_in(editor, window)?
+    let now = screen.host.now()
+    let .Some((direction, rows)) = past_edge(screen, window) else { return .Some(.Mouse { action: .Drag, window, position }) }
+    screen.held.repeat_at = now + SCROLL_PAUSE
+    .Some(.Mouse { action: .DragPast { direction, rows }, window, position })
+}
+
+/// How far the mouse is above or below the text of a window.
+priv fn past_edge(screen: Screen, window: u64) -> Option<(iv.Scrolling, u64)> {
+    let .Some(picture) = screen.picture else { return .None }
+    let .Some(shown) = picture.windows.find({ shown => shown.id == window }) else { return .None }
+    // Nothing is above the first row of the terminal, so coming there from below counts as further.
+    let row = if screen.hand.1 == 0 && screen.held.row > 0 { 0i64 - 1 } else { screen.hand.1.to_i64() }
+    shown.past_edge(row)
+}
+
+/// The position in a window that is nearest to the mouse.
+priv fn Screen.position_in(screen: Screen, editor: iv.Editor, id: u64) -> Option<u64> {
+    let .Some(picture) = screen.picture else { return .None }
+    let .Some(window) = picture.windows.find({ window => window.id == id }) else { return .None }
+    let x = std.u64.saturating_sub(screen.hand.0.to_u64(), window.place.column)
+    let y = std.u64.saturating_sub(screen.hand.1.to_u64(), window.place.row)
+    .Some(window.position_at(editor, y, x.to_f64(), 1.0, cells))
+}
+
+/// The wheel scrolls the window under the mouse, also if it isn't the active one.
+priv fn turn_wheel(screen: Screen, editor: iv.Editor, kind: u8, mods: u8) -> Option<iv.Input> {
+    let .Some(picture) = screen.picture else { return .None }
+    let direction: iv.Scrolling = if is_back(kind) { .Up } else { .Down }
+    let window = match picture.target_at(screen.hand.0.to_u64(), screen.hand.1.to_u64()) {
+        .Text { window } => window
+        .PickerItem { .. } | .PickerList => return .Some(.ScrollPicker { rows: WHEEL_ITEMS, direction, in_preview: false })
+        .PickerPreview => return .Some(.ScrollPicker { rows: WHEEL_ROWS, direction, in_preview: true })
+        .StatusLine { .. } | .Line { .. } | .MenuItem { .. } | .Nothing => return .None
+    }
+    if goes_sideways(kind, mods) {
+        return .Some(.ScrollSideways { window, columns: WHEEL_COLUMNS, direction: if is_back(kind) { .Left } else { .Right } })
+    }
+    .Some(.Scroll { window, rows: WHEEL_ROWS, direction })
+}
 
 /// Counts one more click, or starts again if it is somewhere else or too late.
 priv fn next_clicks(clicks: Clicks, column: u32, row: u32, time: u64) -> Clicks {
     let is_same = clicks.column == column && clicks.row == row && time < clicks.time + DOUBLE_CLICK
     Clicks { count: if is_same { clicks.count + 1 } else { 1 }, column, row, time }
-}
-
-/// What a click opens, if it is on the contents of the help.
-priv fn contents_under_mouse(screen: Screen, column: u32, row: u32) -> Option<str> {
-    let .Some(picture) = screen.picture else { return .None }
-    picture.contents_at(column.to_u64(), row.to_u64())
-}
-
-/// The window and the position under the mouse, or the nearest position in the window `only`.
-priv fn Screen.under_mouse(screen: Screen, editor: iv.Editor, column: u32, row: u32, only: Option<u64>) -> Option<(u64, u64)> {
-    let .Some(picture) = screen.picture else { return .None }
-    let index = if only is .Some(id) {
-        picture.windows.find_index { window => window.id == id }
-    } else {
-        picture.window_at(column.to_u64(), row.to_u64())
-    }
-    let .Some(i) = index else { return .None }
-    let window = picture.windows[i]
-    let x = std.u64.saturating_sub(column.to_u64(), window.place.column)
-    let y = std.u64.saturating_sub(row.to_u64(), window.place.row)
-    .Some((window.id, window.position_at(editor, y, x.to_f64(), 1.0, cells)))
 }
 
 /// Without the option `mouse`, the terminal selects text by itself.
@@ -87,9 +158,11 @@ priv fn apply_mouse_option(mut screen: Screen, wanted: bool) needs {
 }
 
 /// Puts text that somebody has copied in the clipboard of the system. The terminal does that for us, so it also works
-/// over SSH. Some terminals don't know how, and there is no answer that would tell.
+/// over SSH. Some terminals don't know how, and there is no answer that would tell. So the workers also try the programs
+/// that the system has for it.
 priv fn send_copied(mut screen: Screen, mut editor: iv.Editor) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     if std.mem.take(mut editor.vim.registers.copied) is .Some(text) {
+        editor.requests.push(.Copy { text: text.clone() })
         let codes = terminal.clip_seq(text)
         if codes.is_empty() {
             editor.show_problem("That is too much for the clipboard. The limit is 16 MB.")
