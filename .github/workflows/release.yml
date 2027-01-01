@@ -1,0 +1,87 @@
+# Builds the downloads that install.sh gets, and installs them once on each system.
+#
+# To release a version: put its number in app/package.blood and app/main.blood, merge that, and push a tag such as v0.1.0.
+# This makes a draft on GitHub, which nobody else sees. iv users get it when somebody presses "Publish release" there.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [install.sh, tools/package.sh, tools/install_blood.sh, workspace.blood, .github/workflows/release.yml, "app/*install*.blood", app/update.blood, tests/whole/install.py]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          tools/install_blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install musl
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-dev
+      - name: Build
+        run: tools/package.sh
+      - name: Test the installer
+        run: python3 tests/whole/run.py target/release/bin/iv install.
+      - name: Install what we have built
+        run: |
+          export IV_DOWNLOADS="file://$PWD/target/release"
+          sh -s -- --yes < install.sh
+          ~/.local/bin/iv update
+          ~/.local/bin/iv uninstall --yes
+          test ! -e ~/.local/bin/iv
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.system }}
+          path: |
+            target/release/*.tar.gz
+            target/release/checksums.txt
+
+  old-linux:
+    # People have older systems than our machines. The same download has to start there.
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        image: ["debian:11", "alpine:3"]
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { name: release-ubuntu-24.04 }
+      - run: |
+          tar -xzf iv-*.tar.gz
+          docker run --rm -v "$PWD/bin:/iv" ${{ matrix.image }} /iv/iv --version
+
+  draft:
+    if: github.event_name == 'push'
+    needs: [build, old-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: downloads }
+      - name: Make a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat downloads/*/checksums.txt > checksums.txt
+          cat checksums.txt
+          for system in linux-x86_64 linux-arm64 macos-arm64; do
+            grep -q "  iv-${TAG#v}-$system.tar.gz$" checksums.txt || { echo "The tag $TAG and the version in app/main.blood differ."; exit 1; }
+          done
+          gh release create "$TAG" --draft --verify-tag --generate-notes downloads/*/*.tar.gz checksums.txt install.sh
