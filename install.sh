@@ -102,7 +102,8 @@ show_logo() {
         *UTF-8* | *utf-8* | *UTF8* | *utf8*) ;;
         *) return 0 ;;
     esac
-    red= normal=
+    red=''
+    normal=''
     if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
         red=$(printf '\033[31m')
         normal=$(printf '\033[0m')
