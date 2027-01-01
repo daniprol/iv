@@ -17,6 +17,8 @@ priv struct Command {
     word: Word
     /// The character after words like `f`, `r` and `m`.
     character: str = ""
+    /// The motion comes from `;` or `,`, and `word` is the `f` or the like that they stand for.
+    repeats_find: bool = false
     /// All keys but the counts. The command `.` presses them again.
     keys: Vec<Key> = []
 }
@@ -41,12 +43,18 @@ priv enum Meaning {
     Short { keys: str }
     /// An operator twice, such as `dd`. It works on whole lines.
     Lines
+    /// Only while somebody types: says where the cursor goes.
+    InsertMove { to: fn(State, edit.Text) -> u64 }
+    /// Something about windows and not about text. The editor knows what it means.
+    Window
 }
 
 /// More keys have to follow.
+@derive(Copy)
 priv struct Unfinished { after_operator: bool }
 
 /// No command starts like this.
+@derive(Copy)
 priv struct NoCommand {}
 
 /// A larger count helps nobody, and could fill the memory.
@@ -60,12 +68,7 @@ priv fn read_command(keys: Vec<Key>, is_visual: bool) -> Command fails { Unfinis
 
     let start = reader.at
     let word = read_word(mut reader, if is_visual { visual_words() } else { normal_words() })?
-    if word.means is .Short(long) {
-        let same = keys.slice(0, start)
-        same.append_move(vim.keys(long))
-        same.append_move(keys.slice(reader.at, keys.len()))
-        return read_command(same, is_visual)?
-    }
+    if word.means is .Short(long) { return read_command(with_long_keys(keys, start, reader.at, long), is_visual)? }
 
     let operator: Option<Operator> = .None
     let forced: Option<Shape> = .None
@@ -78,10 +81,22 @@ priv fn read_command(keys: Vec<Key>, is_visual: bool) -> Command fails { Unfinis
             reader.next()?
             read_register_and_count(mut reader, mut register, mut count)?
         }
+        let start = reader.at
         word = read_word(mut reader, words_after(word.keys))?
+        if word.means is .Short(long) { return read_command(with_long_keys(keys, start, reader.at, long), is_visual)? }
     }
+    if word.keys == "<C-w>" { read_register_and_count(mut reader, mut register, mut count)? }
+    if word.keys == "<C-w>" && reader.next()? == Key.new("g") { reader.next()? }
     let character = if word.takes_character { read_character(mut reader)? } else { "" }
     Command { register, count, operator, forced, word, character, keys: std.mem.take(mut reader.kept) }
+}
+
+/// `keys` with other ones in the place of those from `start` up to `end`.
+priv fn with_long_keys(keys: Vec<Key>, start: u64, end: u64, long: str) -> Vec<Key> {
+    let all = keys.slice(0, start)
+    all.append_move(vim.keys(long))
+    all.append_move(keys.slice(end, keys.len()))
+    all
 }
 
 /// Reads `"a` and numbers, in any order.

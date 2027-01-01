@@ -1,6 +1,7 @@
 /// The part of the text that an operator works on, and how motions become one.
 namespace vim
 
+@derive(Copy)
 priv struct Area {
     shape: Shape
     /// For whole lines, `start` is where the first one starts, and `end` is after the last one's newline.
@@ -9,6 +10,9 @@ priv struct Area {
     end: u64
     /// A block that goes to the end of each line, however long. That is what `$` does.
     to_line_end: bool = false
+    /// Only characters were asked for, but they are all there is on these lines. Then the cursor goes to the
+    /// first character after them, and doesn't stay in its column.
+    became_lines: bool = false
     /// Where the cursor goes, unless the operator has a better idea.
     cursor: u64
 }
@@ -22,6 +26,7 @@ priv fn whole_lines(text: edit.Text, first: u64, last: u64) -> Area {
 }
 
 /// One line of a block: what it covers there.
+@derive(Copy)
 priv struct Row {
     start: u64
     end: u64
@@ -33,35 +38,29 @@ priv struct Row {
 }
 
 /// What an operator gets after a motion `from` one place `to` another.
-priv fn area_of_motion(text: edit.Text, from: u64, to: u64, reach: Reach, command: Command) -> Area {
+priv fn area_of_motion(text: edit.Text, from: u64, to: u64, usual_reach: Reach, command: Command) -> Area {
     let start = std.num.min(from, to)
     let end = std.num.max(from, to)
-    if command.forced is .Some(shape) { return forced_area(text, start, end, reach, shape) }
+    let reach: Reach = match command.forced {
+        .None => usual_reach
+        .Some(.Lines) => .Lines
+        .Some(.Block) => return Area { shape: .Block, start, end, cursor: start }
+        // `v` also switches between with and without the character at the end.
+        .Some(.Characters) => if usual_reach == .Exclusive || usual_reach == .Exact { .Inclusive } else { .Exclusive }
+    }
     match reach {
         .Lines => whole_lines(text, start, end)
         .Inclusive => whole_lines_if_deleted(text, characters(start, after_character(text, end)), command)
+        .Exact => characters(start, end)
         .Exclusive => {
             let crosses_lines = text.line_at(start) < text.line_at(end)
             if !crosses_lines || !is_line_start(text, end) {
                 return whole_lines_if_deleted(text, characters(start, end), command)
             }
             // `d}` at the start of a paragraph deletes its lines, and elsewhere it leaves the last newline alone.
-            if is_in_indent(text, start) { return whole_lines(text, start, text.previous(end)) }
+            if is_in_indent(text, start) { return Area { became_lines: true, ..whole_lines(text, start, text.previous(end)) } }
             whole_lines_if_deleted(text, characters(start, text.previous(end)), command)
         }
-    }
-}
-
-/// `v` also switches between with and without the character at the end.
-priv fn forced_area(text: edit.Text, start: u64, end: u64, reach: Reach, shape: Shape) -> Area {
-    match shape {
-        .Characters => if reach == .Exclusive {
-            characters(start, after_character(text, end))
-        } else {
-            characters(start, end)
-        }
-        .Lines => whole_lines(text, start, end)
-        .Block => Area { shape: .Block, start, end, cursor: start }
     }
 }
 

@@ -1,109 +1,136 @@
-/// Motions between brackets: `%`, `[(`, `]}`.
+/// Motions between things that belong together: `%`, `[(`, `]}`.
 namespace vim
 
 priv fn block_motions() -> Vec<Word> {
     [
-        motion("%", "To the bracket that belongs to this one.", Motion {
-            to: matching_bracket, reach: .Inclusive, jumps: true
-        })
-        motion("{count}%", "To a percentage of the text.", Motion { to: to_percentage, reach: .Lines, jumps: true })
+        motion("%", "To the partner of a bracket, of `/*` or of `#if`.", Motion { to: to_partner, reach: .Inclusive, jumps: true })
+        motion("{count}%", "To a percentage of the text.", Motion { to: to_percentage, reach: .Lines, column: .Same, jumps: true })
         motion("[(", "Back to the `(` around the cursor.", Motion { to: { text, position, ask => outside(text, position, ask, '(') }, jumps: true })
         motion("[{", "Back to the `{` around the cursor.", Motion { to: { text, position, ask => outside(text, position, ask, '{') }, jumps: true })
-        motion("])", "To the `)` around the cursor.", Motion {
-            to: { text, position, ask => outside(text, position, ask, ')') }, reach: .Inclusive, jumps: true
-        })
-        motion("]}", "To the `}` around the cursor.", Motion {
-            to: { text, position, ask => outside(text, position, ask, '}') }, reach: .Inclusive, jumps: true
-        })
+        motion("])", "To the `)` around the cursor.", Motion { to: { text, position, ask => outside(text, position, ask, ')') }, jumps: true })
+        motion("]}", "To the `}` around the cursor.", Motion { to: { text, position, ask => outside(text, position, ask, '}') }, jumps: true })
+        motion("[*", "Back to the start of the comment around the cursor.", Motion { to: comment_start, jumps: true })
+        short("[/", "[*", "Back to the start of the comment around the cursor.")
+        motion("]*", "To the end of the comment around the cursor.", Motion { to: comment_end, reach: .Inclusive, jumps: true })
+        short("]/", "]*", "To the end of the comment around the cursor.")
+        motion("[#", "Back to the `#if` or `#else` around the cursor.", Motion { to: condition_before, jumps: true })
+        motion("]#", "To the `#else` or `#endif` around the cursor.", Motion { to: condition_after, jumps: true })
     ]
 }
 
-/// The bracket that belongs to `bracket`, and whether it comes later in the text.
-priv fn partner(bracket: u8) -> Option<(u8, bool)> {
-    match bracket {
-        '(' => .Some((')', true))
-        '[' => .Some((']', true))
-        '{' => .Some(('}', true))
-        '<' => .Some(('>', true))
-        ')' => .Some(('(', false))
-        ']' => .Some(('[', false))
-        '}' => .Some(('{', false))
-        '>' => .Some(('<', false))
-        _ => .None
-    }
-}
-
 priv fn to_percentage(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
-    let percent = ask.times
-    if percent > 100 { return .None }
-    .Some(first_not_blank(text, (percent * shown_lines(text) + 99) / 100 - 1))
+    if ask.times > 100 { return .None }
+    to_line(text, (ask.times * shown_lines(text) + 99) / 100 - 1, ask)
 }
 
-priv fn matching_bracket(text: edit.Text, position: u64, _ask: Ask) -> Option<u64> {
-    // The bracket may also come later in the line.
-    let end = text.line_end(text.line_at(position))
-    let line = text.slice(position, end)
-    for i in 0..line.len() {
-        let bracket = line.byte(i)
-        if bracket is '<' | '>' { continue }
-        if partner(bracket) is .Some((other, forward)) { return matching(text, position + i, bracket, other, forward) }
-    }
-    .None
-}
-
-/// The place of `other` that belongs to the `bracket` at `position`.
-priv fn matching(text: edit.Text, position: u64, bracket: u8, other: u8, forward: bool) -> Option<u64> {
-    if forward { find_closing(text, position + 1, bracket, other, 1) } else { find_opening(text, position, other, bracket, 1) }
-}
-
-/// The bracket around the cursor, `count` levels further out.
+/// The bracket around the cursor, `count` levels further out, or as far as there are some.
 priv fn outside(text: edit.Text, position: u64, ask: Ask, bracket: u8) -> Option<u64> {
-    let .Some((other, forward)) = partner(bracket) else { return .None }
-    if forward {
-        find_opening(text, position, bracket, other, ask.times)
-    } else {
-        find_closing(text, std.num.min(position + 1, text.len()), other, bracket, ask.times)
+    let .Some((other, is_opening)) = partner(bracket) else { return .None }
+    let search = bracket_search(text, position, if is_opening { bracket } else { other }, if is_opening { other } else { bracket })
+    let found: Option<u64> = .None
+    for _i in 0..ask.times {
+        let from = found ?? position
+        let next = if is_opening { find_opening(text, from, search) } else { find_closing(text, from, search) }
+        if next is .None { break }
+        found = next
     }
+    found
 }
 
-/// The closing bracket that ends `levels` levels, starting at `start`.
-priv fn find_closing(text: edit.Text, start: u64, open: u8, close: u8, levels: u64) -> Option<u64> {
-    let left = levels
-    let at = start
-    while at < text.len() {
-        let end = part_end(text, at)
-        let part = text.slice(at, end)
-        for i in 0..part.len() {
-            let byte = part.byte(i)
-            if byte == open { left += 1 }
-            if byte == close {
-                left -= 1
-                if left == 0 { return .Some(at + i) }
-            }
-        }
-        at = end
+priv fn to_partner(text: edit.Text, position: u64, _ask: Ask) -> Option<u64> {
+    let line = text.line_at(position)
+    let start = text.line_start(line)
+    let content = text.line(line)
+    if comment_edge(content, position - start) is .Some((edge, is_start)) {
+        if is_start { return end_of_comment(text, start + edge + 2) }
+        return find_text_before(text, "/*", start + edge)
+    }
+    if content.trim_start().starts_with("#") && position - start <= indent_length(content) {
+        return condition_partner(text, line)
+    }
+    // The bracket may also come later in the line.
+    for i in position - start..content.len() {
+        let bracket = content.byte(i)
+        if bracket is '<' | '>' { continue }
+        let .Some((other, is_opening)) = partner(bracket) else { continue }
+        let at = start + i
+        if is_opening { return find_closing(text, at, bracket_search(text, at, bracket, other)) }
+        return find_opening(text, at, bracket_search(text, at, other, bracket))
+    }
+    condition_partner(text, line)
+}
+
+/// Where the `/*` or `*/` starts that the cursor is on, and which of the two it is.
+priv fn comment_edge(line: str, at: u64) -> Option<(u64, bool)> {
+    for start in std.u64.saturating_sub(at, 1)..=at {
+        let rest = line[start..line.len()]
+        if rest.starts_with("/*") { return .Some((start, true)) }
+        if rest.starts_with("*/") { return .Some((start, false)) }
     }
     .None
 }
 
-/// The opening bracket that starts `levels` levels, looking back from `end`.
-priv fn find_opening(text: edit.Text, end: u64, open: u8, close: u8, levels: u64) -> Option<u64> {
-    let left = levels
-    let at = end
-    while at > 0 {
-        let start = part_start(text, at)
-        let part = text.slice(start, at)
-        let i = part.len()
-        while i > 0 {
-            i -= 1
-            let byte = part.byte(i)
-            if byte == close { left += 1 }
-            if byte == open {
-                left -= 1
-                if left == 0 { return .Some(start + i) }
-            }
-        }
-        at = start
-    }
+priv fn end_of_comment(text: edit.Text, position: u64) -> Option<u64> {
+    let .Some(found) = find_text(text, "*/", position) else { return .None }
+    .Some(found + 1)
+}
+
+priv fn comment_start(text: edit.Text, position: u64, _ask: Ask) -> Option<u64> { find_text_before(text, "/*", position) }
+
+priv fn comment_end(text: edit.Text, position: u64, _ask: Ask) -> Option<u64> { end_of_comment(text, position) }
+
+/// Lines that decide what a compiler of C sees.
+@derive(Copy, Eq, Show)
+priv enum Condition { If, Else, End }
+
+priv fn condition_in(line: str) -> Option<Condition> {
+    let trimmed = line.trim_start()
+    if !trimmed.starts_with("#") { return .None }
+    let word = trimmed[1..trimmed.len()].trim_start()
+    if word.starts_with("if") { return .Some(.If) }
+    if word.starts_with("el") { return .Some(.Else) }
+    if word.starts_with("endif") { return .Some(.End) }
     .None
+}
+
+/// From `#if` to `#else`, from there to `#endif`, and from there back to `#if`.
+priv fn condition_partner(text: edit.Text, line: u64) -> Option<u64> {
+    match condition_in(text.line(line)) {
+        .None => .None
+        .Some(.If | .Else) => find_condition(text, line, true, .Else)
+        .Some(.End) => find_condition(text, line, false, .If)
+    }
+}
+
+/// The next condition that belongs to the same `#if` as line `line`. An `#else` only counts if `stop` is one.
+priv fn find_condition(text: edit.Text, line: u64, forward: bool, stop: Condition) -> Option<u64> {
+    let level: u64 = 0
+    let at = line
+    loop {
+        if at == (if forward { shown_lines(text) - 1 } else { 0 }) { return .None }
+        at = if forward { at + 1 } else { at - 1 }
+        let .Some(condition) = condition_in(text.line(at)) else { continue }
+        let is_inner = condition == (if forward { Condition.If } else { Condition.End })
+        if is_inner {
+            level += 1
+        } else if level == 0 && (condition != .Else || stop == .Else) {
+            return .Some(text.line_start(at))
+        } else if condition != .Else {
+            level -= 1
+        }
+    }
+}
+
+priv fn condition_before(text: edit.Text, position: u64, ask: Ask) -> Option<u64> { condition_around(text, position, ask, false) }
+
+priv fn condition_after(text: edit.Text, position: u64, ask: Ask) -> Option<u64> { condition_around(text, position, ask, true) }
+
+priv fn condition_around(text: edit.Text, position: u64, ask: Ask, forward: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    for _i in 0..ask.times {
+        let next = find_condition(text, text.line_at(found ?? position), forward, .Else)
+        if next is .None { break }
+        found = next
+    }
+    found
 }

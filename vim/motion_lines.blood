@@ -24,7 +24,9 @@ priv fn line_motions() -> Vec<Word> {
         motion("G", "To the last line. With a count, to that line.", Motion {
             to: to_line_or_last, reach: .Lines, column: .Same, jumps: true
         })
-        short("<C-End>", "G", "To the last line.")
+        motion("<C-End>", "To the end of the text. With a count, to the end of that line.", Motion {
+            to: to_end_of_line, reach: .Inclusive, column: .End, jumps: true
+        })
         motion("gg", "To the first line. With a count, to that line.", Motion {
             to: to_line_or_first, reach: .Lines, column: .Same, jumps: true
         })
@@ -63,10 +65,12 @@ priv fn up(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
 }
 
 /// The place in `line` in the column that the cursor tries to keep.
-priv fn in_column(text: edit.Text, line: u64, ask: Ask) -> u64 {
-    match ask.column {
+priv fn in_column(text: edit.Text, line: u64, ask: Ask) -> u64 { place_in_column(text, line, ask.column, ask.options) }
+
+priv fn place_in_column(text: edit.Text, line: u64, column: Column, options: Options) -> u64 {
+    match column {
         .End => last_character(text, text.line_start(line))
-        .Cell(cell) => position_at_cell(text, line, cell, ask.options.tabstop)
+        .Cell(cell) => position_at_cell(text, line, cell, options.tabstop)
     }
 }
 
@@ -86,8 +90,8 @@ priv fn first_below(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
 }
 
 /// Goes to a line, for motions that only change the column if the option `startofline` says so.
-priv fn to_line(text: edit.Text, line: u64, ask: Ask) -> Option<u64> {
-    let line = std.num.min(line, shown_lines(text) - 1)
+priv fn to_line(text: edit.Text, wanted: u64, ask: Ask) -> Option<u64> {
+    let line = std.num.min(wanted, shown_lines(text) - 1)
     .Some(if ask.options.startofline { first_not_blank(text, line) } else { in_column(text, line, ask) })
 }
 
@@ -97,6 +101,11 @@ priv fn to_line_or_last(text: edit.Text, _position: u64, ask: Ask) -> Option<u64
 
 priv fn to_line_or_first(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
     to_line(text, ask.times - 1, ask)
+}
+
+priv fn to_end_of_line(text: edit.Text, _position: u64, ask: Ask) -> Option<u64> {
+    let last = shown_lines(text)
+    .Some(last_character(text, text.line_start(std.num.min(ask.count ?? last, last) - 1)))
 }
 
 /// The last line that the window shows.
@@ -123,12 +132,14 @@ priv fn next_paragraph(text: edit.Text, position: u64, ask: Ask) -> Option<u64> 
     let end = text_end(text)
     if position >= (if ask.for_operator { end } else { last_character(text, end) }) { return .None }
     let at = position
-    for _i in 0..ask.times {
+    for i in 0..ask.times {
         // Out of the empty lines first, if we are in some.
         if is_empty_line_at(text, at) { while at < end && text.byte(at) == '\n' { at += 1 } }
-        at = find_text(text, "\n\n", at) ?? end
-        if at == end { break }
-        at += 1
+        let .Some(found) = find_text(text, "\n\n", at) else {
+            // The last paragraph may end with the text, but one more than that is too many.
+            return if i + 1 == ask.times { .Some(end) } else { .None }
+        }
+        at = found + 1
     }
     .Some(at)
 }
@@ -136,39 +147,56 @@ priv fn next_paragraph(text: edit.Text, position: u64, ask: Ask) -> Option<u64> 
 priv fn previous_paragraph(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
     if position == 0 { return .None }
     let at = text.line_start(text.line_at(position))
-    for _i in 0..ask.times {
-        while at > 0 && text.byte(at - 1) == '\n' { at -= 1 }
-        let .Some(found) = find_text_before(text, "\n\n", at) else { return .Some(0) }
+    for i in 0..ask.times {
+        while at > 0 && is_empty_line_at(text, at) { at -= 1 }
+        at = text.line_start(text.line_at(at))
+        let .Some(found) = find_text_before(text, "\n\n", at) else {
+            return if i + 1 == ask.times { .Some(0) } else { .None }
+        }
         at = found + 1
     }
     .Some(at)
 }
 
-priv fn next_section(text: edit.Text, position: u64, ask: Ask) -> Option<u64> { section(text, position, ask, '{', true) }
+priv fn next_section(text: edit.Text, position: u64, ask: Ask) -> Option<u64> { section_after(text, position, ask, "{") }
 
-priv fn next_section_end(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
-    section(text, position, ask, '}', true)
-}
+priv fn next_section_end(text: edit.Text, position: u64, ask: Ask) -> Option<u64> { section_after(text, position, ask, "}") }
 
-priv fn previous_section(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
-    section(text, position, ask, '{', false)
-}
+priv fn previous_section(text: edit.Text, position: u64, ask: Ask) -> Option<u64> { section_before(text, position, ask, "{") }
 
-priv fn previous_section_end(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
-    section(text, position, ask, '}', false)
-}
+priv fn previous_section_end(text: edit.Text, position: u64, ask: Ask) -> Option<u64> { section_before(text, position, ask, "}") }
 
-/// The next line, or the one before, that starts with `bracket`. Without one, the end or the start of the text.
-priv fn section(text: edit.Text, position: u64, ask: Ask, bracket: u8, forward: bool) -> Option<u64> {
+/// The next line that starts with `bracket`, or else the end of the text.
+priv fn section_after(text: edit.Text, position: u64, ask: Ask, bracket: str) -> Option<u64> {
     let last = shown_lines(text) - 1
     let line = text.line_at(position)
-    if line == (if forward { last } else { 0 }) { return .None }
-    for _i in 0..ask.times {
+    for i in 0..ask.times {
         loop {
-            if line == (if forward { last } else { 0 }) { break }
-            line = if forward { line + 1 } else { line - 1 }
-            if text.line(line).starts_with(if bracket == '{' { "{" } else { "}" }) { break }
+            line += 1
+            if line > last {
+                if i + 1 < ask.times { return .None }
+                return .Some(if ask.for_operator { text_end(text) } else { first_not_blank(text, last) })
+            }
+            let content = text.line(line)
+            if content.starts_with(bracket) { break }
+            // `d]]` in a function deletes all of it, and not the head of the next one.
+            if ask.for_operator && content.starts_with("}") {
+                line += 1
+                break
+            }
         }
     }
-    .Some(if line == last && !text.line(line).starts_with("}") && forward { text_end(text) } else { text.line_start(line) })
+    .Some(if line > last { text_end(text) } else { text.line_start(line) })
+}
+
+priv fn section_before(text: edit.Text, position: u64, ask: Ask, bracket: str) -> Option<u64> {
+    let line = text.line_at(position)
+    for i in 0..ask.times {
+        loop {
+            if line == 0 { return if i + 1 < ask.times { .None } else { .Some(0) } }
+            line -= 1
+            if text.line(line).starts_with(bracket) { break }
+        }
+    }
+    .Some(text.line_start(line))
 }

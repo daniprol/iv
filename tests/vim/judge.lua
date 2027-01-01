@@ -9,9 +9,28 @@ local REGISTERS = '"-.0123456789abcdefghijklmnopqrstuvwxyz'
 
 -- Runs in the Neovim of the case, when all keys are pressed.
 local describe = [[
+  -- The register `.` also has keys such as Backspace, as byte 128 and two more. We want the text that they led to.
+  local function typed_text(text)
+    local typed, at = "", 1
+    while at <= #text do
+      if text:byte(at) == 128 then
+        local key = text:sub(at + 1, at + 2)
+        if key == "\254X" then typed = typed .. "\128" end
+        if key == "kb" then typed = typed:gsub("[^\128-\191][\128-\191]*$", "") end
+        at = at + 3
+      else
+        -- Ctrl-V stands before characters that somebody typed with it.
+        if text:byte(at) ~= 22 then typed = typed .. text:sub(at, at) end
+        at = at + 1
+      end
+    end
+    return typed
+  end
+
   local registers = vim.empty_dict()
   for name in (...):gmatch(".") do
     local info = vim.fn.getreginfo(name)
+    if name == "." and info.regcontents then info.regcontents = vim.tbl_map(typed_text, info.regcontents) end
     if info.regcontents and #info.regcontents > 0 then
       -- The kind comes first: `v` for characters, `V` for lines, `^V` and a width for a block.
       registers[name] = info.regtype:gsub("\22", "^V") .. " " .. table.concat(info.regcontents, "\n")
@@ -29,7 +48,7 @@ local describe = [[
 ]]
 
 local function play(case)
-  local nvim = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE" }, { rpc = true })
+  local nvim = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-n", "-u", "NONE", "-i", "NONE" }, { rpc = true })
   local function ask(...) return vim.rpcrequest(nvim, ...) end
   if case.set ~= "" then ask("nvim_command", "set " .. case.set) end
   -- Without an undo step for it, `u` can't take the text of the case away.

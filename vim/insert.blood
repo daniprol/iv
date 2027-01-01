@@ -11,6 +11,8 @@ priv struct Insert {
     text: str = ""
     /// The blanks before the cursor come from the line above. If nothing is typed after them, they go away again.
     has_fresh_indent: bool = false
+    /// The next key that moves the cursor doesn't start a new step for undo.
+    joins_move: bool = false
     /// All cursors but the first are only there for this. `I` and `A` on a block make one for each line.
     is_block: bool = false
     /// What Replace mode has typed over, at each cursor. `.None` stands for a character at the end of the line.
@@ -50,7 +52,7 @@ priv fn indent_for(state: State, text: edit.Text, line: u64) -> str {
     content[0..indent_length(content)].clone()
 }
 
-priv fn open_line(mut state: State, mut buffer: edit.Buffer, command: Command, side: PutSide) -> Outcome {
+priv fn open_line(mut state: State, mut buffer: edit.Buffer, command: Command, side: Side) -> Outcome {
     let line = buffer.text.line_at(cursor(state))
     add_line(mut state, mut buffer, line, side)
     let has_indent = !is_line_start(buffer.text, cursor(state))
@@ -61,7 +63,7 @@ priv fn open_line(mut state: State, mut buffer: edit.Buffer, command: Command, s
 }
 
 /// Adds a line next to line `line`, and puts the cursor into it.
-priv fn add_line(mut state: State, mut buffer: edit.Buffer, line: u64, side: PutSide) {
+priv fn add_line(mut state: State, mut buffer: edit.Buffer, line: u64, side: Side) {
     let indent = indent_for(state, buffer.text, line)
     let new = if side == .After { line + 1 } else { line }
     insert_lines(mut state, mut buffer, new, indent)
@@ -92,6 +94,8 @@ priv fn press_in_insert(mut state: State, key: Key, mut buffer: edit.Buffer) -> 
         }
     }
     let typed = std.mem.take(mut state.pending)
+    if word.means is .InsertMove(to) { return move_while_typing(mut state, mut buffer, word, to) }
+    if word.means is .Window { return .Window { keys: written(typed), count: .None } }
     let .Action(action) = word.means else { return .Unknown }
     let command = Command { word: word.clone(), character, keys: typed.clone() }
     let run = action.run
@@ -116,7 +120,7 @@ priv fn type_at_cursor(mut state: State, mut buffer: edit.Buffer, text: str) {
         let old: Option<str> = .None
         let end = after_character(buffer.text, head)
         if end > head { old = .Some(buffer.text.slice(head, end)) }
-        while state.insert.replaced.len() <= state.current { state.insert.replaced.push([]) }
+        if state.insert.replaced.is_empty() { state.insert.replaced = Vec.filled(state.cursors.all.len(), []) }
         state.insert.replaced[state.current].push(move old)
         apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: head, end, added: text.clone() }] })
         place_cursor(mut state, head + text.len())
@@ -137,7 +141,7 @@ pub fn State.type_text(mut state: State, added: str, mut buffer: edit.Buffer, mu
 priv fn end_insert(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
     repeat_insert(mut state, mut buffer)
     if state.insert.has_fresh_indent { remove_fresh_indent(mut state, mut buffer) }
-    if !state.insert.text.is_empty() { remember_typed(mut state.registers, state.insert.text) }
+    remember_typed(mut state.registers, state.insert.text)
     if state.insert.is_block {
         state.cursors = edit.Selections.one(state.cursors.all[0].head)
         state.insert.is_block = false

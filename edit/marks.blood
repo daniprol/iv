@@ -14,7 +14,7 @@ pub fn Marks.set(mut marks: Marks, name: str, position: u64, side: Side = .After
     marks.all.insert(name.clone(), Mark { position, side })
 }
 
-/// Where a mark is, or nothing if it was never set or its line has been deleted.
+/// Where a mark is, or nothing if it was never set or its line has been deleted. Undo brings it back then.
 pub fn Marks.get(marks: Marks, name: str) -> Option<u64> { marks.all.lookup(name).map { move mark => mark.position } }
 
 pub fn Marks.remove(mut marks: Marks, name: str) { let _ = marks.all.remove(name) }
@@ -33,16 +33,30 @@ pub fn Marks.list(marks: Marks, start_of_name: str) -> Vec<(str, u64)> {
     found
 }
 
-/// Takes the marks along with an edit. `text` is the text before it.
-priv fn move_marks(mut marks: Marks, text: Text, edit: Edit) {
-    if marks.all.is_empty() { return }
+/// Takes the marks along with an edit. `text` is the text before it. Answers the marks that went away with
+/// their line, with their places in `text`.
+priv fn move_marks(mut marks: Marks, text: Text, edit: Edit) -> Vec<(str, Mark)> {
+    let lost: Vec<(str, Mark)> = []
+    if marks.all.is_empty() { return lost }
     for change in edit.changes {
         if deleted_lines(text, change) is .Some((start, end)) {
+            marks.all.for_each { name, mark =>
+                if mark.position >= start && mark.position < end { lost.push((name.clone(), mark)) }
+            }
             marks.all.retain { _, mark => mark.position < start || mark.position >= end }
         }
     }
     let moves = edit.moves()
     marks.all.for_each_mut { _, mut mark => mark.position = moves.position(mark.position, mark.side) }
+    lost
+}
+
+/// Brings marks back, except those that somebody has set again in the meantime.
+priv fn restore_marks(mut marks: Marks, move lost: Vec<(str, Mark)>) {
+    for entry in move lost {
+        let (name, mark) = entry
+        if !marks.all.contains(name) { marks.all.insert(name, mark) }
+    }
 }
 
 /// From where to where whole lines disappear, if a change does that. A replaced line is not a deleted one.

@@ -57,9 +57,9 @@ priv fn delete(mut state: State, mut buffer: edit.Buffer, area: Area, command: C
         }
         .Lines => {
             let line = buffer.text.line_at(area.start)
+            let column = column_of(state, buffer.text)
             delete_lines(mut state, mut buffer, area)
-            let last = shown_lines(buffer.text) - 1
-            move_cursor(mut state, buffer, first_not_blank(buffer.text, std.num.min(line, last)))
+            move_after_lines(mut state, buffer, area, line, column)
         }
         .Block => {
             let rows = rows_of(buffer.text, area, state.options.tabstop)
@@ -68,6 +68,14 @@ priv fn delete(mut state: State, mut buffer: edit.Buffer, area: Area, command: C
         }
     }
     .Done
+}
+
+priv fn move_after_lines(mut state: State, buffer: edit.Buffer, area: Area, line: u64, column: Column) {
+    if area.became_lines {
+        move_cursor(mut state, buffer, first_not_blank(buffer.text, std.num.min(line, shown_lines(buffer.text) - 1)))
+    } else {
+        move_to_line(mut state, buffer, line, column)
+    }
 }
 
 /// Puts the text that is about to go away in a register.
@@ -90,7 +98,8 @@ priv fn delete_lines(mut state: State, mut buffer: edit.Buffer, area: Area) {
 
 priv fn change(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
     if area.shape == .Block { return change_block(mut state, mut buffer, area, command) }
-    if area.start < area.end { keep_deleted(mut state, buffer.text, area, command) }
+    let is_nothing = area.start == area.end && command.word.means is .Motion(motion) && motion.reach == .Exclusive
+    if !is_nothing { keep_deleted(mut state, buffer.text, area, command) }
     let start = area.start
     let end = area.end
     if area.shape == .Lines {
@@ -175,6 +184,7 @@ priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Co
     let first = buffer.text.line_at(area.start)
     let last = buffer.text.line_at(if area.end > area.start && area.shape != .Block { buffer.text.previous(area.end) } else { area.end })
     let times = if command.operator is .None { command.count ?? 1 } else { 1 }
+    let column = column_of(state, buffer.text)
     let changes: Vec<edit.Change> = []
     for line in first..=last {
         let start = buffer.text.line_start(line)
@@ -185,7 +195,7 @@ priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Co
         changes.push(edit.Change { start, end: start + length, added: indentation(width, state.options) })
     }
     if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
-    move_cursor(mut state, buffer, first_not_blank(buffer.text, first))
+    move_after_lines(mut state, buffer, area, first, column)
     .Done
 }
 

@@ -51,6 +51,9 @@ pub enum Outcome {
     Failed
     /// A command, such as `w notes.txt` after `:w notes.txt`.
     Run { command: str }
+    /// Keys about windows or scrolling, as people write them in settings: `<C-w>v`, `zt`. The editor knows what
+    /// they do.
+    Window { keys: str, count: Option<u64> }
 }
 
 /// Whether keys go into the text. All of them together are one step of undo.
@@ -66,9 +69,9 @@ pub fn State.press(mut state: State, key: Key, mut buffer: edit.Buffer, mut sele
 }
 
 priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
-    // Terminals send Alt and `x` as Escape and then `x`, so the two can't be told apart. In these modes,
-    // Neovim also takes it as Escape.
-    if key.alt && (state.is_typing() || state.mode == .CommandLine) {
+    // Terminals send Alt and `x` as Escape and then `x`, so the two can't be told apart. No key of Vim's has Alt,
+    // so it was Escape, unless a keymap has taken it before.
+    if key.alt {
         let _ = press_key(mut state, Key.new("Escape"), mut buffer)
         return press_key(mut state, Key { alt: false, ..key.clone() }, mut buffer)
     }
@@ -130,6 +133,13 @@ priv fn move_cursor(mut state: State, buffer: edit.Buffer, position: u64) {
 }
 
 /// Changes the text. All cursors move along.
-priv fn apply(mut state: State, mut buffer: edit.Buffer, move edit: edit.Edit) {
-    buffer.apply(move edit, mut state.cursors)
+priv fn apply(mut state: State, mut buffer: edit.Buffer, move change: edit.Edit) {
+    let had_newline = ends_with_newline(buffer.text)
+    buffer.apply(move change, mut state.cursors)
+    // In a text such as `one\n`, there is no line after the newline. So if the last line becomes empty, it
+    // needs a newline of its own, or it would be gone.
+    if !had_newline && ends_with_newline(buffer.text) {
+        let cursors = state.cursors.clone()
+        buffer.apply(edit.Edit.insert(buffer.text.len(), "\n"), mut cursors)
+    }
 }

@@ -7,113 +7,220 @@ pub enum Tone {
     Plain, Keyword, Text, Comment, Number, Type, Function
     /// Characters that can't be shown, such as `^M`.
     Control
-    LineNumber, Selected, Added, Removed, Problem
+    LineNumber
+    /// The number of the line with the cursor.
+    CurrentLineNumber
+    Added, Removed, Problem
 }
 
+/// A piece of a row that looks the same from start to end. `x` is the distance from the left of the window, in the
+/// unit of `measure`.
 @derive(Eq, Show)
-pub struct Span { pub text: str, pub tone: Tone }
+pub struct Span { pub x: f64, pub text: str, pub tone: Tone, pub is_selected: bool = false }
 
-/// `x` is the distance from the left, in the unit of `measure`. The main cursor is the one that blinks.
+/// `width` is that of the character under the cursor. The main cursor is the one that blinks.
 @derive(Copy, Eq, Show)
-pub struct Cursor { pub x: f64, pub is_main: bool }
+pub struct Cursor { pub x: f64, pub width: f64, pub is_main: bool }
 
-/// One row on the screen. `line` is the line of the text that it shows, and `start` the position of its
-/// first character.
+/// One row on the screen. `line` is the line of the text that it shows, and `start` the position of the first
+/// character that it has room for.
 @derive(Eq, Show)
-pub struct Row { pub line: u64, pub start: u64, pub spans: Vec<Span>, pub cursors: Vec<Cursor> = [] }
+pub struct Row {
+    pub line: u64
+    pub start: u64
+    pub spans: Vec<Span>
+    pub cursors: Vec<Cursor> = []
+    /// The row goes on with a line that didn't fit in the row above.
+    pub is_continued: bool = false
+    /// The main cursor is in this line, and the option `cursorline` is on.
+    pub is_cursor_line: bool = false
+}
 
-/// The rows that fit in `width` and `height`, from `window.top_line` on. There are fewer if the text ends.
+/// The rows that a window shows, from its top on: `window.rows` of them, or fewer if the text ends.
 ///
-/// `measure` answers how wide a text is: in cells for a terminal, in points for the desktop. `width` is
-/// in the same unit, and `height` is a number of rows.
-pub fn rows(editor: iv.Editor, window: iv.Window, width: f64, height: u64, measure: str -> f64) -> Vec<Row> {
+/// `measure` answers how wide a text is: in cells for a terminal, in points for the desktop. `column_width` is how
+/// wide one column is in the same unit. `extra_rows` asks for more rows than fit, for a frontend that scrolls
+/// smoothly.
+pub fn rows(editor: iv.Editor, window: iv.Window, column_width: f64, extra_rows: u64, measure: str -> f64) -> Vec<Row> {
     let .Some(index) = editor.index_of(window.buffer) else { return [] }
-    let buffer = editor.buffers[index]
+    let text = editor.buffers[index].text
+    let ruler = window.ruler(editor.options, text, column_width, measure)
+    let numbers_width = iv.number_columns(editor.options, text).to_f64() * column_width
+    let most = window.rows + extra_rows
     let rows: Vec<Row> = []
-    let last = std.num.min(window.top_line + height, vim.shown_lines(buffer.text))
-    for line in window.top_line..last {
-        let row = Row { line, start: buffer.text.line_start(line), spans: [] }
-        let x: f64 = 0.0
-        if editor.options.number { x = add_line_number(mut row, buffer.text, measure) }
-        add_text(mut row, buffer.text.line(line), x, window.selections, width, editor.options.tabstop, measure)
-        rows.push(move row)
+    let line = window.top_line
+    let first_row = window.top_row
+    while rows.len() < most && line < vim.shown_lines(text) {
+        let shown = Line.read(editor, window, text, line, ruler, measure)
+        // The window may have become wider since somebody scrolled.
+        first_row = std.num.min(first_row, shown.starts.len() - 1)
+        for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
+            rows.push(shown.row(editor, window, i, numbers_width, ruler, measure))
+        }
+        first_row = 0
+        line += 1
     }
     rows
 }
 
-/// Changes which lines are visible, so that the main cursor is one of them.
-pub fn follow_cursor(mut window: iv.Window, text: edit.Text, height: u64) {
-    let line = text.line_at(window.selections.head())
-    if line < window.top_line {
-        window.top_line = line
-    } else if height > 0 && line >= window.top_line + height {
-        window.top_line = line - height + 1
-    }
+/// A line of the text, with everything that its rows have in common.
+priv struct Line {
+    number: u64
+    /// The position of its first character.
+    position: u64
+    content: str
+    starts: Vec<iv.RowStart>
+    selected: Vec<Selected>
 }
 
-/// Adds the number of the line, as in `  12 `. Answers how wide that is.
-priv fn add_line_number(mut row: Row, text: edit.Text, measure: str -> f64) -> f64 {
-    let digits = "${vim.shown_lines(text)}".len()
-    // Neovim uses at least three digits, so that short texts don't jump.
-    let number = "${row.line + 1}"
-    while number.len() < std.num.max(digits, 3) { number = " $number" }
-    number.push(" ")
-    let width = measure(number)
-    row.spans.push(Span { text: move number, tone: .LineNumber })
-    width
-}
-
-/// Adds the characters of a line, up to the right edge. What doesn't fit is cut off.
-priv fn add_text(
-    mut row: Row, line: str, start_x: f64, selections: edit.Selections, width: f64, tabstop: u64, measure: str -> f64,
-) {
-    let x = start_x
-    let column: u64 = 0
-    let at: u64 = 0
-    while at < line.len() && x < width {
-        let position = row.start + at
-        add_cursors(mut row, selections, position, x)
-        let next = at + std.text.decode_char(line, at).len
-        let character = line[at..next].clone()
-        let (shown, tone) = show_character(character, column, tabstop)
-        let is_selected = is_in_selection(selections, position)
-        x += measure(shown)
-        column += if character == "\t" { shown.len() } else { 1 }
-        add_span(mut row, shown, if is_selected { Tone.Selected } else { tone })
-        at = next
-    }
-    // While typing, a cursor can stand after the last character.
-    if at >= line.len() { add_cursors(mut row, selections, row.start + line.len(), x) }
-}
-
-/// How a character looks: a tab becomes spaces, and a control character becomes `^M`.
-priv fn show_character(character: str, column: u64, tabstop: u64) -> (str, Tone) {
-    let byte = character.byte(0)
-    if byte == '\t' { return (" ".repeat(tabstop - column % tabstop), .Plain) }
-    if byte < 32 { return ("^${std.text.from_utf8([byte + 64]) ?? "?"}", .Control) }
-    if byte == 127 { return ("^?", .Control) }
-    (character.clone(), .Plain)
-}
-
-priv fn add_cursors(mut row: Row, selections: edit.Selections, position: u64, x: f64) {
-    for i in 0..selections.all.len() {
-        if selections.all[i].head == position { row.cursors.push(Cursor { x, is_main: i == selections.main }) }
-    }
-}
-
-priv fn is_in_selection(selections: edit.Selections, position: u64) -> bool {
-    for selection in selections.all {
-        if selection.start() <= position && position < selection.end() { return true }
-    }
-    false
-}
-
-/// Characters with the same tone share a span.
-priv fn add_span(mut row: Row, text: str, tone: Tone) {
-    let last = row.spans.len()
-    if last > 0 && row.spans[last - 1].tone == tone {
-        row.spans[last - 1].text.push(text)
+priv fn Line.read(
+    editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, ruler: iv.Ruler, measure: str -> f64,
+) -> Line {
+    let content = text.line(number)
+    let starts = window.row_starts(text, number, ruler, measure)
+    let selected = if is_active(editor, window) {
+        selected_parts(window, text, editor.vim.mode, number, content, ruler, measure)
     } else {
-        row.spans.push(Span { text: text.clone(), tone })
+        []
+    }
+    Line { number, position: text.line_start(number), content, starts, selected }
+}
+
+/// Only the active window shows cursors and selections.
+priv fn is_active(editor: iv.Editor, window: iv.Window) -> bool { editor.windows[editor.active].id == window.id }
+
+/// Row number `i` of the line, with its line number and its cursors.
+priv fn Line.row(
+    line: Line, editor: iv.Editor, window: iv.Window, i: u64, numbers_width: f64, ruler: iv.Ruler, measure: str -> f64,
+) -> Row {
+    let start = line.starts[i]
+    let is_last = i + 1 == line.starts.len()
+    let end = if is_last { line.content.len() } else { line.starts[i + 1].at }
+    let row = Row { line: line.number, start: line.position + start.at, spans: [], is_continued: i > 0 }
+    let .Some(index) = editor.index_of(window.buffer) else { return row }
+    let cursor_line = editor.buffers[index].text.line_at(window.selections.head())
+    row.is_cursor_line = editor.options.cursorline && is_active(editor, window) && line.number == cursor_line
+    if numbers_width > 0.0 {
+        let columns = iv.number_columns(editor.options, editor.buffers[index].text)
+        row.spans.push(line_number(editor.options, line.number, cursor_line, i > 0, columns))
+    }
+    let indent = if i == 0 { 0.0 } else { ruler.indent(line.content, measure) }
+    let hidden = window.left.to_f64() * ruler.column()
+    let edges = Edges { left: numbers_width + indent, right: numbers_width + ruler.width }
+    let characters = place_characters(line.content, start, end, hidden, edges, ruler, measure)
+    add_spans(mut row, line, characters, ruler)
+    let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
+    if is_last && is_selected(line.selected, end) && after < edges.right {
+        // The newline is selected too.
+        row.spans.push(Span { x: after, text: " ", tone: .Plain, is_selected: true })
+    }
+    if is_active(editor, window) {
+        let end_x: Option<f64> = if is_last { .Some(std.num.min(after, edges.right - ruler.column())) } else { .None }
+        add_cursors(mut row, line, characters, end_x, window.selections, editor.vim.mode, ruler)
+    }
+    row
+}
+
+/// Where the text of a row can be.
+@derive(Copy)
+priv struct Edges { left: f64, right: f64 }
+
+/// A character of a row. `at` is its first byte in the line.
+@derive(Copy)
+priv struct Placed { at: u64, end: u64, x: f64, width: f64, kind: iv.CharacterKind }
+
+priv fn Placed.end_x(placed: Placed) -> f64 { placed.x + placed.width }
+
+/// The visible characters of a row. The first `hidden` units of it are left of the window.
+priv fn place_characters(
+    line: str, start: iv.RowStart, end: u64, hidden: f64, edges: Edges, ruler: iv.Ruler, measure: str -> f64,
+) -> Vec<Placed> {
+    let all: Vec<Placed> = []
+    let iv.RowStart { at, line_x } = start
+    while at < end {
+        let character = ruler.character(line, at, line_x, measure)
+        let x = edges.left + line_x - start.line_x - hidden
+        if x >= edges.right { break }
+        let end_x = x + character.width
+        // What is cut at an edge is an empty space, like a tab.
+        let is_cut = x < edges.left || end_x > edges.right && character.kind == .Plain
+        if end_x > edges.left {
+            let first_x = std.num.max(x, edges.left)
+            all.push(Placed {
+                at, end: character.end, x: first_x, width: std.num.min(end_x, edges.right) - first_x
+                kind: if is_cut { .Tab } else { character.kind }
+            })
+        }
+        at = character.end
+        line_x += character.width
+    }
+    all
+}
+
+/// Joins characters that look the same.
+priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: iv.Ruler) {
+    // Where the next character would be if it simply followed the text of the last span.
+    let next_x: Option<f64> = .None
+    for character in characters {
+        let original = line.content[character.at..character.end].clone()
+        let (text, tone) = match character.kind {
+            .Plain => (original, Tone.Plain)
+            .Tab => (" ".repeat((character.width / ruler.column()).round().to_u64()), Tone.Plain)
+            .Hidden => (iv.hidden_text(original), Tone.Control)
+        }
+        let is_selected = is_selected(line.selected, character.at)
+        let last = row.spans.len()
+        // With letters of different widths, a tab is not as wide as some number of spaces.
+        let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
+        if follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected {
+            row.spans[last - 1].text.push(text)
+        } else {
+            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected })
+        }
+        let text_width = if character.kind == .Tab { text.len().to_f64() * ruler.column() } else { character.width }
+        next_x = .Some(character.x + text_width)
+    }
+}
+
+/// `end_x` is where a cursor after the last character is, if this row has the end of the line.
+priv fn add_cursors(
+    mut row: Row, line: Line, characters: Vec<Placed>, end_x: Option<f64>, selections: edit.Selections, mode: vim.Mode,
+    ruler: iv.Ruler,
+) {
+    let is_typing = mode == .Insert || mode == .Replace
+    for i in 0..selections.all.len() {
+        let head = selections.all[i].head
+        if head < line.position || head > line.position + line.content.len() { continue }
+        let at = head - line.position
+        let is_main = i == selections.main
+        if at == line.content.len() {
+            if end_x is .Some(x) { row.cursors.push(Cursor { x, width: ruler.column(), is_main }) }
+            continue
+        }
+        let .Some(under) = characters.find { character => character.at <= at && at < character.end } else { continue }
+        let cursor = Cursor { x: under.x, width: under.width, is_main }
+        if under.kind == .Tab {
+            // As in Vim, a cursor is at the end of a tab, except while typing.
+            if !is_typing { cursor.x = under.end_x() - ruler.column() }
+            cursor.width = ruler.column()
+        }
+        row.cursors.push(cursor)
+    }
+}
+
+/// The number of a line, as in `  12 `, or how far it is from the cursor. `columns` is how wide that is.
+priv fn line_number(options: iv.Options, line: u64, cursor_line: u64, is_continued: bool, columns: u64) -> Span {
+    if is_continued { return Span { x: 0.0, text: " ".repeat(columns), tone: .LineNumber } }
+    let is_current = line == cursor_line
+    let distance = if line > cursor_line { line - cursor_line } else { cursor_line - line }
+    let number = if options.relativenumber && !(is_current && options.number) { distance } else { line + 1 }
+    let digits = "$number"
+    // With both options, Neovim moves the number of the current line to the left.
+    let is_left = is_current && options.number && options.relativenumber
+    let padding = " ".repeat(columns - 1 - digits.len())
+    Span {
+        x: 0.0
+        text: if is_left { "$digits$padding " } else { "$padding$digits " }
+        tone: if is_current { .CurrentLineNumber } else { .LineNumber }
     }
 }

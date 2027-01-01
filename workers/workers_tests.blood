@@ -1,7 +1,7 @@
 namespace workers
 
 /// Lets the workers answer `request` on this thread.
-priv fn reply_to(move request: iv.Request) -> Option<iv.Reply> needs { std.sys.Fs } {
+priv fn reply_to(move request: iv.Request) -> Option<iv.Reply> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let to_workers = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(to_workers)
     let from_workers = std.sync.Channel.unbounded<iv.Reply>()
@@ -18,7 +18,7 @@ priv fn write_request(path: str, text: str, overwrite: bool) -> iv.Request {
 }
 
 test "a file is read" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         std.sys.write_text("/a.txt", "héllo\n")?
         let assert .Some(.FileRead { buffer, text }) = reply_to(.ReadFile { buffer: 3, path: "/a.txt" })
         assert buffer == 3 && text.to_str() == "héllo\n"
@@ -26,7 +26,7 @@ test "a file is read" {
 }
 
 test "what can't be read has a reason, and a missing file is a new one" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         std.sys.Fs.write("/binary", [255u8, 0u8])?
         let assert .Some(.FileMissing { .. }) = reply_to(.ReadFile { buffer: 1, path: "/none" })
         let assert .Some(.ReadFailed { problem, .. }) = reply_to(.ReadFile { buffer: 1, path: "/binary" })
@@ -35,7 +35,7 @@ test "what can't be read has a reason, and a missing file is a new one" {
 }
 
 test "a file is saved, and says which revision" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let assert .Some(.FileWritten { revision, .. }) = reply_to(write_request("/a.txt", "new", false))
         assert revision == 7
         assert std.sys.Fs.read_text("/a.txt")? == "new"
@@ -43,7 +43,7 @@ test "a file is saved, and says which revision" {
 }
 
 test "another file is only replaced if we say so" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         std.sys.write_text("/a.txt", "old")?
         let assert .Some(.WriteFailed { .. }) = reply_to(write_request("/a.txt", "new", false))
         assert std.sys.Fs.read_text("/a.txt")? == "old"
@@ -53,10 +53,37 @@ test "another file is only replaced if we say so" {
 }
 
 test "saving follows a link" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         std.sys.write_text("/real.txt", "old")?
         std.sys.Fs.symlink("/real.txt", "/link.txt")?
         let assert .Some(.FileWritten { .. }) = reply_to(write_request("/link.txt", "new", true))
         assert std.sys.Fs.read_text("/real.txt")? == "new"
+    }
+}
+
+test "programs that never end hold nothing up, and can be stopped" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        std.sys.write_text("/a.txt", "abc")?
+        let to_workers = std.sync.Channel.unbounded<iv.Request>()
+        defer std.sync.Channel.release(to_workers)
+        let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+        defer std.sync.Channel.release(from_workers)
+        let endless = iv.Program { name: "sleep", arguments: ["1000"], time_limit_ms: 1_000_000 }
+        scope {
+            let working = fork { work(to_workers, from_workers, { => }) }
+            let requests: Vec<iv.Request> = []
+            for job in 1..=40 { requests.push(.StartJob { job, work: .Run { program: endless.clone() } }) }
+            requests.push(.ReadFile { buffer: 3, path: "/a.txt" })
+            submit(mut requests, to_workers)
+            let assert .Some(.FileRead { buffer: 3, .. }) = next_reply_within(from_workers, 5_000)
+            requests.push(.StopJob { job: 7 })
+            submit(mut requests, to_workers)
+            let assert .Some(.JobEnded { job: 7, result }) = next_reply_within(from_workers, 5_000)
+            assert result == .Failed { problem: "sleep was stopped." }
+            // The others are stopped when iv ends.
+            std.sync.Channel.close(to_workers)
+            std.tasks.Task.join_ok(move working)
+        }
+        assert std.sync.Channel.len(from_workers) == 39
     }
 }

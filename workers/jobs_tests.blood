@@ -1,0 +1,73 @@
+namespace workers
+
+/// Does one job on this thread.
+priv fn result_of(work: iv.Job) -> iv.JobResult needs { std.sys.Fs, std.sys.Process } {
+    let stopped = std.sync.Mutex.new(Stopped {})
+    defer { let _ = std.sync.Mutex.into_inner(move stopped) }
+    do_job(1, work, stopped)
+}
+
+/// A job that lets the shell run `script`.
+priv fn shell(script: str, input: str = "", time_limit_ms: u64 = 10_000) -> iv.Job {
+    .Run { program: iv.Program { name: "sh", arguments: ["-c", script.clone()], input: input.clone(), time_limit_ms } }
+}
+
+test "a program gets its input, and answers output, errors and exit code" {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+        let result = result_of(shell("tr a-z A-Z; echo bad >&2; exit 3", "hello"))
+        assert result == .Ran { exit_code: 3, output: "HELLO", error_output: "bad\n" }
+    }
+}
+
+test "input and output may be larger than a pipe" {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+        let input = "0123456789abcdé\n".repeat(100_000)
+        let assert .Ran { output, .. } = result_of(shell("cat", input))
+        assert output == input
+        let assert .Ran { output: first, .. } = result_of(shell("head -n 1", input))
+        assert first == "0123456789abcdé\n"
+    }
+}
+
+test "a program runs in the folder that we say" {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+        let program = iv.Program { name: "pwd", folder: .Some("/") }
+        assert result_of(.Run { program }) == .Ran { exit_code: 0, output: "/\n", error_output: "" }
+    }
+}
+
+test "a program that doesn't exist says so" {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+        let assert .Failed { problem } = result_of(.Run { program: iv.Program { name: "no-such-program" } })
+        assert problem.starts_with("Can't run no-such-program: ")
+    }
+}
+
+test "a program that takes too long is stopped, with everything that it started" {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+        let result = result_of(shell("sleep 1000 & sleep 1000", "", 50))
+        assert result == .Failed { problem: "sh was stopped, because it took longer than 50 ms." }
+    }
+}
+
+test "what a program leaves running doesn't hold up its result" {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+        assert result_of(shell("sleep 1000 & echo hi")) == .Ran { exit_code: 0, output: "hi\n", error_output: "" }
+    }
+}
+
+test "a program that never stops writing is stopped" {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+        let assert .Failed { problem } = result_of(.Run { program: iv.Program { name: "yes" } })
+        assert problem == "yes was stopped, because it wrote more than 100 MB."
+    }
+}
+
+test "a text is written and read" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        assert result_of(.WriteText { path: "/a.txt", text: "é" }) == .Written
+        assert result_of(.ReadText { path: "/a.txt" }) == .Text { text: "é" }
+        let assert .Failed { problem } = result_of(.ReadText { path: "/b.txt" })
+        assert problem.starts_with("Can't read /b.txt: ")
+    }
+}

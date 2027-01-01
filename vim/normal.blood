@@ -39,6 +39,11 @@ priv fn run_command(mut state: State, mut buffer: edit.Buffer, typed: Command) -
         let run = action.run
         return run(mut state, mut buffer, command).clone()
     }
+    // Not `command`, because that is an `f` too after `;`.
+    if typed.word.keys is "f" | "t" | "F" | "T" {
+        state.last_find = .Some(Find { keys: typed.word.keys.clone(), character: command.character.clone() })
+    }
+    if command.word.means is .Window { return .Window { keys: written(command.keys), count: command.count } }
     for_each_cursor(mut state, mut buffer) { mut state, mut buffer => run_at_cursor(mut state, mut buffer, command) }
 }
 
@@ -51,8 +56,8 @@ priv fn run_at_cursor(mut state: State, mut buffer: edit.Buffer, command: Comman
         .Motion(motion) => run_motion(mut state, mut buffer, motion, command)
         .Object(object) => run_object(mut state, mut buffer, object, command)
         .Lines => {
-            let .Some(last) = last_of_lines(buffer.text, cursor(state), command.count ?? 1) else { return .Failed }
-            operate(mut state, mut buffer, whole_lines(buffer.text, cursor(state), last), command)
+            let .Some(last) = line_below(buffer.text, cursor(state), (command.count ?? 1) - 1) else { return .Failed }
+            operate(mut state, mut buffer, whole_lines(buffer.text, cursor(state), buffer.text.line_start(last)), command)
         }
         // In Visual mode. In Normal mode, an operator always comes with another word.
         .Operator(operator) => {
@@ -61,17 +66,9 @@ priv fn run_at_cursor(mut state: State, mut buffer: edit.Buffer, command: Comman
             let run = operator.run
             run(mut state, mut buffer, area, command).clone()
         }
-        // `read_command` has put the long keys in its place.
-        .Short(_) => .Unknown
+        // `read_command` has put the long keys in the place of short ones, and the others are not for here.
+        .Short(_) | .InsertMove(_) | .Window => .Unknown
     }
-}
-
-/// Where the last of `count` lines starts. Fewer are fine, but one more than the last line is not.
-priv fn last_of_lines(text: edit.Text, position: u64, count: u64) -> Option<u64> {
-    let line = text.line_at(position)
-    let last = shown_lines(text) - 1
-    if line == last && count > 1 { return .None }
-    .Some(text.line_start(std.num.min(line + count - 1, last)))
 }
 
 priv fn run_motion(mut state: State, mut buffer: edit.Buffer, motion: Motion, command: Command) -> Outcome {
@@ -87,7 +84,7 @@ priv fn run_motion(mut state: State, mut buffer: edit.Buffer, motion: Motion, co
         .Here => .None
         .Same => .Some(column_of(state, buffer.text))
         .End => .Some(Column.End)
-        .Asked => .Some(Column.Cell(command.count ?? 1 - 1))
+        .Asked => .Some(Column.Cell((command.count ?? 1) - 1))
     }
     if state.mode.is_visual() { place_cursor(mut state, target) } else { move_cursor(mut state, buffer, target) }
     if column is .Some(kept) { keep_column(mut state, kept) }
@@ -109,12 +106,20 @@ priv fn ask(state: State, buffer: edit.Buffer, command: Command) -> Ask {
         character: command.character.clone()
         for_operator: command.operator is .Some(_) || state.mode.is_visual()
         for_change: command.operator is .Some(operator) && operator.keys == "c"
-        repeats_find: command.keys.len() > 0 && (command.keys[command.keys.len() - 1].name is ";" | ",")
+        repeats_find: command.repeats_find
         column: column_of(state, buffer.text)
         options: state.options
         view: state.view
         mark: if command.word.takes_character { buffer.marks.get(mark_name(command.character)) } else { .None }
     }
+}
+
+/// Goes to a line, in the column that the cursor was in, or to the first character with the option `startofline`.
+priv fn move_to_line(mut state: State, buffer: edit.Buffer, wanted: u64, column: Column) {
+    let line = std.num.min(wanted, shown_lines(buffer.text) - 1)
+    if state.options.startofline { return move_cursor(mut state, buffer, first_not_blank(buffer.text, line)) }
+    move_cursor(mut state, buffer, place_in_column(buffer.text, line, column, state.options))
+    keep_column(mut state, column)
 }
 
 /// The last `f`, `t`, `F` or `T`.
@@ -127,7 +132,7 @@ priv fn filled_in(state: State, text: edit.Text, command: Command) -> Option<Com
         ";" | "," => {
             let .Some(last) = state.last_find else { return .None }
             let keys = if command.word.keys == ";" { last.keys.clone() } else { opposite(last.keys) }
-            .Some(Command { word: word_named(keys), character: last.character.clone(), ..command.clone() })
+            .Some(Command { word: word_named(keys), character: last.character.clone(), repeats_find: true, ..command.clone() })
         }
         // With a count, this is a motion over lines.
         "%" if command.count is .Some(_) => .Some(Command { word: word_named("{count}%"), ..command.clone() })
@@ -166,5 +171,5 @@ priv fn column_of(state: State, text: edit.Text) -> Column {
     for kept in state.columns { if kept.position == position { return kept.column } }
     let (first, end) = cells_at(text, position, state.options.tabstop)
     // In Normal mode, the cursor is shown at the end of a tab.
-    .Cell(if state.mode.is_visual() || is_line_end(text, position) || text.byte(position) != '\t' { first } else { end - 1 })
+    .Cell(if state.mode.is_visual() || state.is_typing() || is_line_end(text, position) || text.byte(position) != '\t' { first } else { end - 1 })
 }

@@ -1,0 +1,95 @@
+namespace iv
+
+/// Presses keys on a screen of 41 columns and 21 rows.
+priv fn editor_after(written: str) -> Editor needs { Plugins } {
+    let editor = Editor.new("one\ntwo\nthree\nfour\n")
+    editor.resize(41, 21)
+    for key in move vim.keys(written) { editor.handle(.Key { key }) }
+    editor
+}
+
+priv fn active_id(editor: Editor) -> u64 { editor.windows[editor.active].id }
+
+test "a split shows the same text in the same place, and gets the cursor" {
+    provide { Plugins.Last } {
+        let editor = editor_after("jj:vsplit<CR>")
+        assert editor.places() == [
+            Place { window: 2, column: 0, row: 0, columns: 20, rows: 20 }
+            Place { window: 1, column: 21, row: 0, columns: 20, rows: 20 }
+        ]
+        assert active_id(editor) == 2
+        assert editor.windows[1].selections.head() == 8
+        assert editor.windows[1].columns == 20 && editor.windows[1].rows == 19
+    }
+}
+
+test "keys go from window to window" {
+    // The windows are 3 and 2 on the left, one above the other, and 1 on the right.
+    let cases = [
+        ("", 3u64), ("<C-w>j", 2), ("<C-w>l", 1), ("<C-w>l<C-w>h", 3), ("<C-w>k", 3), ("<C-w>w", 2)
+        ("<C-w>W", 1), ("<C-w><C-w>", 2), ("<C-w>b", 1), ("<C-w>b<C-w>p", 3), ("<C-w>b<C-w>t", 3)
+    ]
+    provide { Plugins.Last } {
+        for (written, expected) in cases {
+            let editor = editor_after("<C-w>v<C-w>s$written")
+            assert (written.clone(), active_id(editor)) == (written.clone(), expected)
+        }
+    }
+}
+
+test "closing a window gives its room to the others, and the last one stays" {
+    provide { Plugins.Last } {
+        let editor = editor_after("<C-w>s<C-w>c")
+        assert editor.windows.len() == 1 && editor.windows[0].rows == 19
+        assert active_id(editor) == 1
+        editor.run("close")
+        assert editor.windows.len() == 1 && editor.message.starts_with("This is the last window")
+        editor.run("quit")
+        assert editor.quitting == .Now
+    }
+}
+
+test "a window with a text that isn't saved doesn't close" {
+    provide { Plugins.Last } {
+        let editor = editor_after(":new<CR>ihello<Esc>")
+        editor.run("quit")
+        assert editor.windows.len() == 2 && editor.message.starts_with("This text isn't saved.")
+        editor.run("quit!")
+        assert editor.windows.len() == 1 && editor.buffers.len() == 1
+        // The same text in two windows: one of them can close.
+        let twice = editor_after("ix<Esc><C-w>s")
+        twice.run("quit")
+        assert twice.windows.len() == 1 && twice.buffers[0].is_changed()
+    }
+}
+
+test "only the active window stays, and those with something to lose" {
+    provide { Plugins.Last } {
+        let editor = editor_after("<C-w>s:new<CR>ix<Esc><C-w>w<C-w>o")
+        assert editor.windows.len() == 2
+        editor.close_window(3, true)
+        assert editor.layout == .Window { id: 2 }
+    }
+}
+
+test "windows change their size" {
+    provide { Plugins.Last } {
+        let editor = editor_after("<C-w>v<C-w>|")
+        assert editor.windows[1].columns == 38 && editor.windows[0].columns == 2
+        for key in move vim.keys("<C-w>=<C-w><lt>") { editor.handle(.Key { key }) }
+        assert editor.windows[1].columns == 19 && editor.windows[0].columns == 21
+    }
+}
+
+test "opening a file that is open already shows the same text" {
+    provide { Plugins.Last } {
+        let editor = editor_after(":e a.txt<CR>")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("abc") })
+        editor.run("split")
+        editor.run("edit a.txt")
+        assert editor.buffers.len() == 1
+        editor.run("split b.txt")
+        editor.run("edit a.txt")
+        assert editor.buffers.len() == 1 && editor.windows.len() == 3
+    }
+}

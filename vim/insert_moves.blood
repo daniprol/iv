@@ -1,0 +1,64 @@
+/// Keys that move the cursor in Insert and Replace mode. There, it can also stand behind the last character.
+namespace vim
+
+priv fn insert_moves() -> Vec<Word> {
+    [
+        insert_move("<Left>", "Left.", { state, text =>
+            let head = cursor(state)
+            if is_line_start(text, head) { head } else { text.previous(head) }
+        })
+        insert_move("<Right>", "Right.", { state, text => after_character(text, cursor(state)) })
+        insert_move("<Up>", "Up.", { state, text => next_line(state, text, .Before, column_of(state, text)) })
+        insert_move("<Down>", "Down.", { state, text => next_line(state, text, .After, column_of(state, text)) })
+        insert_move("<C-g>k", "Up, to the column where you started to type.", { state, text => next_line(state, text, .Before, typing_column(state, text)) })
+        insert_move("<C-g>j", "Down, to the column where you started to type.", { state, text => next_line(state, text, .After, typing_column(state, text)) })
+        insert_move("<Home>", "To the start of the line.", { state, text => text.line_start(text.line_at(cursor(state))) })
+        insert_move("<End>", "To the end of the line.", { state, text => text.line_end(text.line_at(cursor(state))) })
+        insert_move("<S-Left>", "One word to the left.", { state, text => word_before(text, cursor(state), false) })
+        insert_move("<C-Left>", "One word to the left.", { state, text => word_before(text, cursor(state), false) })
+        insert_move("<S-Right>", "One word to the right.", { state, text => word_after(text, cursor(state), text_end(text), false) })
+        insert_move("<C-Right>", "One word to the right.", { state, text => word_after(text, cursor(state), text_end(text), false) })
+        insert_move("<C-Home>", "To the start of the text.", { _state, _text => 0 })
+        insert_move("<C-End>", "To the end of the text.", { _state, text => text_end(text) })
+    ]
+}
+
+/// `to` says where the cursor at work goes.
+priv fn insert_move(keys: str, about: str, to: fn(State, edit.Text) -> u64) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .InsertMove { to } }
+}
+
+/// The place in the line above or below. If there is none, the cursor stays where it is.
+priv fn next_line(state: State, text: edit.Text, side: Side, column: Column) -> u64 {
+    let line = text.line_at(cursor(state))
+    if line == (if side == .After { shown_lines(text) - 1 } else { 0 }) { return cursor(state) }
+    let next = if side == .After { line + 1 } else { line - 1 }
+    match column {
+        .End => text.line_end(next)
+        .Cell(cell) => text.line_start(next) + byte_at_cell(text.line(next), cell, state.options.tabstop)
+    }
+}
+
+/// The column where the text starts that was typed last.
+priv fn typing_column(state: State, text: edit.Text) -> Column {
+    let (cell, _) = cells_at(text, typed_from(state, text) ?? cursor(state), state.options.tabstop)
+    .Cell(cell)
+}
+
+priv fn move_while_typing(mut state: State, mut buffer: edit.Buffer, word: Word, to: fn(State, edit.Text) -> u64) -> Outcome {
+    // What was typed before can be undone on its own, and a count doesn't repeat it.
+    if state.insert.joins_move { state.insert.joins_move = false } else {
+        buffer.end_step()
+        state.insert = Insert { is_block: state.insert.is_block }
+    }
+    for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let column: Option<Column> = match word.keys {
+            "<Up>" | "<Down>" => .Some(column_of(state, buffer.text))
+            "<End>" => .Some(Column.End)
+            _ => .None
+        }
+        place_cursor(mut state, to(state, buffer.text))
+        if column is .Some(kept) { keep_column(mut state, kept) }
+        .Done
+    }
+}
