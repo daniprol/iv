@@ -1,0 +1,75 @@
+namespace workers
+
+/// Plays what the editor asks, and answers what the thread says to the last `FindColours`, as `Tone.Keyword:fn`.
+priv fn ask(language: str, text: str, edits: Vec<edit.Edit>) -> Vec<str> needs { parser.TreeSitter } {
+    let requests = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(requests)
+    let replies = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(replies)
+    let now = edit.Text.from_str(text)
+    let _ = requests.try_send(.FollowCode { buffer: 1, language: language.clone(), revision: 0, text: now.clone() })
+    let revision: u64 = 0
+    for edit in edits {
+        revision += 1
+        let _ = now.apply(edit)
+        let _ = requests.try_send(.Edited { buffer: 1, revision, edit: edit.clone() })
+    }
+    let _ = requests.try_send(.FindColours { window: 1, buffer: 1, start: 0, end: now.len() })
+    std.sync.Channel.close(requests)
+    read_code(requests, replies, { => })
+    let .Some(.ColoursFound { revision: seen, parts, .. }) = next_reply(replies) else { return ["no reply"] }
+    if seen != revision { return ["the wrong revision"] }
+    parts.map { part => "${part.tone}:${now.slice(part.start, part.end)}" }
+}
+
+test "code gets its colours" {
+    provide { parser.TreeSitter } {
+        assert ask("json", "[1, true]", []) == [
+            "Tone.Punctuation:[", "Tone.Number:1", "Tone.Punctuation:,", "Tone.Constant:true", "Tone.Punctuation:]"
+        ]
+        assert ask("nothing", "[1, true]", []) == ["no reply"]
+    }
+}
+
+test "the colours follow edits" {
+    provide { parser.TreeSitter } {
+        let edits: Vec<edit.Edit> = [edit.Edit.insert(1, "2,\n"), edit.Edit.delete(0, 1), edit.Edit.insert(0, "[")]
+        assert ask("json", "[1]", edits) == ["Tone.Punctuation:[", "Tone.Number:2", "Tone.Punctuation:,", "Tone.Number:1", "Tone.Punctuation:]"]
+    }
+}
+
+test "a language inside another one has its own colours" {
+    provide { parser.TreeSitter } {
+        assert ask("html", "<script>let a = 1</script>", []).contains("Tone.Keyword:let")
+        assert ask("markdown", "```js\nlet a = 1\n```\n", []).contains("Tone.Keyword:let")
+        assert ask("markdown", "> Some `code`\n> *here*\n", []).contains("Tone.Italic:here")
+        // Without the `>` of the quote, this is right. With it, it would be `1 > let b`.
+        let quoted = ask("markdown", "> ```js\n> let a = 1\n> let b = 2\n> ```\n", [])
+        assert quoted.filter({ part => part == "Tone.Keyword:let" }).len() == 2
+        assert !quoted.contains("Tone.Operator:>")
+    }
+}
+
+/// The same text must have the same colours, whether somebody typed it or opened it.
+test "after random edits the colours are those of a new tree" {
+    provide { parser.TreeSitter } {
+        let random = std.rand.seeded(7)
+        let start = "fn main() {\n    let a = \"b\"; // c\n}\n"
+        for _ in 0..30 {
+            let now = edit.Text.from_str(start)
+            let edits: Vec<edit.Edit> = []
+            for _ in 0..8 {
+                let place = random.below(now.len() + 1)
+                let added = ["\"", "x", "\n", "fn f() {}\n", "/*", "é", " "][random.below(7)].clone()
+                let end = std.num.min(place + random.below(4), now.len())
+                let change = edit.Change { start: now.boundary_before(place), end: now.boundary_before(end), added }
+                let edit = edit.Edit { changes: [change] }
+                let _ = now.apply(edit)
+                edits.push(move edit)
+            }
+            let colours = ask("rust", start, edits)
+            assert colours != ["no reply"]
+            assert colours == ask("rust", now.to_str(), [])
+        }
+    }
+}
