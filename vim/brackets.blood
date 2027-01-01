@@ -1,0 +1,114 @@
+/// Finds brackets that belong together, for `%`, `[(` and text objects such as `i(`.
+namespace vim
+
+/// Brackets in quotes don't count, and neither do those after a backslash, unless the search starts at such a place.
+@derive(Copy)
+priv struct BracketSearch {
+    open: u8
+    close: u8
+    /// Counts brackets in quotes too.
+    in_quotes: bool = false
+    /// Only counts brackets after a backslash.
+    escaped: bool = false
+}
+
+/// The other bracket, and whether it comes later in the text.
+priv fn partner(bracket: u8) -> Option<(u8, bool)> {
+    match bracket {
+        '(' => .Some((')', true))
+        '[' => .Some((']', true))
+        '{' => .Some(('}', true))
+        '<' => .Some(('>', true))
+        ')' => .Some(('(', false))
+        ']' => .Some(('[', false))
+        '}' => .Some(('{', false))
+        '>' => .Some(('<', false))
+        _ => .None
+    }
+}
+
+/// A search that starts at `position`.
+priv fn bracket_search(text: edit.Text, position: u64, open: u8, close: u8) -> BracketSearch {
+    let line = text.line_at(position)
+    let content = text.line(line)
+    let at = position - text.line_start(line)
+    let in_quotes = quoted_parts(content).any { part => part.0 < at && at < part.1 }
+    BracketSearch { open, close, in_quotes, escaped: is_escaped(content, at) }
+}
+
+/// The closing bracket after `position` that has no partner there.
+priv fn find_closing(text: edit.Text, position: u64, search: BracketSearch) -> Option<u64> {
+    let level: u64 = 0
+    for line in text.line_at(position)..text.line_count() {
+        let start = text.line_start(line)
+        let content = text.line(line)
+        for at in brackets_in(content, search) {
+            if start + at <= position { continue }
+            if content.byte(at) == search.open {
+                level += 1
+            } else if level == 0 {
+                return .Some(start + at)
+            } else {
+                level -= 1
+            }
+        }
+    }
+    .None
+}
+
+/// The opening bracket before `position` that has no partner there.
+priv fn find_opening(text: edit.Text, position: u64, search: BracketSearch) -> Option<u64> {
+    let level: u64 = 0
+    let line = text.line_at(position) + 1
+    while line > 0 {
+        line -= 1
+        let start = text.line_start(line)
+        let content = text.line(line)
+        let places = brackets_in(content, search)
+        while places.try_pop() is .Some(at) {
+            if start + at >= position { continue }
+            if content.byte(at) == search.close {
+                level += 1
+            } else if level == 0 {
+                return .Some(start + at)
+            } else {
+                level -= 1
+            }
+        }
+    }
+    .None
+}
+
+/// The places in a line of the brackets that count.
+priv fn brackets_in(line: str, search: BracketSearch) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for i in 0..line.len() {
+        let byte = line.byte(i)
+        if byte == search.open || byte == search.close { places.push(i) }
+    }
+    if places.is_empty() { return places }
+    let quoted: Vec<(u64, u64)> = if search.in_quotes { [] } else { quoted_parts(line) }
+    places.retain { at =>
+        // `'('` is a character of a program, and not a bracket.
+        let is_character = at > 0 && at + 1 < line.len() && line.byte(at - 1) == '\'' && line.byte(at + 1) == '\''
+        !is_character && is_escaped(line, at) == search.escaped && !quoted.any { part => part.0 < at && at < part.1 }
+    }
+    places
+}
+
+/// From quote to quote. If one has no partner, the quotes probably mean something else, so there are no parts.
+priv fn quoted_parts(line: str) -> Vec<(u64, u64)> {
+    let quotes: Vec<u64> = []
+    for i in 0..line.len() { if line.byte(i) == '"' && !is_escaped(line, i) { quotes.push(i) } }
+    if quotes.len() % 2 == 1 { return [] }
+    let parts: Vec<(u64, u64)> = []
+    for i in 0..quotes.len() / 2 { parts.push((quotes[2 * i], quotes[2 * i + 1])) }
+    parts
+}
+
+/// Whether there is an odd number of backslashes before this place.
+priv fn is_escaped(line: str, at: u64) -> bool {
+    let start = at
+    while start > 0 && line.byte(start - 1) == '\\' { start -= 1 }
+    (at - start) % 2 == 1
+}

@@ -1,0 +1,244 @@
+/// Reads what somebody types in Normal and Visual mode.
+///
+/// Vim's commands are small sentences: a register, a count, an operator, another count, a motion. Only
+/// the last word has to be there. In `"a2d3w`, the register is `a`, the count 2 times 3, the operator `d`
+/// and the motion `w`. After every key we read the sentence from the start, until it is complete.
+namespace vim
+
+/// A complete sentence.
+priv struct Command {
+    /// The name after `"`.
+    register: Option<str> = .None
+    count: Option<u64> = .None
+    operator: Option<Operator> = .None
+    /// People can choose the shape themselves, with `v`, `V` or `Ctrl-V` after an operator.
+    forced: Option<Shape> = .None
+    /// The last word.
+    word: Word
+    /// The character after words like `f`, `r` and `m`.
+    character: str = ""
+    /// The motion comes from `;` or `,`, and `word` is the `f` or the like that they stand for.
+    repeats_find: bool = false
+    /// All keys but the counts. The command `.` presses them again.
+    keys: Vec<Key> = []
+    /// Keys that are not for this command, because only they made clear where it ends: the `x` in `r<C-v>65x`.
+    rest: Vec<Key> = []
+}
+
+/// A word of the language. All of them are in `words.blood`.
+priv struct Word {
+    /// As people write them in settings, such as `gg` or `<C-a>`.
+    keys: str
+    /// For the help. Its first sentence is enough on its own.
+    about: str
+    takes: Takes = Takes.Nothing
+    means: Meaning
+}
+
+/// What has to follow a word, and ends up in `Command.character`.
+@derive(Copy, Eq, Show)
+priv enum Takes {
+    Nothing
+    /// One character, as after `f`. `Ctrl-V` and `Ctrl-K` can help to type it.
+    Character
+    /// The next key as it is, or the number of a character.
+    Literal
+    /// Two keys that make one character.
+    Digraph
+}
+
+priv enum Meaning {
+    Motion { motion: Motion }
+    Object { object: Object }
+    Operator { operator: Operator }
+    Action { action: Action }
+    /// Other keys that do the same: `x` is `dl`.
+    Short { keys: str }
+    /// An operator twice, such as `dd`. It works on whole lines.
+    Lines
+    /// Only while somebody types: says where the cursor goes.
+    InsertMove { to: fn(State, edit.Text) -> u64 }
+    /// Something about windows and not about text. The editor knows what it means.
+    Window
+}
+
+/// More keys have to follow.
+@derive(Copy)
+priv struct Unfinished { after_operator: bool }
+
+/// No command starts like this.
+@derive(Copy)
+priv struct NoCommand {}
+
+/// A larger count helps nobody, and could fill the memory.
+priv const LARGEST_COUNT: u64 = 9_999_999
+
+priv fn read_command(keys: Vec<Key>, is_visual: bool) -> Command fails { Unfinished, NoCommand } {
+    let reader = Reader { keys: keys.clone() }
+    let register: Option<str> = .None
+    let count: Option<u64> = .None
+    read_register_and_count(mut reader, mut register, mut count)?
+
+    let start = reader.at
+    let word = read_word(mut reader, if is_visual { visual_words() } else { normal_words() })?
+    if word.means is .Short(long) { return read_command(with_long_keys(keys, start, reader.at, long), is_visual)? }
+
+    let operator: Option<Operator> = .None
+    let forced: Option<Shape> = .None
+    if !is_visual && word.means is .Operator(found) {
+        operator = .Some(found.clone())
+        reader.after_operator = true
+        read_register_and_count(mut reader, mut register, mut count)?
+        while forced_shape(reader.peek()?) is .Some(shape) {
+            forced = .Some(shape)
+            reader.next()?
+            read_register_and_count(mut reader, mut register, mut count)?
+        }
+        let start = reader.at
+        word = read_word(mut reader, words_after(word.keys))?
+        if word.means is .Short(long) { return read_command(with_long_keys(keys, start, reader.at, long), is_visual)? }
+    }
+    if word.keys == "<C-w>" { read_register_and_count(mut reader, mut register, mut count)? }
+    if word.keys == "<C-w>" && reader.next()? == Key.new("g") { reader.next()? }
+    let character = read_argument(mut reader, word)?
+    let rest = keys.slice(reader.at, keys.len())
+    Command { register, count, operator, forced, word, character, keys: std.mem.take(mut reader.kept), rest }
+}
+
+/// `keys` with other ones in the place of those from `start` up to `end`.
+priv fn with_long_keys(keys: Vec<Key>, start: u64, end: u64, long: str) -> Vec<Key> {
+    let all = keys.slice(0, start)
+    all.append_move(vim.keys(long))
+    all.append_move(keys.slice(end, keys.len()))
+    all
+}
+
+/// Reads `"a` and numbers, in any order.
+priv fn read_register_and_count(
+    mut reader: Reader, mut register: Option<str>, mut count: Option<u64>,
+) fails { Unfinished } {
+    let number: Option<u64> = .None
+    loop {
+        let key = reader.peek()?
+        // A `0` alone is a motion, to the start of the line.
+        if digit(key) is .Some(next) && (next > 0 || number is .Some(_)) {
+            number = .Some(std.num.min((number ?? 0) * 10 + next, LARGEST_COUNT))
+            reader.at += 1
+        } else if key == Key.new("\"") {
+            reader.next()?
+            register = .Some(reader.next()?.name)
+        } else {
+            break
+        }
+    }
+    // `2d3w` deletes six words.
+    if number is .Some(new) { count = .Some(std.num.min((count ?? 1) * new, LARGEST_COUNT)) }
+}
+
+priv fn digit(key: Key) -> Option<u64> {
+    if key.ctrl || key.alt || key.name.len() != 1 { return .None }
+    let byte = key.name.byte(0)
+    if std.text.is_ascii_digit(byte) { .Some((byte - '0').to_u64()) } else { .None }
+}
+
+priv fn forced_shape(key: Key) -> Option<Shape> {
+    match key.written() {
+        "v" => .Some(.Characters)
+        "V" => .Some(.Lines)
+        "<C-v>" => .Some(.Block)
+        _ => .None
+    }
+}
+
+/// How far we have read.
+priv struct Reader {
+    keys: Vec<Key>
+    at: u64 = 0
+    /// What we have read, without the counts.
+    kept: Vec<Key> = []
+    after_operator: bool = false
+}
+
+priv fn Reader.peek(reader: Reader) -> Key fails { Unfinished } {
+    reader.keys.get(reader.at) catch { NotFound { .. } => fail Unfinished { after_operator: reader.after_operator } }
+}
+
+priv fn Reader.next(mut reader: Reader) -> Key fails { Unfinished } {
+    let key = reader.peek()?
+    reader.at += 1
+    reader.kept.push(key.clone())
+    key
+}
+
+/// Reads as many keys as it takes to find one of `words`.
+priv fn read_word(mut reader: Reader, words: Vec<Word>) -> Word fails { Unfinished, NoCommand } {
+    let typed = ""
+    loop {
+        typed.push(reader.next()?.written())
+        if words.find_index({ word => word.keys == typed }) is .Some(i) {
+            // `Ctrl-R` takes any character, but `Ctrl-R Ctrl-O` is a word of its own.
+            if words[i].takes == .Nothing { return words[i].clone() }
+            let longer = "$typed${reader.peek()?.written()}"
+            if words.find_index({ word => word.keys == longer }) is .None { return words[i].clone() }
+        } else if words.find_index({ word => word.keys.starts_with(typed) }) is .None {
+            fail NoCommand {}
+        }
+    }
+}
+
+/// Reads what has to follow a word.
+priv fn read_argument(mut reader: Reader, word: Word) -> str fails { Unfinished, NoCommand } {
+    match word.takes {
+        .Nothing => ""
+        .Character => read_character(mut reader)?
+        .Literal => read_literal(mut reader)?
+        .Digraph => digraph(reader.next()?.name, reader.next()?.name)
+    }
+}
+
+priv fn read_character(mut reader: Reader) -> str fails { Unfinished, NoCommand } {
+    let key = reader.next()?
+    match key.written() {
+        "<CR>" => "\n"
+        "<Tab>" => "\t"
+        "<C-v>" | "<C-q>" => read_literal(mut reader)?
+        "<C-k>" => digraph(reader.next()?.name, reader.next()?.name)
+        _ => key.character() ?? { fail NoCommand {} }
+    }
+}
+
+/// What follows `Ctrl-V`: any key, or the number of a character, such as `65`, `x41` or `u20ac`.
+priv fn read_literal(mut reader: Reader) -> str fails { Unfinished } {
+    let first = reader.next()?
+    if first.ctrl || first.alt { return control_character(first) ?? "" }
+    let (base, length): (u32, u64) = match first.name {
+        "o" | "O" => (8, 3)
+        "x" | "X" => (16, 2)
+        "u" => (16, 4)
+        "U" => (16, 8)
+        _ => (10, 3)
+    }
+    let number: u32 = 0
+    let digits: u64 = 0
+    if base == 10 {
+        let .Some(digit) = digit(first) else { return control_character(first) ?? "" }
+        number = digit.to_u32()
+        digits = 1
+    }
+    while digits < length {
+        let .Some(digit) = digit_in(reader.peek()?, base) else { break }
+        // 255 is the largest number with three digits.
+        if base == 10 && number * 10 + digit > 255 { break }
+        number = number * base + digit
+        digits += 1
+        reader.next()?
+    }
+    if digits == 0 || number > 0x10ffff || number >= 0xd800 && number < 0xe000 { "" } else { std.text.from_scalar(number) }
+}
+
+priv fn digit_in(key: Key, base: u32) -> Option<u32> {
+    if key.ctrl || key.alt || key.name.len() != 1 { return .None }
+    let byte = std.text.ascii_lower(key.name.byte(0))
+    let value: u32 = if std.text.is_ascii_digit(byte) { (byte - '0').to_u32() } else if byte >= 'a' && byte <= 'f' { (byte - 'a').to_u32() + 10 } else { 99 }
+    if value < base { .Some(value) } else { .None }
+}
