@@ -1,0 +1,158 @@
+/// The colours of code in a window.
+///
+/// A worker keeps a tree of each text, and finds out what each part is. It only does so for what a window shows,
+/// and a little above and below. Until it has answered, `quick.blood` guesses.
+///
+/// 1. `view` draws a window, and calls `want_colours` with what is visible.
+/// 2. That becomes a request, unless the worker has been asked already.
+/// 3. The reply goes into the window. While somebody types, the colours move along with the text.
+namespace iv
+
+/// What the parts of a text mean, as far as the worker has told us.
+pub struct Colours {
+    /// Between these positions we know it.
+    start: u64 = 0
+    end: u64 = 0
+    /// In the order of the text. They don't overlap.
+    parts: Vec<ColouredPart> = []
+    /// What we have asked for last.
+    asked: Option<AskedColours> = .None
+}
+
+/// From position `start` up to `end`. What has no tone is left out.
+@derive(Copy, Eq, Show)
+pub struct ColouredPart { pub start: u64, pub end: u64, pub tone: Tone }
+
+@derive(Copy, Eq)
+priv struct AskedColours { revision: u64, start: u64, end: u64 }
+
+/// Somebody who opens a file with one long line must not wait for the colours of all of it.
+priv const MOST_COLOURED: u64 = 100_000
+/// The worker doesn't read texts that are larger, because its tree takes about ten times as much memory.
+priv const LARGEST_TREE: u64 = 20_000_000
+
+/// Asks for the colours of a text from `start` to `end`, if nobody has yet.
+pub fn Editor.want_colours(mut editor: Editor, window: u64, start: u64, end: u64) {
+    let Window { id, buffer, rows, .. } = editor.windows[window]
+    let .Some(index) = editor.index_of(buffer) else { return }
+    if editor.buffers[index].loading { return }
+    let revision = editor.buffers[index].revision
+    let visible = AskedColours { revision, start, end: std.num.min(end, start + MOST_COLOURED) }
+    if editor.windows[window].colours.asked is .Some(asked) {
+        if asked.revision == revision && asked.start <= visible.start && visible.end <= asked.end { return }
+    }
+    if !follow_code(mut editor, index) { return }
+    let wanted = with_room(editor.buffers[index].text, visible, rows)
+    editor.windows[window].colours.asked = .Some(wanted)
+    editor.requests.push(.FindColours { window: id, buffer, start: wanted.start, end: wanted.end })
+}
+
+/// Gives the worker a copy of the text, unless it has one. Answers false if there is no language or too much text.
+priv fn follow_code(mut editor: Editor, index: u64) -> bool {
+    let buffer = editor.buffers[index].id
+    let .Some(language) = editor.filetype(buffer) else { return false }
+    for code in editor.followed_code { if code.buffer == buffer && code.language == language { return true } }
+    if editor.buffers[index].text.len() > LARGEST_TREE { return false }
+    forget_code(mut editor, buffer)
+    editor.followed_code.push(FollowedCode { buffer, language: language.clone() })
+    let revision = editor.buffers[index].revision
+    let text = editor.buffers[index].text.clone()
+    editor.requests.push(.FollowCode { buffer, language, revision, text })
+    true
+}
+
+/// A text of which the worker has a copy.
+@derive(Eq)
+priv struct FollowedCode { buffer: u64, language: str }
+
+/// The next time that somebody needs colours, the worker gets the text again.
+priv fn forget_code(mut editor: Editor, buffer: u64) {
+    editor.followed_code.retain { code => code.buffer != buffer }
+    for window in mut editor.windows { if window.buffer == buffer { window.colours = Colours {} } }
+}
+
+/// As many lines more, above and below, as the window has rows. Then the colours are there when somebody scrolls.
+priv fn with_room(text: edit.Text, visible: AskedColours, rows: u64) -> AskedColours {
+    let first = text.line_at(visible.start)
+    let last = text.line_at(visible.end)
+    let start = text.line_start(first - std.num.min(first, rows))
+    let end = text.line_end(last + rows)
+    if end - start > MOST_COLOURED { visible } else { AskedColours { revision: visible.revision, start, end } }
+}
+
+/// The worker has answered. Its text may be older than ours.
+priv fn take_colours(
+    mut editor: Editor, window: u64, buffer: u64, revision: u64, start: u64, end: u64, parts: Vec<ColouredPart>,
+) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let .Some(shown) = editor.window_index(window) else { return }
+    if editor.windows[shown].buffer != buffer { return }
+    let open = editor.buffers[index]
+    let .Some(new_start) = open.position_now(start, revision, .Before) else { return }
+    let .Some(new_end) = open.position_now(end, revision, .After) else { return }
+    let new_parts: Vec<ColouredPart> = []
+    for part in parts {
+        let .Some(part_start) = open.position_now(part.start, revision, .After) else { return }
+        let .Some(part_end) = open.position_now(part.end, revision, .After) else { return }
+        if part_start < part_end { new_parts.push(ColouredPart { start: part_start, end: part_end, tone: part.tone }) }
+    }
+    let asked = editor.windows[shown].colours.asked
+    editor.windows[shown].colours = Colours { start: new_start, end: new_end, parts: move new_parts, asked }
+}
+
+/// Moves the colours along with an edit. What somebody types at the end of a word looks like that word, until the worker
+/// knows better.
+priv fn move_colours(mut colours: Colours, moves: edit.Moves) {
+    colours.start = moves.position(colours.start, .Before)
+    colours.end = moves.position(colours.end, .After)
+    for part in mut colours.parts {
+        part.start = moves.position(part.start, .After)
+        part.end = moves.position(part.end, .After)
+    }
+    colours.parts.retain { part => part.start < part.end }
+}
+
+/// What the parts of some lines mean, for each of them: those from `first` up to `end`. Uses what the worker has
+/// told, and guesses where it hasn't.
+pub fn Editor.code_highlights(editor: Editor, window: Window, first: u64, end: u64) -> Vec<Vec<Highlight>> {
+    let .Some(index) = editor.index_of(window.buffer) else { return [] }
+    let .Some(language) = editor.filetype(window.buffer) else { return [] }
+    let text = editor.buffers[index].text
+    let colours = window.colours
+    let start = text.line_start(first)
+    let last = text.line_end(std.num.max(end, 1) - 1)
+    let is_known = colours.start <= start && std.num.min(last, start + MOST_COLOURED) <= colours.end
+    if !is_known { return quick_highlights(language, text, first, end) }
+    let all: Vec<Vec<Highlight>> = []
+    // The parts are sorted, so each line goes on where the one before it has stopped.
+    let next = first_part_after(colours.parts, start)
+    for line in first..end {
+        let line_start = text.line_start(line)
+        let line_end = text.line_end(line)
+        let highlights: Vec<Highlight> = []
+        while next < colours.parts.len() && colours.parts[next].start < line_end {
+            let ColouredPart { start, end, tone } = colours.parts[next]
+            if end > line_start {
+                highlights.push(Highlight {
+                    line, start: std.num.max(start, line_start) - line_start, end: std.num.min(end, line_end) - line_start, tone
+                })
+            }
+            // A comment over several lines is a part of the next line too.
+            if end > line_end { break }
+            next += 1
+        }
+        all.push(move highlights)
+    }
+    all
+}
+
+/// The index of the first part that ends after `position`. Halves the list until one is left.
+priv fn first_part_after(parts: Vec<ColouredPart>, position: u64) -> u64 {
+    let low: u64 = 0
+    let high = parts.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if parts[middle].end <= position { low = middle + 1 } else { high = middle }
+    }
+    low
+}
