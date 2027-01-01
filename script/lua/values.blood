@@ -12,6 +12,8 @@ priv enum Item {
     Event { event: EventTable }
     Ran { ran: RanTable }
     Ranges { all: Vec<(u64, u64)> }
+    Texts { all: Vec<str> }
+    Numbers { all: Vec<u64> }
     Number { number: u64 }
 }
 
@@ -38,6 +40,8 @@ priv fn item_to_lua(item: Item, mut heap: luna.Heap) -> luna.Value fails { luna.
         .Event { event } => luna.ToLua.to_lua(event, mut heap)?
         .Number { number } => luna.ToLua.to_lua(number, mut heap)?
         .Ranges { all } => luna.ToLua.to_lua(all, mut heap)?
+        .Texts { all } => luna.ToLua.to_lua(all, mut heap)?
+        .Numbers { all } => luna.ToLua.to_lua(all, mut heap)?
         .Ran { ran } => luna.ToLua.to_lua(ran, mut heap)?
     }
 }
@@ -52,8 +56,15 @@ priv fn values_of(given: Given, buffer_kind: u32) -> Values {
         .Picked { all } => if all.is_empty() { [.Nil] } else {
             [.Ranges { all: all.map { part => (part.start, part.end) } }, .Text { text: name_of_shape(all[0].shape) }]
         }
-        // Lua counts from 1.
-        .Chosen { place } => if place is .Some(number) { [.Number { number: number + 1 }] } else { [.Nil] }
+        .Lines { lines } => [.Texts { all: lines.clone() }]
+        .PickerUsed { how } => match how {
+            .ItemsWanted { list, query } => [.Text { text: "items" }, .Number { number: list }, .Text { text: query.clone() }]
+            .PreviewWanted { item } => [.Text { text: "preview" }, .Number { number: item.number }]
+            .Chosen { items, keys, query } => {
+                [.Text { text: "chosen" }, .Numbers { all: items.map { item => item.number } }, .Text { text: keys.clone() }, .Text { text: query.clone() }]
+            }
+            .Closed => []
+        }
         .JobResult { result } => match result {
             .Text { text } => [.Text { text: text.clone() }]
             .Written => [.Yes]
@@ -98,6 +109,8 @@ priv fn texts(mut vm: luna.Vm<World>, argument: u64) -> Vec<str> fails { luna.Er
     [text]
 }
 
+priv fn is_function(value: luna.Value) -> bool { value is .Function(_) | .Native(_) }
+
 /// Keeps a Lua function that is an argument. Answers its number.
 priv fn keep_function(mut vm: luna.Vm<World>, argument: u64) -> u64 fails { luna.Error } {
     let function: luna.Value = vm.arg(argument)?
@@ -106,7 +119,7 @@ priv fn keep_function(mut vm: luna.Vm<World>, argument: u64) -> u64 fails { luna
 
 /// The same for a function that stands in a table, which is argument `argument`.
 priv fn keep_value(mut vm: luna.Vm<World>, argument: u64, function: luna.Value) -> u64 fails { luna.Error } {
-    if !(function is .Function(_) | .Native(_)) { fail vm.bad_argument(argument, "function expected") }
+    if !is_function(function) { fail vm.bad_argument(argument, "function expected") }
     let pin = vm.pin(function)
     vm.world.functions.push(pin)
     vm.world.functions.len() - 1

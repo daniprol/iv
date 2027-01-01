@@ -16,7 +16,7 @@ end, { desc = "Sort the selected lines" })
 
 Write `require("sort")` in your `init.lua`, and `<Space>s` sorts what you have selected. One `u` undoes it.
 
-Three plugins to read and to use: [comment](../../lua/plugins/comment.lua), [surround](../../lua/plugins/surround.lua) and [autopairs](../../lua/plugins/autopairs.lua).
+Four plugins to read and to use: [comment](../../lua/plugins/comment.lua), [surround](../../lua/plugins/surround.lua), [autopairs](../../lua/plugins/autopairs.lua) and [commits](../../lua/plugins/commits.lua).
 
 ## The text
 
@@ -50,8 +50,10 @@ end, { desc = "Shows the branch of git." })
 | `iv.run({ program, argument, .. })` | The end of a program. Its result has `code`, `output` and `error_output` |
 | `iv.fs.read(path)`, `iv.fs.write(path, text)` | A file |
 | `iv.key()` | The next key |
-| `iv.picker.choose(title, texts)` | What somebody chooses from a [list](picker.md) |
+| `iv.picker.choose(title, items)` | What somebody chooses from a [list](own-picker.md) |
 | `iv.motion()` | A motion such as `w` or `ip`, as `d` does |
+
+For a program that writes much or runs long, `iv.run({ .. }, { on_lines = function(lines) .. end })` gives you its lines while it runs.
 
 When something goes wrong, `iv.run` and `iv.fs` answer `nil` and the reason.
 

@@ -11,7 +11,7 @@ priv fn picker_boxes(mut editor: iv.Editor, column_width: f64, measure: str -> f
         picker_places(editor.columns, screen_rows, editor.picker.has_preview())
     }
     if places.list.columns <= SIDES || places.list.rows <= ENDS + rows_above(places.list) { return [] }
-    follow_selected(mut editor.picker, places.list.rows - ENDS - rows_above(places.list))
+    follow_selected(mut editor.picker, rows_of_list(editor.picker, places.list))
     let boxes: Vec<BoxPicture> = [list_box(editor.picker, places.list, column_width, measure)]
     if places.preview is .Some(place) {
         follow_line(mut editor.picker, place.rows - ENDS)
@@ -27,6 +27,11 @@ priv const ROWS_FOR_LINE: u64 = 9
 
 /// The row where somebody types, and a line below it.
 priv fn rows_above(list: BoxPlace) -> u64 { if list.rows < ROWS_FOR_LINE { 1 } else { 2 } }
+
+/// The row with the keys that only this picker has.
+priv fn rows_below(picker: iv.Picker, list: BoxPlace) -> u64 { if picker.keys.is_empty() || list.rows < ROWS_FOR_LINE { 0 } else { 1 } }
+
+priv fn rows_of_list(picker: iv.Picker, list: BoxPlace) -> u64 { list.rows - ENDS - rows_above(list) - rows_below(picker, list) }
 
 priv struct PickerPlaces { list: BoxPlace, preview: Option<BoxPlace> }
 
@@ -86,7 +91,7 @@ priv fn follow_line(mut picker: iv.Picker, height: u64) {
 priv fn list_box(picker: iv.Picker, place: BoxPlace, column_width: f64, measure: str -> f64) -> BoxPicture {
     let width = (place.columns - SIDES).to_f64() * column_width
     let above = rows_above(place)
-    let end = std.num.min(picker.top + place.rows - ENDS - above, picker.results.len())
+    let end = std.num.min(picker.top + rows_of_list(picker, place), picker.results.len())
     let rows: Vec<Row> = [prompt_row(picker, width, column_width, measure)]
     if above > 1 { rows.push(Row { line: 0, start: 0, spans: [] }) }
     if picker.results.is_empty() {
@@ -96,6 +101,11 @@ priv fn list_box(picker: iv.Picker, place: BoxPlace, column_width: f64, measure:
         let list = item_lines(picker, picker.results.slice(picker.top, end), width, column_width, measure)
         rows.append_move(box_rows(list, width, column_width, measure))
     }
+    if rows_below(picker, place) > 0 {
+        // It stands at the lower end, whatever the list has.
+        for _ in rows.len()..place.rows - ENDS - 1 { rows.push(Row { line: 0, start: 0, spans: [] }) }
+        rows.push(keys_row(picker, width, measure))
+    }
     let selected_row: Option<u64> = if picker.results.is_empty() { .None } else { .Some(above + picker.selected - picker.top) }
     BoxPicture {
         place, title: start_of(picker.title, width, measure), rows, selected_row
@@ -103,11 +113,26 @@ priv fn list_box(picker: iv.Picker, place: BoxPlace, column_width: f64, measure:
     }
 }
 
+/// The keys that only this picker has, and what they do. Those that don't fit stay away.
+priv fn keys_row(picker: iv.Picker, width: f64, measure: str -> f64) -> Row {
+    let row = Row { line: 0, start: 0, spans: [] }
+    let x = 0.0
+    for key in picker.keys {
+        let text = "${key.keys} ${key.description}   "
+        if x + measure(text.trim()) > width { return row }
+        row.spans.push(Span { x, text: key.keys.clone(), tone: .Plain })
+        row.spans.push(Span { x: x + measure("${key.keys} "), text: key.description.clone(), tone: .Comment })
+        x += measure(text)
+    }
+    row
+}
+
 /// What stands in place of an empty list. Nothing while we are still searching.
 priv fn why_empty(picker: iv.Picker) -> str {
     let wants_words = picker.source is .Text { .. } && picker.query.trim().is_empty()
     if wants_words { return "Type a word that is in the text." }
     if picker.progress != .Done { return "" }
+    if picker.source is .Searched { .. } { return if picker.query.is_empty() { "Type what you are looking for." } else { "Nothing matches." } }
     if picker.total == 0 { "There is nothing here." } else { "Nothing matches." }
 }
 
@@ -134,7 +159,8 @@ priv fn count_text(picker: iv.Picker) -> str {
             "${picker.matching}$plus in ${picker.total} files$more"
         }
         .Help { .. } => if picker.query.trim().is_empty() { "" } else { "${picker.matching} found" }
-        .Files { .. } | .List { .. } | .Projects | .Recent => "${picker.matching} of ${picker.total}$more"
+        .Searched { .. } => "${picker.matching}${if picker.matching >= iv.MOST_RESULTS { "+" } else { "" }} found$more"
+        .Files { .. } | .List { .. } | .Brought { .. } | .Projects | .Recent => "${picker.matching} of ${picker.total}$more"
     }
 }
 
