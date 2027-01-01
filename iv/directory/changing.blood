@@ -3,8 +3,9 @@
 /// 1. Somebody calls `change_files` with some steps, and the workers look whether they can work.
 /// 2. A box shows what would happen. Until somebody presses `y`, nothing has. Only one step that loses nothing, such as another name for
 ///    a file, happens without the question: somebody has just typed it, and can take it back.
-/// 3. The workers do all of it, or nothing.
-/// 4. Open files with new names learn where they are now. `take_back_files` does the opposite of the last steps, in the same way.
+/// 3. If files get another name or place, a language server says what has to change in others, such as imports.
+/// 4. The workers do all of it, or nothing.
+/// 5. `following.blood` tells everybody where the files are now, and changes what the server has said. `take_back_files` does the opposite of the last steps, in the same way.
 namespace iv
 
 pub struct FileChanges {
@@ -29,10 +30,12 @@ priv struct PlannedChange {
     /// The first step that the box shows.
     top: u64 = 0
     stage: ChangeStage = ChangeStage.Checking
+    /// What has to change in other files.
+    mentions: Answer = Answer.Nothing
 }
 
 @derive(Copy, Eq, Show)
-priv enum ChangeStage { Checking, Asking, Working }
+priv enum ChangeStage { Checking, Asking, AskingServers, Working }
 
 /// `trashed` says where deleted files are now.
 priv struct DoneChange { folder: str, steps: Vec<WantedStep>, trashed: Vec<Moved> }
@@ -72,7 +75,7 @@ pub fn Editor.take_back_files(mut editor: Editor) {
 }
 
 priv fn ask_to_change(mut editor: Editor, folder: str, steps: Vec<WantedStep>, in_trash: Set<str>, is_undo: bool) {
-    if editor.file_changes.waiting is .Some(waiting) && waiting.stage == .Working {
+    if editor.file_changes.waiting is .Some(waiting) && (waiting.stage is .AskingServers | .Working) {
         editor.show_problem("iv is still busy with the files that you have changed before.")
         return
     }
@@ -101,11 +104,14 @@ priv fn show_checked_steps(mut editor: Editor, question: u64, details: Vec<str>,
     if waiting.question != question { return }
     if problem is .Some(text) {
         stop_changing(mut editor)
+        stay_open(mut editor)
         editor.show_problem(text)
         return
     }
     if is_harmless(waiting.plan) { return do_plan(mut editor, waiting) }
     editor.file_changes.waiting = .Some(PlannedChange { details: details.clone(), stage: .Asking, ..waiting })
+    // Somebody has to read it, so iv can't end now.
+    stay_open(mut editor)
     show_plan(mut editor)
 }
 
@@ -136,14 +142,32 @@ priv fn press_on_plan(mut editor: Editor, input: Input) -> bool {
     true
 }
 
+/// Somebody has said yes, or didn't have to.
 priv fn do_plan(mut editor: Editor, waiting: PlannedChange) {
+    editor.close_box(PLAN_BOX)
+    if !waiting.plan.steps.any({ wanted => wanted.step is .Move { .. } }) || !editor.buffers.any({ buffer => editor.has_server(buffer.id) }) {
+        return do_steps(mut editor, waiting)
+    }
+    editor.message = "Looking for what mentions ${if waiting.plan.steps.len() == 1 { "this name" } else { "these names" }} …"
+    editor.requests.push(.AskMoves { question: waiting.question, steps: waiting.plan.steps.clone() })
+    editor.file_changes.waiting = .Some(PlannedChange { stage: .AskingServers, ..waiting.clone() })
+}
+
+/// A language server has said what mentions the files, or there is none.
+priv fn take_mentions(mut editor: Editor, question: u64, answer: Answer) {
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return }
+    if waiting.question != question || waiting.stage != .AskingServers { return }
+    do_steps(mut editor, PlannedChange { mentions: answer.clone(), ..waiting })
+}
+
+priv fn do_steps(mut editor: Editor, waiting: PlannedChange) {
     let steps = only_steps(waiting.plan)
     if file_being_saved(editor, steps) is .Some(path) {
         stop_changing(mut editor)
+        stay_open(mut editor)
         editor.show_problem("${short_name(path)} is being saved right now. Try again.")
         return
     }
-    editor.close_box(PLAN_BOX)
     editor.requests.push(.DoSteps { question: waiting.question, steps, to_trash: waiting.to_trash })
     editor.file_changes.waiting = .Some(PlannedChange { stage: .Working, ..waiting.clone() })
 }
@@ -167,12 +191,14 @@ priv fn finish_changes(mut editor: Editor, question: u64, trashed: Vec<Moved>, p
     if waiting.question != question { return }
     stop_changing(mut editor)
     if problem is .Some(text) {
+        stay_open(mut editor)
         editor.show_problem(text)
         return
     }
     let moves: Vec<Moved> = []
     for wanted in waiting.plan.steps { if wanted.step is .Move { from, to } { moves.push(Moved { from: from.clone(), to: to.clone() }) } }
     follow_moved_files(mut editor, moves)
+    if !moves.is_empty() { editor.requests.push(.TellMoves { steps: waiting.plan.steps.clone() }) }
     if waiting.is_undo {
         editor.file_changes.done.truncate(editor.file_changes.done.len() - 1)
     } else {
@@ -180,40 +206,9 @@ priv fn finish_changes(mut editor: Editor, question: u64, trashed: Vec<Moved>, p
     }
     editor.message = summary(waiting.plan, true)
     follow_changes(mut editor, waiting.plan.steps, moves, waiting.is_undo)
+    change_mentions(mut editor, waiting.mentions, moves, summary(waiting.plan, true))
+    quit_if_saved(mut editor)
 }
 
-/// Open files whose path is another one now.
-priv fn follow_moved_files(mut editor: Editor, moves: Vec<Moved>) {
-    let paths = new_paths(moves)
-    for i in 0..editor.buffers.len() {
-        let .Some(old) = editor.buffers[i].path.clone() else { continue }
-        let .Some(path) = paths.of(old) else { continue }
-        let buffer = editor.buffers[i].id
-        editor.buffers[i].path = .Some(path.clone())
-        editor.requests.push(.FileMoved { buffer, path })
-        remember_marks(mut editor, editor.vim.file_marks_in(buffer))
-        // Its recovery file has the old path.
-        if editor.buffers[i].is_changed() { keep_text(mut editor, i) }
-        editor.events.push(.Opened { buffer })
-    }
-    for file in mut editor.recent_files { if paths.of(file) is .Some(path) { file = path } }
-}
-
-/// Where paths have gone. What is in a folder goes with it.
-priv struct NewPaths { by_old: Map<str, str> = Map.new() }
-
-priv fn new_paths(moves: Vec<Moved>) -> NewPaths {
-    let paths = NewPaths {}
-    for moved in moves { paths.by_old.insert(moved.from.clone(), moved.to.clone()) }
-    paths
-}
-
-/// Nothing if it is where it was.
-pub fn NewPaths.of(paths: NewPaths, path: str) -> Option<str> {
-    let folder = path.clone()
-    while !folder.is_empty() && folder != "/" {
-        if paths.by_old.lookup(folder) is .Some(now) { return .Some("$now${path[folder.len()..path.len()]}") }
-        folder = std.path.parent(folder) ?? ""
-    }
-    .None
-}
+/// Whether iv should stay until the files have changed. While a list waits for a yes, it's up to somebody else.
+priv fn is_changing_files(editor: Editor) -> bool { editor.file_changes.waiting is .Some(waiting) && waiting.stage != .Asking }

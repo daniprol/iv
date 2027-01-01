@@ -262,3 +262,64 @@ test "answers itself if a server has told everything already" {
         assert all[1] is .Completion { completion } && completion.label == "return"
     }
 }
+
+priv const FOLLOWS_GO: str = "{\"filters\":[{\"pattern\":{\"glob\":\"**/*.go\"}}]}"
+
+/// The server asks for everything about files that move.
+priv fn servers_that_follow() -> Servers needs { std.sys.Fs } {
+    let servers = servers_for("one\n", "{\"textDocumentSync\":2,\"workspace\":{\"fileOperations\":{\"willRename\":$FOLLOWS_GO,\"didRename\":$FOLLOWS_GO}}}")
+    let _ = sent(mut servers)
+    servers
+}
+
+priv fn move_of(from: str) -> Vec<iv.WantedStep> { [iv.WantedStep { step: .Move { from: from.clone(), to: "/work/new.go" } }] }
+
+priv fn answers_about_moves(mut servers: Servers) -> Vec<iv.Answer> {
+    let all: Vec<iv.Answer> = []
+    for reply in move std.mem.take(mut servers.replies) { if reply is .MovesAnswered { question: 9, answer } { all.push(answer.clone()) } }
+    all
+}
+
+test "a server says what has to change before a file moves, and hears of it afterwards" {
+    provide { std.sys.MemFs } {
+        let servers = servers_that_follow()
+        take_request(mut servers, .AskMoves { question: 9, steps: move_of("/work/old.go") })
+        let (methods, text) = sent(mut servers)
+        assert methods == ["workspace/willRenameFiles"] && text.contains("\"oldUri\":\"file:///work/old.go\"")
+        let range = "{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":3}}"
+        say(mut servers, "{\"id\":2,\"result\":{\"changes\":{\"file:///work/main.go\":[{\"range\":$range,\"newText\":\"two\"}]}}}")
+        let .Edits { files } = answers_about_moves(mut servers)[0] else { assert false }
+        assert files.len() == 1 && files[0].buffer == .Some(2) && files[0].edit.changes[0].added == "two"
+        take_request(mut servers, .TellMoves { steps: move_of("/work/old.go") })
+        assert sent(mut servers).0 == ["workspace/didRenameFiles"]
+    }
+}
+
+test "files that no server cares about move at once" {
+    provide { std.sys.MemFs } {
+        let servers = servers_that_follow()
+        for path in ["/work/notes.txt", "/elsewhere/a.go"] {
+            take_request(mut servers, .AskMoves { question: 9, steps: move_of(path) })
+            let .Nothing = answers_about_moves(mut servers)[0] else { assert false }
+            take_request(mut servers, .TellMoves { steps: move_of(path) })
+            assert sent(mut servers).0.is_empty()
+        }
+    }
+}
+
+test "a server that is slow or ends doesn't keep a file where it is" {
+    provide { std.sys.MemFs } {
+        let servers = servers_that_follow()
+        take_request(mut servers, .AskMoves { question: 9, steps: move_of("/work/old.go") })
+        servers.now_ms += MOVES_LIMIT_MS
+        make_servers_work(mut servers)
+        let .Failed { problem } = answers_about_moves(mut servers)[0] else { assert false }
+        assert problem == "gopls hasn't answered for 3 seconds."
+        // Its answer comes too late.
+        say(mut servers, "{\"id\":2,\"result\":null}")
+        assert answers_about_moves(mut servers).is_empty()
+        take_request(mut servers, .AskMoves { question: 9, steps: move_of("/work/old.go") })
+        take_end(mut servers, 0)
+        let .Failed { .. } = answers_about_moves(mut servers)[0] else { assert false }
+    }
+}

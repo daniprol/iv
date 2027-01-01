@@ -1,0 +1,67 @@
+/// Files that get another name or another place. Before that, a server can say what has to change in other files, such as imports.
+/// Afterwards it wants to know that it has happened.
+namespace lsp
+
+/// Files that a server wants to hear of.
+@derive(Eq, Show)
+pub struct FileFilter {
+    /// Such as `**/*.{ts,js}`, for the whole path.
+    pub glob: str
+    /// `file` or `folder`. Nothing means both.
+    pub matches: Option<str>
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct MovedFile { pub old_uri: str, pub new_uri: str }
+
+@derive(std.Json)
+priv struct MovedFiles { files: Vec<MovedFile> }
+
+/// The answer is for `read_project_edit`. Its addresses are those from before.
+pub fn ask_moves(id: u64, files: Vec<MovedFile>) -> str {
+    question(id, "workspace/willRenameFiles", std.json.encode(MovedFiles { files: files.clone() }))
+}
+
+pub fn moved(files: Vec<MovedFile>) -> str { news("workspace/didRenameFiles", std.json.encode(MovedFiles { files: files.clone() })) }
+
+pub fn FileFilter.fits(filter: FileFilter, path: str, is_folder: bool) -> bool {
+    if filter.matches is .Some(kind) && is_folder != (kind == "folder") { return false }
+    choices(filter.glob).any { glob => fits_glob(glob, path) }
+}
+
+/// All patterns that one with braces stands for: `a.{ts,js}` is `a.ts` or `a.js`.
+priv fn choices(glob: str) -> Vec<str> {
+    let start = glob.find("{") ?? { return [glob.clone()] }
+    let length = glob[start..glob.len()].find("}") ?? { return [glob.clone()] }
+    let all: Vec<str> = []
+    let inside = glob[start + 1..start + length].clone()
+    for choice in inside.split(",") {
+        all.append_cloned(choices("${glob[0..start]}$choice${glob[start + length + 1..glob.len()]}"))
+    }
+    all
+}
+
+/// `**` stands for anything, `*` for anything in one folder, and `?` for one character.
+priv fn fits_glob(glob: str, path: str) -> bool {
+    if glob.is_empty() { return path.is_empty() }
+    if glob.starts_with("**") {
+        // `**/a` is also `a` itself.
+        if glob.starts_with("**/") && fits_glob(glob[3..glob.len()], path) { return true }
+        return fits_somewhere(glob[2..glob.len()], path, true)
+    }
+    if glob.starts_with("*") { return fits_somewhere(glob[1..glob.len()], path, false) }
+    if path.is_empty() { return false }
+    let length = std.text.scalar_len(path.byte(0))
+    if glob.starts_with("?") { return path[0..length] != "/" && fits_glob(glob[1..glob.len()], path[length..path.len()]) }
+    glob.starts_with(path[0..length]) && fits_glob(glob[length..glob.len()], path[length..path.len()])
+}
+
+/// Whether the rest of a pattern fits after some of the path.
+priv fn fits_somewhere(rest: str, path: str, over_folders: bool) -> bool {
+    for skipped in 0..=path.len() {
+        if path.is_char_boundary(skipped) && fits_glob(rest, path[skipped..path.len()]) { return true }
+        if skipped < path.len() && path.byte(skipped) == '/' && !over_folders { return false }
+    }
+    false
+}
