@@ -9,6 +9,9 @@ pub struct Engine {
     priv waiting: Vec<WaitingScript> = []
     /// Files that the engine itself reads or writes.
     priv files: Vec<FileJob> = []
+    priv settings_are_done: bool = false
+    /// The settings of the project, if they were there before yours were done.
+    priv project_source: Option<str> = .None
     /// Jobs of scripts that were forgotten. Nobody wants their results any more.
     priv forgotten: Vec<u64> = []
     /// Somebody has typed `:reload`, and wants to know when it's done.
@@ -43,13 +46,29 @@ priv enum Next {
 /// How often scripts may cause each other to run before we stop them, as two commands do that call each other.
 priv const MAX_ROUNDS: u64 = 1000
 
-/// Gets Lua ready, and asks the workers for the settings. `run_calls` runs them when they are there.
-pub fn Engine.start(move folders: Folders, mut editor: iv.Editor) -> Engine {
+/// The settings that the workers are reading.
+pub struct SettingsJobs { priv yours: u64, priv project: u64 }
+
+/// Asks the workers for the settings. Do this before `Engine.start`: they can read while Lua gets ready.
+pub fn ask_for_settings(folders: Folders, mut editor: iv.Editor) -> SettingsJobs {
+    SettingsJobs {
+        yours: editor.start_job(.ReadText { path: settings_file(folders) })
+        project: editor.start_job(.ReadText { path: PROJECT_FILE.clone() })
+    }
+}
+
+/// Gets Lua ready. `run_calls` runs the settings when they are there.
+pub fn Engine.start(move folders: Folders, jobs: SettingsJobs, mut editor: iv.Editor) -> Engine {
     let engine = Engine { machine: new_machine(folders), folders: move folders }
     editor.script_functions = engine.machine.vm.world.described.clone()
-    read_file(mut engine, mut editor, "${engine.folders.settings}/init.lua", .RunSettings)
+    engine.files = [
+        FileJob { job: jobs.yours, next: .RunSettings }
+        FileJob { job: jobs.project, next: .LookAtProject }
+    ]
     engine
 }
+
+priv fn settings_file(folders: Folders) -> str { "${folders.settings}/init.lua" }
 
 /// Whether settings are still waiting for something, those of the project included.
 pub fn Engine.is_starting(engine: Engine) -> bool {
@@ -115,7 +134,8 @@ priv fn reload(mut engine: Engine, mut editor: iv.Editor) {
     }
     for file in engine.files { forgotten.push(file.job) }
     editor.forget_scripts()
-    engine = Engine.start(engine.folders.clone(), mut editor)
+    let jobs = ask_for_settings(engine.folders, mut editor)
+    engine = Engine.start(engine.folders.clone(), jobs, mut editor)
     engine.forgotten = move forgotten
     engine.reloading = true
 }
@@ -141,11 +161,18 @@ priv fn take_note(mut engine: Engine, mut editor: iv.Editor, progress: Progress,
         .Done => {}
         .Failed { message } => tell(mut editor, message)
     }
-    if role == .Settings { look_at_project(mut engine, mut editor) }
+    if role == .Settings { finish_settings(mut engine, mut editor) }
 }
 
+priv fn finish_settings(mut engine: Engine, mut editor: iv.Editor) {
+    engine.settings_are_done = true
+    look_at_project(mut engine, mut editor)
+}
+
+/// The settings of the project run after yours, so that they win.
 priv fn look_at_project(mut engine: Engine, mut editor: iv.Editor) {
-    read_file(mut engine, mut editor, PROJECT_FILE, .LookAtProject)
+    if !engine.settings_are_done { return }
+    if engine.project_source.take() is .Some(source) { read_list(mut engine, mut editor, .CheckTrust { source }) }
 }
 
 /// Goes on with the script that has waited longest for this.
@@ -212,13 +239,16 @@ priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, resul
     let is_there = result is .Text { .. }
     match next {
         .RunSettings => {
-            if !is_there { return look_at_project(mut engine, mut editor) }
-            let name = engine.folders.short_path("${engine.folders.settings}/init.lua")
+            if !is_there { return finish_settings(mut engine, mut editor) }
+            let name = engine.folders.short_path(settings_file(engine.folders))
             let progress = start_source(mut engine.machine, mut editor, text, name)
             take_note(mut engine, mut editor, progress, .Settings)
         }
         .RunFile { name } => if is_there { engine.run(mut editor, text, name) }
-        .LookAtProject => if is_there { read_list(mut engine, mut editor, .CheckTrust { source: text }) }
+        .LookAtProject => if is_there {
+            engine.project_source = .Some(text)
+            look_at_project(mut engine, mut editor)
+        }
         .CheckTrust { source } => {
             if is_trusted(text, engine.folders.project, source) {
                 let progress = start_source(mut engine.machine, mut editor, source, PROJECT_FILE)
