@@ -1,0 +1,82 @@
+/// The part of a text that shows next to the list, so that people see what they choose.
+namespace iv
+
+pub struct Preview {
+    pub title: str
+    /// Not the whole text if it is long. `first_line` is the number of the first one in the text, from 0.
+    pub lines: Vec<str>
+    pub first_line: u64 = 0
+    /// The line that the item is about, as a place in `lines`. It stands out.
+    pub line: Option<u64> = .None
+    /// The first of `lines` that shows. Nothing means that nobody has scrolled: then the line that stands out is in
+    /// the middle. Whoever draws the preview knows how high it is, and sets this.
+    pub top: Option<u64> = .None
+}
+
+/// How many lines we keep above and below the line that an item is about.
+pub const PREVIEW_LINES: u64 = 300
+
+/// Shows what the selected item is about, or asks the workers for it.
+priv fn show_preview(mut editor: Editor) {
+    let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else {
+        editor.picker.preview = .None
+        return
+    }
+    match item.choice {
+        .Open { path } => preview_file(mut editor, path, .None)
+        .GoTo { path, line, .. } => preview_file(mut editor, path, .Some(line))
+        .ShowBuffer { buffer } => editor.picker.preview = preview_of_buffer(editor, buffer, .None)
+        .TypeCommand { .. } | .Press { .. } => editor.picker.preview = .None
+    }
+}
+
+/// What is typed but not saved shows too, if the file is open.
+priv fn preview_file(mut editor: Editor, path: str, line: Option<u64>) {
+    if editor.buffers.find({ buffer => buffer.path == .Some(path.clone()) && !buffer.loading }) is .Some(open) {
+        editor.picker.preview = preview_of_buffer(editor, open.id, line)
+    } else {
+        // Until the reply is here, the old preview stays. An empty one would flicker.
+        editor.requests.push(.ReadPreview { path: path.clone(), line })
+    }
+}
+
+priv fn preview_of_buffer(editor: Editor, buffer: u64, line: Option<u64>) -> Option<Preview> {
+    let .Some(index) = editor.index_of(buffer) else { return .None }
+    let text = editor.buffers[index].text
+    let count = vim.shown_lines(text)
+    let wanted = std.num.min(line ?? 0, count - 1)
+    let first_line = std.u64.saturating_sub(wanted, PREVIEW_LINES)
+    .Some(Preview {
+        title: editor.buffers[index].path.clone() ?? "[no name]"
+        lines: text.lines(first_line, std.num.min(wanted + PREVIEW_LINES, count)), first_line
+        line: line.map { move _line => wanted - first_line }
+    })
+}
+
+/// The reply of the workers. By now, somebody may have selected another item.
+priv fn take_preview(mut editor: Editor, path: str, line: Option<u64>, move lines: Vec<str>, first_line: u64) {
+    let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else { return }
+    let is_wanted = match item.choice {
+        .Open { path: wanted } => wanted == path && line is .None
+        .GoTo { path: wanted, line: wanted_line, .. } => wanted == path && line == .Some(wanted_line)
+        .ShowBuffer { .. } | .TypeCommand { .. } | .Press { .. } => false
+    }
+    if !is_wanted { return }
+    let place: Option<u64> = if line is .Some(number) && number >= first_line && number - first_line < lines.len() {
+        .Some(number - first_line)
+    } else {
+        .None
+    }
+    editor.picker.preview = .Some(Preview { title: path.clone(), lines: move lines, first_line, line: place })
+}
+
+priv fn scroll_preview(mut editor: Editor, direction: Scrolling) {
+    let .Some(preview) = editor.picker.preview.clone() else { return }
+    let top = preview.top ?? 0
+    let most = std.u64.saturating_sub(preview.lines.len(), 1)
+    preview.top = .Some(match direction {
+        .Down => std.num.min(top + PAGE, most)
+        .Up => std.u64.saturating_sub(top, PAGE)
+    })
+    editor.picker.preview = .Some(move preview)
+}

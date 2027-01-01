@@ -1,0 +1,51 @@
+/// The files in a folder and everything in it, without those that `.gitignore` names.
+namespace workers
+
+priv struct FileList {
+    /// "" is the folder where iv was started. Nothing means that nobody searches.
+    folder: Option<str>
+    /// From the folder on, so without its name.
+    paths: Vec<str> = []
+    /// Whether these are all. Otherwise `find_more` finds the next one.
+    is_complete: bool = false
+    walk: walk.Walk
+}
+
+priv fn files_in(folder: str, folders: Folders) -> FileList needs { std.sys.Fs } {
+    let options = walk.Options.from_strs([if folder.is_empty() { "." } else { folder.clone() }])
+    // Files such as `.bashrc` and `.github/` are for editing too. `.git` stays out.
+    options.hidden = true
+    // Rules that somebody has for all repositories, often in `~/.config/git/ignore`.
+    options.global_ignore = walk.resolve_global_ignore(folders.home, folders.settings)
+    FileList { folder: .Some(folder.clone()), walk: walk.Walk.new(move options) }
+}
+
+priv fn no_files() -> FileList {
+    FileList { folder: .None, is_complete: true, walk: walk.Walk.new(walk.Options.from_strs([])) }
+}
+
+/// Adds the next file, or notices that there are no more. Folders that we may not read are left out.
+priv fn find_more(mut files: FileList) needs { std.sys.Fs } {
+    let .Some(entry) = files.walk.next() else {
+        files.is_complete = true
+        return
+    }
+    let is_file = match entry.kind {
+        .File => true
+        .Symlink => leads_to_file(entry.path.to_str_lossy())
+        .Dir | .Other => false
+    }
+    if is_file { files.paths.push(entry.rel.to_str_lossy()) }
+}
+
+priv fn leads_to_file(link: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.stat(std.sys.Fs.resolve(link)?)?.kind == .File
+    } catch {
+        // It leads nowhere, or to a place that we may not see.
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// The path of a file as the editor needs it to open the file.
+priv fn path_of(files: FileList, index: u64) -> str { std.path.join(files.folder ?? "", files.paths[index]) }
