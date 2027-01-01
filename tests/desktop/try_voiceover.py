@@ -35,7 +35,7 @@ while (true) {
 
 CODES = {"<Esc>": 53, "<Enter>": 36, "<Down>": 125, "<BS>": 51}
 
-# What somebody types, and what they hear. VoiceOver says more than that, such as what gets the keys.
+# What somebody types, and what they hear.
 STORY = [
     ("j", "port = 8080"),
     ("j", "empty line"),
@@ -55,7 +55,8 @@ STORY = [
     ("V", "visual line mode"),
     ("k", "empty line, selected"),
     ("<Esc>", "normal mode"),
-    (":w", "w"),
+    (":", "command line"),
+    ("w", "w"),
     ("<Enter>", "Saved notes.txt."),
     ("<Ctrl-P>", "Files, notes.txt, 1 of 2"),
     ("<Down>", "other.txt, 2 of 2"),
