@@ -9,10 +9,12 @@ priv const LOOK_EVERY: u64 = 20_000_000
 /// Which programs have to stop. The thread that gets the requests writes it, and those with a job read it.
 priv struct Stopped { jobs: Set<u64> = Set.new(), everything: bool = false }
 
-priv fn do_job(job: u64, work: iv.Job, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>) -> iv.JobResult
-    needs { std.sys.Fs, std.sys.Process } {
+/// Calls `tell` with the lines of a program that wants to tell them while it runs.
+priv fn do_job(
+    job: u64, work: iv.Job, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>, tell: Vec<str> -> (),
+) -> iv.JobResult needs { std.sys.Fs, std.sys.Process } {
     match work {
-        .Run { program } => run_program(job, program, stopped, folders_of_programs(job, stopped, programs))
+        .Run { program } => run_program(job, program, stopped, folders_of_programs(job, stopped, programs), tell)
         .ReadText { path } => read_text(path)
         .ReadFirstText { paths } => read_first_text(paths)
         .WriteText { path, text } => write_text(path, text)
@@ -57,15 +59,16 @@ priv fn folders_of_programs(job: u64, stopped: std.sync.Mutex<Stopped>, programs
     needs { std.sys.Fs, std.sys.Process } {
     programs.with { mut programs =>
         if programs.shell is .Some(shell) {
-            let answer = run_program(job, question(shell), stopped, ProgramFolders { variables: programs.variables.clone() })
+            let answer = run_program(job, question(shell), stopped, ProgramFolders { variables: programs.variables.clone() }, { _ => })
             take_path(mut programs, answer)
         }
         programs.clone()
     }
 }
 
-priv fn run_program(job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>, folders: ProgramFolders) -> iv.JobResult
-    needs { std.sys.Fs, std.sys.Process } {
+priv fn run_program(
+    job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>, folders: ProgramFolders, tell: Vec<str> -> (),
+) -> iv.JobResult needs { std.sys.Fs, std.sys.Process } {
     let command = std.sys.command(find_program(program.name, folders))
     if !folders.variables.is_empty() { command.env = .Some(folders.variables.clone()) }
     command.args = program.arguments.clone()
@@ -76,7 +79,7 @@ priv fn run_program(job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopp
     options.own_group = true
     try {
         let child = std.sys.spawn_io(command, options)?
-        let result = talk(mut child, job, program, stopped)
+        let result = talk(mut child, job, program, stopped, tell)
         // The pipes may still be open if it left something running, so we don't wait for their end.
         std.sys.IoChild.abort(move child)
         result
@@ -117,10 +120,13 @@ priv fn desktop_program() -> str needs { std.sys.Process } {
 }
 
 /// Gives the program its input and collects its output, until it ends or has to stop.
-priv fn talk(mut child: std.sys.IoChild, job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>) -> iv.JobResult
-    needs { std.sys.Process } {
+priv fn talk(
+    mut child: std.sys.IoChild, job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>, tell: Vec<str> -> (),
+) -> iv.JobResult needs { std.sys.Process } {
     let output = std.bytes.Bytes.new()
     let error_output = std.bytes.Bytes.new()
+    // How many bytes the program has written that we have told already.
+    let told: u64 = 0
     let given: u64 = 0
     let input = std.bytes.of_str(program.input)
     try {
@@ -130,6 +136,12 @@ priv fn talk(mut child: std.sys.IoChild, job: u64, program: iv.Program, stopped:
             let pause = if given < input.len() { LOOK_EVERY / 20 } else { LOOK_EVERY }
             let exit = child.wait_within(pause)?
             collect_output(mut child, mut output, mut error_output)?
+            if program.tells_lines {
+                let length = output.len()
+                let lines = take_lines(mut output, exit is .Some(_))
+                told += length - output.len()
+                if !lines.is_empty() { tell(lines) }
+            }
             if exit is .Some(ended) {
                 return .Ran {
                     exit_code: exit_code(ended)
@@ -139,7 +151,7 @@ priv fn talk(mut child: std.sys.IoChild, job: u64, program: iv.Program, stopped:
             if stopped.with({ stopped => stopped.everything || stopped.jobs.contains(job) }) {
                 return .Failed { problem: "${program.name} was stopped." }
             }
-            if output.len() + error_output.len() > MAX_OUTPUT {
+            if told + output.len() + error_output.len() > MAX_OUTPUT {
                 return .Failed { problem: "${program.name} was stopped, because it wrote more than 100 MB." }
             }
         }
@@ -174,6 +186,16 @@ priv fn collect_output(
 ) fails { std.sys.IoError } {
     while (child.read_stdout_within(mut output, 0) catch { failed => nothing_yet(move failed)? }) > 0 {}
     while (child.read_stderr_within(mut error_output, 0) catch { failed => nothing_yet(move failed)? }) > 0 {}
+}
+
+/// Takes the whole lines out of what a program has written so far. At its end, also a last one without a newline.
+priv fn take_lines(mut output: std.bytes.Bytes, is_end: bool) -> Vec<str> {
+    let end = output.len()
+    while !is_end && end > 0 && output.byte(end - 1) != '\n' { end -= 1 }
+    if end == 0 { return [] }
+    let lines = std.text.from_utf8_lossy(output.view_range(0, end)).lines()
+    output.consume(end)
+    lines
 }
 
 /// That there is nothing to read right now counts as 0 bytes. Everything else is a failure.

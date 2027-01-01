@@ -36,6 +36,7 @@ test("iv.run answers what a program wrote", function()
   equal(result.code, 3)
   equal(result.output, "echo a b<in>")
   equal(result.error_output, "oh")
+  fails("on_lines", function() iv.run({ "echo" }, { on_lines = 3 }) end)
 end)
 
 test("waiting works inside pcall", function()
@@ -55,13 +56,29 @@ test("iv.cmd runs a command, and iv.key waits only when it is called", function(
   equal(type(iv.key), "function")
 end)
 
+test("iv.notify shows a message, and takes a function for a click", function()
+  iv.notify("The build is done.")
+  iv.notify("The build is done.", { title = "make", on_click = function() end })
+  fails("function expected", function() iv.notify("Done.", { on_click = "write" }) end)
+end)
+
 test("iv.picker opens the lists of iv", function()
   iv.picker.files()
   iv.picker.files("docs")
   iv.picker.text("docs")
   iv.picker.buffers()
   iv.picker.commands()
-  fails("another list is open already", function() iv.picker.choose("Colours", { "red" }) end)
+end)
+
+test("iv.picker.open and iv.picker.choose say what is wrong", function()
+  fails("needs items or search, and not both", function() iv.picker.open({ title = "Nothing" }) end)
+  fails("needs items or search, and not both", function() iv.picker.open({ items = {}, search = function() end }) end)
+  fails("general.lua:", function() iv.picker.open({ title = "Nothing" }) end)
+  for _, key in ipairs({ "x", "<CR>", "<Tab>", "<C-q>", "<c-c>", "<C-x>y" }) do
+    fails("can't have the key " .. key, function() iv.picker.open({ items = {}, keys = { [key] = function() end } }) end)
+  end
+  fails("general.lua:", function() iv.picker.open({ items = {}, keys = { x = function() end } }) end)
+  fails("iv.picker.choose", function() table.sort({ 2, 1 }, function() iv.picker.choose("Colours", { "red" }) end) end)
 end)
 
 test("iv.theme.add makes a theme out of another one", function()

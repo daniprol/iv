@@ -1,0 +1,212 @@
+/// From the lines of folders to a list of steps, such as "`notes.txt` becomes `plan.txt`".
+///
+/// Everything here only reads. What is on the disk, the workers check later.
+namespace iv
+
+/// What happens when somebody says yes.
+priv struct FolderPlan {
+    steps: Vec<FileStep> = []
+    /// The same for people, one for each step.
+    shown: Vec<ShownStep> = []
+    /// Where the lines want their files, for the time after that.
+    wishes: Vec<Wish> = []
+}
+
+/// `to` is empty if there is only one name.
+@derive(Eq, Show)
+priv struct ShownStep { verb: StepVerb, from: str, to: str = "" }
+
+@derive(Copy, Eq, Show)
+priv enum StepVerb { Delete, Rename, Move, Copy, Create, BringBack }
+
+/// In the order in which people see them.
+priv const ALL_VERBS: [StepVerb; 6] = [.Delete, .Rename, .Move, .Copy, .Create, .BringBack]
+
+/// A line wants its file to be at `target`. `folder` and `file` are places in `Folders.open` and `OpenFolder.files`.
+priv struct Wish { folder: u64, file: u64, target: str }
+
+/// A file that is somewhere already, and where all its lines want it to be.
+priv struct Source {
+    path: str
+    is_folder: bool
+    is_in_trash: bool = false
+    /// Without a line that says its name, it isn't there any more afterwards.
+    needs_line: bool = false
+    targets: Vec<str> = []
+}
+
+/// Why somebody can't save like that. The text is for them.
+priv struct Impossible { problem: str }
+
+/// `chosen` are places in `Folders.open`. The first one is the folder that somebody looks at.
+priv fn plan_for(editor: Editor, chosen: Vec<u64>) -> FolderPlan fails { Impossible } {
+    let plan = FolderPlan { wishes: wishes_of(editor, chosen)? }
+    refuse_same_names(plan.wishes)?
+    for source in sources_of(editor, chosen, plan.wishes) { add_steps(mut plan, source) }
+    for wish in plan.wishes.clone() {
+        let file = editor.folders.open[wish.folder].files[wish.file]
+        if file.standing != .New { continue }
+        let is_folder = file.text.ends_with("/")
+        plan.steps.push(.Create { path: wish.target.clone(), is_folder })
+        plan.shown.push(ShownStep { verb: .Create, from: path_of(wish.target, is_folder) })
+    }
+    refuse_tangles(plan.steps)?
+    sort_by_verb(mut plan)
+    plan.shown = shorten(editor, editor.folders.open[chosen[0]].path, plan.shown)
+    plan
+}
+
+priv fn wishes_of(editor: Editor, chosen: Vec<u64>) -> Vec<Wish> fails { Impossible } {
+    let all: Vec<Wish> = []
+    for at in chosen {
+        let folder = editor.folders.open[at]
+        for line in folder.lines {
+            let .Some(i) = line else { continue }
+            let file = folder.files[i]
+            if file.text == name_in_list(file) && file.standing == .Here {
+                all.push(Wish { folder: at, file: i, target: file.path.clone() })
+                continue
+            }
+            // An empty line is the same as none.
+            if file.text.trim().is_empty() { continue }
+            if file.standing == .Gone { fail Impossible { problem: "${short_name(file.path)} doesn't exist any more, so its line has to go." } }
+            if file.text.ends_with("/") && !file.is_folder && file.standing != .New {
+                fail Impossible { problem: "${short_name(file.path)} is a file, so its name can't end with /." }
+            }
+            all.push(Wish { folder: at, file: i, target: target_of(editor, folder.path, file.text)? })
+        }
+    }
+    all
+}
+
+/// The whole path that a line means. `old/notes.txt` and `../notes.txt` lead to other folders.
+priv fn target_of(editor: Editor, folder: str, text: str) -> str fails { Impossible } {
+    let target = std.path.normalize(if text.starts_with("~/") { editor.full_path(text) } else { std.path.join(folder, text) })
+    if target == folder || is_path_inside(folder, target) { fail Impossible { problem: "$text is a folder that is there already, and not a name for a file." } }
+    target
+}
+
+/// Whether `path` is somewhere in `folder`. Both are whole.
+priv fn is_path_inside(path: str, folder: str) -> bool { path != folder && path.starts_with(with_slash(folder)) }
+
+priv fn refuse_same_names(wishes: Vec<Wish>) fails { Impossible } {
+    let seen: Set<str> = Set.new()
+    for wish in wishes {
+        if !seen.insert(wish.target.clone()) {
+            fail Impossible { problem: "Two lines are called ${short_name(wish.target)}. Give one of them another name, or delete it." }
+        }
+    }
+}
+
+priv fn sources_of(editor: Editor, chosen: Vec<u64>, wishes: Vec<Wish>) -> Vec<Source> {
+    let all: Vec<Source> = []
+    // Where each path is in `all`.
+    let places: Map<str, u64> = Map.new()
+    for at in chosen {
+        for file in editor.folders.open[at].files {
+            if file.standing != .Here { continue }
+            places.insert(file.path.clone(), all.len())
+            all.push(Source { path: file.path.clone(), is_folder: file.is_folder, needs_line: true })
+        }
+    }
+    for wish in wishes {
+        let file = editor.folders.open[wish.folder].files[wish.file]
+        if file.standing == .New { continue }
+        if !places.contains(file.path) {
+            places.insert(file.path.clone(), all.len())
+            let is_in_trash = file.standing == .InTrash
+            all.push(Source { path: file.path.clone(), is_folder: file.is_folder, is_in_trash, needs_line: is_in_trash })
+        }
+        if places.lookup(file.path) is .Some(i) { all[i].targets.push(wish.target.clone()) }
+    }
+    all
+}
+
+priv fn add_steps(mut plan: FolderPlan, source: Source) {
+    let from = path_of(source.path, source.is_folder)
+    let leaves = source.needs_line && !source.targets.contains(source.path)
+    if leaves && source.targets.is_empty() {
+        plan.steps.push(.Delete { path: source.path.clone() })
+        plan.shown.push(ShownStep { verb: .Delete, from })
+        return
+    }
+    for target in source.targets {
+        if target == source.path { continue }
+        let to = path_of(target, source.is_folder)
+        if leaves {
+            // The other lines are copies of it.
+            leaves = false
+            plan.steps.push(.Move { from: source.path.clone(), to: target.clone() })
+            plan.shown.push(if source.is_in_trash {
+                ShownStep { verb: .BringBack, from: to }
+            } else {
+                let is_same_folder = (std.path.parent(source.path) ?? "") == (std.path.parent(target) ?? "")
+                ShownStep { verb: if is_same_folder { .Rename } else { .Move }, from: from.clone(), to }
+            })
+        } else {
+            plan.steps.push(.Copy { from: source.path.clone(), to: target.clone() })
+            plan.shown.push(ShownStep { verb: .Copy, from: if source.is_in_trash { short_name(source.path) } else { from.clone() }, to })
+        }
+    }
+}
+
+/// What people may regret comes first. One file to delete must not hide behind a hundred new names.
+priv fn sort_by_verb(mut plan: FolderPlan) {
+    let steps: Vec<FileStep> = []
+    let shown: Vec<ShownStep> = []
+    for verb in ALL_VERBS {
+        for i in 0..plan.shown.len() {
+            if plan.shown[i].verb != verb { continue }
+            steps.push(plan.steps[i].clone())
+            shown.push(plan.shown[i].clone())
+        }
+    }
+    plan.steps = move steps
+    plan.shown = move shown
+}
+
+/// Folders end with a `/`, as in the text.
+priv fn path_of(path: str, is_folder: bool) -> str { if is_folder { with_slash(path) } else { path.clone() } }
+
+/// Takes away what all paths have in common with `folder`. If one of them is somewhere else, all are shown as in the rest of iv,
+/// so that nobody has to guess which folder `notes.txt` is in.
+priv fn shorten(editor: Editor, folder: str, steps: Vec<ShownStep>) -> Vec<ShownStep> {
+    let start = with_slash(folder)
+    let all_inside = steps.all { step => is_path_inside(step.from, folder) && (step.to.is_empty() || is_path_inside(step.to, folder)) }
+    steps.map { step =>
+        let from = if all_inside { step.from.strip_prefix(start) ?? step.from.clone() } else { editor.shown_path(step.from) }
+        let to = if all_inside { step.to.strip_prefix(start) ?? step.to.clone() } else { editor.shown_path(step.to) }
+        ShownStep { verb: step.verb, from: move from, to: move to }
+    }
+}
+
+/// Nothing may go into a folder that changes too. `a` can't move into `src/` while `src/` becomes `lib/`: nobody could say where
+/// it ends up.
+priv fn refuse_tangles(steps: Vec<FileStep>) fails { Impossible } {
+    let changing: Set<str> = Set.new()
+    for step in steps {
+        match step {
+            .Delete { path } | .Create { path, is_folder: false } => { let _ = changing.insert(path.clone()) }
+            .Create { .. } => {}
+            .Move { from, to } => {
+                let _ = changing.insert(from.clone())
+                let _ = changing.insert(to.clone())
+            }
+            .Copy { from, to } => {
+                let _ = changing.insert(to.clone())
+                if is_path_inside(to, from) { fail Impossible { problem: "${short_name(from)} can't go into itself." } }
+            }
+        }
+    }
+    for step in steps {
+        let .Create { path: target, .. } | .Copy { to: target, .. } | .Move { to: target, .. } = step else { continue }
+        if step is .Move { from, to } && is_path_inside(to, from) { fail Impossible { problem: "${short_name(from)} can't go into itself." } }
+        let folder = std.path.parent(target) ?? "/"
+        while folder != "/" {
+            if changing.contains(folder) {
+                fail Impossible { problem: "${short_name(target)} can't go into ${short_name(folder)} while ${short_name(folder)} changes too. Save one of them first." }
+            }
+            folder = std.path.parent(folder) ?? "/"
+        }
+    }
+}

@@ -1,0 +1,76 @@
+/// The operator `=`: indents lines as the code wants it.
+///
+/// That takes a look at the whole text, so Vim only says which lines are meant. Whoever runs it finds out how deep they
+/// should be, and `indent_edit` makes a change of that.
+namespace vim
+
+/// Lines that somebody wants to have indented.
+@derive(Copy, Eq, Show)
+pub struct LineRange { pub first: u64, pub last: u64 }
+
+/// How deep a line should be. What isn't mentioned stays as it is, such as a line in the middle of a text in quotes.
+@derive(Copy, Eq, Show)
+pub struct LineIndent { pub line: u64, pub depth: LineDepth }
+
+/// Always tells it from a line further up, so that code inside of something else stays there.
+@derive(Copy, Eq, Show)
+pub enum LineDepth {
+    /// Not indented.
+    Top
+    /// As deep as that line, such as the `}` that belongs to its `{`.
+    Same { line: u64 }
+    /// One step deeper.
+    Deeper { line: u64 }
+    /// It goes on with what starts in that line, and keeps its distance. People have many ways to write those.
+    GoesOn { line: u64 }
+    /// The same, but at least a little deeper. That is for what is in `(`, which people like to align.
+    Inside { line: u64 }
+}
+
+priv fn reindent(mut state: State, mut buffer: edit.Buffer, area: Area, _command: Command) -> Outcome {
+    let (first, last) = first_and_last_line(buffer.text, area)
+    state.lines_to_indent.push(LineRange { first, last })
+    touch(mut state, buffer.text.line_start(first), buffer.text.line_end(last))
+    move_cursor(mut state, buffer, first_not_blank(buffer.text, first))
+    .Done
+}
+
+/// `wanted` is in the order of the lines.
+pub fn indent_edit(text: edit.Text, wanted: Vec<LineIndent>, options: Options) -> edit.Edit {
+    let widths = Map.new<u64, u64>()
+    let changes: Vec<edit.Change> = []
+    for LineIndent { line, depth } in wanted {
+        let old = old_width(text, line, options)
+        let width = match depth {
+            .Top => 0
+            .Same { line: other } => new_width(widths, text, other, options)
+            .Deeper { line: other } => new_width(widths, text, other, options) + shift_step(options)
+            .GoesOn { line: other } => std.u64.saturating_sub(
+                new_width(widths, text, other, options) + old, old_width(text, other, options)
+            )
+            .Inside { line: other } => {
+                let distance = std.u64.saturating_sub(old, old_width(text, other, options))
+                new_width(widths, text, other, options) + if distance == 0 { shift_step(options) } else { distance }
+            }
+        }
+        let _ = widths.insert(line, width)
+        // Somebody may have aligned it with spaces after tabs.
+        if depth is .GoesOn { .. } | .Inside { .. } && width == old { continue }
+        let content = text.line(line)
+        let length = indent_length(content)
+        let added = indentation(width, options)
+        let start = text.line_start(line)
+        if added != content[0..length] { changes.push(edit.Change { start, end: start + length, added }) }
+    }
+    edit.Edit { changes }
+}
+
+/// The width of an indentation, which we may have changed already.
+priv fn new_width(widths: Map<u64, u64>, text: edit.Text, line: u64, options: Options) -> u64 {
+    widths.get(line) ?? old_width(text, line, options)
+}
+
+priv fn old_width(text: edit.Text, line: u64, options: Options) -> u64 {
+    let content = text.line(line)
+    width_in_cells(content[0..indent_length(content)], options.tabstop)
+}

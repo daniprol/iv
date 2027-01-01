@@ -1,0 +1,296 @@
+/// Saving a folder: a list of what would happen, a question, and then the files change.
+///
+/// 1. `:w` makes a plan, and asks the workers whether it can work.
+/// 2. A box shows it. Until somebody presses `y`, nothing has happened.
+/// 3. The workers do all of it, or nothing.
+/// 4. Lines, and open files with new names, learn where their files are now.
+namespace iv
+
+priv struct FolderSave {
+    /// Answers with another number are for a plan that nobody wants any more.
+    question: u64
+    plan: FolderPlan
+    /// What the plan is made of. If somebody changes the text in the meantime, the plan is wrong.
+    texts: Vec<PlannedText>
+    to_trash: bool
+    /// What the workers say about each step, such as `12 files, to the trash`.
+    details: Vec<str> = []
+    /// The first step that the box shows.
+    top: u64 = 0
+    stage: SavingStage = SavingStage.Checking
+}
+
+@derive(Copy)
+priv struct PlannedText { buffer: u64, revision: u64, text_revision: u64 }
+
+@derive(Copy, Eq, Show)
+priv enum SavingStage { Checking, Asking, Working }
+
+/// Saves the folder in buffer number `index`, and those that files have moved to or come from. Answers whether that is possible.
+priv fn save_folder(mut editor: Editor, index: u64, arguments: Arguments) -> bool {
+    if !arguments.text.is_empty() {
+        editor.show_problem("A folder can't be saved under another name. To copy it, copy its line in the folder above.")
+        return false
+    }
+    let at = folder_index(editor, editor.buffers[index].id) ?? { return false }
+    save_folders(mut editor, with_linked(editor, at))
+}
+
+/// For `:wa`.
+priv fn save_all_folders(mut editor: Editor) -> bool {
+    let changed: Vec<u64> = []
+    for at in 0..editor.folders.open.len() { if is_folder_changed(editor, at) { changed.push(at) } }
+    changed.is_empty() || save_folders(mut editor, changed)
+}
+
+priv fn save_folders(mut editor: Editor, chosen: Vec<u64>) -> bool {
+    if editor.folders.saving is .Some(saving) && saving.stage == .Working {
+        editor.show_problem("iv is still busy with the files that you have changed before.")
+        return false
+    }
+    for at in chosen { name_new_lines(mut editor, at) }
+    let plan = plan_for(editor, chosen) catch {
+        Impossible { problem } => {
+            editor.show_problem(problem)
+            return false
+        }
+    }
+    let texts: Vec<PlannedText> = []
+    for at in chosen {
+        let .Some(index) = editor.index_of(editor.folders.open[at].buffer) else { continue }
+        let buffer = editor.buffers[index]
+        texts.push(PlannedText { buffer: buffer.id, revision: buffer.revision, text_revision: buffer.text_revision() })
+    }
+    if plan.steps.is_empty() {
+        // Maybe the lines have another order, or some are empty.
+        for text in texts { set_saved(mut editor, text) }
+        editor.message = "No file has to change."
+        return true
+    }
+    for text in texts { if editor.index_of(text.buffer) is .Some(i) { editor.buffers[i].saving_revision = .Some(text.text_revision) } }
+    let question = editor.folders.next_question
+    editor.folders.next_question += 1
+    let to_trash = editor.options.trash
+    editor.requests.push(.CheckSteps { question, steps: plan.steps.clone(), to_trash })
+    editor.folders.saving = .Some(FolderSave { question, plan: move plan, texts: move texts, to_trash })
+    true
+}
+
+priv fn set_saved(mut editor: Editor, text: PlannedText) {
+    let .Some(index) = editor.index_of(text.buffer) else { return }
+    editor.buffers[index].saved_revision = text.text_revision
+    editor.buffers[index].saving_revision = .None
+}
+
+priv fn is_folder_changed(editor: Editor, at: u64) -> bool {
+    let .Some(index) = editor.index_of(editor.folders.open[at].buffer) else { return false }
+    editor.buffers[index].is_changed()
+}
+
+/// This folder, and all others that files move between: a line that somebody has cut in one and pasted in the other only makes
+/// sense with both.
+priv fn with_linked(editor: Editor, first: u64) -> Vec<u64> {
+    let chosen = [first].to_vec()
+    let next: u64 = 0
+    while next < chosen.len() {
+        for at in 0..editor.folders.open.len() {
+            if chosen.contains(at) || !is_folder_changed(editor, at) { continue }
+            if takes_from(editor, chosen[next], at) || takes_from(editor, at, chosen[next]) { chosen.push(at) }
+        }
+        next += 1
+    }
+    chosen
+}
+
+/// Whether a line in folder `to` stands for a file that is in folder `from`, and that isn't listed there any more as it was.
+priv fn takes_from(editor: Editor, to: u64, from: u64) -> bool {
+    let source = editor.folders.open[from]
+    let unchanged: Set<str> = Set.new()
+    for line in source.lines {
+        if line is .Some(i) && source.files[i].text == name_in_list(source.files[i]) { let _ = unchanged.insert(source.files[i].path.clone()) }
+    }
+    let target = editor.folders.open[to]
+    target.lines.any { line =>
+        let .Some(i) = line else { return false }
+        let file = target.files[i]
+        file.standing == .Elsewhere && !unchanged.contains(file.path) && (std.path.parent(file.path) ?? "") == source.path
+    }
+}
+
+/// From now on, lines that somebody has typed have a file too, which doesn't exist yet. So we find them again after saving.
+priv fn name_new_lines(mut editor: Editor, at: u64) {
+    let .Some(index) = editor.index_of(editor.folders.open[at].buffer) else { return }
+    let path = editor.folders.open[at].path.clone()
+    let names = lines_of(editor.buffers[index].text)
+    for line in 0..names.len() {
+        if names[line].trim().is_empty() || editor.folders.open[at].lines[line] is .Some(_) { continue }
+        let file = editor.folders.open[at].files.len()
+        editor.folders.open[at].files.push(ListedFile {
+            path: std.path.join(path, names[line]), is_folder: names[line].ends_with("/"), text: names[line].clone(), standing: .New
+        })
+        editor.folders.open[at].lines[line] = .Some(file)
+        mark_line(mut editor, index, line, file)
+    }
+}
+
+/// The workers have looked at the plan.
+priv fn show_checked_steps(mut editor: Editor, question: u64, details: Vec<str>, problem: Option<str>) {
+    let .Some(saving) = editor.folders.saving.clone() else { return }
+    if saving.question != question { return }
+    if problem is .Some(text) {
+        stop_saving(mut editor)
+        editor.show_problem(text)
+    } else if has_plan_changed(editor, saving) {
+        stop_saving(mut editor)
+        editor.show_problem("You have changed the folder in the meantime. Save it again with :w")
+    } else {
+        editor.folders.saving = .Some(FolderSave { details: details.clone(), stage: .Asking, ..saving })
+        show_plan(mut editor)
+    }
+}
+
+priv fn has_plan_changed(editor: Editor, saving: FolderSave) -> bool {
+    saving.texts.any { text =>
+        let .Some(index) = editor.index_of(text.buffer) else { return true }
+        editor.buffers[index].revision != text.revision
+    }
+}
+
+/// Nothing happens, and the text stays as somebody has changed it.
+priv fn stop_saving(mut editor: Editor) {
+    let .Some(saving) = editor.folders.saving.clone() else { return }
+    for text in saving.texts { if editor.index_of(text.buffer) is .Some(i) { editor.buffers[i].saving_revision = .None } }
+    editor.folders.saving = .None
+    stay_open(mut editor)
+    editor.close_box(PLAN_BOX)
+}
+
+/// While the box asks, all keys are for it. Answers whether it is open.
+priv fn press_on_plan(mut editor: Editor, input: Input) -> bool {
+    let .Some(saving) = editor.folders.saving.clone() else { return false }
+    if saving.stage != .Asking { return false }
+    // A macro can't say yes: nobody has read the list then. A click or a paste would change something that the list is about.
+    let .Key { key } = input else { return true }
+    if editor.vim.is_playing() { return true }
+    match key.written() {
+        "y" => do_plan(mut editor, saving)
+        "n" | "q" | "<Esc>" | "<C-c>" => {
+            stop_saving(mut editor)
+            editor.message = "No file has changed."
+        }
+        other => scroll_plan(mut editor, other)
+    }
+    true
+}
+
+priv fn do_plan(mut editor: Editor, saving: FolderSave) {
+    if has_plan_changed(editor, saving) || is_saving_moved_file(editor, saving.plan) {
+        stop_saving(mut editor)
+        editor.show_problem("Something has changed in the meantime. Save the folder again with :w")
+        return
+    }
+    editor.close_box(PLAN_BOX)
+    editor.requests.push(.DoSteps { question: saving.question, steps: saving.plan.steps.clone(), to_trash: saving.to_trash })
+    editor.folders.saving = .Some(FolderSave { stage: .Working, ..saving.clone() })
+}
+
+/// Whether the text of a file is on its way to the disk while the file is about to get another path.
+priv fn is_saving_moved_file(editor: Editor, plan: FolderPlan) -> bool {
+    editor.buffers.any { buffer =>
+        buffer.saving_revision is .Some(_) && buffer.path is .Some(path) && plan.steps.any { step =>
+            let .Move { from, .. } | .Delete { path: from } = step else { return false }
+            path == from || is_path_inside(path, from)
+        }
+    }
+}
+
+/// The workers have done everything, or nothing.
+priv fn finish_folder_save(mut editor: Editor, question: u64, trashed: Vec<Moved>, problem: Option<str>) {
+    let .Some(saving) = editor.folders.saving.clone() else { return }
+    if saving.question != question { return }
+    if problem is .Some(text) {
+        stop_saving(mut editor)
+        editor.show_problem(text)
+        return
+    }
+    editor.folders.saving = .None
+    follow_listed_files(mut editor, saving.plan, trashed)
+    let moves: Vec<Moved> = []
+    for step in saving.plan.steps { if step is .Move { from, to } { moves.push(Moved { from: from.clone(), to: to.clone() }) } }
+    follow_moved_files(mut editor, moves)
+    for text in saving.texts { set_saved(mut editor, text) }
+    for open in editor.folders.open { editor.requests.push(.ReadFolder { buffer: open.buffer, path: open.path.clone() }) }
+    editor.message = summary(saving.plan, true)
+    quit_if_saved(mut editor)
+}
+
+/// Every line leads to where its file is now. Files without a line too, because undo can bring their lines back: then saving
+/// gives a file its old name again, or brings it back from the trash.
+priv fn follow_listed_files(mut editor: Editor, plan: FolderPlan, trashed: Vec<Moved>) {
+    let moves = trashed.clone()
+    let deleted: Set<str> = Set.new()
+    let in_trash: Set<str> = Set.new()
+    for moved in trashed { let _ = in_trash.insert(moved.from.clone()) }
+    for step in plan.steps {
+        if step is .Move { from, to } { moves.push(Moved { from: from.clone(), to: to.clone() }) }
+        if step is .Delete { path } && !in_trash.contains(path) { let _ = deleted.insert(path.clone()) }
+    }
+    let paths = new_paths(moves)
+    for open in mut editor.folders.open {
+        for file in mut open.files {
+            if in_trash.contains(file.path) { file.standing = .InTrash }
+            if deleted.contains(file.path) { file.standing = .Gone }
+            let .Some(now) = paths.of(file.path) else { continue }
+            file.path = now
+            // Its own line, if it has one, puts this right below.
+            if file.standing == .Here { file.standing = .Elsewhere }
+        }
+    }
+    for Wish { folder, file, target } in plan.wishes {
+        let path = editor.folders.open[folder].path.clone()
+        editor.folders.open[folder].files[file].path = target.clone()
+        editor.folders.open[folder].files[file].standing = if (std.path.parent(target) ?? "") == path { .Here } else { .Elsewhere }
+    }
+}
+
+/// Open files and folders whose path is another one now.
+priv fn follow_moved_files(mut editor: Editor, moves: Vec<Moved>) {
+    let paths = new_paths(moves)
+    for i in 0..editor.buffers.len() {
+        let .Some(old) = editor.buffers[i].path.clone() else { continue }
+        let .Some(path) = paths.of(old) else { continue }
+        let buffer = editor.buffers[i].id
+        editor.buffers[i].path = .Some(path.clone())
+        editor.requests.push(.FileMoved { buffer, path })
+        // Its recovery file has the old path.
+        if editor.buffers[i].is_changed() { keep_text(mut editor, i) }
+        editor.events.push(.Opened { buffer })
+    }
+    for file in mut editor.recent_files { if paths.of(file) is .Some(path) { file = path } }
+    for i in 0..editor.folders.open.len() {
+        let old = editor.folders.open[i].path.clone()
+        let .Some(path) = paths.of(old) else { continue }
+        editor.unwatch(old)
+        editor.watch(path)
+        editor.folders.open[i].path = path
+    }
+}
+
+/// Where paths have gone. What is in a folder goes with it.
+priv struct NewPaths { by_old: Map<str, str> = Map.new() }
+
+priv fn new_paths(moves: Vec<Moved>) -> NewPaths {
+    let paths = NewPaths {}
+    for moved in moves { paths.by_old.insert(moved.from.clone(), moved.to.clone()) }
+    paths
+}
+
+/// Nothing if it is where it was.
+priv fn NewPaths.of(paths: NewPaths, path: str) -> Option<str> {
+    let folder = path.clone()
+    while !folder.is_empty() && folder != "/" {
+        if paths.by_old.lookup(folder) is .Some(now) { return .Some("$now${path[folder.len()..path.len()]}") }
+        folder = std.path.parent(folder) ?? ""
+    }
+    .None
+}

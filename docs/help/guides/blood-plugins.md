@@ -82,6 +82,7 @@ Others can add your plugin with one line, if the folder is a repository of Git.
 | Show signs next to lines | `editor.set_signs(buffer, name, signs)`. They move along with the text |
 | Compare with an older text | `editor.compare(buffer, name, old)`. `.Compared` tells the differences, after every edit |
 | Run a program, read a file | `editor.start_job(work)`. The result comes as `.JobEnded` |
+| Let somebody choose from a list | `editor.open_own_picker(title, source)`. [Building your own picker](own-picker.md#the-same-in-blood) shows one |
 | Know when a file changes | `editor.watch(path)`. It comes as `.FileChanged` |
 
 `name` is the name of your plugin, so that plugins don't get in each other's way.
@@ -92,4 +93,4 @@ Nothing in this list waits. iv goes on, and tells you later what came out. That 
 
 The [Git signs](git.md) are a plugin of this kind, in `plugins/git_signs`. They use nothing that your plugin can't use. Start with `plugin.blood`. Its tests show how to test a plugin without a screen and without the programs that it runs.
 
-See also: [Adding plugins](plugins.md), [Git signs](git.md)
+See also: [Adding plugins](plugins.md), [Git signs](git.md), [Building your own picker](own-picker.md)

@@ -14,7 +14,7 @@ Rules that always hold:
 
 - The main loop never waits. Slow work is a `Request` for the package `workers`.
 - `edit`, `vim`, `iv`, `view` and `script` have `caps: []`. Don't add any.
-- Only `script` knows luna. Only `parser` has C code.
+- Only `script` knows luna. Only `parser` and `desktop` have C code.
 - Change the folders of your workstream. For others, send a small pull request of its own.
 - Run `tools/check.sh` before you push. It builds, because `blood check` alone misses some errors.
 - Merge with `tools/merge.sh NUMBER`, and never in another way. It checks your change together with `main` as it is now.

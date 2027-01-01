@@ -13,6 +13,8 @@
 - [Opening and saving files](guides/files.md)
 - [Searching](guides/search.md)
 - [Images](guides/images.md)
+- [Previewing Markdown](guides/markdown.md)
+- [Changing folders like text](guides/folders.md)
 - [Finding files and text](guides/picker.md)
 - [Projects and recent files](guides/projects.md)
 - [Going back to a place](guides/going-back.md)
@@ -43,3 +45,4 @@
 - [Adding plugins](guides/plugins.md)
 - [Writing a Lua plugin](guides/lua-plugin.md)
 - [Writing a plugin in Blood](guides/blood-plugins.md)
+- [Building your own picker](guides/own-picker.md)

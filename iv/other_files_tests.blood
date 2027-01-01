@@ -1,0 +1,103 @@
+namespace iv
+
+/// Opens `/home/ada/notes/a.md` with this text, and presses keys.
+priv fn notes(text: str, written: str) -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.folder = "/home/ada"
+    editor.open("notes/a.md")
+    let buffer = editor.windows[0].buffer
+    editor.receive(.FileRead { buffer, text: edit.Text.from_str(text) })
+    editor.requests.clear()
+    press_all(mut editor, written)
+    editor
+}
+
+/// The places where the workers have to look for a file.
+priv fn places(editor: Editor) -> str {
+    for request in editor.requests { if request is .FindFile { paths } { return std.text.join(paths, " ") } }
+    ""
+}
+
+test "gf takes the same name from a line as Neovim" {
+    // The cursor is at the `|`. The names are what `expand("<cfile>")` says there.
+    let cases = [
+        ("s|ee src/main.c, it is", "see"), ("see s|rc/main.c, it is", "src/main.c"), ("it is| (lib/a-b.h) and", "lib/a-b.h")
+        ("[Files](guides/|files.md#top)", "guides/files.md#top"), ("foo|.c:12:5: error", "foo.c"), ("日本|.txt", "日本.txt")
+        ("été/|à.md, a", "été/à.md"), ("|--file=c.txt", "--file=c.txt"), ("the |end.", "end"), ("|../y", "../y")
+        ("x | ..", ".."), ("|a.b... c", "a.b..."), ("|http://a.b/c?d=1#e f", "http://a.b/c?d=1#e"), ("x |  ", "")
+    ]
+    for (marked, expected) in cases {
+        let at = std.text.find(marked, "|") ?? 0
+        let name = if file_name_at(marked.replace("|", ""), at) is .Some(found) { found.name.clone() } else { "" }
+        assert (marked.clone(), name) == (marked.clone(), expected.clone())
+    }
+}
+
+test "gF takes the number after the name" {
+    let cases: Vec<(str, Option<u64>)> = [
+        ("a.c:12", .Some(12)), ("a.c:12:5: error", .Some(12)), ("a.c @ 20", .Some(20)), ("a.c (30)", .Some(30)), ("a.c 40", .Some(40))
+        ("a.c line 50", .Some(50)), ("a.c - 9", .Some(9)), ("File \"a.py\", line 7, in run", .Some(7)), ("a.c, line 7", .Some(7)), ("a.c::9", .Some(9)), ("a.c: in 9", .None), ("a.c", .None)
+    ]
+    for (line, expected) in cases {
+        assert (line.clone(), file_name_at(line, if line.starts_with("File") { 7 } else { 0 }).and_then { move found => found.line }) == (line.clone(), expected)
+    }
+}
+
+test "gf looks next to the file, and then in the folder that iv works in" {
+    provide { Plugins.Last } {
+        let cases = [
+            ("b.md", "gf", "/home/ada/notes/b.md /home/ada/b.md"), ("/etc/hosts", "gf", "/etc/hosts /etc/hosts")
+            ("b.md#top", "gf", "/home/ada/notes/b.md#top /home/ada/b.md#top /home/ada/notes/b.md /home/ada/b.md")
+            ("my file.md", "vEEgf", "/home/ada/notes/my file.md /home/ada/my file.md"), ("https://a.b", "gf", ""), ("  ", "gf", "")
+        ]
+        for (text, written, expected) in cases {
+            let editor = notes(text, written)
+            assert (text.clone(), places(editor)) == (text.clone(), expected.clone())
+            assert expected.is_empty() == editor.has_problem() && editor.vim.mode == .Normal
+        }
+    }
+}
+
+test "keys after gf are for the file that it opens" {
+    provide { Plugins.Last } {
+        let editor = notes("b.md:2", "gFx")
+        editor.receive(.FileFound { path: .Some("/home/ada/notes/b.md") })
+        let buffer = editor.windows[0].buffer
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("one\ntwo\n") })
+        while editor.play_next_key() {}
+        assert editor.buffers[editor.current()].text.to_str() == "one\nwo\n"
+
+        let without = notes("b.md", "gfx")
+        without.receive(.FileFound { path: .None })
+        assert without.has_problem()
+        while without.play_next_key() {}
+        assert without.buffers[without.current()].text.to_str() == ".md"
+    }
+}
+
+test "Ctrl-W f opens the file in a second window, and only if it is there" {
+    provide { Plugins.Last } {
+        let editor = notes("b.md", "<C-w>f")
+        editor.receive(.FileFound { path: .None })
+        assert editor.windows.len() == 1
+        press_all(mut editor, "<C-w><C-f>")
+        editor.receive(.FileFound { path: .Some("/home/ada/b.md") })
+        assert editor.windows.len() == 2 && editor.buffers[editor.current()].path == .Some("/home/ada/b.md")
+    }
+}
+
+test "Ctrl-^ and :e # go back and forth, to where the cursor was" {
+    provide { Plugins.Last } {
+        let editor = notes("one\ntwo\nthree", "<C-^>")
+        assert editor.has_problem()
+        press_all(mut editor, "jl:e b.md<CR>")
+        let buffer = editor.windows[0].buffer
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("four\nfive\n") })
+        press_all(mut editor, "j")
+        for (written, head) in [("<C-^>", 5u64), ("<C-6>", 5), (":e #<CR>", 5), ("gg0<C-^><C-^>", 0), ("<C-^><C-w>^", 0)] {
+            press_all(mut editor, written)
+            assert editor.windows[editor.active].selections.head() == head
+        }
+        assert editor.windows.len() == 2
+    }
+}

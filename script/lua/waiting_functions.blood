@@ -19,8 +19,8 @@ priv fn add_waiting_functions(mut vm: luna.Vm<World>) {
     } }
 
     add(
-        mut vm, "iv.run", "({ program, argument, .. }, { input = text, folder = path, time_limit = ms })"
-        "Runs a program, and answers a table with code, output and error_output. If it can't run, it answers nil and the reason."
+        mut vm, "iv.run", "({ program, argument, .. }, { input = text, folder = path, time_limit = ms, on_lines = run })"
+        "Runs a program, and answers a table with code, output and error_output. If it can't run, it answers nil and the reason. With on_lines, that function gets tables with lines of the output while the program runs. If it answers false, iv stops the program."
     ) { mut vm => try {
         let arguments: Vec<str> = vm.arg(1)?
         let options: Option<RunOptions> = vm.arg(2)?
@@ -30,8 +30,15 @@ priv fn add_waiting_functions(mut vm: luna.Vm<World>) {
             program.input = given.input.clone() ?? ""
             program.folder = given.folder.clone()
             program.time_limit_ms = given.time_limit ?? program.time_limit_ms
+            if given.on_lines is .Some(function) {
+                if !is_function(function) { fail vm.bad_argument(2, "function expected for on_lines") }
+                program.tells_lines = true
+            }
         }
         wait_for_job(mut vm, .Run { program })?
+        if options is .Some(given) && given.on_lines is .Some(function) && vm.world.wait is .Some(.Job { job }) {
+            vm.world.listeners.push(Listener { job, function: vm.pin(function) })
+        }
     } }
 
     add(
@@ -56,21 +63,10 @@ priv fn add_waiting_functions(mut vm: luna.Vm<World>) {
         vm.world.wait = .Some(.Motion)
         vm.yields()
     } }
-
-    add(
-        mut vm, "iv.picker.choose", "(title, texts)"
-        "Lets you choose from a table of texts, and answers the place of the chosen one, from 1. After Escape, it answers nil."
-    ) { mut vm => try {
-        check_can_wait(mut vm)?
-        let (title, texts): (str, Vec<str>) = (vm.arg(1)?, vm.arg(2)?)
-        answer(mut vm, try open_list(mut vm.world.editor, title, texts))?
-        vm.world.wait = .Some(.Choice)
-        vm.yields()
-    } }
 }
 
 @derive(luna.FromLua)
-priv struct RunOptions { input: Option<str>, folder: Option<str>, time_limit: Option<u64> }
+priv struct RunOptions { input: Option<str>, folder: Option<str>, time_limit: Option<u64>, on_lines: Option<luna.Value> }
 
 priv fn wait_for_job(mut vm: luna.Vm<World>, move work: iv.Job) fails { luna.Error } {
     check_can_wait(mut vm)?

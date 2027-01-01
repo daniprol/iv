@@ -17,8 +17,10 @@ priv fn handle_in_picker(mut editor: Editor, move input: Input) needs { Plugins 
         .Paste { text } => change_query(mut editor, "${editor.picker.query}${text.replace("\n", " ")}")
         // A click on the text behind the picker.
         .Mouse { action: .Press { .. }, .. } | .OpenHelp { .. } => editor.close_picker()
-        // `Editor.handle` has dealt with the last two.
-        .Mouse { action: .Drag, .. } | .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit => {}
+        .Mouse { action: .Drag, .. } => {}
+        // `Editor.handle` has dealt with all of these.
+        .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .OpenPaths { .. } | .Run { .. } | .FrontChanged { .. }
+            | .NotificationClicked { .. } | .Quit => {}
     }
 }
 
@@ -31,13 +33,17 @@ priv fn cancels_choice(editor: Editor, input: Input) -> bool {
 }
 
 priv fn press_in_picker(mut editor: Editor, key: vim.Key) needs { Plugins } {
+    let keys = key.written()
+    if key.character() is .None && editor.picker.keys.any({ own => own.keys == keys }) {
+        choose(mut editor, keys)
+        return
+    }
     // Terminals send Alt and `x` as Escape and then `x`. Here, Escape makes more sense.
     if key.alt {
         press_in_picker(mut editor, vim.Key.new("Escape"))
         editor.handle(.Key { key: vim.Key { alt: false, ..key.clone() } })
         return
     }
-    let keys = key.written()
     if key.character() is .Some(character) {
         change_query(mut editor, "${editor.picker.query}$character")
         return
@@ -45,9 +51,8 @@ priv fn press_in_picker(mut editor: Editor, key: vim.Key) needs { Plugins } {
     match keys {
         "<Esc>" | "<C-c>" | "<C-[>" => editor.close_picker()
         // Keys that somebody presses before iv has started arrive with `Ctrl-J` for Enter.
-        "<CR>" | "<C-j>" | "<C-m>" => choose(mut editor, .ThisWindow)
-        "<C-s>" => choose(mut editor, .WindowBelow)
-        "<C-v>" => choose(mut editor, .WindowNextToIt)
+        "<CR>" | "<C-j>" | "<C-m>" => choose(mut editor, "<CR>")
+        "<C-s>" | "<C-v>" => choose(mut editor, keys)
         "<Down>" | "<C-n>" => select(mut editor, editor.picker.selected + 1)
         "<Up>" | "<C-p>" => select(mut editor, std.u64.saturating_sub(editor.picker.selected, 1))
         "<PageDown>" => select(mut editor, editor.picker.selected + PAGE)
@@ -89,15 +94,26 @@ priv fn without_last_word(text: str) -> str {
 
 /// Closes the picker and does what the selected item is for. If nothing has been found yet, that happens as soon as
 /// it is, so that people can type faster than we search.
-priv fn choose(mut editor: Editor, place: OpenIn) needs { Plugins } {
+priv fn choose(mut editor: Editor, keys: str) needs { Plugins } {
     if editor.picker.progress == .Waiting {
-        editor.picker.choosing = .Some(place)
+        editor.picker.choosing = .Some(keys.clone())
         return
     }
     editor.picker.choosing = .None
     if editor.picker.results.get_cloned(editor.picker.selected) is .Some(item) {
-        editor.close_picker()
-        run_choice(mut editor, item.choice, place)
+        let is_own_key = editor.picker.keys.any { own => own.keys == keys }
+        let choice = item.choice.clone()
+        tell_user(mut editor, .Chosen { items: [item], keys: keys.clone(), query: editor.picker.query.clone() })
+        forget_picker(mut editor)
+        if !is_own_key { run_choice(mut editor, choice, window_for(keys)) }
+    }
+}
+
+priv fn window_for(keys: str) -> OpenIn {
+    match keys {
+        "<C-s>" => .WindowBelow
+        "<C-v>" => .WindowNextToIt
+        _ => .ThisWindow
     }
 }
 
@@ -108,7 +124,7 @@ priv fn run_choice(mut editor: Editor, choice: Choice, place: OpenIn) needs { Pl
             .WindowBelow => editor.split(.Down)
             .WindowNextToIt => editor.split(.Right)
         }
-        .OpenProject { .. } | .OpenHelp { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Answer { .. } | .RunAction { .. } => {}
+        .OpenProject { .. } | .OpenHelp { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => {}
     }
     match choice {
         .Open { path } => editor.open(path)
@@ -120,7 +136,7 @@ priv fn run_choice(mut editor: Editor, choice: Choice, place: OpenIn) needs { Pl
         .TypeCommand { line } => editor.vim.open_command_line(line)
         .Press { keys } => for key in vim.keys(keys) { editor.handle(.Key { key: key.clone() }) }
         .UseTheme { name } => use_theme(mut editor, name)
-        .Answer { number } => editor.chosen = .Some(number)
+        .Tell => {}
         .RunAction { action } => ask_or_explain(mut editor, .RunAction { action })
     }
 }
