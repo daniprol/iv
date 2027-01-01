@@ -91,7 +91,7 @@ so `iv-window` is a program of its own, and `iv --window` starts it.
 |:--|:--|
 | `iv notes.txt` | iv in the terminal |
 | `iv --window notes.txt` | iv in a window. The menu of the desktop and the file manager start the same |
-| `iv --headless` (later) | iv without a screen: first for scripts and tests, later as the server for editing over SSH |
+| `iv --headless -c '%s/a/b/' -c w notes.txt` | iv without a screen, for scripts and tests. Later also the server for editing over SSH |
 
 **The name `iv` is the public API.** A Blood plugin writes `iv.Editor` and `iv.Plugins`, and a Lua plugin writes `iv.opt`.
 Blood has no imports, so a package name is part of every call. Names stay short, and no package has the name of an obvious
