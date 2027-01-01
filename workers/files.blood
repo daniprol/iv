@@ -1,43 +1,241 @@
-/// Reading and saving files.
+/// The files of buffers: reading them, saving them, and noticing when another program changes one.
 namespace workers
 
 /// Larger files are refused for now.
 priv const MAX_FILE: u64 = 1_000_000_000
+/// Of a file that is larger than this, the editor gets the first part at once, to have something to show.
+priv const LARGE_FILE: u64 = 1_000_000
+priv const FIRST_PART: u64 = 65_536
+/// How much we read at once.
+priv const PART: u64 = 1_000_000
 
-priv fn read_file(buffer: u64, path: str) -> iv.Reply needs { std.sys.Fs } {
+/// What the thread for files remembers from one request to the next.
+priv struct Files { known: Vec<KnownFile> = [] }
+
+/// The file of an open buffer.
+priv struct KnownFile {
+    buffer: u64
+    path: str
+    /// What we last read or saved. Nothing means that there was no file.
+    seen: Option<Seen>
+    /// The latest state that we have dealt with in `changed_files`.
+    checked: Option<FileState> = .None
+}
+
+@derive(Copy)
+priv struct Seen { state: FileState, hash: u64 }
+
+/// As long as this is the same, we don't have to read a file to know that nobody has changed it.
+@derive(Copy, Eq)
+priv struct FileState { size: u64, file: u64, modified: std.time.Timestamp, changed: std.time.Timestamp }
+
+/// Reads the file of a buffer, and remembers it.
+priv fn read_file(mut files: Files, buffer: u64, path: str) -> iv.Reply needs { std.sys.Fs } {
     try {
-        // "Regular" also means that it doesn't wait for a pipe or a device that has nothing to say.
-        let bytes = std.sys.Fs.read_regular_bounded(path, MAX_FILE)?
-        .FileRead { buffer, text: edit.Text.from_str(bytes.to_str()?) }
+        // Doesn't wait for a pipe or a device that has nothing to say.
+        let file = std.sys.Fs.open(path, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move file)
+        // First the state and then the bytes. If somebody writes in between, the state is out of date, and we
+        // notice it later. The other way around, we never would.
+        let state = FileState.of(std.sys.Fs.stat_fd(file)?)
+        if read_plain(file)? is .Some(plain) {
+            files.remember(buffer, path, .Some(Seen { state, hash: plain.hash }))
+            return .FileRead { buffer, text: plain.text }
+        }
+        let bytes = std.sys.Fs.read_regular_bounded_fd(file, MAX_FILE)?
+        files.remember(buffer, path, .Some(Seen { state, hash: hash_of(bytes) }))
+        let Content { text, format, damaged } = decode(move bytes)
+        .FileRead { buffer, text: edit.Text.from_str(text), format, damaged }
     } catch {
-        std.sys.IoError { kind: .NotFound, .. } => .FileMissing { buffer }
-        std.sys.IoError { kind, .. } => .ReadFailed { buffer, problem: "Can't open $path: ${kind.message()}." }
-        std.Malformed { .. } => .ReadFailed { buffer, problem: "Can't open $path: it isn't UTF-8 text." }
+        std.sys.IoError { kind: .NotFound, .. } => {
+            files.remember(buffer, path, .None)
+            .FileMissing { buffer }
+        }
+        std.sys.IoError { kind, .. } => .ReadFailed { buffer, problem: "Can't open $path: ${reason(kind)}." }
     }
 }
 
-priv fn write_file(buffer: u64, revision: u64, path: str, text: edit.Text, overwrite: bool) -> iv.Reply
-    needs { std.sys.Fs } {
+priv struct Plain { text: edit.Text, hash: u64 }
+
+/// Reads a file that is UTF-8 with simple line ends, as most are. Answers nothing for all others.
+///
+/// Such a file can go into the text part by part. For 100 MB that takes 60 ms, and reading everything before
+/// we look at it takes 190 ms.
+priv fn read_plain(file: std.os.Fd) -> Option<Plain> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stat = std.sys.Fs.stat_fd(file)?
+    if stat.kind != .File || stat.len > MAX_FILE { return .None }
+    let text = edit.Text.from_str("")
+    let hash = std.hash.Xxh64.new(0)
+    let part = std.bytes.Bytes.with_capacity(PART)
+    let position: u64 = 0
+    while std.sys.Fs.read_at(file, position, PART, mut part)? > 0 {
+        // The part may end in the middle of a character. The next one starts with that character.
+        part.truncate(std.bytes.utf8_safe_prefix_len(part, part.len()))
+        if position == 0 && has_byte_order_mark(part) { return .None }
+        if part.is_empty() || std.bytes.find_byte_opt(part, '\r') is .Some(_) { return .None }
+        let added = part.to_str() catch { std.Malformed { .. } => return .None }
+        let end = text.len()
+        text.replace(end, end, added)
+        hash.update(part)
+        position += part.len()
+        part.clear()
+    }
+    .Some(Plain { text, hash: hash.finish() })
+}
+
+/// The start of a large file. Reading and cutting all of it takes longer than a picture may take.
+priv fn read_first_part(buffer: u64, path: str) -> Option<iv.Reply> needs { std.sys.Fs } {
+    try {
+        let file = std.sys.Fs.open(path, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move file)
+        let stat = std.sys.Fs.stat_fd(file)?
+        if stat.kind != .File || stat.len <= LARGE_FILE { return .None }
+        let bytes = std.sys.Fs.read_exact_at(file, 0, FIRST_PART)?
+        // The part may end in the middle of a character.
+        let end = std.bytes.utf8_safe_prefix_len(bytes, bytes.len())
+        let content = decode(std.bytes.Bytes.from_vec(bytes[0..end].to_vec()))
+        .Some(.FirstPartRead { buffer, text: edit.Text.from_str(content.text) })
+    } catch {
+        // `read_file` comes next, and says what is wrong.
+        std.sys.IoError { .. } => .None
+    }
+}
+
+/// Saves a buffer to its own file or to another one.
+priv fn write_file(
+    mut files: Files, mut recovery: Recovery, buffer: u64, revision: u64, path: str, text: edit.Text, format: edit.FileFormat,
+    replace: iv.Replace,
+) -> iv.Reply needs { std.sys.Fs } {
     try {
         // If the path is a link, we replace the file that it leads to, and not the link.
         let target = std.sys.Fs.resolve(path)?
-        let exists = std.sys.Fs.exists(target)?
-        if exists && !overwrite {
-            return .WriteFailed { buffer, problem: "$path exists already. Replace it with :w! $path" }
+        if files.why_not(buffer, path, target, replace)? is .Some(problem) { return .WriteFailed { buffer, problem } }
+        let (bytes, written_format) = match encode(text.to_str(), format) {
+            .Some(bytes) => (bytes, format)
+            .None if replace == .Anything => {
+                let utf8 = edit.FileFormat { line_ends: format.line_ends }
+                (encode(text.to_str(), utf8) ?? [], utf8)
+            }
+            .None => return .WriteFailed {
+                buffer
+                problem: "${iv.short_name(path)} is in Latin-1, which doesn't have all characters of this text. Save it in UTF-8 with :w!"
+            }
         }
-        save(target, text.to_str(), exists)?
-        .FileWritten { buffer, revision, path: path.clone() }
+        if save(mut recovery, target, text, bytes, replace)? is .Some(problem) { return .WriteFailed { buffer, problem } }
+        if owns(files, buffer, path) {
+            files.remember(buffer, path, state_of(target)?.map { move state => Seen { state, hash: hash_of(bytes) } })
+        }
+        .FileWritten { buffer, revision, path: path.clone(), format: written_format }
     } catch {
-        std.sys.IoError { kind, .. } => .WriteFailed { buffer, problem: "Can't save $path: ${kind.message()}." }
+        std.sys.IoError { kind, .. } => .WriteFailed { buffer, problem: "Can't save $path: ${reason(kind)}." }
     }
 }
 
-/// Both ways write a new file next to the old one and then rename it, so a crash leaves one of the two and
-/// never half a file. `write` also keeps the permissions of the old file.
-priv fn save(path: str, text: str, exists: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if exists {
-        std.sys.Fs.write(path, std.bytes.of_str(text))?
-    } else {
-        std.sys.Fs.write_durable(path, text, .Stable)?
+/// Why we don't save, for the user, or nothing if we may.
+priv fn Files.why_not(files: Files, buffer: u64, path: str, target: str, replace: iv.Replace) -> Option<str>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(target)? { return .None }
+    if std.sys.Fs.stat(target)?.kind != .File { return .Some("Can't save $path: it isn't an ordinary file.") }
+    match replace {
+        .Anything => return .None
+        .Nothing => return .Some("$path exists already. Replace it with :w! $path")
+        .OwnFile => {}
+    }
+    let .Some(known) = files.known.find { known => known.buffer == buffer && known.path == path } else {
+        return .Some("$path exists already. Replace it with :w!")
+    }
+    if known.has_changed(state_of(path)?)? {
+        return .Some("Another program has changed ${iv.short_name(path)}. Load its version with :e!, or replace it with :w!")
+    }
+    if is_protected(target)? { return .Some("${iv.short_name(path)} is write-protected. Save it anyway with :w!") }
+    .None
+}
+
+/// Renaming could replace a file that nobody may write to. People protect files because they don't want that.
+priv fn is_protected(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        std.sys.Fs.close(std.sys.Fs.open(path, .WriteOnly)?)?
+        false
+    } catch {
+        std.sys.IoError { kind: .Denied, .. } => true
+        other => fail other
+    }
+}
+
+/// The buffers whose file another program has changed since we last looked. Each change is told once.
+priv fn changed_files(mut files: Files) -> Vec<iv.Reply> needs { std.sys.Fs } {
+    let replies: Vec<iv.Reply> = []
+    for i in 0..files.known.len() {
+        let buffer = files.known[i].buffer
+        try {
+            let state = state_of(files.known[i].path)?
+            if state == files.known[i].checked { continue }
+            if files.known[i].has_changed(state)? { replies.push(.FileChanged { buffer }) }
+            files.known[i].checked = state
+        } catch {
+            // We can't look at it now, for example because a network is down. We try again next time.
+            std.sys.IoError { .. } => continue
+        }
+    }
+    replies
+}
+
+/// Whether a file that is now in `state` has another content than the one that we know. A file that is gone
+/// counts as unchanged: saving makes it again.
+priv fn KnownFile.has_changed(known: KnownFile, state: Option<FileState>) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(now) = state else { return false }
+    let .Some(seen) = known.seen else { return true }
+    if seen.state == now { return false }
+    // Maybe somebody has only saved it again, or changed its permissions.
+    hash_of(std.sys.Fs.read_regular_bounded(known.path, MAX_FILE)?) != seen.hash
+}
+
+/// Whether `path` is the file of the buffer, or can become it because the buffer has none.
+priv fn owns(files: Files, buffer: u64, path: str) -> bool {
+    let known = files.known.find { known => known.buffer == buffer }
+    if known is .Some(own) { own.path == path } else { true }
+}
+
+priv fn Files.remember(mut files: Files, buffer: u64, path: str, move seen: Option<Seen>) {
+    forget_file(mut files, buffer)
+    let checked: Option<FileState> = if seen is .Some(now) { .Some(now.state) } else { .None }
+    files.known.push(KnownFile { buffer, path: path.clone(), seen, checked })
+}
+
+priv fn forget_file(mut files: Files, buffer: u64) { files.known.retain { known => known.buffer != buffer } }
+
+/// The state of the file that a path leads to, or nothing if there is none.
+priv fn state_of(path: str) -> Option<FileState> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        .Some(FileState.of(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?))
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None
+        other => fail other
+    }
+}
+
+priv fn FileState.of(stat: std.sys.Stat) -> FileState {
+    FileState { size: stat.len, file: stat.inode, modified: stat.modified, changed: stat.changed }
+}
+
+/// A number that is different for different contents, as good as always.
+priv fn hash_of(bytes: [u8]) -> u64 {
+    let hash = std.hash.Xxh64.new(0)
+    hash.update(bytes)
+    hash.finish()
+}
+
+/// What went wrong, as the end of a sentence.
+priv fn reason(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "there is no such file or folder"
+        .Denied | .NotPermitted => "you don't have the permission"
+        .IsDir => "it is a folder"
+        .NotDir => "a part of the path is not a folder"
+        .Exists => "it exists already"
+        .Invalid => "it isn't an ordinary file, or it is larger than 1 GB"
+        // The words of the system, such as "No space left on device".
+        other => other.message()
     }
 }

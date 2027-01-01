@@ -1,0 +1,53 @@
+namespace workers
+
+priv fn decoded(bytes: [u8]) -> Content { decode(std.bytes.Bytes.from_vec(bytes.to_vec())) }
+
+/// Whether the bytes come back as they were.
+priv fn survives(bytes: [u8]) -> bool {
+    let content = decoded(bytes)
+    !content.damaged && encode(content.text, content.format) == .Some(bytes.to_vec())
+}
+
+test "a file comes back as it was" {
+    let files: Vec<Vec<u8>> = [
+        std.bytes.of_str(""), std.bytes.of_str("é\n"), std.bytes.of_str("no newline at the end")
+        std.bytes.of_str("one\r\ntwo\r\n"), std.bytes.of_str("one\r\ntwo\nthree\r"), std.bytes.of_str("\r\r\n\r\n")
+        // With a byte order mark: "é", and the same with Windows line ends.
+        [0xEF, 0xBB, 0xBF, 0xC3, 0xA9], [0xEF, 0xBB, 0xBF, 0x61, 0x0D, 0x0A], [0xEF, 0xBB, 0xBF]
+        // UTF-16: "é", a newline and a character that takes two numbers, in both orders.
+        [0xFF, 0xFE, 0xE9, 0x00, 0x0D, 0x00, 0x0A, 0x00, 0x3D, 0xD8, 0x00, 0xDE]
+        [0xFE, 0xFF, 0x00, 0xE9, 0x00, 0x0A, 0xD8, 0x3D, 0xDE, 0x00], [0xFF, 0xFE]
+        // Latin-1: "café" with a newline.
+        [0x63, 0x61, 0x66, 0xE9, 0x0A]
+    ]
+    for file in files { assert survives(file) }
+}
+
+test "the text in memory has simple line ends" {
+    let content = decoded("one\r\ntwo\r\n")
+    assert content.text == "one\ntwo\n"
+    assert content.format.line_ends == .Windows
+}
+
+test "if only some lines end as in Windows, they stay in the text" {
+    let content = decoded("one\r\ntwo\n")
+    assert content.text == "one\r\ntwo\n"
+    assert content.format.line_ends == .Unix
+}
+
+test "the encoding is recognized" {
+    assert decoded([0x63, 0x61, 0x66, 0xE9]).text == "café"
+    assert decoded([0x63, 0x61, 0x66, 0xE9]).format.encoding == .Latin1
+    assert decoded([0xFF, 0xFE, 0xE9, 0x00]).text == "é"
+    assert decoded([0xFE, 0xFF, 0x00, 0xE9]).format.encoding == .Utf16Big
+}
+
+test "a file with bytes that are no characters is damaged" {
+    // UTF-8 with a wrong byte in it, a picture, half a character of UTF-16, and one byte too many.
+    let files: Vec<Vec<u8>> = [[0xC3, 0xA9, 0xFF], [0x89, 0x50, 0x00, 0xFF], [0xFF, 0xFE, 0x3D, 0xD8], [0xFF, 0xFE, 0x61]]
+    for file in files { assert decoded(file).damaged }
+}
+
+test "a character that Latin-1 doesn't have can't be saved in it" {
+    assert encode("5 €", edit.FileFormat { encoding: .Latin1 }) is .None
+}

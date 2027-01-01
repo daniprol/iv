@@ -1,0 +1,65 @@
+/// Bringing back what was typed before iv or the computer crashed. The workers keep the recovery files.
+namespace iv
+
+/// A text that somebody had not saved when iv crashed. It is for the file of this buffer.
+priv struct LostText { buffer: u64, text: edit.Text }
+
+priv fn recovery_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "recover", short: "recover", run: recover_command
+            description: "Brings back the text that wasn't saved when iv crashed. With !, deletes it."
+        }
+    ]
+}
+
+priv fn recover_command(mut editor: Editor, arguments: Arguments) {
+    let current = editor.current()
+    let buffer = editor.buffers[current].id
+    let name = shown_name(editor.buffers[current])
+    let .Some(found) = editor.lost_texts.find({ lost => lost.buffer == buffer }) else {
+        editor.message = "There is no lost text for $name."
+        return
+    }
+    if arguments.force {
+        editor.message = "Deleted the lost text."
+    } else {
+        let now = editor.buffers[current].text.to_str()
+        let _ = editor.change(buffer, difference(now, found.text.to_str()))
+        // First the worker writes the text to a recovery file of this iv, and then it deletes the old one.
+        keep_text(mut editor, current)
+        editor.message = "This is the lost text. Save it with :w, or go back with undo."
+    }
+    editor.requests.push(.DeleteLostText { buffer })
+    editor.lost_texts.retain { lost => lost.buffer != buffer }
+}
+
+priv fn tell_about_lost_text(mut editor: Editor, buffer: u64, move text: edit.Text) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    editor.lost_texts.push(LostText { buffer, text: move text })
+    let name = shown_name(editor.buffers[index])
+    editor.message = "$name wasn't saved when iv crashed. Bring the lost text back with :recover, or delete it with :recover!"
+}
+
+/// Gives the workers the text of a buffer, for its recovery file.
+priv fn keep_text(mut editor: Editor, index: u64) {
+    send_edits(mut editor)
+    let buffer = editor.buffers[index].id
+    let path = editor.buffers[index].path.clone()
+    let text = editor.buffers[index].text.clone()
+    editor.requests.push(.KeepText { buffer, path, text })
+}
+
+/// Call this when the editor ends, whatever the reason, and pass on its requests once more.
+///
+/// After `:q`, nobody needs the recovery files any more. If the terminal is gone instead, everything that isn't
+/// saved goes to recovery files now.
+pub fn Editor.end(mut editor: Editor) {
+    for i in 0..editor.buffers.len() {
+        if editor.quitting == .Now {
+            editor.requests.push(.Closed { buffer: editor.buffers[i].id })
+        } else if editor.buffers[i].is_changed() {
+            keep_text(mut editor, i)
+        }
+    }
+}
