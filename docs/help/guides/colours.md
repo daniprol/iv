@@ -1,4 +1,4 @@
-<!-- search: syntax, highlighting, highlight, treesitter, tree-sitter, parser, language, filetype, ft, colorscheme, set ft, plugin, colorful -->
+<!-- search: css, hex, rgb, color picker, colorizer, swatch, syntax, highlighting, highlight, treesitter, tree-sitter, parser, language, filetype, ft, colorscheme, set ft, plugin, colorful -->
 # Colours for code
 
 iv colours code by itself, and you don't have to install anything.
@@ -28,6 +28,21 @@ Languages inside others have their colours too: JavaScript and CSS in HTML, HTML
 print("hello")
 ```
 ````
+
+## Colours in the text
+
+Where a text names a colour, iv shows what it looks like: the `#` of `#ff8800` stands on a tile in that colour, and so does the `rgb` of `rgb(255 136 0)`. Nothing in the line moves.
+
+- It works in every file, also in settings and notes.
+- It knows `#ff8800`, `#ff880080` with its opacity, `rgb()`, `hsl()`, `hwb()`, `oklab()` and `oklch()`.
+- Short codes such as `#f80` count in CSS, Sass, Less and HTML. Elsewhere they have to stand in quotation marks, because `#123` can be the number of an issue.
+- Names such as `red`, and colours that are made from variables, have no tile.
+
+If you don't want them, write this in your `init.lua`:
+
+```lua
+iv.opt.swatches = false
+```
 
 ## Large files
 

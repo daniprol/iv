@@ -1,0 +1,149 @@
+/// Keys that go to other files: `gf` opens the one whose name is in the text, and `Ctrl-^` goes back to the one before.
+namespace iv
+
+priv fn other_file_keys() -> Vec<WindowKey> {
+    [
+        WindowKey { keys: "gf", description: "Opens the file whose name is at the cursor, or selected.", run: { mut editor, _ => find_file_at_cursor(mut editor, false, false) } }
+        WindowKey { keys: "gF", description: "Like gf, and goes to the line whose number comes after the name, as in main.c:12.", run: { mut editor, _ => find_file_at_cursor(mut editor, true, false) } }
+        WindowKey { keys: "]f", description: "Does the same as gf.", run: { mut editor, _ => find_file_at_cursor(mut editor, false, false) } }
+        WindowKey { keys: "[f", description: "Does the same as gf.", run: { mut editor, _ => find_file_at_cursor(mut editor, false, false) } }
+        WindowKey { keys: "<C-w>f", description: "Opens the file whose name is at the cursor in a second window.", run: { mut editor, _ => find_file_at_cursor(mut editor, false, true) } }
+        WindowKey { keys: "<C-w>F", description: "Like Ctrl-W f, and goes to the line whose number comes after the name.", run: { mut editor, _ => find_file_at_cursor(mut editor, true, true) } }
+        WindowKey { keys: "<C-^>", description: "Goes back to the file that this window showed before. Press it again to go there and back.", run: { mut editor, _ => show_previous(mut editor) } }
+        WindowKey { keys: "<C-w>^", description: "Opens the file that this window showed before in a second window.", run: { mut editor, _ => split_to_previous(mut editor) } }
+    ]
+}
+
+/// The name of a file that somebody wants to open, while the workers find out where it is.
+@derive(Eq, Show)
+priv struct WantedFile {
+    name: str
+    /// Counts from 1. Nothing means the place where the cursor was last.
+    line: Option<u64> = .None
+    in_second_window: bool = false
+}
+
+priv fn find_file_at_cursor(mut editor: Editor, with_line: bool, in_second_window: bool) {
+    // Keys wait until the workers have answered, but a script may still ask for a second file.
+    if editor.wanted_file is .Some(_) { return }
+    let found = if editor.vim.mode.is_visual() { selected_name(editor) } else { name_at_cursor(editor) }
+    if editor.vim.mode.is_visual() { press_in_vim(mut editor, vim.Key.new("Escape")) }
+    let .Some(wanted) = found else {
+        editor.show_problem("There is no name of a file here.")
+        return
+    }
+    if wanted.name.contains("://") {
+        editor.show_problem("${wanted.name} is on the web, and not a file.")
+        return
+    }
+    editor.requests.push(.FindFile { paths: places_to_look(editor, wanted.name) })
+    editor.wanted_file = .Some(WantedFile {
+        name: wanted.name.clone(), line: if with_line { wanted.line } else { .None }, in_second_window
+    })
+}
+
+priv fn name_at_cursor(editor: Editor) -> Option<WantedFile> {
+    let text = editor.buffers[editor.current()].text
+    let head = editor.windows[editor.active].selections.head()
+    let line = text.line_at(head)
+    file_name_at(text.line(line), head - text.line_start(line))
+}
+
+/// What is selected is the name, whatever characters it has.
+priv fn selected_name(editor: Editor) -> Option<WantedFile> {
+    let text = editor.buffers[editor.current()].text
+    let Window { selections, .. } = editor.windows[editor.active]
+    let edit.Selection { anchor, head } = selections.all[selections.main]
+    let end = text.next(std.num.max(anchor, head))
+    let name = text.slice(std.num.min(anchor, head), end).trim()
+    if name.is_empty() || name.contains("\n") { return .None }
+    let rest = text.slice(end, std.num.max(text.line_end(text.line_at(end)), end))
+    .Some(WantedFile { name, line: number_after_name(rest) })
+}
+
+/// The name at byte `at` of a line or after it, and the number behind it.
+priv fn file_name_at(line: str, at: u64) -> Option<WantedFile> {
+    let start = at
+    while start < line.len() && !is_in_file_name(line.byte(start)) { start += 1 }
+    if start == line.len() { return .None }
+    let end = start
+    while start > 0 && is_in_file_name(line.byte(start - 1)) { start -= 1 }
+    while end < line.len() && is_in_file_name(line.byte(end)) { end += 1 }
+    // An address such as https://blood.dev stays in one piece, so that we can say what it is.
+    if line[end..line.len()].starts_with("://") {
+        while end < line.len() && line.byte(end) != ' ' { end += 1 }
+    }
+    // The full stop of a sentence is not part of a name, but two of them are the folder above.
+    let has_mark = end - start > 1 && (line.byte(end - 1) is '.' | ',') && line.byte(end - 2) != '.'
+    let name = line[start..if has_mark { end - 1 } else { end }].clone()
+    .Some(WantedFile { name, line: number_after_name(line[end..line.len()]) })
+}
+
+/// The characters that Neovim takes for part of a name: its option `isfname`. All letters that are not English have
+/// bytes from 128 on.
+priv fn is_in_file_name(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte) || byte >= 128 || (byte is '/' | '.' | '-' | '_' | '+' | ',' | '#' | '$' | '%' | '~' | '=')
+}
+
+/// The number in `:12`, ` @ 12`, ` (12)`, ` 12`, ` line 12` and `", line 12`.
+priv fn number_after_name(rest: str) -> Option<u64> {
+    let after = from_letter_or_digit(rest)
+    if after.starts_with("line ") { after = from_letter_or_digit(after[5..after.len()]) }
+    let end = std.text.skip_bytes(after, 0) { byte => std.text.is_ascii_digit(byte) }
+    (try std.num.parse_u64(after[0..end])).ok()
+}
+
+priv fn from_letter_or_digit(text: str) -> str {
+    let start = std.text.skip_bytes(text, 0) { byte => byte < 128 && !std.text.is_ascii_alnum(byte) }
+    text[start..text.len()].clone()
+}
+
+/// Where a file with this name can be: next to the file of this window, and then in the folder that iv works in.
+priv fn places_to_look(editor: Editor, name: str) -> Vec<str> {
+    let names: Vec<str> = [name.clone()]
+    // In a link such as guide.md#install, the part after the # is a place in the file.
+    let before = name.split("#")[0]
+    if before != name && !before.is_empty() { names.push(before.clone()) }
+    let paths: Vec<str> = []
+    for one in names {
+        if editor.buffers[editor.current()].path is .Some(own) && !one.starts_with("~") {
+            paths.push(std.path.join(std.path.parent(own) ?? "/", one))
+        }
+        paths.push(editor.full_path(one))
+    }
+    paths
+}
+
+/// The workers have looked. Nothing means that none of the places has a file.
+priv fn open_wanted_file(mut editor: Editor, path: Option<str>) needs { Plugins } {
+    let .Some(wanted) = std.mem.take(mut editor.wanted_file) else { return }
+    if path is .Some(found) {
+        if wanted.in_second_window { editor.split(.Down) }
+        if wanted.line is .Some(line) { editor.open_at(found, std.u64.saturating_sub(line, 1), 0) } else { editor.open(found) }
+    }
+    handle_waiting(mut editor)
+    if path is .None { editor.show_problem("There is no file ${wanted.name}. Make it with :e ${wanted.name}") }
+}
+
+priv fn show_previous(mut editor: Editor) {
+    if previous_buffer(mut editor) is .Some(buffer) { show_buffer(mut editor, buffer) }
+}
+
+priv fn split_to_previous(mut editor: Editor) {
+    if previous_buffer(mut editor) is .Some(buffer) {
+        editor.split(.Down)
+        show_buffer(mut editor, buffer)
+    }
+}
+
+/// What the active window showed before. If that is closed, says so and answers nothing.
+priv fn previous_buffer(mut editor: Editor) -> Option<u64> {
+    if editor.windows[editor.active].previous_buffer is .Some(buffer) && editor.index_of(buffer) is .Some(_) { return .Some(buffer) }
+    editor.show_problem("This window has shown no other file before.")
+    .None
+}
+
+/// Opens what somebody has typed after a command such as `:e`. `#` stands for the file before, as with `Ctrl-^`.
+priv fn open_named(mut editor: Editor, name: str) {
+    if name == "#" { show_previous(mut editor) } else { editor.open(name) }
+}

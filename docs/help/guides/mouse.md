@@ -1,4 +1,4 @@
-<!-- search: mouse, click, select, drag, wheel, resize, border, scroll sideways, suspend, ctrl-z, background, fg, shell, terminal -->
+<!-- search: mouse, drop, drag and drop, open path, click, select, drag, wheel, resize, border, scroll sideways, suspend, ctrl-z, background, fg, shell, terminal -->
 # Mouse and the shell
 
 Click, select and scroll with the mouse, and go back to the shell for a moment.
@@ -24,6 +24,8 @@ iv.opt.mouse = false
 ```
 
 To copy and paste between iv and other programs, see [Copying and pasting](clipboard.md).
+
+If you paste the path of a file in Normal mode, iv opens the file. Most terminals paste the path when you drop a file on them, so you can drop files on iv there too. In Insert mode, a path is text like any other.
 
 ## Back to the shell
 

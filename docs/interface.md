@@ -49,8 +49,27 @@ what is there, and cuts texts with `…`. Every box goes away with Escape.
 Boxes at a place in the text, such as completions, never cover the status line. In the window they are a little lower than their rows (`is_low`), since the rows of
 their frame are empty there.
 
+In the window, a box also has a soft shadow. The row that stands out has round corners and doesn't touch the frame.
+
 Two boxes that belong together share the line between them: `shares` in `BoxPicture`. In a list of files, folders are `.Comment`, so that the names stand out.
 An empty list says why it is empty: `Nothing matches.`
+
+## Before iv changes files
+
+`:w` in a folder asks first, in a box called `folder plan`. Anything that changes files outside of the text should ask in the same way:
+
+- The title says how much happens: `Delete 1 file, rename 3 files?` One line for each file follows.
+- What people may regret comes first. Deleting is `.Removed`, a new name `.Changed`, and everything new `.Added`, as in the text.
+- Only `y` says yes, and only when somebody presses it while the box is there. Enter, macros, clicks and pastes don't.
+- `n` goes back, changes nothing, and keeps the text.
+
+## Pages and prose
+
+In the window, a page of the help, a card and documentation have proportional letters: `Span.face` says which ones, and `Span.places` where they stand. In the terminal the same pages have the same words.
+
+- A line of prose is at most 66 columns wide, about 75 letters. Tables and examples may use the whole page.
+- An example has a box behind it with round corners, in the colour of other boxes. In a card, it has none.
+- Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. There are no italic letters, and emphasis is a tone.
 
 ## Messages
 
@@ -59,6 +78,11 @@ An empty list says why it is empty: `Nothing matches.`
 - At the right of the last line, in `.Comment`: keys that wait for more, such as `2d`, or how many lines are selected.
 - If it doesn't fit in one line, it opens in a box above the status line, and the last line stays empty.
 - Something that happened as asked needs no message, except when people can't see it, such as `:w`.
+
+## Colours that the text names
+
+The `#` of `#ff8800`, or the `rgb` of `rgb(255 136 0)`, stands on a tile in that colour: `swatch` in `Span`. The letters on it are black or white, whichever can be read.
+A square next to the code would push the rest of the line to the right, and nothing jumps. A terminal with only 16 colours shows no tiles, since they would be wrong.
 
 ## Completion
 
@@ -133,3 +157,10 @@ Look at it, and don't only read the code. In the terminal and in the desktop win
 - with 80 columns, with 30, and with three windows next to each other
 - with nothing in it, with one thing, and with far too much
 - with a path, a name and a message that are too long, and with letters such as `é` and `日本`
+
+## For people who listen
+
+Somebody with a screen reader hears what has changed after each key. `window/spoken.blood` finds that out by itself for the text, the modes, messages, the picker and boxes. So use these, and a new feature can be heard too.
+
+- In a list, set which line is selected. Otherwise, the whole box is read out.
+- What only a colour or a place shows has to be in words somewhere.

@@ -6,7 +6,7 @@ priv const PATIENCE_MS: u64 = 2000
 
 /// Waits until somebody types, until something else needs a new picture, or until another thread calls the
 /// waker. Answers what people did, which can be nothing.
-pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs { ui.WindowHost } {
+pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs { ui.WindowHost, desktop.System, ui.desktop.Host } {
     let inputs: Vec<iv.Input> = []
     let needs_picture = false
     let events: [ui.engine.HostEvent; 64] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
@@ -21,6 +21,7 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
         }
         let is_time = count == 0 || events[count - 1].t_ns >= screen.mouse.scrolls_at
         if inputs.is_empty() && screen.mouse.scrolls_at > 0 && is_time { drag_held(mut screen, screen.mouse.scrolls_at, editor, mut inputs) }
+        hear_system(screen, editor, mut inputs)
     }
     inputs
 }
@@ -33,7 +34,12 @@ priv fn Screen.receive(
     if event.kind == WOKEN { return true }
     if event.kind == ui.engine.EV_FOCUS {
         screen.got_focus = true
+        inputs.push(.FrontChanged { is_in_front: true })
         return true
+    }
+    if event.kind == ui.engine.EV_BLUR {
+        inputs.push(.FrontChanged { is_in_front: false })
+        return false
     }
     if event.kind == ui.engine.EV_QUIT {
         inputs.push(.Quit)
@@ -44,7 +50,7 @@ priv fn Screen.receive(
         .Key { key, mods } => {
             match to_pressed(key, mods, std.os.macos()) {
                 .Key { key } => inputs.push(.Key { key: key.clone() })
-                .Paste => inputs.append_move(screen.pasted())
+                .Paste => inputs.append_move(pasted(screen))
                 .Nothing => {}
             }
             false
@@ -105,7 +111,7 @@ priv fn Screen.receive(
 }
 
 /// The text from the clipboard, or nothing if it holds something else.
-priv fn Screen.pasted(screen: Screen) -> Vec<iv.Input> needs { ui.WindowHost } {
+priv fn pasted(screen: Screen) -> Vec<iv.Input> needs { ui.WindowHost } {
     let .Some(text) = screen.window.clipboard_read() else { return [] }
     [.Paste { text: text.replace("\r\n", "\n") }]
 }

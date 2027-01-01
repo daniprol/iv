@@ -1,0 +1,121 @@
+/// Looks whether the steps of a saved folder can work, before anything happens. What people see before they say yes
+/// has to be true: what is in a folder that goes away, and whether it goes to the trash.
+namespace workers
+
+/// Why a step is impossible, for the user.
+priv struct Refused { problem: str }
+
+/// To say how many files a folder has, we stop counting here.
+priv const MOST_COUNTED: u64 = 10_000
+
+priv fn check_steps(question: u64, steps: Vec<iv.FileStep>, trash: Option<Trash>) -> iv.Reply needs { std.sys.Fs } {
+    let leaving = places_that_get_free(steps)
+    let details: Vec<str> = []
+    for step in steps {
+        let detail = check_step(step, leaving, trash) catch {
+            Refused { problem } => return .StepsChecked { question, details: [], problem: .Some(problem) }
+            std.sys.IoError { kind, path } => {
+                return .StepsChecked { question, details: [], problem: .Some("Can't look at ${iv.short_name(path)}: ${reason(kind)}.") }
+            }
+        }
+        details.push(detail)
+    }
+    .StepsChecked { question, details, problem: .None }
+}
+
+/// The paths of everything that goes somewhere else.
+priv fn places_that_get_free(steps: Vec<iv.FileStep>) -> Set<str> {
+    let all: Set<str> = Set.new()
+    for step in steps {
+        match step {
+            .Move { from: path, .. } | .Delete { path } => { let _ = all.insert(path.clone()) }
+            .Create { .. } | .Copy { .. } => {}
+        }
+    }
+    all
+}
+
+/// Answers what people should know about the step, such as how much it deletes.
+priv fn check_step(step: iv.FileStep, leaving: Set<str>, trash: Option<Trash>) -> str
+    needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    match step {
+        .Create { path, .. } => {
+            check_target(path, leaving)?
+            ""
+        }
+        .Copy { from, to } => {
+            let source = stat_of_source(from)?
+            check_target(to, leaving)?
+            size_text(from, source)?
+        }
+        .Move { from, to } => {
+            let source = stat_of_source(from)?
+            if !is_other_case(from, to) { check_target(to, leaving)? }
+            if std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(closest_folder(to)?))?.dev != source.dev {
+                fail Refused {
+                    problem: "${iv.short_name(from)} can't move to another disk. Copy it there, save, and then delete it here."
+                }
+            }
+            ""
+        }
+        .Delete { path } => {
+            let size = size_text(path, stat_of_source(path)?)?
+            let place = if takes(trash, path)? { "to the trash" } else { "for good" }
+            if size.is_empty() { place.clone() } else { "$size, $place" }
+        }
+    }
+}
+
+priv fn stat_of_source(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound | .NotDir, .. } => {
+            fail Refused { problem: "${iv.short_name(path)} isn't there any more. Load the folder again with :e!" }
+        }
+        other => fail other
+    }
+}
+
+/// Nothing may be there that stays there.
+priv fn check_target(path: str, leaving: Set<str>) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let _ = closest_folder(path)?
+    if !leaving.contains(path) && std.sys.Fs.exists(path)? {
+        fail Refused { problem: "${iv.short_name(path)} exists already. Nothing has changed." }
+    }
+}
+
+/// The closest folder around a path that exists. Those that are missing in between will be made.
+priv fn closest_folder(path: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let folder = std.path.parent(path) ?? "/"
+    while folder != "/" && !std.sys.Fs.exists(folder)? { folder = std.path.parent(folder) ?? "/" }
+    if std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(folder))?.kind != .Dir {
+        fail Refused { problem: "Nothing can go into ${iv.short_name(folder)}, because it isn't a folder." }
+    }
+    folder
+}
+
+/// `readme` and `README` are two names. On most Macs they lead to the same file, so the new name seems to be taken.
+priv fn is_other_case(from: str, to: str) -> bool { from != to && std.text.ascii_lower_str(from) == std.text.ascii_lower_str(to) }
+
+/// `12 files`, or nothing if it isn't a folder.
+priv fn size_text(path: str, stat: std.sys.Stat) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if stat.kind != .Dir { return "" }
+    match count_files(path, MOST_COUNTED + 1)? {
+        0 => "empty"
+        1 => "1 file"
+        count if count > MOST_COUNTED => "more than $MOST_COUNTED files"
+        count => "$count files"
+    }
+}
+
+/// How many files are in a folder and the folders in there, but not more than `most`.
+priv fn count_files(folder: str, most: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let listing = std.sys.Fs.list_lossless(folder)?
+    let count = listing.invalid.len()
+    for entry in listing.entries {
+        if count >= most { return most }
+        count += if entry.kind == .Dir { count_files("$folder/${entry.name}", most - count)? } else { 1 }
+    }
+    std.num.min(count, most)
+}

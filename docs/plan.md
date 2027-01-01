@@ -36,7 +36,7 @@ Three folders in the project's shared files have code that compiles with Blood 0
 5. The shared types, in the packages where they belong.
 6. One thin path through everything: start, run `init.lua`, show a file, move with `h j k l`, insert with `i`, leave with Escape, save with
    `:w`, quit with `:q`. Each part may be naive. Its place has to be right.
-7. `tools/check.sh`: `blood check`, `blood lint`, the tests, and the walls: only `script` names luna, only `parser` has C code.
+7. `tools/check.sh`: `blood check`, `blood lint`, the tests, and the walls: only `script` names luna, only `parser` and `desktop` have C code.
    `tools/bench.sh`: time to first picture, time from key to picture, and the text benchmark.
 8. CI on Linux x86-64 and macOS arm64 that runs both, and keeps the numbers.
 
@@ -152,6 +152,16 @@ limits hold for it all the same.
 
 After a change in `vim` or `iv`, `python3 tests/whole/random_keys.py target/iv` looks for a minute for keys that stop iv.
 
+When several pull requests are ready at the same time, join them, because each would wait for the same Macs. One thread does it:
+
+1. Ask the others for the commit that is ready, and to stop pushing until the joined one is in.
+2. Merge them one after the other into one branch from `main`: `git merge --no-ff -m "Merge pull request #12: TITLE" COMMIT`. Run
+   `blood check --all-errors` after each. Keep both sides of a conflict, unless they do the same. Don't merge `iv/help/pages` by hand:
+   `tools/help/make_pages.py` makes it again.
+3. Run `tools/check.sh` and the random keys. New features that have never met are where the crashes are.
+4. Leave out what breaks the others. It goes on the next round.
+5. When CI is green, `tools/merge.sh NUMBER --joined`. GitHub then shows all of them as merged.
+
 Tests of the whole program through a pseudo-terminal. The speed limits of the RFC in CI, with room for noisy machines: compare with `main` on the same
 machine, several runs. The comparison with Neovim, Helix and Zed.
 
@@ -176,7 +186,7 @@ that before each release, and a release is a merged pull request that changes on
 
 | | Workstream | Owns | Waits for | Done when |
 |:--|:--|:--|:--|:--|
-| H | **Search and `:` commands.** `/`, `:s` with preview, `:g`, ranges, `:norm`, `:sort`, `:!`, quickfix list, history, completion | `vim/command/`, `iv/search/` | A, B | `:help index` has no "later" for commands that edit, and Neovim agrees in 300 cases |
+| H | **Search and `:` commands.** `/`, `:s` with preview, `:g`, ranges, `:norm`, `:sort`, `:!`, quickfix list, history, completion. A command that runs for more than a few seconds tells its end with `editor.notify` | `vim/command/`, `iv/search/` | A, B | `:help index` has no "later" for commands that edit, and Neovim agrees in 300 cases |
 | I | **Colours and structure.** `syntax` for the first picture. Then the C library, 32 languages inside, folds, indentation, text objects | `parser/`, `workers/syntax/`, `iv/syntax/` | A, C, F | Editing 1 MB of TypeScript stays below 2 ms per key, and the first picture has colours |
 | J | **Language servers.** Starting and restarting, diagnostics, hover, definition, references, rename, code actions, completion, inlay hints | `lsp/`, `workers/servers/`, `iv/language/` | A, E, F | It works with `gopls`, `rust-analyzer`, TypeScript, Pyright and Blood's server, and a server that hangs is not noticed while typing |
 | K | **Picker.** Files, buffers, text, symbols, commands. Uses Blood's `fuzzy` and `walk` | `iv/picker/`, `workers/search/` | C, F | In a folder with 100,000 files the first results show within 50 ms, and typing never waits |
@@ -198,7 +208,7 @@ says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a
 | M | **Plugins.** `iv.pack` with lock file and loading on first use. `iv build` for Blood plugins. A template for each kind | `iv/pack/`, `workers/pack/`, `tools/build/` | 50 waiting plugins cost 1 ms, and somebody who knows no Blood can build the template plugin |
 | Q | **Learning iv.** The website with mdBook, "your first ten minutes", "coming from Neovim", "learn Blood with iv", pages from plugins in the search | `docs/help/`, `.github/` for the website | The website has the same pages as iv, and somebody who uses Neovim has moved their settings with the guide alone |
 | O | **Desktop, all of it.** Seven parts, O1 to O7, with their folders and limits in [desktop-design.md](desktop-design.md#the-parts). O1, O3, O5 and the images of O4 can start at once, and don't wait for step 3 | `window/`, `app_window/`, `desktop/`, `iv/projects/`, `iv/viewing/` | Each part is done, step 2 works in the window, and the limits for its speed hold |
-| P | **Files as text, and a terminal.** Directories that you edit. A terminal in a window, with Blood's `vt` and `pty` | `iv/directory/`, `iv/terminal/` | A hundred files renamed with `:s` and `:w`, after a preview; `htop` looks right |
+| P | **Files as text, and a terminal.** Directories that you edit. A terminal in a window, with Blood's `vt` and `pty` | `iv/directory/`, `workers/directory/`, `iv/terminal/` | A hundred files renamed with `:s` and `:w`, after a preview; `htop` looks right |
 
 **Step 3 is done when** version 0.1 is out, with downloads, and people that we don't know have written plugins.
 

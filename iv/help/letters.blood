@@ -1,0 +1,191 @@
+/// How wide the letters of prose are, and where each of them stands in a line.
+///
+/// In a terminal, all letters are equally wide, and nothing here is needed. A window has letters as in a book, and only its fonts know
+/// how wide they are. iv can't ask them while it makes a page, so the window measures the letters before, and leaves the
+/// widths here as plain data.
+///
+/// Two letters next to each other can be closer than usual, such as `To`. There are thousands of such pairs, so the window only measures
+/// those that are on a page: until then, `SetLine.has_guesses` is true, and `unknown_letters` says which ones are missing.
+namespace iv
+
+pub struct Letters {
+    /// Another number means other letters, so pages have to be made again. 0 is a terminal.
+    pub revision: u64 = 0
+    /// How wide a letter of code is.
+    pub column: f64 = 1.0
+    /// One for each case of `vim.Face`, in its order.
+    pub faces: Vec<FaceLetters> = []
+}
+
+pub struct FaceLetters {
+    /// From the space to `~`.
+    pub ascii: Vec<f64>
+    /// By how much a pair of these letters is wider than both alone. Mostly this is 0 or less. See `pair_key`.
+    priv pairs: Map<u64, f64> = Map.new<u64, f64>()
+    priv others: Map<str, f64> = Map.new<str, f64>()
+}
+
+pub fn FaceLetters.new(move ascii: Vec<f64>) -> FaceLetters { FaceLetters { ascii: move ascii } }
+
+/// One letter or a pair of them that somebody has to measure.
+@derive(Eq, Hash, Show)
+pub struct UnknownLetters { pub face: vim.Face, pub text: str }
+
+pub const FIRST_ASCII: u8 = 32
+pub const LAST_ASCII: u8 = 126
+
+pub fn Letters.is_prose(letters: Letters) -> bool { !letters.faces.is_empty() }
+
+/// Keeps how wide something is that `unknown_letters` has asked for.
+priv fn learn(mut letters: Letters, unknown: UnknownLetters, width: f64) {
+    let face = face_index(unknown.face)
+    if !is_pair(unknown.text) { letters.faces[face].others.insert(unknown.text.clone(), width); return }
+    let (first, second) = (unknown.text.byte(0), unknown.text.byte(1))
+    let alone = ascii_width(letters.faces[face], first) + ascii_width(letters.faces[face], second)
+    letters.faces[face].pairs.insert(pair_key(first, second), width - alone)
+}
+
+priv fn is_pair(text: str) -> bool { text.len() == 2 && is_plain(text.byte(0)) }
+
+priv fn is_plain(byte: u8) -> bool { byte >= FIRST_ASCII && byte <= LAST_ASCII }
+
+priv fn pair_key(first: u8, second: u8) -> u64 { first.to_u64() * 256 + second.to_u64() }
+
+priv fn ascii_width(letters: FaceLetters, byte: u8) -> f64 { letters.ascii[(byte - FIRST_ASCII).to_u64()] }
+
+priv fn face_index(face: vim.Face) -> u64 {
+    match face { .Code => 0, .Prose => 1, .Strong => 2, .Heading => 3, .Title => 4 }
+}
+
+/// Decides where each letter of a line stands.
+pub fn Letters.set(letters: Letters, text: str, move faces: Vec<vim.FacePart>, move stops: Vec<vim.Stop>) -> vim.SetLine {
+    let unknown: Vec<UnknownLetters> = []
+    let places = place_letters(letters, text, faces, stops, mut unknown)
+    vim.SetLine { places, faces, stops, has_guesses: !unknown.is_empty() }
+}
+
+/// The places for `SetLine`. Adds to `unknown` what nobody has measured yet.
+priv fn place_letters(
+    letters: Letters, text: str, faces: Vec<vim.FacePart>, stops: Vec<vim.Stop>, mut unknown: Vec<UnknownLetters>,
+) -> Vec<f64> {
+    let places = Vec.with_capacity<f64>(text.len() + 1)
+    let x = 0.0
+    let at: u64 = 0
+    let next_stop: u64 = 0
+    let next_face: u64 = 0
+    while at < text.len() {
+        if next_stop < stops.len() && stops[next_stop].at == at {
+            x = spread_spaces(mut places, text, at, x, stops[next_stop].x)
+            next_stop += 1
+        }
+        while next_face < faces.len() && faces[next_face].end <= at { next_face += 1 }
+        let face: vim.Face = if next_face < faces.len() && faces[next_face].start <= at { faces[next_face].face } else { .Prose }
+        let (end, width) = letter_at(letters, face, text, at, x, mut unknown)
+        for _ in at..end { places.push(x) }
+        x += width
+        at = end
+    }
+    places.push(x)
+    places
+}
+
+/// Moves the text at byte `end` from `x` to the stop, and answers where it starts now. The spaces before it share the room, so that each of
+/// them has a place that somebody can see. Text that reaches the stop keeps one space behind it.
+priv fn spread_spaces(mut places: Vec<f64>, text: str, end: u64, x: f64, stop: f64) -> f64 {
+    let start = end
+    while start > 0 && text.byte(start - 1) == ' ' { start -= 1 }
+    if start == end { return std.num.max(x, stop) }
+    let count = (end - start).to_f64()
+    let space = (x - places[start]) / count
+    let moved = std.num.max(places[start] + space, stop)
+    for i in start..end { places[i] = places[start] + (i - start).to_f64() * (moved - places[start]) / count }
+    moved
+}
+
+/// Where the letter at byte `at` ends, and how wide it is. `x` is where it starts, because tabs depend on it.
+priv fn letter_at(
+    letters: Letters, face: vim.Face, text: str, at: u64, x: f64, mut unknown: Vec<UnknownLetters>,
+) -> (u64, f64) {
+    let byte = text.byte(at)
+    let next: u8 = if at + 1 < text.len() { text.byte(at + 1) } else { ' ' }
+    if is_plain(byte) && next < 128 {
+        if !letters.is_prose() { return (at + 1, 1.0) }
+        let known = letters.faces[face_index(face)]
+        let width = ascii_width(known, byte)
+        // Code has no pairs, and nobody sees whether a space is a little wider.
+        if face == .Code || byte == ' ' || next <= ' ' || !is_plain(next) { return (at + 1, width) }
+        if known.pairs.lookup(pair_key(byte, next)) is .Some(more) { return (at + 1, width + more) }
+        unknown.push(UnknownLetters { face, text: text[at..at + 2].clone() })
+        return (at + 1, width)
+    }
+    if byte == '\t' {
+        let stop = 4.0 * letters.column
+        return (at + 1, ((x / stop + 0.01).floor() + 1.0) * stop - x)
+    }
+    let cluster = std.text.cluster_at(text, at)
+    let letter = text[at..cluster.end].clone()
+    if cluster.width == 0 { letter = vim.hidden_text(letter) }
+    let guess = std.text.str_width(letter).to_f64() * letters.column
+    if !letters.is_prose() { return (cluster.end, guess) }
+    if letters.faces[face_index(face)].others.lookup(letter) is .Some(width) { return (cluster.end, width) }
+    unknown.push(UnknownLetters { face, text: letter })
+    (cluster.end, guess)
+}
+
+// ---- What the window tells the editor ----
+
+/// The window has other letters than before, or has them for the first time.
+pub fn Editor.use_letters(mut editor: Editor, move letters: Letters) {
+    editor.letters = move letters
+    fit_pages(mut editor)
+    if editor.picker.preview is .Some(_) { show_preview(mut editor) }
+}
+
+/// What the window has to measure before it draws: letters that are in a visible text and that `editor.letters` doesn't know. Each of them once.
+pub fn Editor.unknown_letters(editor: Editor) -> Vec<UnknownLetters> {
+    let unknown: Vec<UnknownLetters> = []
+    if !editor.letters.is_prose() { return unknown }
+    for page in editor.help.pages {
+        if !editor.windows.any({ window => window.buffer == page.buffer }) { continue }
+        add_unknown(mut unknown, editor.letters, page.page.lines(), page.page.set_lines)
+    }
+    for box in editor.boxes { add_unknown(mut unknown, editor.letters, box.lines, box.set_lines) }
+    if editor.picker.preview is .Some(preview) { add_unknown(mut unknown, editor.letters, preview.lines, preview.set_lines) }
+    let all = Set.new<UnknownLetters>()
+    for letters in move unknown { let _ = all.insert(letters) }
+    all.items_view().to_vec()
+}
+
+priv fn add_unknown(mut unknown: Vec<UnknownLetters>, letters: Letters, lines: Vec<str>, set_lines: Vec<vim.SetLine>) {
+    for i in 0..std.num.min(lines.len(), set_lines.len()) {
+        let set = set_lines[i]
+        if set.has_guesses { let _ = place_letters(letters, lines[i], set.faces, set.stops, mut unknown) }
+    }
+}
+
+/// Takes what the window has measured, and puts the letters in their exact places. Lines still end where they did, so nothing jumps.
+pub fn Editor.learn_letters(mut editor: Editor, unknown: Vec<UnknownLetters>, widths: Vec<f64>) {
+    for i in 0..unknown.len() { learn(mut editor.letters, unknown[i], widths[i]) }
+    let letters = editor.letters.clone()
+    for open in mut editor.help.pages {
+        let lines = open.page.lines()
+        set_again(letters, lines, mut open.page.set_lines)
+    }
+    for box in mut editor.boxes {
+        let lines = box.lines.clone()
+        set_again(letters, lines, mut box.set_lines)
+    }
+    if editor.picker.preview.clone() is .Some(preview) {
+        let lines = preview.lines.clone()
+        set_again(letters, lines, mut preview.set_lines)
+        editor.picker.preview = .Some(move preview)
+    }
+}
+
+priv fn set_again(letters: Letters, lines: Vec<str>, mut set_lines: Vec<vim.SetLine>) {
+    for i in 0..std.num.min(lines.len(), set_lines.len()) {
+        if !set_lines[i].has_guesses { continue }
+        let (faces, stops) = (set_lines[i].faces.clone(), set_lines[i].stops.clone())
+        set_lines[i] = letters.set(lines[i], move faces, move stops)
+    }
+}

@@ -63,3 +63,15 @@ def test_indents_code(iv, folder):
     assert file.read_text() == (
         "if a then\n    b()\n    if c then\n        d()\n    else\n        e()\n    end\nend\n"
     )
+
+
+def test_indents_old_code(iv, folder):
+    """`=` with a motion, for a selection, and for the whole file. The steps are as wide as most lines of the file have them."""
+    file = folder / "shop.js"
+    file.write_text("one(() => {\n  two();\n});\n\nif (a) {\nb(`\n  c\n`);\n      if (d) {\ne();\n}\n}\n")
+    session = Session(iv, [str(file)], folder)
+    session.type("4j=apG" "ggjVj>gg=G" ":wq\r")
+    assert session.exit_code() == 0
+    assert file.read_text() == (
+        "one(() => {\n  two();\n});\n\nif (a) {\n  b(`\n  c\n`);\n  if (d) {\n    e();\n  }\n}\n"
+    )

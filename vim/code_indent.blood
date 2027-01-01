@@ -25,17 +25,19 @@ pub struct IndentRules {
     pub has_generics: bool = false
 }
 
-/// What a line says about the indentation.
-@derive(Copy, Eq, Show)
-priv struct LineShape {
-    /// It starts with something like `}`, so it is less deep than what stands above.
-    closes: bool = false
-    /// How many blocks are open after the line, without those that were open before. Less than 0 if it closes some.
-    opened: i64 = 0
+/// Nobody indents a line of code that is longer. To look at all of it after a key would take too long.
+priv const LONGEST_CODE: u64 = 10_000
+
+/// Whether a line starts with something like `}`, so that it is less deep than what stands above.
+priv fn closes_block(rules: IndentRules, line: str) -> bool {
+    let at = indent_length(line)
+    at < line.len() && has_sign(rules.closes, part_at(rules, line, at))
 }
 
-priv fn line_shape(rules: IndentRules, line: str) -> LineShape {
-    let shape = LineShape {}
+/// How many blocks are open after the line, without those that were open before. Less than 0 if it closes some. What a line
+/// closes at its start doesn't count.
+priv fn blocks_opened(rules: IndentRules, line: str) -> i64 {
+    let opened: i64 = 0
     let at = indent_length(line)
     let first = at
     let only_closed = true
@@ -63,22 +65,22 @@ priv fn line_shape(rules: IndentRules, line: str) -> LineShape {
         }
         let part = part_at(rules, line, at)
         let closes = has_sign(rules.closes, part)
-        if closes && only_closed { shape.closes = true } else if closes { shape.opened -= 1 }
-        if has_sign(rules.opens, part) || at == first && has_sign(rules.starts, part) { shape.opened += 1 }
+        if closes && !only_closed { opened -= 1 }
+        if has_sign(rules.opens, part) || at == first && has_sign(rules.starts, part) { opened += 1 }
         if !closes { only_closed = false }
         at += part.len()
         last = part
     }
-    if has_sign(rules.ends, last) { shape.opened += 1 }
-    shape
+    if has_sign(rules.ends, last) { opened += 1 }
+    opened
 }
 
 /// The indentation for the line after one that starts with `before`, if `after` is what the new line starts with.
 priv fn indent_after(state: State, before: str, after: str) -> str {
     let indent = before[0..indent_length(before)].clone()
-    if indent.len() == before.len() { return indent }
-    let opened = line_shape(state.indent_rules, before).opened
-    let closes = line_shape(state.indent_rules, after).closes
+    if indent.len() == before.len() || before.len() > LONGEST_CODE { return indent }
+    let opened = blocks_opened(state.indent_rules, before)
+    let closes = closes_block(state.indent_rules, after)
     if opened > 0 && !closes { return deeper(state, indent, true) }
     if opened < 0 || opened == 0 && closes { return deeper(state, indent, false) }
     indent
@@ -103,8 +105,8 @@ priv fn indent_closing_line(mut state: State, mut buffer: edit.Buffer) {
     // Only the first word or sign can matter.
     if typed.is_empty() || typed.contains(" ") { return }
     let old = "${typed[0..std.text.prev_grapheme(typed, typed.len())]}${content[head - start..content.len()]}"
-    let closes = line_shape(state.indent_rules, content).closes
-    if closes == line_shape(state.indent_rules, old).closes { return }
+    let closes = closes_block(state.indent_rules, content)
+    if closes == closes_block(state.indent_rules, old) { return }
     let .Some(above) = line_with_code_above(buffer.text, line) else { return }
     let inside = indent_after(state, above, "")
     let outside = deeper(state, inside, false)
