@@ -1,30 +1,51 @@
 /// Draws the editor in the window.
 namespace window
 
-pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
-    let buffer = editor.current()
-    let frame = Frame { width: screen.width, height: screen.height, font: screen.font }
-    move_text(
-        mut screen.scroll, mut editor.windows[editor.active], editor.buffers[buffer].text, text_height(frame), screen.font.line_height,
-    )
-    frame.hidden = screen.scroll.hidden
-    let font = screen.font
-    let picture = picture_of(editor, frame, screen.composing, { text => measure(font, screen.window, text) })
-    screen.show(picture)
-    if picture.main_cursor is .Some(cursor) { screen.place_input_method(cursor) }
-    screen.show_title(editor.buffers[buffer].path ?? "iv")
+/// Tells the editor how many columns and rows there is room for.
+pub fn Screen.measure(screen: Screen, mut editor: iv.Editor) {
+    let size = screen.scene.vp()
+    let columns = (size.w.to_f64() - 2.0 * MARGIN) / screen.font.column_width
+    let rows = size.h.to_f64() / screen.font.line_height
+    editor.resize(std.num.max(columns, 0.0).to_u64(), rows.to_u64())
 }
 
-priv fn Screen.show(mut screen: Screen, picture: Picture) needs { ui.WindowHost } {
+pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    screen.measure(mut editor)
+    let font = screen.font
+    // A copy, because `measure` needs the screen too.
+    let scroll = screen.scroll
+    let drawing = make_drawing(mut scroll, mut editor, screen.scene.vp().w.to_f64(), font, screen.composing, {
+        text => measure(font, screen.window, text)
+    })
+    screen.scroll = scroll
+    screen.show(drawing)
+    if drawing.main_cursor is .Some(cursor) { screen.place_input_method(cursor) }
+    screen.show_title(editor.buffers[editor.current()].path ?? "iv")
+}
+
+/// Scrolls, and then draws. Tests can call this without a window.
+priv fn make_drawing(
+    mut scroll: Scroll, mut editor: iv.Editor, width: f64, font: Font, composing: str, measure: str -> f64,
+) -> Drawing {
+    scroll_window(mut scroll, mut editor, font, measure)
+    let top = editor.windows[editor.active].top()
+    // While the text scrolls, half of the first row and half of the last one are visible, so there is one more.
+    let picture = view.picture(mut editor, font.column_width, 1, measure)
+    show_first_row(mut scroll, editor, top, picture)
+    let look = Look { width, font, mode: editor.vim.mode, scroll, composing: composing.clone() }
+    drawing_of(picture, look, measure)
+}
+
+priv fn Screen.show(mut screen: Screen, drawing: Drawing) needs { ui.WindowHost } {
     // `ui` can skip a picture when nothing has changed. What we draw is not its business, so we say that it has.
     screen.scene.invalidate()
     let size = screen.font.size
-    let kind = screen.scene.step_host_with(picture, mut screen.window, { picture, mut page =>
+    let kind = screen.scene.step_host_with(drawing, mut screen.window, { drawing, mut page =>
         let background = page.style(ui.Style { bg: .Some(to_ui_colour(BACKGROUND)) })
         page.stack("window", ui.Box { h: .Fill, style: background }) { mut page =>
-            paint(picture.text, size, mut page)
-            page.stack("cursors", ui.Box { h: .Fill }) { mut page => paint(picture.cursors, size, mut page) }
-            page.stack("bars", ui.Box { h: .Fill }) { mut page => paint(picture.bars, size, mut page) }
+            paint(drawing.text, size, mut page)
+            page.stack("cursors", ui.Box { h: .Fill }) { mut page => paint(drawing.cursors, size, mut page) }
+            page.stack("bars", ui.Box { h: .Fill }) { mut page => paint(drawing.bars, size, mut page) }
         }
     })
     // While the text still moves, the system tells us when the screen is ready for the next picture.

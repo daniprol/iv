@@ -1,0 +1,210 @@
+/// How the windows share the screen.
+///
+/// The layout is a tree. Its leaves are windows, and everything else is a group of parts that stand side by
+/// side or on top of each other. All sizes are columns and rows, also on the desktop.
+namespace iv
+
+@derive(Eq, Show)
+pub enum Layout {
+    /// The `id` of a window.
+    Window { id: u64 }
+    /// Always has two parts or more. None of them is a group in the same direction.
+    Group { direction: Direction, parts: Vec<Part> }
+}
+
+/// Where the next part of a group is.
+@derive(Copy, Eq, Show)
+pub enum Direction { Right, Down }
+
+/// `share` says how large a part is, compared with the other parts of its group.
+@derive(Eq, Show)
+pub struct Part { pub layout: Layout, pub share: u64 = 1 }
+
+/// Where a window is on the screen. Its last row is its status line.
+@derive(Copy, Eq, Show)
+pub struct Place { pub window: u64, pub column: u64, pub row: u64, pub columns: u64, pub rows: u64 }
+
+/// Puts the window `new` next to the window `at`. All windows of their group get the same size.
+pub fn Layout.split(layout: Layout, at: u64, new: u64, direction: Direction, new_first: bool) -> Layout {
+    match layout {
+        .Window { id } => {
+            if id != at { return layout.clone() }
+            let old_part = Part { layout: .Window { id: at } }
+            let new_part = Part { layout: .Window { id: new } }
+            .Group { direction, parts: if new_first { [new_part, old_part] } else { [old_part, new_part] } }
+        }
+        .Group { direction: own, parts } => {
+            group(own, parts.map { part =>
+                Part { layout: part.layout.split(at, new, direction, new_first), share: part.share }
+            })
+        }
+    }
+}
+
+/// The layout without a window, or nothing if it was the only one.
+pub fn Layout.without(layout: Layout, window: u64) -> Option<Layout> {
+    match layout {
+        .Window { id } => if id == window { .None } else { .Some(layout.clone()) }
+        .Group { direction, parts } => {
+            let left: Vec<Part> = []
+            for part in parts {
+                if part.layout.without(window) is .Some(rest) { left.push(Part { layout: rest.clone(), share: part.share }) }
+            }
+            if left.is_empty() { .None } else { .Some(group(direction, left)) }
+        }
+    }
+}
+
+/// Makes a group that keeps the promises of `Layout.Group`.
+priv fn group(direction: Direction, parts: Vec<Part>) -> Layout {
+    if parts.len() == 1 { return parts[0].layout.clone() }
+    let flat: Vec<Part> = []
+    let is_changed = false
+    for part in parts {
+        if part.layout is .Group { direction: inner, parts: inner_parts } && inner == direction {
+            for inner_part in inner_parts { flat.push(inner_part.clone()) }
+            is_changed = true
+        } else {
+            flat.push(part.clone())
+        }
+    }
+    // The shares of two groups can't be compared.
+    if is_changed { for i in 0..flat.len() { flat[i].share = 1 } }
+    .Group { direction, parts: flat }
+}
+
+/// Gives all windows of each group the same size.
+pub fn Layout.with_equal_shares(layout: Layout) -> Layout {
+    match layout {
+        .Window { .. } => layout.clone()
+        .Group { direction, parts } => {
+            .Group { direction, parts: parts.map { part => Part { layout: part.layout.with_equal_shares() } } }
+        }
+    }
+}
+
+/// The layout with two windows in each other's places.
+pub fn Layout.with_exchanged(layout: Layout, first: u64, second: u64) -> Layout {
+    match layout {
+        .Window { id } => .Window { id: if id == first { second } else if id == second { first } else { id } }
+        .Group { direction, parts } => {
+            .Group {
+                direction
+                parts: parts.map { part => Part { layout: part.layout.with_exchanged(first, second), share: part.share } }
+            }
+        }
+    }
+}
+
+/// Moves a window to an edge of the screen, where it is as high or as wide as the screen.
+pub fn Layout.with_edge_window(layout: Layout, window: u64, direction: Direction, is_first: bool) -> Layout {
+    let .Some(rest) = layout.without(window) else { return layout.clone() }
+    let others = Part { layout: rest.clone() }
+    let moved = Part { layout: .Window { id: window } }
+    group(direction, if is_first { [moved, others] } else { [others, moved] })
+}
+
+/// Makes a window `size` columns wide, or `size` rows high with `.Down`. The windows next to it give the room or
+/// take it. `columns` and `rows` are the size of the whole layout.
+pub fn Layout.with_size(
+    layout: Layout, window: u64, direction: Direction, size: u64, columns: u64, rows: u64,
+) -> Layout {
+    let .Group { direction: own, parts } = layout else { return layout.clone() }
+    let total = match own {
+        .Right => std.u64.saturating_sub(columns, parts.len() - 1)
+        .Down => rows
+    }
+    let now = sizes(parts, total)
+    let .Some(index) = parts.find_index { part => part.layout.windows().contains(window) } else { return layout.clone() }
+    let inner = parts[index].layout
+    let new_parts = parts.map { part => part.clone() }
+    if own == direction && !inner.has_neighbours(window, direction) {
+        let new_sizes = with_one_size(now, index, size)
+        // On a tiny screen, a size can be 0. A share can't, since we divide by all of them together.
+        for i in 0..new_parts.len() { new_parts[i].share = std.num.max(new_sizes[i], 1) }
+    } else {
+        new_parts[index].layout = match own {
+            .Right => inner.with_size(window, direction, size, now[index], rows)
+            .Down => inner.with_size(window, direction, size, columns, now[index])
+        }
+    }
+    .Group { direction: own, parts: new_parts }
+}
+
+/// Whether some group in this direction contains the window.
+priv fn Layout.has_neighbours(layout: Layout, window: u64, direction: Direction) -> bool {
+    let .Group { direction: own, parts } = layout else { return false }
+    let .Some(part) = parts.find { part => part.layout.windows().contains(window) } else { return false }
+    own == direction || part.layout.has_neighbours(window, direction)
+}
+
+/// Changes one size. The next ones change the other way, and then those before it. Each keeps at least 2, which is
+/// one row of text and the status line.
+priv fn with_one_size(sizes: Vec<u64>, index: u64, size: u64) -> Vec<u64> {
+    let new = sizes.clone()
+    let order: Vec<u64> = []
+    for i in index + 1..sizes.len() { order.push(i) }
+    for i in 0..index { order.push(index - 1 - i) }
+    if size <= sizes[index] {
+        let smaller = std.num.min(std.num.max(size, 2), sizes[index])
+        new[order[0]] += sizes[index] - smaller
+        new[index] = smaller
+        return new
+    }
+    let wanted = size - sizes[index]
+    for i in order {
+        let given = std.num.min(wanted, std.u64.saturating_sub(sizes[i], 2))
+        new[i] -= given
+        new[index] += given
+        wanted -= given
+    }
+    new
+}
+
+/// All windows, from the top left to the bottom right.
+pub fn Layout.windows(layout: Layout) -> Vec<u64> {
+    layout.places(0, 0).map { place => place.window }
+}
+
+/// Where each window goes on a screen of this size. Between two windows side by side, one column is free for a line.
+/// On a screen that is too small for all, some windows have no rows or no columns.
+pub fn Layout.places(layout: Layout, columns: u64, rows: u64) -> Vec<Place> {
+    let places: Vec<Place> = []
+    add_places(mut places, layout, Place { window: 0, column: 0, row: 0, columns, rows })
+    places
+}
+
+/// Shares `room` between the windows of a layout. The window in `room` means nothing.
+priv fn add_places(mut places: Vec<Place>, layout: Layout, room: Place) {
+    match layout {
+        .Window { id } => places.push(Place { window: id, ..room })
+        .Group { direction: .Right, parts } => {
+            let widths = sizes(parts, std.u64.saturating_sub(room.columns, parts.len() - 1))
+            let column = room.column
+            for i in 0..parts.len() {
+                add_places(mut places, parts[i].layout, Place { column, columns: widths[i], ..room })
+                column += widths[i] + 1
+            }
+        }
+        .Group { direction: .Down, parts } => {
+            let heights = sizes(parts, room.rows)
+            let row = room.row
+            for i in 0..parts.len() {
+                add_places(mut places, parts[i].layout, Place { row, rows: heights[i], ..room })
+                row += heights[i]
+            }
+        }
+    }
+}
+
+/// Divides `total` by the shares. The sizes together are exactly `total`.
+priv fn sizes(parts: Vec<Part>, total: u64) -> Vec<u64> {
+    let all_shares: u64 = 0
+    for part in parts { all_shares += part.share }
+    let shares_before: u64 = 0
+    parts.map { part =>
+        let start = total * shares_before / all_shares
+        shares_before += part.share
+        total * shares_before / all_shares - start
+    }
+}

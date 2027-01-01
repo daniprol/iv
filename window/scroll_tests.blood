@@ -1,50 +1,61 @@
 namespace window
 
-priv const LINE: f64 = 20.0
-
-/// Room for five lines.
-priv const ROOM: f64 = 100.0
-
-priv fn twenty_lines() -> edit.Text { edit.Text.from_str("line\n".repeat(20)) }
-
-priv fn move_by(mut scroll: Scroll, mut window: iv.Window, points: f64) {
-    add_movement(mut scroll, points, true)
-    move_text(mut scroll, mut window, twenty_lines(), ROOM, LINE)
+/// Twenty lines of four letters, in a window with room for five.
+priv fn twenty_lines() -> iv.Editor {
+    let editor = iv.Editor.new("line\n".repeat(20))
+    editor.resize(20, 7)
+    editor
 }
 
-test "a trackpad moves the text by points, not by lines" {
-    let window = iv.Window.new(1)
+priv fn show(mut scroll: Scroll, mut editor: iv.Editor) -> Drawing {
+    make_drawing(mut scroll, mut editor, 212.0, TEN, "", ten_each)
+}
+
+priv fn move_by(mut scroll: Scroll, mut editor: iv.Editor, points: f64) {
+    add_movement(mut scroll, points, true)
+    let _ = show(mut scroll, mut editor)
+}
+
+test "a trackpad moves the text by points, not by rows" {
+    let editor = twenty_lines()
     let scroll = Scroll {}
-    move_by(mut scroll, mut window, 50.0)
-    assert window.top_line == 2
-    assert scroll == Scroll { hidden: 10.0 }
+    move_by(mut scroll, mut editor, 50.0)
+    assert editor.windows[0].top_line == 2
+    assert scroll.hidden == 10.0
+    // Half a row at the top, and half a row behind the bar.
+    let drawing = show(mut scroll, mut editor)
+    assert drawing.text.labels.len() == 6
+    assert drawing.text.labels[0].y == 0.0 - 10.0
 }
 
 test "scrolling stops at both ends of the text" {
-    let window = iv.Window.new(1)
+    let editor = twenty_lines()
     let scroll = Scroll {}
-    move_by(mut scroll, mut window, 0.0 - 30.0)
-    assert window.top_line == 0
-    assert scroll == Scroll {}
-    move_by(mut scroll, mut window, 9999.0)
-    assert window.top_line == 19
-    assert scroll == Scroll {}
+    move_by(mut scroll, mut editor, 0.0 - 30.0)
+    assert editor.windows[0].top_line == 0
+    assert scroll.hidden == 0.0
+    move_by(mut scroll, mut editor, 9999.0)
+    assert editor.windows[0].top_line == 19
+    assert scroll.hidden == 0.0
+    move_by(mut scroll, mut editor, 0.0 - 9999.0)
+    assert editor.windows[0].top_line == 0
+    assert scroll.hidden == 0.0
 }
 
 test "a wheel needs several pictures, and arrives" {
-    let window = iv.Window.new(1)
+    let editor = twenty_lines()
     let scroll = Scroll {}
     add_movement(mut scroll, 120.0, false)
-    move_text(mut scroll, mut window, twenty_lines(), ROOM, LINE)
-    assert window.top_line < 6
+    let _ = show(mut scroll, mut editor)
+    assert editor.windows[0].top_line < 6
     let pictures: u64 = 1
     while is_moving(scroll) {
-        move_text(mut scroll, mut window, twenty_lines(), ROOM, LINE)
+        let _ = show(mut scroll, mut editor)
         pictures += 1
     }
     assert pictures < 20
-    let arrived = window.top_line.to_f64() * LINE + scroll.hidden
-    assert std.f64.abs(arrived - 120.0) < 0.01
+    let arrived = editor.windows[0].top_line.to_f64() * 20.0 + scroll.hidden
+    assert (arrived - 120.0).abs() < 0.01
 }
 
 test "turning the wheel back doesn't wait for the old movement" {
@@ -54,29 +65,33 @@ test "turning the wheel back doesn't wait for the old movement" {
     assert scroll.waiting == 0.0 - 40.0
 }
 
-test "the cursor stays in the lines that are completely visible, in its column" {
-    let window = iv.Window.new(1)
-    window.selections = edit.Selections.one(3)
+test "the cursor stays in the rows that are completely visible, in its column" {
+    let editor = twenty_lines()
+    editor.windows[0].selections = edit.Selections.one(3)
     let scroll = Scroll {}
-    move_by(mut scroll, mut window, 50.0)
+    move_by(mut scroll, mut editor, 50.0)
     // Line 2 is cut off, so it is line 3. Each line has five bytes.
-    assert window.selections.head() == 3 * 5 + 3
+    assert editor.windows[0].selections.head() == 3 * 5 + 3
 }
 
-test "a cursor in a line that is cut off brings back the whole line" {
-    let window = iv.Window.new(1)
+test "a cursor in a row that is cut off brings back the whole row" {
+    let editor = twenty_lines()
     let scroll = Scroll {}
-    move_by(mut scroll, mut window, 50.0)
-    window.selections = edit.Selections.one(2 * 5)
-    move_text(mut scroll, mut window, twenty_lines(), ROOM, LINE)
-    assert window.top_line == 2
-    assert scroll == Scroll {}
+    move_by(mut scroll, mut editor, 50.0)
+    editor.windows[0].selections = edit.Selections.one(2 * 5)
+    let drawing = show(mut scroll, mut editor)
+    assert editor.windows[0].top_line == 2
+    assert drawing.text.labels[0].y == 0.0
 }
 
-test "the text follows a cursor that leaves the window" {
-    let window = iv.Window.new(1)
+test "a movement ends when another window becomes the active one" {
+    let editor = twenty_lines()
+    editor.run("split")
     let scroll = Scroll {}
-    window.selections = edit.Selections.one(10 * 5)
-    move_text(mut scroll, mut window, twenty_lines(), ROOM, LINE)
-    assert window.top_line == 6
+    move_by(mut scroll, mut editor, 30.0)
+    assert scroll.hidden == 10.0
+    editor.go_to_window(1)
+    move_by(mut scroll, mut editor, 25.0)
+    assert scroll.window == 1
+    assert scroll.hidden == 5.0
 }

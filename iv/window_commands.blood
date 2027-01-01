@@ -1,0 +1,125 @@
+/// Commands for windows, such as `:split`.
+namespace iv
+
+priv fn window_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "split", short: "sp", run: { mut editor, arguments => split_window_command(mut editor, .Down, arguments) }
+            description: "Opens a second window above this one. With a name, opens that file in it."
+        }
+        Command {
+            name: "vsplit", short: "vs", run: { mut editor, arguments => split_window_command(mut editor, .Right, arguments) }
+            description: "Opens a second window next to this one. With a name, opens that file in it."
+        }
+        Command {
+            name: "new", short: "new", run: { mut editor, arguments => new_window_command(mut editor, .Down, arguments) }
+            description: "Opens a window with an empty text above this one. With a name, opens that file in it."
+        }
+        Command {
+            name: "vnew", short: "vne", run: { mut editor, arguments => new_window_command(mut editor, .Right, arguments) }
+            description: "Opens a window with an empty text next to this one. With a name, opens that file in it."
+        }
+        Command {
+            name: "close", short: "clo", run: close_command
+            description: "Closes the window, but not the last one. Nothing happens if its text isn't saved. With !, its changes are lost."
+        }
+        Command {
+            name: "only", short: "on", run: { mut editor, _ => editor.close_other_windows() }
+            description: "Closes all other windows, except those with a text that isn't saved."
+        }
+    ]
+}
+
+priv fn split_window_command(mut editor: Editor, direction: Direction, arguments: Arguments) {
+    editor.split(direction)
+    if !arguments.text.is_empty() { editor.open(arguments.text) }
+}
+
+priv fn new_window_command(mut editor: Editor, direction: Direction, arguments: Arguments) {
+    editor.split(direction)
+    if arguments.text.is_empty() { editor.open_empty() } else { editor.open(arguments.text) }
+}
+
+priv fn close_command(mut editor: Editor, arguments: Arguments) {
+    editor.close_window(editor.windows[editor.active].id, arguments.force)
+}
+
+/// Goes to the window next to this one, `count` times. Stops at the edge of the screen.
+priv fn go_toward(mut editor: Editor, count: Option<u64>, toward: Toward) {
+    for _i in 0..std.num.min(count ?? 1, editor.windows.len()) {
+        if editor.window_toward(toward) is .Some(next) { editor.go_to_window(next) }
+    }
+}
+
+/// Goes to the next window, or the one before with `is_back`. After the last one comes the first one. With a
+/// count, goes to that window.
+priv fn go_to_next(mut editor: Editor, count: Option<u64>, is_back: bool) {
+    let all = editor.layout.windows()
+    let now = all.find_index({ id => id == editor.windows[editor.active].id }) ?? 0
+    let next = if count is .Some(number) {
+        std.num.clamp(number, 1, all.len()) - 1
+    } else if is_back {
+        (now + all.len() - 1) % all.len()
+    } else {
+        (now + 1) % all.len()
+    }
+    editor.go_to_window(all[next])
+}
+
+priv fn go_to_previous(mut editor: Editor) { editor.go_to_window(editor.previous_window) }
+
+priv fn go_to_first(mut editor: Editor) { editor.go_to_window(editor.layout.windows()[0]) }
+
+priv fn go_to_last(mut editor: Editor) {
+    let all = editor.layout.windows()
+    editor.go_to_window(all[all.len() - 1])
+}
+
+/// Exchanges the active window and the next one. At the end, the one before.
+priv fn exchange_windows(mut editor: Editor) {
+    let active = editor.windows[editor.active].id
+    let all = editor.layout.windows()
+    if all.len() == 1 { return }
+    let now = all.find_index({ id => id == active }) ?? 0
+    let other = if now + 1 < all.len() { all[now + 1] } else { all[now - 1] }
+    editor.layout = editor.layout.with_exchanged(active, other)
+    arrange(mut editor)
+}
+
+priv fn move_to_edge(mut editor: Editor, direction: Direction, is_first: bool) {
+    let active = editor.windows[editor.active].id
+    editor.layout = editor.layout.with_edge_window(active, direction, is_first).with_equal_shares()
+    arrange(mut editor)
+}
+
+priv fn make_windows_equal(mut editor: Editor) {
+    editor.layout = editor.layout.with_equal_shares()
+    arrange(mut editor)
+}
+
+/// Makes the active window larger or smaller by `count`, or 1.
+priv fn grow(mut editor: Editor, direction: Direction, count: Option<u64>) {
+    set_size(mut editor, direction, std.u64.saturating_add(active_size(editor, direction), count ?? 1))
+}
+
+priv fn shrink(mut editor: Editor, direction: Direction, count: Option<u64>) {
+    set_size(mut editor, direction, std.u64.saturating_sub(active_size(editor, direction), count ?? 1))
+}
+
+/// How wide the active window is, or how high without its status line.
+priv fn active_size(editor: Editor, direction: Direction) -> u64 {
+    match direction {
+        .Right => editor.windows[editor.active].columns
+        .Down => editor.windows[editor.active].rows
+    }
+}
+
+/// Gives the active window a size, as far as there is room.
+priv fn set_size(mut editor: Editor, direction: Direction, size: u64) {
+    let rows = std.u64.saturating_sub(editor.rows, 1)
+    // The status line is one more row.
+    let whole_size = match direction { .Right => size, .Down => std.u64.saturating_add(size, 1) }
+    let active = editor.windows[editor.active].id
+    editor.layout = editor.layout.with_size(active, direction, whole_size, editor.columns, rows)
+    arrange(mut editor)
+}

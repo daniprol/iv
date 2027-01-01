@@ -19,7 +19,7 @@ def steps(program):
     result = subprocess.run([program, str(started)], capture_output=True, text=True, timeout=30)
     if result.returncode:
         sys.exit(f"The window did not open (exit code {result.returncode}). {result.stderr}")
-    lines = [line.rsplit(": ", 1) for line in result.stdout.splitlines() if ": " in line]
+    lines = [line.rsplit(": ", 1) for line in result.stderr.splitlines() if ": " in line]
     return {name: int(microseconds) / 1000 for name, microseconds in lines}
 
 

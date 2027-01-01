@@ -1,0 +1,122 @@
+/// Opening, closing and finding windows.
+namespace iv
+
+/// A side of a window, for going to the one that is next to it.
+@derive(Copy, Eq, Show)
+pub enum Toward { Left, Down, Up, Right }
+
+/// Tells the editor how large the screen is. A frontend calls this at the start, and whenever the size changes.
+pub fn Editor.resize(mut editor: Editor, columns: u64, rows: u64) {
+    if editor.columns == columns && editor.rows == rows { return }
+    editor.columns = columns
+    editor.rows = rows
+    arrange(mut editor)
+}
+
+/// Where the windows are on the screen, from the top left to the bottom right.
+pub fn Editor.places(editor: Editor) -> Vec<Place> {
+    editor.layout.places(editor.columns, std.u64.saturating_sub(editor.rows, 1))
+}
+
+/// Gives each window the size that the layout has for it.
+priv fn arrange(mut editor: Editor) {
+    for place in editor.places() {
+        let .Some(index) = editor.window_index(place.window) else { continue }
+        editor.windows[index].columns = place.columns
+        // The last row of a place is the status line.
+        editor.windows[index].rows = std.u64.saturating_sub(place.rows, 1)
+    }
+}
+
+/// Where the window `id` is in `editor.windows`, if it is still open.
+pub fn Editor.window_index(editor: Editor, id: u64) -> Option<u64> {
+    editor.windows.find_index { window => window.id == id }
+}
+
+/// Makes a window the active one. Nothing happens if it is closed.
+pub fn Editor.go_to_window(mut editor: Editor, id: u64) {
+    let .Some(index) = editor.window_index(id) else { return }
+    if index == editor.active { return }
+    editor.previous_window = editor.windows[editor.active].id
+    editor.active = index
+}
+
+/// Splits the active window. The new one shows the same text in the same place, and becomes the active one.
+pub fn Editor.split(mut editor: Editor, direction: Direction) {
+    let old = editor.windows[editor.active].id
+    let new = editor.next_window
+    editor.next_window += 1
+    let new_first = match direction {
+        .Right => !editor.options.splitright
+        .Down => !editor.options.splitbelow
+    }
+    editor.layout = editor.layout.split(old, new, direction, new_first).with_equal_shares()
+    editor.windows.push(Window { id: new, ..editor.windows[editor.active].clone() })
+    arrange(mut editor)
+    editor.go_to_window(new)
+}
+
+/// Closes a window, but not the last one. Its text closes too if no other window shows it, so nothing happens if
+/// that text isn't saved. With `force`, its changes are lost.
+pub fn Editor.close_window(mut editor: Editor, id: u64, force: bool) {
+    let .Some(index) = editor.window_index(id) else { return }
+    let .Some(layout) = editor.layout.without(id) else {
+        editor.message = "This is the last window. Quit with :q"
+        return
+    }
+    let buffer = editor.windows[index].buffer
+    let is_shown_elsewhere = editor.windows.find_index { window => window.id != id && window.buffer == buffer } is .Some(_)
+    if !is_shown_elsewhere && !force && unsaved_name(editor, buffer) is .Some(name) {
+        editor.message = "$name isn't saved. Save it with :w, or close it without saving with :q!"
+        return
+    }
+    let next_active = window_after_closing(editor, id)
+    editor.layout = layout.with_equal_shares()
+    editor.windows.retain { window => window.id != id }
+    editor.active = editor.window_index(next_active) ?? 0
+    if force && !is_shown_elsewhere { editor.buffers.retain { open => open.id != buffer } }
+    close_unused_buffers(mut editor)
+    arrange(mut editor)
+}
+
+/// Which window is active after `closed` is gone: the same as before, or the one before that, or the first one.
+priv fn window_after_closing(editor: Editor, closed: u64) -> u64 {
+    let active = editor.windows[editor.active].id
+    if active != closed { return active }
+    let has_previous = editor.previous_window != closed && editor.window_index(editor.previous_window) is .Some(_)
+    if has_previous { return editor.previous_window }
+    for id in editor.layout.windows() {
+        if id != closed { return id }
+    }
+    active
+}
+
+/// Closes all windows but the active one. Those with a text that isn't saved stay.
+pub fn Editor.close_other_windows(mut editor: Editor) {
+    let active = editor.windows[editor.active].id
+    for id in editor.layout.windows() {
+        if id != active { editor.close_window(id, false) }
+    }
+}
+
+/// The window that touches the active one on a side, at the height or the column of its cursor.
+pub fn Editor.window_toward(editor: Editor, toward: Toward) -> Option<u64> {
+    let window = editor.windows[editor.active]
+    let places = editor.places()
+    let .Some(from) = places.find { place => place.window == window.id } else { return .None }
+    let cursor_line = editor.buffers[editor.current()].text.line_at(window.selections.head())
+    let rows_before = std.u64.saturating_sub(cursor_line, window.top_line)
+    let row = from.row + std.num.min(rows_before, std.u64.saturating_sub(from.rows, 1))
+    for place in places {
+        let has_row = place.row <= row && row < place.row + place.rows
+        let has_column = place.column <= from.column && from.column <= place.column + place.columns
+        let is_next = match toward {
+            .Left => has_row && place.column + place.columns + 1 == from.column
+            .Right => has_row && from.column + from.columns + 1 == place.column
+            .Up => has_column && place.row + place.rows == from.row
+            .Down => has_column && from.row + from.rows == place.row
+        }
+        if is_next { return .Some(place.window) }
+    }
+    .None
+}
