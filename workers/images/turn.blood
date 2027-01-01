@@ -1,0 +1,92 @@
+/// Cameras store photos as the sensor sees them, and add how to hold them. This reads that and turns the pixels.
+namespace workers
+
+/// How the image in a file becomes the one that people should see: first it is flipped over its diagonal if it is lying on its side, and
+/// then it is mirrored.
+@derive(Copy, Eq, Show)
+priv struct Turn { is_lying: bool = false, mirror_x: bool = false, mirror_y: bool = false }
+
+/// What the numbers in the files mean. They start at 1.
+priv const TURNS: [Turn; 8] = [
+    Turn {}
+    Turn { mirror_x: true }
+    Turn { mirror_x: true, mirror_y: true }
+    Turn { mirror_y: true }
+    Turn { is_lying: true }
+    Turn { is_lying: true, mirror_x: true }
+    Turn { is_lying: true, mirror_x: true, mirror_y: true }
+    Turn { is_lying: true, mirror_y: true }
+]
+
+/// How the image in this file should be turned. Only JPEG and TIFF say it, and most other files don't need it.
+priv fn turn_of(bytes: [u8]) -> Turn {
+    let start: Option<u64> = if image_format(bytes) == .Some("TIFF") { .Some(0) } else { exif_start(bytes) }
+    let .Some(at) = start else { return Turn {} }
+    let number = orientation(bytes[at..bytes.len()]) ?? 1
+    if number >= 1 && number <= 8 { TURNS[number - 1] } else { Turn {} }
+}
+
+/// Where a JPEG file has the notes of the camera (Exif). They look like a small TIFF file.
+priv fn exif_start(bytes: [u8]) -> Option<u64> {
+    if image_format(bytes) != .Some("JPEG") { return .None }
+    // The file is a list of parts, each with a mark, its length, and its contents. The pixels come last.
+    let at: u64 = 2
+    while at + 10 < bytes.len() && bytes[at] == 0xFF {
+        let mark = bytes[at + 1]
+        if mark == START_OF_PIXELS { return .None }
+        if mark == NOTES && std.bytes.starts_with(bytes[at + 4..bytes.len()], b"Exif\0\0") { return .Some(at + 10) }
+        at += 2 + std.num.max(std.bytes.load_u16_be(bytes, at + 2).to_u64(), 2)
+    }
+    .None
+}
+
+priv const START_OF_PIXELS: u8 = 0xDA
+priv const NOTES: u8 = 0xE1
+
+/// The number from 1 to 8 in a TIFF file. Its numbers start with the small end (`II`) or with the large end (`MM`).
+priv fn orientation(tiff: [u8]) -> Option<u64> {
+    if tiff.len() < 8 { return .None }
+    let is_little = tiff[0] == 'I'
+    let list = if is_little { std.bytes.load_u32_le(tiff, 4) } else { std.bytes.load_u32_be(tiff, 4) }.to_u64()
+    if list + 2 > tiff.len() { return .None }
+    let count = short_at(tiff, list, is_little)
+    for i in 0..count {
+        let entry = list + 2 + 12 * i
+        if entry + 12 > tiff.len() { return .None }
+        if short_at(tiff, entry, is_little) == ORIENTATION { return .Some(short_at(tiff, entry + 8, is_little)) }
+    }
+    .None
+}
+
+priv const ORIENTATION: u64 = 0x0112
+
+priv fn short_at(bytes: [u8], at: u64, is_little: bool) -> u64 {
+    if is_little { std.bytes.load_u16_le(bytes, at).to_u64() } else { std.bytes.load_u16_be(bytes, at).to_u64() }
+}
+
+/// Which part of the stored image, which is `width` and `height` large, becomes `area` of the one that people see.
+priv fn stored_area(turn: Turn, area: iv.ImageArea, width: u32, height: u32) -> image.Rect {
+    let (seen_width, seen_height) = if turn.is_lying { (height.to_u64(), width.to_u64()) } else { (width.to_u64(), height.to_u64()) }
+    let x = if turn.mirror_x { seen_width - area.x - area.width } else { area.x }
+    let y = if turn.mirror_y { seen_height - area.y - area.height } else { area.y }
+    if turn.is_lying {
+        image.Rect { x: y.to_u32(), y: x.to_u32(), w: area.height.to_u32(), h: area.width.to_u32() }
+    } else {
+        image.Rect { x: x.to_u32(), y: y.to_u32(), w: area.width.to_u32(), h: area.height.to_u32() }
+    }
+}
+
+/// Turns pixels that are as they are stored. `width` and `height` are how large the result is.
+priv fn turned(turn: Turn, move pixels: Vec<u8>, width: u64, height: u64) -> Vec<u8> {
+    if !turn.is_lying && !turn.mirror_x && !turn.mirror_y { return pixels }
+    let all = Vec.with_capacity_u8(pixels.len())
+    for row in 0..height {
+        let y = if turn.mirror_y { height - 1 - row } else { row }
+        for column in 0..width {
+            let x = if turn.mirror_x { width - 1 - column } else { column }
+            let from = if turn.is_lying { x * height + y } else { y * width + x }
+            all.push_u32_le(std.bytes.load_u32_le(pixels, from * 4))
+        }
+    }
+    all
+}
