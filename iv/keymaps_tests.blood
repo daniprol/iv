@@ -1,0 +1,121 @@
+/// What a key means when there are keymaps, and above all, when one keymap starts like another.
+namespace iv
+
+/// The first of these keymaps types `1` at the end of the line, the second one `2`, and so on.
+priv fn editor_with_keymaps(text: str, mode: vim.Mode, all: Vec<str>) -> Editor {
+    let editor = Editor.new(text)
+    for i in 0..all.len() {
+        let does = if mode == .Insert { "${i + 1}" } else { "A${i + 1}<Esc>" }
+        editor.keymaps.set(Keymap {
+            mode, keys: vim.keys(all[i]), target: .Keys { keys: vim.keys(does) }, set_at: .Some(ScriptLine { file: "init.lua", line: i })
+        })
+    }
+    editor
+}
+
+/// Presses keys as the main loop does.
+priv fn press_each(mut editor: Editor, keys: str) {
+    provide { Plugins.Last } {
+        for key in move vim.keys(keys) {
+            editor.handle(.Key { key })
+            while editor.press_again() {}
+        }
+    }
+}
+
+/// Nobody presses a key for as long as iv waits. Answers whether it does.
+priv fn let_time_pass(mut editor: Editor) -> bool {
+    if editor.keymaps.pause == 0 { return false }
+    provide { Plugins.Last } {
+        editor.receive(.PauseEnded { pause: editor.keymaps.pause })
+        while editor.press_again() {}
+    }
+    true
+}
+
+priv struct KeymapCase { keymaps: Vec<str>, keys: str, result: str }
+
+test "the longest keymap wins, and the keys after a shorter one count" {
+    for case in [
+        KeymapCase { keymaps: ["gc", "gcc"], keys: "gcc", result: "one2" }
+        // After `gc`, the `x` is a key like any other.
+        KeymapCase { keymaps: ["gc", "gcc"], keys: "gcx", result: "one" }
+        KeymapCase { keymaps: ["gc", "gcc"], keys: "gcgcc", result: "one12" }
+        KeymapCase { keymaps: ["s", "sab"], keys: "sax!<Esc>", result: "one1x!" }
+        KeymapCase { keymaps: ["s", "sab", "a"], keys: "sas<Esc>", result: "one131" }
+        // Without a keymap, each key is for Vim, or starts another keymap.
+        KeymapCase { keymaps: ["xy", "xz"], keys: "xxz", result: "ne2" }
+        KeymapCase { keymaps: ["gcc", "l"], keys: "gl", result: "one" }
+    ] {
+        let editor = editor_with_keymaps("one", .Normal, case.keymaps)
+        press_each(mut editor, case.keys)
+        assert (case.keys.clone(), editor.buffers[0].text.to_str()) == (case.keys.clone(), case.result.clone())
+    }
+}
+
+test "a shorter keymap runs when nobody presses another key" {
+    for (keys, result) in [("gc", "one1"), ("sa", "one3a"), ("s", "one3")] {
+        let editor = editor_with_keymaps("one", .Normal, ["gc", "gcc", "s", "sab"])
+        press_each(mut editor, keys)
+        assert editor.buffers[0].text.to_str() == "one"
+        assert let_time_pass(mut editor)
+        if keys == "sa" { press_each(mut editor, "a") }
+        assert (keys.clone(), editor.buffers[0].text.to_str()) == (keys.clone(), result.clone())
+    }
+}
+
+test "the time starts again with each key, and is over when a key comes" {
+    let editor = editor_with_keymaps("one", .Normal, ["g", "gcc"])
+    press_each(mut editor, "g")
+    let first = editor.keymaps.pause
+    press_each(mut editor, "c")
+    provide { Plugins.Last } { editor.receive(.PauseEnded { pause: first }) }
+    assert editor.buffers[0].text.to_str() == "one"
+    press_each(mut editor, "c")
+    assert editor.buffers[0].text.to_str() == "one2" && !let_time_pass(mut editor)
+}
+
+test "only keymaps that go on make iv wait, and those of iv don't" {
+    let editor = editor_with_keymaps("one", .Normal, ["gr", "x"])
+    // iv has `grn` and others from the start.
+    press_each(mut editor, "gr")
+    assert editor.buffers[0].text.to_str() == "one1"
+    press_each(mut editor, "x")
+    assert editor.buffers[0].text.to_str() == "one12"
+    // Without a shorter keymap, nothing can happen, so there is no hurry.
+    let editor = editor_with_keymaps("one", .Normal, [" f"])
+    press_each(mut editor, " ")
+    assert !let_time_pass(mut editor)
+    press_each(mut editor, "f")
+    assert editor.buffers[0].text.to_str() == "one1"
+    let editor = editor_with_keymaps("one", .Insert, ["<C-x>a"])
+    press_each(mut editor, "i<C-x>")
+    assert !let_time_pass(mut editor)
+}
+
+test "a letter that somebody types doesn't wait for ever for the rest of a keymap" {
+    let editor = editor_with_keymaps("", .Insert, ["jk"])
+    press_each(mut editor, "ijjk")
+    assert editor.buffers[0].text.to_str() == "j1"
+    press_each(mut editor, "j")
+    assert editor.buffers[0].text.to_str() == "j1"
+    assert let_time_pass(mut editor)
+    assert editor.buffers[0].text.to_str() == "j1j"
+}
+
+test "a key that belongs to a command of Vim is no keymap" {
+    for (keys, result) in [("fn", "one"), ("dfn", "e"), ("dn", "one"), ("rn", "nne"), ("2n", "one11"), ("n", "one1")] {
+        let editor = editor_with_keymaps("one", .Normal, ["n"])
+        press_each(mut editor, keys)
+        assert (keys.clone(), editor.buffers[0].text.to_str()) == (keys.clone(), result.clone())
+    }
+}
+
+test "timeoutlen says how long iv waits" {
+    let editor = editor_with_keymaps("one", .Normal, ["gc", "gcc"])
+    assert editor.set_option("timeoutlen", .Number { number: 300 }, .None) is .None
+    assert editor.set_option("timeoutlen", .Number { number: 60_001 }, .None) is .Some(_)
+    press_each(mut editor, "gc")
+    let waits = editor.requests.filter { request => request is .Pause { milliseconds: 300, .. } }
+    assert waits.len() == 1
+}

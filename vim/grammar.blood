@@ -71,7 +71,7 @@ priv enum Meaning {
 
 /// More keys have to follow.
 @derive(Copy)
-priv struct Unfinished { after_operator: bool }
+priv struct Unfinished { after_operator: bool, in_word: bool }
 
 /// No command starts like this.
 @derive(Copy)
@@ -106,7 +106,12 @@ priv fn read_command(keys: Vec<Key>, is_visual: bool) -> Command fails { Unfinis
         word = read_word(mut reader, words_after(word.keys))?
         if word.means is .Short(long) { return read_command(with_long_keys(keys, start, reader.at, long), is_visual)? }
     }
-    if word.keys == "<C-w>" { read_register_and_count(mut reader, mut register, mut count)? }
+    if word.keys == "<C-w>" {
+        read_register_and_count(mut reader, mut register, mut count) catch {
+            // Vim takes no keymaps there.
+            Unfinished { after_operator, .. } => fail Unfinished { after_operator, in_word: true }
+        }
+    }
     if word.keys == "<C-w>" && reader.next()? == Key.new("g") { reader.next()? }
     let character = read_argument(mut reader, word)?
     let rest = keys.slice(reader.at, keys.len())
@@ -127,7 +132,9 @@ priv fn read_register_and_count(
 ) fails { Unfinished } {
     let number: Option<u64> = .None
     loop {
+        reader.in_word = false
         let key = reader.peek()?
+        reader.in_word = true
         // A `0` alone is a motion, to the start of the line.
         if digit(key) is .Some(next) && (next > 0 || number is .Some(_)) {
             number = .Some(std.num.min((number ?? 0) * 10 + next, LARGEST_COUNT))
@@ -165,10 +172,13 @@ priv struct Reader {
     /// What we have read, without the counts.
     kept: Vec<Key> = []
     after_operator: bool = false
+    /// The next key goes on with what the one before it has begun: the `x` of `fx`, or the `w` of `iw`. It isn't a count, and not the
+    /// start of a motion.
+    in_word: bool = true
 }
 
 priv fn Reader.peek(reader: Reader) -> Key fails { Unfinished } {
-    reader.keys.get(reader.at) catch { NotFound { .. } => fail Unfinished { after_operator: reader.after_operator } }
+    reader.keys.get(reader.at) catch { NotFound { .. } => fail Unfinished { after_operator: reader.after_operator, in_word: reader.in_word } }
 }
 
 priv fn Reader.next(mut reader: Reader) -> Key fails { Unfinished } {

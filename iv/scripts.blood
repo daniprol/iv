@@ -41,16 +41,25 @@ pub struct ScriptFunction { pub name: str, pub arguments: str, pub description: 
 
 /// Something that has happened to a buffer, for `iv.on` in Lua. `name` is the one that scripts use.
 @derive(Eq, Show)
-pub struct ScriptEvent { pub name: str, pub buffer: u64 }
+pub struct ScriptEvent { pub name: str, pub buffer: u64, pub path: Option<str> = .None }
+
+/// The event before a save. Saving waits for scripts that want it.
+pub const BEFORE_SAVE: str = "before_save"
 
 /// Scripts hear of fewer events than plugins do.
-priv fn event_for_scripts(event: Event) -> Option<ScriptEvent> {
+priv fn event_for_scripts(editor: Editor, event: Event) -> Option<ScriptEvent> {
     match event {
-        .Opened { buffer } => .Some(ScriptEvent { name: "open", buffer })
-        .Edited { buffer } => .Some(ScriptEvent { name: "edit", buffer })
-        .Saved { buffer } => .Some(ScriptEvent { name: "save", buffer })
+        .Opened { buffer } => .Some(ScriptEvent { name: "open", buffer, path: path_of(editor, buffer) })
+        .Edited { buffer } => .Some(ScriptEvent { name: "edit", buffer, path: path_of(editor, buffer) })
+        .Saving { buffer, path } => .Some(ScriptEvent { name: BEFORE_SAVE, buffer, path: .Some(path.clone()) })
+        .Saved { buffer } => .Some(ScriptEvent { name: "save", buffer, path: path_of(editor, buffer) })
         _ => .None
     }
+}
+
+priv fn path_of(editor: Editor, buffer: u64) -> Option<str> {
+    let .Some(index) = editor.index_of(buffer) else { return .None }
+    editor.buffers[index].path.clone()
 }
 
 priv fn script_commands() -> Vec<Command> {
@@ -117,6 +126,7 @@ pub fn Editor.forget_scripts(mut editor: Editor) {
     let first = first_keymaps()
     for keymap in move first.all { editor.keymaps.set_default(keymap) }
     editor.keymaps.pending.clear()
+    editor.keys_again.clear()
     editor.key_wanted = false
     editor.clicks.clear()
     if editor.picker.is_of_script { editor.close_picker() }
