@@ -123,5 +123,8 @@ All of these are from Blood 0.0.30.
 | Start a `fork` for each thing that comes in | `linear_not_consumed` | Keep the tasks in a `Vec.new_linear<std.tasks.Task<..>>()`, and join them at the end. `workers/workers.blood` does |
 | Move a value into a `fork` | `view_escapes`: a `fork` only borrows | Put it in a channel, and let the fork take it out |
 | Call a closure that you have as a parameter, after a `fork` in a loop used it | `check` is fine and `build` says `UseUninit` | Use it only inside forks |
+| Let one program use the package of another one | `service_wiring`: only a program root may provide `std.sys.Host` | What both need is a package of its own, such as `main_loop` |
+| Change a field and lend the same value to a closure, `f(mut screen.scroll, { .. screen.window .. })` | `call_aliases` | Copy the field out, and put it back after |
+| Hear of a new size of a `ui.Window` | There is no event: `poll_window` has used the size already | Compare `scene.vp()` before and after. `window/wait.blood` does |
 
 Found another one? Add a line.

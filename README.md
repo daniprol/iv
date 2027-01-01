@@ -34,7 +34,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 
 ## Find your way
 
-`app/run.blood` is the main loop, and a good place to start reading. From there:
+`app/run.blood` is the main loop, and a good place to start reading, together with `main_loop/session.blood`. From there:
 
 | Folder | What is in it |
 |:--|:--|
