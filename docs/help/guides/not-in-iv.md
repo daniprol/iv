@@ -11,7 +11,7 @@ What people from Vim and Neovim look for, and what to use instead. The plan for 
 | Terminal in iv | Press `Ctrl-Z` to go to your shell, and type `fg` to come back. |
 | Folding | Nothing yet. To jump over a paragraph, press `}`. |
 | Searching with / and replacing | In one file, press `f` and a letter to jump in the line. In all files, `:pick text` finds words. |
-| Sessions | `Ctrl-P` finds your last files first. |
+| Sessions | `:pick recent` goes back to a [project or a file](projects.md) that you had open. |
 | Spell checking | Nothing yet. |
 | Language servers | Nothing yet: no completion, and no jumping to a definition. Colours for code work without them. |
 | Plugins of Neovim | They need the functions of `vim`, which iv doesn't have. See how to [write one for iv](lua-plugin.md). |

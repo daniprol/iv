@@ -12,18 +12,15 @@ pub struct Options {
     pub number: bool = false
     pub relativenumber: bool = false
     pub cursorline: bool = false
-    pub tabstop: u64 = 8
-    pub wrap: bool = true
-    pub linebreak: bool = false
-    pub breakindent: bool = false
     pub signcolumn: SignColumn = SignColumn.Auto
-    pub scrolloff: u64 = 0
-    pub sidescrolloff: u64 = 0
     pub mouse: bool = true
     pub splitright: bool = false
     pub splitbelow: bool = false
     pub guifont: GuiFont = GuiFont {}
     pub keyhints: bool = true
+    /// Those that change what keys do to a text, and how its lines look. Who changes `tabstop` mostly wants to indent
+    /// by the same, so that is what iv does until somebody sets `shiftwidth`.
+    pub vim: vim.Options = vim.Options { shiftwidth: 0 }
 }
 
 /// Whether there is a column for line numbers, of one kind or the other.
@@ -59,10 +56,10 @@ pub struct OptionInfo {
 
 /// Options about the same thing are on one page of the help.
 @derive(Copy, Eq, Show)
-pub enum OptionGroup { Look, LongLines, Tabs, Windows, Mouse, Desktop }
+pub enum OptionGroup { Look, Tabs, LongLines, Editing, Windows, Mouse, Desktop }
 
 pub fn option_list() -> Vec<OptionInfo> {
-    [
+    let all = [
         OptionInfo {
             name: "theme", allowed: "the name of a theme, or of a dark one and a light one. :theme shows all of them"
             group: .Look, example: "\"blood\""
@@ -77,32 +74,20 @@ pub fn option_list() -> Vec<OptionInfo> {
             name: "number", description: "Shows the number of each line.", allowed: "true or false"
             group: .Look, example: "true"
             read: { options => .Switch { on: options.number } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.number = on
-                true
-            }
+            write: { mut options, value => set_switch(mut options.number, value) }
         }
         OptionInfo {
             name: "relativenumber", description: "Shows how many lines away each line is from the cursor, which helps with counts such as 5j.", allowed: "true or false"
             group: .Look, example: "true"
             read: { options => .Switch { on: options.relativenumber } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.relativenumber = on
-                true
-            }
+            write: { mut options, value => set_switch(mut options.relativenumber, value) }
         }
         OptionInfo {
             name: "keyhints", allowed: "true or false"
             description: "Shows which keys can come next, if you stop after a key that waits for another one, such as `<C-w>` or `g`."
             group: .Look, example: "false"
             read: { options => .Switch { on: options.keyhints } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.keyhints = on
-                true
-            }
+            write: { mut options, value => set_switch(mut options.keyhints, value) }
         }
         OptionInfo {
             name: "signcolumn", allowed: "\"auto\", \"yes\" or \"no\""
@@ -126,72 +111,56 @@ pub fn option_list() -> Vec<OptionInfo> {
             name: "cursorline", description: "Highlights the line of the cursor.", allowed: "true or false"
             group: .Look, example: "true"
             read: { options => .Switch { on: options.cursorline } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.cursorline = on
-                true
-            }
+            write: { mut options, value => set_switch(mut options.cursorline, value) }
         }
         OptionInfo {
-            name: "tabstop", description: "How wide a tab looks, in spaces.", allowed: "a number from 1 to 32"
+            name: "tabstop", description: "How wide a tab is, in spaces.", allowed: "a number from 1 to 32"
             group: .Tabs, example: "4"
-            read: { options => .Number { number: options.tabstop } }
+            read: { options => .Number { number: options.vim.tabstop } }
             write: { mut options, value =>
                 let .Number { number } = value else { return false }
                 if number < 1 || number > 32 { return false }
-                options.tabstop = number
+                options.vim.tabstop = number
                 true
             }
         }
         OptionInfo {
             name: "wrap", description: "Shows long lines in several rows. Without it, the window scrolls sideways.", allowed: "true or false"
             group: .LongLines, example: "false"
-            read: { options => .Switch { on: options.wrap } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.wrap = on
-                true
-            }
+            read: { options => .Switch { on: options.vim.wrap } }
+            write: { mut options, value => set_switch(mut options.vim.wrap, value) }
         }
         OptionInfo {
             name: "linebreak", description: "Wraps long lines between words, and not in the middle of one.", allowed: "true or false"
             group: .LongLines, example: "true"
-            read: { options => .Switch { on: options.linebreak } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.linebreak = on
-                true
-            }
+            read: { options => .Switch { on: options.vim.linebreak } }
+            write: { mut options, value => set_switch(mut options.vim.linebreak, value) }
         }
         OptionInfo {
             name: "breakindent", description: "Keeps the indent of a long line in all its rows.", allowed: "true or false"
             group: .LongLines, example: "true"
-            read: { options => .Switch { on: options.breakindent } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.breakindent = on
-                true
-            }
+            read: { options => .Switch { on: options.vim.breakindent } }
+            write: { mut options, value => set_switch(mut options.vim.breakindent, value) }
         }
         OptionInfo {
             name: "scrolloff", description: "How many rows stay visible above and below the cursor.", allowed: "a number from 0 to 999"
             group: .LongLines, example: "4"
-            read: { options => .Number { number: options.scrolloff } }
+            read: { options => .Number { number: options.vim.scrolloff } }
             write: { mut options, value =>
                 let .Number { number } = value else { return false }
                 if number > 999 { return false }
-                options.scrolloff = number
+                options.vim.scrolloff = number
                 true
             }
         }
         OptionInfo {
             name: "sidescrolloff", description: "How many columns stay visible left and right of the cursor when wrap is off.", allowed: "a number from 0 to 999"
             group: .LongLines, example: "8"
-            read: { options => .Number { number: options.sidescrolloff } }
+            read: { options => .Number { number: options.vim.sidescrolloff } }
             write: { mut options, value =>
                 let .Number { number } = value else { return false }
                 if number > 999 { return false }
-                options.sidescrolloff = number
+                options.vim.sidescrolloff = number
                 true
             }
         }
@@ -200,31 +169,19 @@ pub fn option_list() -> Vec<OptionInfo> {
             group: .Mouse, example: "false"
             description: "Lets the mouse move the cursor, select and scroll. Without it, the terminal selects text by itself. With it, hold Shift for that."
             read: { options => .Switch { on: options.mouse } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.mouse = on
-                true
-            }
+            write: { mut options, value => set_switch(mut options.mouse, value) }
         }
         OptionInfo {
             name: "splitright", description: "Opens a window from :vsplit on the right, and not on the left.", allowed: "true or false"
             group: .Windows, example: "true"
             read: { options => .Switch { on: options.splitright } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.splitright = on
-                true
-            }
+            write: { mut options, value => set_switch(mut options.splitright, value) }
         }
         OptionInfo {
             name: "splitbelow", description: "Opens a window from :split below, and not above.", allowed: "true or false"
             group: .Windows, example: "true"
             read: { options => .Switch { on: options.splitbelow } }
-            write: { mut options, value =>
-                let .Switch { on } = value else { return false }
-                options.splitbelow = on
-                true
-            }
+            write: { mut options, value => set_switch(mut options.splitbelow, value) }
         }
         OptionInfo {
             name: "guifont", allowed: "a font and its size, such as JetBrains Mono:h14"
@@ -239,6 +196,8 @@ pub fn option_list() -> Vec<OptionInfo> {
             }
         }
     ]
+    all.append_move(options_of_vim())
+    all
 }
 
 /// Sets an option by its name. Answers what went wrong, if something did.

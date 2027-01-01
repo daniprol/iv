@@ -31,4 +31,7 @@ These have no cases here. Tests in `vim/` check them.
 - `2.` after a change in Visual mode works on twice as much. Neovim often does nothing then.
 - Undo after `i`, an arrow key and some text takes only that text back, and the cursor goes to it. In Neovim, it goes to
   where `i` was.
+- A tab at the edge of the window ends there, and doesn't go on in the next row. So `gj` can land on another character
+  in a line with tabs.
+- `d9gk` with fewer than nine rows above deletes nothing, and the cursor stays too. In Neovim, it moves.
 - The mark `.` is where the last change starts. In Neovim, it is somewhere else after `J` and `3rx`.

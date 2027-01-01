@@ -1,4 +1,4 @@
-<!-- search: wrap, nowrap, word wrap, soft wrap, line numbers, relative numbers, cursorline, scrolloff, center, zz, page down, half page, long, lines, centre, smooth, ^M, hidden, characters, listchars, tabs -->
+<!-- search: gj, gk, g0, g$, wrap, nowrap, word wrap, soft wrap, line numbers, relative numbers, cursorline, scrolloff, center, zz, page down, half page, long, lines, centre, smooth, ^M, hidden, characters, listchars, tabs -->
 # Long lines and scrolling
 
 Choose how long lines look, and move the text without moving the cursor.
@@ -10,6 +10,21 @@ iv.opt.breakindent = true   -- and with the same indent
 ```
 
 Only the picture changes. Your file doesn't get any new lines.
+
+`j` goes to the next line, also if that is three rows further down. These keys stop at each row:
+
+| Keys | Does |
+|:--|:--|
+| `gj`, `gk` | One row down or up |
+| `g0`, `g$` | To the start or the end of the row |
+| `gm` | To the middle of the row |
+
+If you want `j` and `k` to do that too, put this in your settings:
+
+```lua
+iv.keymap.set({ "n", "v" }, "j", "gj")
+iv.keymap.set({ "n", "v" }, "k", "gk")
+```
 
 With `iv.opt.wrap = false`, each line has one row, and the window moves sideways with the cursor.
 
