@@ -96,14 +96,14 @@ variable: a parameter called `editor` would hide a package called `editor` **(tr
 
 ## Text
 
-**A text is a list of pieces of at most 16 KB.** Typing changes one piece. To find a line, we walk over the list and add up
-sizes. **(tried)**
+**A text is a list of pieces of at most 16 KB.** Typing changes one piece. Each piece knows in which line it
+starts, so finding a line takes a few steps, however long the text is. **(tried)**
 
-| File | Load | Type one letter | Find a line | Copy everything |
+| File | Load | Type one letter, with undo and 1,000 marks | Find a line | Copy everything |
 |:--|--:|--:|--:|--:|
-| 1 MB | 0.3 ms | 0.6 µs | 3 µs | 0.5 ms |
-| 10 MB | 3 ms | 3 µs | 3 µs | 3 ms |
-| 100 MB | 32 ms | 9 µs | 8 µs | 42 ms |
+| 1 MB | 0.5 ms | 3 µs | 0.2 µs | 0.4 ms |
+| 10 MB | 4 ms | 3 µs | 0.4 µs | 2 ms |
+| 100 MB | 41 ms | 12 µs | 2 µs | 53 ms |
 
 Version 0.3 wanted a tree that shares its nodes between copies, as Zed has, because copies for workers then cost nothing. We
 tried that as well. Edits are about as fast. But Blood makes you release shared values by hand, and that spreads: the buffer,

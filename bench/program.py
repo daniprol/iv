@@ -57,9 +57,10 @@ ROWS = [
     Row("Start to first picture, small file, with settings", "ms", measure.start, 100, statistics.median, 10, 0.5),
     Row("Memory, small file", "MB", measure.memory, 5, statistics.median, 30, 1),
     Row("Start to first picture, file of 100 MB", "ms", measure.start_large, 20, statistics.median, 10, 1),
-    Row("Start until a letter can be typed, file of 100 MB", "ms", measure.start_typing_large, 10, statistics.median, 100, 10, was_reached=False),
+    Row("Start until a letter can be typed, file of 100 MB", "ms", measure.start_typing_large, 10, statistics.median, 100, 10),
     Row("Key to picture, file of 1 MB", "ms", measure.keys, 3, middle_key, 2, 0.1),
     Row("Key to picture, file of 1 MB, slowest key", "ms", measure.keys, 3, worst_key, 2, 0.5),
+    Row("Key to picture, end of a file of 100 MB, large window", "ms", measure.keys_at_end, 3, middle_key, 2, 0.2),
 ]
 
 

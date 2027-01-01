@@ -28,6 +28,8 @@ pub fn open() -> Screen needs {
     let runtime = tui.Runtime.new<Message>(
         size.ws_col, size.ws_row, ui.tokens.Theme.Dark, terminal.caps_from_env(), config,
     )
+    // Without this, `tui` keeps to itself which background the terminal has.
+    runtime.set_ground_follow(true)
     Screen {
         host: move host, wake: terminal.WakeChannel.open(), runtime: move runtime
         picture: .None, clicks: Clicks {}, has_mouse: true, cursor_colour: .None
@@ -58,6 +60,7 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
     notice_size(mut screen)
     let inputs: Vec<iv.Input> = []
     for event in events {
+        if is_about_terminal(event) { let _ = screen.runtime.route_event(event) }
         let input = if event is .Mouse { .. } {
             mouse_input(mut screen, event, editor)
         } else {
@@ -65,8 +68,25 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
         }
         if move input is .Some(found) { inputs.push(move found) }
     }
+    // What `tui` wants to switch on after that. If this fails, the terminal is gone, and `is_open` says so.
+    let _ = screen.host.apply(mut screen.runtime.modes)
     inputs
 }
+
+/// At the start, `tui` asks the terminal for its background, how many colours it has, and whether it can show a picture
+/// all at once, without a moment when half of it is old. It only learns from the answers that we give it back.
+priv fn is_about_terminal(event: terminal.Event) -> bool {
+    match event {
+        .Background { .. } | .Truecolor | .TermVersion { .. } => true
+        .Mode { mode, .. } => mode == ALL_AT_ONCE || mode == TELLS_BACKGROUND
+        _ => false
+    }
+}
+
+/// The numbers that terminals have for these two: pictures that appear all at once, and news when somebody switches
+/// between dark and light.
+priv const ALL_AT_ONCE: u32 = 2026
+priv const TELLS_BACKGROUND: u32 = 2031
 
 /// When the size changes several times while keys arrive, `tui` can end with an old one. So we ask the terminal too.
 priv fn notice_size(mut screen: Screen) needs { terminal.HostSys, std.os.Libc } {
