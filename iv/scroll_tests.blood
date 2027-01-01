@@ -1,0 +1,127 @@
+namespace iv
+
+/// A text with the lines 0 to 99, in a window with 10 rows and 20 columns.
+priv fn long_editor() -> Editor {
+    let text = ""
+    for i in 0..100u64 { text.push("$i\n") }
+    let editor = Editor.new(text)
+    editor.resize(20, 12)
+    editor
+}
+
+/// The first line that is visible after some keys, and the line of the cursor.
+priv fn top_and_cursor(editor: Editor) -> (u64, u64) {
+    (editor.windows[0].top_line, editor.buffers[0].text.line_at(editor.windows[0].selections.head()))
+}
+
+priv fn press_all(mut editor: Editor, written: str) needs { Plugins } {
+    for key in move vim.keys(written) {
+        editor.handle(.Key { key })
+        follow(mut editor)
+    }
+}
+
+/// What a frontend does before it draws.
+priv fn follow(mut editor: Editor) {
+    let ruler = active_ruler(editor)
+    editor.windows[0].follow_cursor(editor.buffers[0].text, ruler, cells)
+}
+
+test "keys scroll the window" {
+    // The expected numbers are what Neovim 0.13 does in a window of the same size.
+    let cases = [
+        ("<C-e>", 1u64, 1u64), ("jjj<C-e>", 1, 3), ("<C-e><C-e><C-y>", 1, 2), ("<C-y>", 0, 0)
+        ("<C-d>", 5, 5), ("<C-d><C-u>", 0, 0), ("<C-f>", 8, 8), ("<C-f><C-f><C-b>", 8, 17)
+        ("<C-f>zb", 0, 8), ("<C-f><C-f>zz", 12, 16), ("<C-f>jjzt", 10, 10), ("jjj<C-f>", 8, 8), ("<C-f><C-b>", 0, 9)
+    ]
+    provide { Plugins.Last } {
+        for (written, top, cursor) in cases {
+            let editor = long_editor()
+            press_all(mut editor, written)
+            assert (written.clone(), top_and_cursor(editor)) == (written.clone(), (top, cursor))
+        }
+    }
+}
+
+test "at the end of the text, half a window down moves only the cursor" {
+    provide { Plugins.Last } {
+        let editor = long_editor()
+        for _i in 0..30u64 { press_all(mut editor, "<C-d>") }
+        assert top_and_cursor(editor) == (90, 99)
+    }
+}
+
+test "scrolloff keeps rows around the cursor" {
+    provide { Plugins.Last } {
+        let editor = long_editor()
+        editor.options.scrolloff = 3
+        press_all(mut editor, "jjjjjj")
+        assert top_and_cursor(editor) == (0, 6)
+        press_all(mut editor, "j")
+        assert top_and_cursor(editor) == (1, 7)
+        press_all(mut editor, "kkk")
+        assert top_and_cursor(editor) == (1, 4)
+        press_all(mut editor, "k")
+        assert top_and_cursor(editor) == (0, 3)
+        // At the end of the text there is nothing more to show.
+        for _i in 0..120u64 { press_all(mut editor, "j") }
+        assert top_and_cursor(editor) == (90, 99)
+    }
+}
+
+test "after a long jump the cursor is in the middle, as in Neovim" {
+    let cases = [(14u64, 5u64), (21, 17), (29, 25), (49, 45), (99, 90)]
+    for (line, top) in cases {
+        let editor = long_editor()
+        editor.windows[0].selections = edit.Selections.one(editor.buffers[0].text.line_start(line))
+        follow(mut editor)
+        assert top_and_cursor(editor) == (top, line)
+    }
+}
+
+test "a line that is longer than the window scrolls by rows" {
+    let editor = Editor.new("x".repeat(1000))
+    editor.resize(20, 12)
+    editor.windows[0].selections = edit.Selections.one(990)
+    follow(mut editor)
+    assert editor.windows[0].top() == TextRow { line: 0, row: 40 }
+    editor.scroll(1, 7, .Up)
+    assert editor.windows[0].top() == TextRow { line: 0, row: 33 }
+    // The cursor is in the last visible row, in the same column.
+    assert editor.windows[0].selections.head() == 42 * 20 + 10
+}
+
+test "without wrapping, the window goes sideways" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("0123456789".repeat(10))
+        editor.options.wrap = false
+        editor.resize(20, 12)
+        editor.windows[0].selections = edit.Selections.one(50)
+        follow(mut editor)
+        assert editor.windows[0].left == 40
+        press_all(mut editor, "zs")
+        assert editor.windows[0].left == 50
+        press_all(mut editor, "zhze")
+        assert editor.windows[0].left == 31
+        press_all(mut editor, "zL")
+        assert editor.windows[0].left == 41 && editor.windows[0].selections.head() == 50
+        press_all(mut editor, "zL")
+        assert editor.windows[0].left == 51 && editor.windows[0].selections.head() == 51
+    }
+}
+
+test "scrolling works in windows of any size" {
+    provide { Plugins.Last } {
+        for size in 0..6u64 {
+            let editor = Editor.new("one two three four\n\tfive\n漢字漢字\n")
+            editor.options.scrolloff = 2
+            editor.options.number = true
+            for wrap in [true, false] {
+                editor.options.wrap = wrap
+                editor.resize(size, size)
+                press_all(mut editor, "<C-w>v<C-w>s<C-f><C-b><C-d><C-u><C-e><C-y>ztzzzbzLzHzezs<C-w>_<C-w>|<C-w>=<C-w>o")
+                assert editor.windows.len() == 1
+            }
+        }
+    }
+}

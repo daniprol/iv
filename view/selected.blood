@@ -1,0 +1,66 @@
+/// Which part of a line is selected.
+namespace view
+
+/// From byte `start` of a line up to byte `end`. If the newline is selected too, `end` is one more than the line has.
+@derive(Copy, Eq, Show)
+priv struct Selected { start: u64, end: u64 }
+
+/// The selected parts of line `number`. In the Visual modes, the characters at both ends of a selection belong to it.
+priv fn selected_parts(window: iv.Window, text: edit.Text, mode: vim.Mode, number: u64, line: str, ruler: iv.Ruler, measure: str -> f64)
+    -> Vec<Selected> {
+    let parts: Vec<Selected> = []
+    let line_start = text.line_start(number)
+    let line_end = line_start + line.len()
+    for selection in window.selections.all {
+        if selection.is_cursor() && !iv.is_visual(mode) { continue }
+        // Most selections are somewhere else, so look at that first.
+        let is_near = match mode {
+            .VisualLine | .VisualBlock => {
+                text.line_at(selection.start()) <= number && number <= text.line_at(selection.end())
+            }
+            .Normal | .Insert | .Replace | .Visual | .OperatorPending | .CommandLine => {
+                selection.start() <= line_end && selection.end() >= line_start
+            }
+        }
+        if !is_near { continue }
+        let part = match mode {
+            .VisualLine => Selected { start: 0, end: line.len() + 1 }
+            .VisualBlock => block_part(text, selection, line, ruler, measure)
+            .Visual => part_between(selection.start(), text.next(selection.end()), line_start, line.len())
+            .Normal | .Insert | .Replace | .OperatorPending | .CommandLine => {
+                part_between(selection.start(), selection.end(), line_start, line.len())
+            }
+        }
+        if part.start < part.end { parts.push(part) }
+    }
+    parts
+}
+
+/// The part of a line that is between two positions of the text.
+priv fn part_between(start: u64, end: u64, line_start: u64, line_length: u64) -> Selected {
+    Selected {
+        start: std.u64.saturating_sub(start, line_start)
+        end: std.num.min(std.u64.saturating_sub(end, line_start), line_length + 1)
+    }
+}
+
+/// The part of a line inside the rectangle that has the two ends of the selection in its corners.
+priv fn block_part(text: edit.Text, selection: edit.Selection, line: str, ruler: iv.Ruler, measure: str -> f64) -> Selected {
+    let (anchor_x, anchor_width) = iv.cursor_x(text, selection.anchor, ruler, measure)
+    let (head_x, head_width) = iv.cursor_x(text, selection.head, ruler, measure)
+    let left = std.num.min(anchor_x, head_x)
+    let right = std.num.max(anchor_x + anchor_width, head_x + head_width)
+    let start = iv.RowStart { at: 0, line_x: 0.0 }
+    let first = ruler.byte_at(line, start, line.len(), left, measure)
+    // The rectangle ends before the character at `right`. A little less, since widths can have fractions.
+    let last = ruler.byte_at(line, start, line.len(), right - ruler.column() / 100.0, measure)
+    let end = if last < line.len() { ruler.character(line, last, 0.0, measure).end } else { last }
+    Selected { start: first, end }
+}
+
+priv fn is_selected(parts: Vec<Selected>, at: u64) -> bool {
+    for part in parts {
+        if part.start <= at && at < part.end { return true }
+    }
+    false
+}
