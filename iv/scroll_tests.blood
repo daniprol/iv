@@ -138,3 +138,42 @@ test "half a window down works right after the window became wider" {
         assert editor.windows[0].top_line <= 2
     }
 }
+
+// A key may arrive before the window is drawn again, when its top is not in the text any more.
+test "keys in any order, drawn now and then" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let keys = [
+        "<C-d>", "<C-u>", "<C-f>", "<C-b>", "<C-e>", "<C-y>", "zt", "zz", "zb", "zL", "zH", "zs", "ze", "3<C-d>", "90<C-e>"
+        "j", "k", "G", "gg", "$$", "0", "w", "dd", "D", "dG", "dgg", "x", "J", "u", "<C-r>", "yyp", "ione two<CR>\tthree<Esc>"
+        "A 漢字漢字 and more words in this line<Esc>", "v", "V", "<Esc>", "<C-w>s", "<C-w>v", "<C-w>w", "<C-w>c", "<C-w>o"
+    ]
+    provide { Plugins.Last } {
+        for _i in 0..30u64 {
+            let editor = Editor.new("a line with some more words than fit\n\tnext\n漢字漢字漢字漢字\n\n".repeat(random.below(8) + 1))
+            editor.options.scrolloff = random.below(4)
+            editor.options.linebreak = random.below(2) == 0
+            editor.options.wrap = random.below(4) != 0
+            for _k in 0..60u64 {
+                for key in move vim.keys(keys[random.below(keys.len())]) { editor.handle(.Key { key }) }
+                if random.below(10) == 0 { editor.resize(random.below(50), random.below(20)) }
+                if random.below(5) == 0 { assert shows_all_cursors(mut editor) }
+            }
+            assert shows_all_cursors(mut editor)
+        }
+    }
+}
+
+/// Does what a frontend does before it draws, and then looks for the cursor of each window.
+priv fn shows_all_cursors(mut editor: Editor) -> bool {
+    for w in 0..editor.windows.len() {
+        let text = editor.buffers[0].text
+        let ruler = editor.windows[w].ruler(editor.options, text, 1.0, cells)
+        editor.windows[w].follow_cursor(text, mut ruler, cells)
+        if editor.windows[w].rows == 0 { continue }
+        let top = editor.windows[w].top()
+        let bottom = editor.windows[w].rows_down(text, top, editor.windows[w].rows - 1, mut ruler, cells)
+        let cursor = editor.windows[w].row_at(text, editor.windows[w].selections.head(), mut ruler, cells)
+        if cursor < top || cursor > bottom { return false }
+    }
+    true
+}
