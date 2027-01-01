@@ -47,8 +47,18 @@ what is there, and cuts texts with `…`. Every box goes away with Escape.
 Boxes at a place in the text, such as completions, never cover the status line. In the window they are a little lower than their rows (`is_low`), since the rows of
 their frame are empty there.
 
+In the window, a box also has a soft shadow. The row that stands out has round corners and doesn't touch the frame.
+
 Two boxes that belong together share the line between them: `shares` in `BoxPicture`. In a list of files, folders are `.Comment`, so that the names stand out.
 An empty list says why it is empty: `Nothing matches.`
+
+## Pages and prose
+
+In the window, a page of the help, a card and documentation have proportional letters: `Span.face` says which ones, and `Span.places` where they stand. In the terminal the same pages have the same words.
+
+- A line of prose is at most 66 columns wide, about 75 letters. Tables and examples may use the whole page.
+- An example has a box behind it with round corners, in the colour of other boxes. In a card, it has none.
+- Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. There are no italic letters, and emphasis is a tone.
 
 ## Messages
 

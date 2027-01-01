@@ -1,0 +1,87 @@
+namespace view
+
+/// Letters of a book that are easy to add up: 7 points wide, `i` and `l` only 3. Code is 10 wide, and headings are larger.
+priv fn book_letters() -> iv.Letters {
+    let faces: Vec<iv.FaceLetters> = []
+    for width in [10.0f64, 7.0, 8.0, 11.0, 15.0] {
+        let ascii: Vec<f64> = []
+        for byte in iv.FIRST_ASCII..=iv.LAST_ASCII { ascii.push(if width != 10.0 && (byte == 'i' || byte == 'l') { 3.0 } else { width }) }
+        faces.push(iv.FaceLetters.new(move ascii))
+    }
+    iv.Letters { revision: 1, column: 10.0, faces }
+}
+
+priv fn ten_each(text: str) -> f64 { vim.cells(text) * 10.0 }
+
+priv fn editor_with_page(page: str) -> iv.Editor {
+    let editor = iv.Editor.new("text")
+    editor.resize(100, 40)
+    editor.use_letters(book_letters())
+    editor.open_help(page)
+    editor
+}
+
+/// Where the letter at a position of the page should be, from the left edge of the text.
+priv fn place_on_page(editor: iv.Editor, position: u64) -> f64 {
+    let buffer = editor.buffers[editor.current()]
+    let .Some(page) = editor.page_in(buffer.id) else { return 0.0 - 1.0 }
+    let line = buffer.text.line_at(position)
+    page.set_lines[line].places[position - buffer.text.line_start(line)]
+}
+
+test "the cursor stands exactly at its letter, and is as wide as it" {
+    let editor = editor_with_page("start/help.md")
+    let margin = editor.page_margin(editor.windows[editor.active]) ?? 0
+    let text = editor.buffers[editor.current()].text
+    for position in text.line_start(3)..text.line_end(5) {
+        if text.slice(position, position + 1) == "\n" { continue }
+        editor.windows[editor.active].selections = edit.Selections.one(position)
+        let rows = picture(mut editor, 10.0, 0, ten_each).windows[0].rows
+        let .Some(row) = rows.find { row => !row.cursors.is_empty() } else { assert false; return }
+        let x = margin.to_f64() * 10.0 + place_on_page(editor, position)
+        assert (position, (row.cursors[0].x - x).abs() < 0.01) == (position, true)
+        assert (row.cursors[0].width - (place_on_page(editor, position + 1) - place_on_page(editor, position))).abs() < 0.01
+    }
+}
+
+test "a click finds the letter under the mouse" {
+    let editor = editor_with_page("start/help.md")
+    let window = picture(mut editor, 10.0, 0, ten_each).windows[0]
+    let margin = (editor.page_margin(editor.windows[editor.active]) ?? 0).to_f64() * 10.0
+    let text = editor.buffers[editor.current()].text
+    for row in 0..12u64 {
+        let line = window.rows[row].line
+        for position in text.line_start(line)..text.line_end(line) {
+            let (left, right) = (place_on_page(editor, position), place_on_page(editor, position + 1))
+            // The other bytes of a character have the place of the first one.
+            if right - left < 1.0 { continue }
+            let clicked = window.position_at(editor, row, margin + (left + right) / 2.0, 10.0, ten_each)
+            assert text.line_at(clicked) == line && place_on_page(editor, clicked) == left
+        }
+    }
+}
+
+test "what is selected starts and ends at its letters" {
+    let editor = editor_with_page("start/help.md")
+    let margin = (editor.page_margin(editor.windows[editor.active]) ?? 0).to_f64() * 10.0
+    let start = editor.buffers[editor.current()].text.line_start(3)
+    editor.vim.mode = .Visual
+    editor.windows[editor.active].selections.all[0] = edit.Selection { anchor: start + 3, head: start + 8 }
+    let selected: Vec<Span> = []
+    for row in picture(mut editor, 10.0, 0, ten_each).windows[0].rows { for span in row.spans { if span.is_selected { selected.push(span.clone()) } } }
+    assert !selected.is_empty()
+    let last = selected[selected.len() - 1]
+    assert (selected[0].x - margin - place_on_page(editor, start + 3)).abs() < 0.01
+    assert (last.x + last.width(ten_each) - margin - place_on_page(editor, start + 9)).abs() < 0.01
+}
+
+test "the contents have letters of prose, and end with a sign where they are cut" {
+    let editor = editor_with_page("start/help.md")
+    editor.resize(130, 40)
+    let lines = picture(mut editor, 10.0, 0, ten_each).windows[0].contents
+    assert !lines.is_empty()
+    for line in lines {
+        let span = line.row.spans[0]
+        assert span.face is .Some(_) && span.x + span.width(ten_each) <= CONTENTS_LINE.to_f64() * 10.0
+    }
+}

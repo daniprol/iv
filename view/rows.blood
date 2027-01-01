@@ -11,6 +11,9 @@ pub struct Span {
     pub is_selected: bool = false
     /// There is a wavy line in this colour under the text, because something is wrong with it.
     pub underline: Option<iv.Tone> = .None
+    /// If the text is prose on the desktop: its letters, and where each byte of it stands, counted from `x`, with one more for the end.
+    pub face: Option<vim.Face> = .None
+    pub places: Vec<f64> = []
 }
 
 /// `width` is that of the character under the cursor. The main cursor is the one that blinks.
@@ -141,7 +144,7 @@ priv fn Line.row(
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
     let characters = place_characters(line.shown, start, end, hidden, edges, ruler, measure)
-    add_spans(mut row, line.shown.content, line.selected, line.highlights, line.problems, characters, ruler)
+    add_spans(mut row, line.shown, line.selected, line.highlights, line.problems, characters, ruler)
     add_hints(mut row, line, characters, measure)
     let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
     if is_last && is_selected(line.selected, end) && after < edges.right {
@@ -266,9 +269,10 @@ priv fn add_hints(mut row: Row, line: Line, characters: Vec<Placed>, measure: st
 
 /// Joins characters that look the same. The highlights are in the order of the line, and don't overlap.
 priv fn add_spans(
-    mut row: Row, line: str, selected: Vec<Selected>, highlights: Vec<iv.Highlight>, problems: Vec<iv.ProblemPart>,
+    mut row: Row, shown: vim.ShownLine, selected: Vec<Selected>, highlights: Vec<iv.Highlight>, problems: Vec<iv.ProblemPart>,
     characters: Vec<Placed>, ruler: vim.Ruler,
 ) {
+    let line = shown.content
     // Where the next character would be if it simply followed the text of the last span.
     let next_x: Option<f64> = .None
     // Both lists go from left to right, so the search for a tone goes on where it has stopped.
@@ -289,13 +293,16 @@ priv fn add_spans(
         let last = row.spans.len()
         // With letters of different widths, a tab is not as wide as some number of spaces.
         let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
+        let face: Option<vim.Face> = if shown.set is .Some(set) { .Some(set.face_at(character.at)) } else { .None }
+        if shown.set is .Some(set) { follows = follows && !set.has_stop_at(character.at) && row.spans[last - 1].face == face }
         let looks_same = follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected
         if looks_same && row.spans[last - 1].underline == underline {
             row.spans[last - 1].text.push(text)
         } else {
-            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, underline })
+            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, underline, face })
         }
-        let text_width = if character.kind == .Space { text.len().to_f64() * ruler.column() } else { character.width }
+        if face is .Some(_) { add_places(mut row, character, text.len()) }
+        let text_width = if character.kind == .Space && shown.set is .None { text.len().to_f64() * ruler.column() } else { character.width }
         next_x = .Some(character.x + text_width)
     }
 }

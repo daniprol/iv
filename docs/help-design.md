@@ -197,4 +197,4 @@ browser are a second product, and would not make reading in iv any better. If th
 ## Not settled yet
 
 1. Is `q` right for closing? It can't record a macro on a help page then. We think nobody wants to.
-2. ~~Proportional letters for help on the desktop.~~ Yes: part O2 of [desktop-design.md](desktop-design.md#the-parts).
+2. ~~Proportional letters for help on the desktop.~~ Yes, they are there: part O2 of [desktop-design.md](desktop-design.md#the-parts).

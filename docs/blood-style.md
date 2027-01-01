@@ -139,6 +139,8 @@ All of these are from Blood 0.0.30.
 | Start a child of a `ui` view left of its parent, with negative padding | Nothing happens: `ui` takes 0 instead | A `col` with `align: .End, justify: .End` that ends where the child ends. `window/image.blood` does |
 | Align the children of a `ui` `stack` | `align` does nothing there, only in a `row` and a `col` | A `col` around the child |
 | Use a `fails` result in a `catch` with one last arm for the rest | `name: Type =>` is a `syntax_error` | A name alone: `other => ..` |
+| Give `ui.PaintText` a rectangle that is higher than the text | The text is in its middle only if there isn't room for two lines. Otherwise it is at the top | A rectangle as high as `font_metrics(..).line_h()`. `window/prose.blood` does |
+| Give something that `paint_rect` draws a shadow | `ui.PaintRect` has none | A `stack_at` of the same size behind it, with `shadow_blur` in its style. `window/draw.blood` does |
 
 Found another one? Add a line.
 | Answer `.None`, `.Lines` or a stored function from an `if` or `match` | Blood doesn't know the type | Say it: `let place: Option<u64> = if ..` |

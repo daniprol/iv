@@ -3,16 +3,31 @@
 /// All sizes are in points, and count from the top left corner of the window.
 namespace window
 
+/// `radius` is that of its corners. `edge` is the colour of a thin line around it, which is a part of the box.
 @derive(Copy, Eq, Show)
-priv struct Box { x: f64, y: f64, width: f64, height: f64, colour: u32 }
+priv struct Box { x: f64, y: f64, width: f64, height: f64, colour: u32, radius: f64 = 0.0, edge: Option<u32> = .None }
 
-/// `y` is the top of the row that the text stands in. `face` is there if the text needs another font than the rest.
+/// The text stands in the middle between `y` and `y + height`, which is a row if nothing else is said. What is outside gets cut. `face` and
+/// `size` are there if the text needs another font than the rest.
 @derive(Eq, Show)
-priv struct Label { text: str, x: f64, y: f64, colour: u32, face: Option<u8> = .None }
+priv struct Label {
+    text: str
+    x: f64
+    y: f64
+    colour: u32
+    height: Option<f64> = .None
+    face: Option<u8> = .None
+    size: Option<f32> = .None
+}
 
 /// Within a layer, all texts are on top of all boxes.
 @derive(Eq, Show)
-priv struct Layer { boxes: Vec<Box> = [], labels: Vec<Label> = [] }
+priv struct Layer {
+    boxes: Vec<Box> = []
+    labels: Vec<Label> = []
+    /// This box has a soft shadow, so that the layer stands above those behind it.
+    raised: Option<Box> = .None
+}
 
 /// The layers from back to front. The bars cover a row of the text that is only half visible.
 @derive(Eq, Show)
@@ -52,7 +67,7 @@ priv fn drawing_of(picture: view.Picture, look: Look, measure: str -> f64) -> Dr
         add_edge(mut drawing.bars, window.place, look)
     }
     add_last_line(mut drawing, picture, look, measure)
-    for box in picture.boxes { add_box(mut drawing, box, look, measure) }
+    for i in 0..picture.boxes.len() { add_box(mut drawing, picture.boxes[i], frame_of(picture.boxes, i), look, measure) }
     if look.top > 0.0 {
         drawing.bars.boxes.push(Box { x: 0.0, y: 0.0, width: look.width, height: look.top, colour: look.theme.background })
     }
@@ -71,6 +86,7 @@ priv fn hidden_in(look: Look, window: u64) -> f64 { if window == look.scroll.win
 priv fn add_rows(mut drawing: Drawing, window: view.WindowPicture, look: Look, measure: str -> f64) {
     let x = x_of(look, window.place.column)
     let hidden = hidden_in(look, window.id)
+    add_examples(mut drawing.text, window, x, y_of(look, window.place.row) - hidden, look)
     for i in 0..window.rows.len() {
         let y = y_of(look, window.place.row + i) - hidden
         add_row(mut drawing.text, window.rows[i], window.place, x, y, look, measure)
@@ -80,9 +96,10 @@ priv fn add_rows(mut drawing: Drawing, window: view.WindowPicture, look: Look, m
                 drawing.main_cursor = .Some(add_composing(mut drawing.cursors, look, x + cursor.x, y, measure))
                 continue
             }
-            let covered = text_at(window.rows[i], cursor.x, measure)
+            let covered = letter_at(window.rows[i], cursor.x, measure)
             let box = Box { x: x + cursor.x, y, width: cursor.width, height: look.font.line_height, colour: look.theme.cursor }
-            let drawn = add_cursor(mut drawing.cursors, look, look.mode, covered, box)
+            if covered is .Some(letter) { box.height += room_below(letter, look.font) }
+            let drawn = add_cursor(mut drawing.cursors, look, look.mode, covered, box, measure)
             if cursor.is_main { drawing.main_cursor = .Some(drawn) }
         }
     }
@@ -98,6 +115,27 @@ priv fn add_rows(mut drawing: Drawing, window: view.WindowPicture, look: Look, m
     }
 }
 
+/// A box behind each example of a page. It is a little higher than its rows, because there is an empty one above and below.
+priv fn add_examples(mut layer: Layer, window: view.WindowPicture, x: f64, y: f64, look: Look) {
+    let height = look.font.line_height
+    let start: Option<u64> = .None
+    for i in 0..window.rows.len() {
+        let .Some(shade) = window.rows[i].shade else { continue }
+        let first = start ?? i
+        start = .Some(first)
+        if i + 1 < window.rows.len() && window.rows[i + 1].shade is .Some(_) { continue }
+        let right = std.num.min(shade.x + shade.width, window.place.columns.to_f64() * look.font.column_width)
+        layer.boxes.push(Box {
+            x: x + shade.x, y: y + first.to_f64() * height - EXAMPLE_ROOM, width: std.num.max(right - shade.x, 0.0)
+            height: (i + 1 - first).to_f64() * height + 2.0 * EXAMPLE_ROOM, colour: look.theme.box_background(), radius: EXAMPLE_RADIUS
+        })
+        start = .None
+    }
+}
+
+priv const EXAMPLE_ROOM: f64 = 6.0
+priv const EXAMPLE_RADIUS: f64 = 6.0
+
 priv fn add_row(
     mut layer: Layer, row: view.Row, place: iv.Place, x: f64, y: f64, look: Look, measure: str -> f64,
 ) {
@@ -108,37 +146,50 @@ priv fn add_row(
         let end = if is_rightmost(place, look) { look.width } else { x + place.columns.to_f64() * look.font.column_width }
         layer.boxes.push(Box { x: start, y, width: end - start, height, colour: look.theme.cursor_line })
     }
-    if row.shade is .Some(shade) {
-        let right = std.num.min(shade.x + shade.width, place.columns.to_f64() * look.font.column_width)
-        layer.boxes.push(Box { x: x + shade.x, y, width: std.num.max(right - shade.x, 0.0), height, colour: look.theme.box_background() })
-    }
+    let selected_height = height
+    for span in row.spans { selected_height = std.num.max(selected_height, height + room_below(span, look.font)) }
     for span in row.spans {
         if span.is_selected {
-            layer.boxes.push(Box { x: x + span.x, y, width: measure(span.text), height, colour: look.theme.selection })
+            layer.boxes.push(Box { x: x + span.x, y, width: span.width(measure), height: selected_height, colour: look.theme.selection })
         }
         if span.underline is .Some(tone) {
-            add_wave(mut layer, x + span.x, y, measure(span.text), height, look.theme.colour_of(tone))
+            add_wave(mut layer, x + span.x, y, span.width(measure), height, look.theme.colour_of(tone))
         }
-        // Spaces don't need to be drawn.
-        if span.text.trim().is_empty() { continue }
-        add_text(mut layer, span.text, x + span.x, y, height, look.theme.colour_of(span.tone), measure)
+        add_span(mut layer, span, x + span.x, y, look.theme.colour_of(span.tone), look.font, measure)
     }
 }
 
-/// The character at `x`, or an empty text if there is only a space.
-priv fn text_at(row: view.Row, x: f64, measure: str -> f64) -> str {
+/// The text of a span. `x` is where it starts, and `y` the top of its row.
+priv fn add_span(mut layer: Layer, span: view.Span, x: f64, y: f64, colour: u32, font: Font, measure: str -> f64) {
+    // Spaces don't need to be drawn.
+    if span.text.trim().is_empty() { return }
+    let height = font.line_height
+    if span.face is .Some(face) {
+        if face != .Code { return add_prose(mut layer, span, face, x, y, colour, font) }
+        // The line below the head of a table. As letters, it would have gaps.
+        if span.text.starts_with("─") {
+            layer.boxes.push(Box { x, y: y + (height / 2.0).floor(), width: span.width(measure), height: 1.0, colour })
+            return
+        }
+    }
+    add_text(mut layer, span.text, x, y, height, colour, measure)
+}
+
+/// The character at `x`, as a span of its own.
+priv fn letter_at(row: view.Row, x: f64, measure: str -> f64) -> Option<view.Span> {
     for span in row.spans {
         let left = span.x
         let at: u64 = 0
         while at < span.text.len() && left <= x + NEARLY {
             let next = std.text.next_grapheme(span.text, at)
-            let character = span.text[at..next].clone()
-            if (left - x).abs() < NEARLY { return character.trim() }
-            left += measure(character)
+            let letter = view.Span { x: left, text: span.text[at..next].clone(), tone: span.tone, face: span.face }
+            if !span.places.is_empty() { letter.places = span.places.slice(at, next + 1).map { place => place - span.places[at] } }
+            if (left - x).abs() < NEARLY { return .Some(move letter) }
+            left += letter.width(measure)
             at = next
         }
     }
-    ""
+    .None
 }
 
 /// Sums of widths are not exact.
@@ -146,14 +197,12 @@ priv const NEARLY: f64 = 0.5
 
 /// The same shapes as in the terminal: a block, or a thin line before or below the character. `block` is the place of
 /// that character. Answers the box that it has drawn.
-priv fn add_cursor(mut layer: Layer, look: Look, mode: vim.Mode, covered: str, block: Box) -> Box {
+priv fn add_cursor(mut layer: Layer, look: Look, mode: vim.Mode, covered: Option<view.Span>, block: Box, measure: str -> f64) -> Box {
     let box = match mode {
         .Insert | .CommandLine => Box { width: 2.0, ..block }
         .Replace | .OperatorPending => Box { y: block.y + block.height - 2.0, height: 2.0, ..block }
         .Normal | .Visual | .VisualLine | .VisualBlock => {
-            if !covered.is_empty() {
-                layer.labels.push(Label { text: covered.clone(), x: block.x, y: block.y, colour: look.theme.background })
-            }
+            if covered is .Some(letter) { add_span(mut layer, letter, block.x, block.y, look.theme.background, look.font, measure) }
             block
         }
     }
@@ -229,50 +278,89 @@ priv fn add_last_line(mut drawing: Drawing, picture: view.Picture, look: Look, m
     if last.cursor_x is .Some(cursor_x) {
         let x = MARGIN + cursor_x
         drawing.main_cursor = .Some(if look.composing.is_empty() {
-            add_cursor(mut drawing.bars, look, .CommandLine, "", Box { x, y, width: 2.0, height, colour: look.theme.cursor })
+            add_cursor(mut drawing.bars, look, .CommandLine, .None, Box { x, y, width: 2.0, height, colour: look.theme.cursor }, measure)
         } else {
             add_composing(mut drawing.bars, look, x, y, measure)
         })
     }
 }
 
-/// A box with a thin frame. It covers the cells that `view` has reserved for it.
-priv fn add_box(mut drawing: Drawing, box: view.BoxPicture, look: Look, measure: str -> f64) {
+/// A box that floats over the text. It covers the cells that `view` has reserved for it. `frame` is larger if the next box is a part of the
+/// same frame, and nothing if this one is in the frame of the box before.
+priv fn add_box(mut drawing: Drawing, box: view.BoxPicture, frame: Option<view.BoxPlace>, look: Look, measure: str -> f64) {
     let layer = Layer {}
     let line_height = look.font.line_height
-    let frame = Box {
-        x: x_of(look, box.place.column), y: y_of(look, box.place.row), width: box.place.columns.to_f64() * look.font.column_width
-        height: box.place.rows.to_f64() * line_height, colour: look.theme.frame
+    let place = box_of(look, box.place, look.theme.frame)
+    if box.is_low { make_low(mut place, line_height) }
+    // The next box stands on the last column of this one.
+    if frame is .Some(whole) && whole.columns > box.place.columns { place.width -= look.font.column_width }
+    if frame is .Some(whole) {
+        let raised = Box { radius: BOX_RADIUS, edge: .Some(look.theme.frame), ..box_of(look, whole, look.theme.box_background()) }
+        if box.is_low { make_low(mut raised, line_height) }
+        layer.raised = .Some(raised)
+        layer.boxes.push(raised)
     }
-    if box.is_low {
-        let less = (line_height / 3.0).floor()
-        frame.y += less
-        frame.height -= 2.0 * less
+    match box.shares {
+        .Nothing => {}
+        .Left => layer.boxes.push(Box { width: 1.0, ..place })
+        .Top => layer.boxes.push(Box { height: 1.0, ..place })
     }
-    let inside = Box { x: frame.x + 1.0, y: frame.y + 1.0, width: frame.width - 2.0, height: frame.height - 2.0, colour: look.theme.box_background() }
-    layer.boxes.push(frame)
-    layer.boxes.push(inside)
     if box.mark is .Some(mark) {
-        layer.boxes.push(Box { x: frame.x + frame.width - 3.0, y: y_of(look, box.place.row + 1 + mark.row), width: 3.0, height: mark.rows.to_f64() * line_height, ..frame })
+        let y = y_of(look, box.place.row + 1 + mark.row)
+        layer.boxes.push(Box { x: place.x + place.width - 6.0, y, width: 3.0, height: mark.rows.to_f64() * line_height, radius: 1.5, ..place })
     }
     let text_x = x_of(look, box.place.column + 2)
-    layer.labels.push(Label { text: box.title.clone(), x: text_x, y: frame.y, colour: look.theme.foreground })
+    layer.labels.push(Label { text: box.title.clone(), x: text_x, y: place.y, colour: look.theme.foreground })
     for i in 0..box.rows.len() {
         let y = y_of(look, box.place.row + 1 + i)
-        if box.line_at == .Some(i) { layer.boxes.push(Box { y: (y + line_height / 2.0).floor(), height: 1.0, ..frame }) }
-        if box.selected_row == .Some(i) { layer.boxes.push(Box { y, height: line_height, colour: look.theme.selection, ..inside }) }
+        if box.line_at == .Some(i) { layer.boxes.push(Box { y: (y + line_height / 2.0).floor(), height: 1.0, ..place }) }
+        if box.selected_row == .Some(i) {
+            let colour = look.theme.selection
+            layer.boxes.push(Box { x: place.x + ROW_INSET, y, width: place.width - 2.0 * ROW_INSET, height: line_height, radius: ROW_RADIUS, colour })
+        }
         for span in box.rows[i].spans {
-            add_text(mut layer, span.text, text_x + span.x, y, line_height, look.theme.colour_of(span.tone), measure)
+            add_span(mut layer, span, text_x + span.x, y, look.theme.colour_of(span.tone), look.font, measure)
         }
         for cursor in box.rows[i].cursors {
             let x = text_x + cursor.x
             drawing.main_cursor = .Some(if look.composing.is_empty() {
                 let cell = Box { x, y, width: cursor.width, height: line_height, colour: look.theme.cursor }
-                add_cursor(mut layer, look, .Insert, "", cell)
+                add_cursor(mut layer, look, .Insert, .None, cell, measure)
             } else {
                 add_composing(mut layer, look, x, y, measure)
             })
         }
     }
     drawing.boxes.push(move layer)
+}
+
+/// How round the corners are, of a box and of the row in it that stands out. That row doesn't touch the frame.
+priv const BOX_RADIUS: f64 = 10.0
+priv const ROW_RADIUS: f64 = 5.0
+priv const ROW_INSET: f64 = 6.0
+
+priv fn box_of(look: Look, place: view.BoxPlace, colour: u32) -> Box {
+    Box {
+        x: x_of(look, place.column), y: y_of(look, place.row), width: place.columns.to_f64() * look.font.column_width
+        height: place.rows.to_f64() * look.font.line_height, colour
+    }
+}
+
+/// Without the empty halves of its first and last row.
+priv fn make_low(mut box: Box, line_height: f64) {
+    let less = (line_height / 3.0).floor()
+    box.y += less
+    box.height -= 2.0 * less
+}
+
+/// Two boxes with a line between them have one frame around both, which belongs to the first one.
+priv fn frame_of(boxes: Vec<view.BoxPicture>, i: u64) -> Option<view.BoxPlace> {
+    let place = boxes[i].place
+    if boxes[i].shares != .Nothing { return .None }
+    if i + 1 == boxes.len() { return .Some(place) }
+    match boxes[i + 1].shares {
+        .Nothing => .Some(place)
+        .Left => .Some(view.BoxPlace { columns: place.columns + boxes[i + 1].place.columns - 1, ..place })
+        .Top => .Some(view.BoxPlace { rows: place.rows + boxes[i + 1].place.rows - 1, ..place })
+    }
 }
