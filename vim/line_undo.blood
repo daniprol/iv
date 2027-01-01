@@ -1,0 +1,50 @@
+/// `U`: takes back all changes in one line, the one that was changed last. Another `U` brings them again.
+namespace vim
+
+/// How a line was before its last changes, which all were inside it.
+priv struct OldLine {
+    buffer: u64
+    line: u64
+    text: str
+    /// How many lines the buffer had. If it has another number now, we can't be sure which line this was.
+    lines: u64
+    /// Where the cursor was in the line.
+    column: u64
+}
+
+/// Call it before a change of the text. Changes that go over several lines make us forget what we had.
+priv fn remember_line(mut state: State, buffer: edit.Buffer, change: edit.Edit) {
+    let .Some(line) = only_line_of(buffer.text, change) else {
+        state.old_line = .None
+        return
+    }
+    let lines = buffer.text.line_count()
+    if state.old_line is .Some(old) && old.buffer == buffer.id && old.line == line && old.lines == lines { return }
+    let start = buffer.text.line_start(line)
+    let column = std.u64.saturating_sub(cursor(state), start)
+    state.old_line = .Some(OldLine { buffer: buffer.id, line, text: buffer.text.line(line), lines, column })
+}
+
+priv fn only_line_of(text: edit.Text, change: edit.Edit) -> Option<u64> {
+    if change.changes.is_empty() { return .None }
+    let line = text.line_at(change.changes[0].start)
+    let end = text.line_end(line)
+    for one in change.changes {
+        if one.end > end || one.added.contains("\n") { return .None }
+    }
+    .Some(line)
+}
+
+priv fn undo_line(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let .Some(old) = std.mem.take(mut state.old_line) else { return .Failed }
+    if old.buffer != buffer.id || old.lines != buffer.text.line_count() { return .Failed }
+    let start = buffer.text.line_start(old.line)
+    let now = buffer.text.line(old.line)
+    let is_here = buffer.text.line_at(cursor(state)) == old.line
+    let column = if is_here { cursor(state) - start } else { 0 }
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end: start + now.len(), added: old.text.clone() }] })
+    let place = start + std.num.min(old.column, old.text.len())
+    state.old_line = .Some(OldLine { text: now, column, ..old })
+    move_cursor(mut state, buffer, buffer.text.boundary_before(place))
+    .Done
+}

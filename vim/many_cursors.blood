@@ -1,0 +1,157 @@
+/// Several cursors: how they are placed, and which of them a motion moves.
+///
+/// Commands that change the text always work at all cursors. Motions are different, because people need them to get to
+/// the next place: after `Q`, they move only the main cursor and the others wait. `q=` switches between that and moving
+/// all of them. The keys are those of Neovim 0.13.
+namespace vim
+
+/// Every key runs at each cursor, so many more of them would make iv slow.
+priv const MOST_CURSORS: u64 = 1_000
+
+/// The cursors that `Ctrl-L` took away, for `gQ` and `]C`.
+priv struct OldCursors { buffer: u64, revision: u64, selections: edit.Selections }
+
+priv fn cursor_actions() -> Vec<Word> {
+    [
+        action("Q", "Leaves a cursor here, or takes it away. Then go on to the next place: what you type happens at all of them.", Action {
+            once: true, run: { mut state, mut _buffer, command => toggle_cursor(mut state, command.count) }
+        })
+        action("q=", "Makes motions move all cursors, or only the main one again.", Action {
+            once: true, run: { mut state, mut _buffer, command => toggle_waiting(mut state, command.count) }
+        })
+        action("gQ", "Brings back the cursors that `Ctrl-L` took away.", Action { once: true, run: { mut state, mut buffer, _command =>
+            bring_cursors_back(mut state, buffer)
+        } })
+        action("<C-l>", "Takes all cursors away but the main one.", Action { once: true, run: { mut state, mut buffer, _command =>
+            remove_cursors(mut state, buffer)
+        } })
+        action("g<C-a>", "Types 1 at the first cursor, 2 at the second, and so on. `5g<C-a>` starts with 5.", Action {
+            run: { mut state, mut buffer, command => type_number(mut state, mut buffer, command.count ?? 1) }
+        })
+    ]
+}
+
+/// Whether there is more than the main cursor.
+pub fn has_many(cursors: edit.Selections) -> bool { cursors.all.len() > 1 || cursors.one_waits_at_main }
+
+/// `Q`. The main cursor always works too, so a second one in its place only makes a difference once it moves away.
+priv fn toggle_cursor(mut state: State, count: Option<u64>) -> Outcome {
+    state.cursors.one_waits_at_main = match count {
+        .Some(1) => true
+        .Some(2) => false
+        _ => !state.cursors.one_waits_at_main
+    }
+    state.cursors.others_wait = has_many(state.cursors)
+    state.old_cursors = .None
+    .Done
+}
+
+priv fn toggle_waiting(mut state: State, count: Option<u64>) -> Outcome {
+    if !has_many(state.cursors) { return .Failed }
+    state.cursors.others_wait = match count {
+        .Some(1) => false
+        .Some(2) => true
+        _ => !state.cursors.others_wait
+    }
+    .Done
+}
+
+priv fn remove_cursors(mut state: State, buffer: edit.Buffer) -> Outcome {
+    if has_many(state.cursors) {
+        state.old_cursors = .Some(OldCursors { buffer: buffer.id, revision: buffer.revision, selections: state.cursors.clone() })
+        state.cursors = edit.Selections.one(state.cursors.head())
+    }
+    .Done
+}
+
+priv fn bring_cursors_back(mut state: State, buffer: edit.Buffer) -> Outcome {
+    if has_many(state.cursors) { return .Failed }
+    let .Some(old) = state.old_cursors else { return .Failed }
+    if old.buffer != buffer.id { return .Failed }
+    let cursors = old.selections.clone()
+    for selection in mut cursors.all {
+        let now = buffer.position_now(selection.head, old.revision, .After) ?? { return .Failed }
+        selection = edit.Selection.cursor(standing_place(buffer.text, now))
+    }
+    state.cursors = move cursors
+    .Done
+}
+
+/// Whether a command moves the main cursor and leaves the others where they are.
+priv fn moves_only_main(state: State, command: Command) -> bool {
+    if state.mode != .Normal || !is_motion(command) || !has_many(state.cursors) { return false }
+    // These would bring all cursors to the same place.
+    let is_absolute = command.word.keys is "G" | "gg" | "<C-End>" | "<C-Home>" | "go" | "{count}%" | "H" | "M" | "L" | "`" | "'" | "g`" | "g'" | "]C" | "[C"
+    state.cursors.others_wait || is_absolute
+}
+
+priv fn move_main_cursor(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    let others = waiting_cursors(state)
+    state.current = state.cursors.main
+    let outcome = run_at_cursor(mut state, mut buffer, command)
+    let head = cursor(state)
+    state.cursors.all = others.map { position => edit.Selection.cursor(position) }
+    state.cursors.all.push(edit.Selection.cursor(head))
+    state.cursors.main = others.len()
+    state.cursors.one_waits_at_main = others.contains(head)
+    outcome
+}
+
+/// Whether the main cursor can't go where a motion leads, such as down from the last line. Then the others stay too, or
+/// they would all end up in that line.
+priv fn main_is_stuck(state: State, buffer: edit.Buffer, command: Command) -> bool {
+    if state.mode != .Normal || !is_motion(command) || !has_many(state.cursors) { return false }
+    let .Motion(motion) = command.word.means else { return false }
+    let to = motion.to
+    to(buffer.text, cursor(state), ask(state, buffer, command)) is .None
+}
+
+/// Where cursors stay when the main one moves away, from first to last.
+priv fn waiting_cursors(state: State) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..state.cursors.all.len() {
+        if i != state.cursors.main || state.cursors.one_waits_at_main { all.push(state.cursors.all[i].head) }
+    }
+    all
+}
+
+/// `g Ctrl-A`
+priv fn type_number(mut state: State, mut buffer: edit.Buffer, first: u64) -> Outcome {
+    if !has_many(state.cursors) { return .Failed }
+    let number = "${first + state.current}"
+    let place = cursor(state) + number.len()
+    apply(mut state, mut buffer, edit.Edit.insert(cursor(state), number))
+    move_cursor(mut state, buffer, place)
+    .Done
+}
+
+/// For `]C` and `[C`: the cursors to go to. Without any, those from the last time.
+priv fn cursors_to_visit(state: State, buffer: edit.Buffer) -> Vec<u64> {
+    if has_many(state.cursors) { return waiting_cursors(state) }
+    let .Some(old) = state.old_cursors else { return [] }
+    if old.buffer != buffer.id { return [] }
+    let all: Vec<u64> = []
+    for selection in old.selections.all {
+        if buffer.position_now(selection.head, old.revision, .After) is .Some(now) { all.push(now) }
+    }
+    all
+}
+
+/// `]C` goes round, from the last cursor to the first one, unless it only looks for those from the last time.
+priv fn next_cursor(_text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let places = ask.cursors
+    if places.is_empty() || ask.for_operator && ask.goes_round { return .None }
+    let next = places.find_index { place => place > position } ?? places.len()
+    let target = next + ask.times - 1
+    if target < places.len() { .Some(places[target]) } else if ask.goes_round { .Some(places[target % places.len()]) } else { .None }
+}
+
+priv fn previous_cursor(_text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let places = ask.cursors
+    if places.is_empty() || ask.for_operator && ask.goes_round { return .None }
+    // How many there are before this place.
+    let before = places.filter({ place => place < position }).len()
+    if ask.times <= before { return .Some(places[before - ask.times]) }
+    let beyond = (ask.times - before - 1) % places.len()
+    if ask.goes_round { .Some(places[places.len() - 1 - beyond]) } else { .None }
+}

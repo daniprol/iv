@@ -1,0 +1,134 @@
+/// `Ctrl-A` and `Ctrl-X`: adds to the number at the cursor or after it.
+///
+/// Numbers can be written in tens, as `0x1f` or as `0b101`. A `-` before them belongs to those in tens only.
+namespace vim
+
+/// A number in a line, and where it is there.
+@derive(Copy)
+priv struct Number {
+    start: u64
+    /// Where the digits start, after a `-` or after `0x`.
+    digits: u64
+    end: u64
+    base: u64
+    is_negative: bool
+}
+
+priv fn add_here(mut state: State, mut buffer: edit.Buffer, command: Command, up: bool) -> Outcome {
+    let line = buffer.text.line_at(cursor(state))
+    let start = buffer.text.line_start(line)
+    let content = buffer.text.line(line)
+    let .Some(number) = number_at(content, cursor(state) - start) else { return .Failed }
+    let added = sum(content, number, command.count ?? 1, up)
+    let last = start + number.start + added.len() - 1
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: start + number.start, end: start + number.end, added }] })
+    move_cursor(mut state, buffer, last)
+    .Done
+}
+
+/// Adds to the first number in each line of the selection. With `g` before the keys, each time
+/// more than in the line before.
+priv fn add_in_area(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command, up: bool) -> Outcome {
+    let grows = command.word.keys.starts_with("g")
+    let changes: Vec<edit.Change> = []
+    for row in lines_in(buffer.text, area, state.options.tabstop) {
+        // A number that is only selected in part counts only in part.
+        let selected = buffer.text.slice(row.start, row.end)
+        let .Some(number) = number_at(selected, 0) else { continue }
+        let count = command.count ?? 1
+        let by = if grows { std.u64.saturating_mul(count, changes.len() + 1) } else { count }
+        changes.push(edit.Change { start: row.start + number.start, end: row.start + number.end, added: sum(selected, number, by, up) })
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+    move_cursor(mut state, buffer, if area.shape == .Lines { area.start } else { area.cursor })
+    .Done
+}
+
+/// The first number that ends after `position`.
+priv fn number_at(line: str, position: u64) -> Option<Number> {
+    let at: u64 = 0
+    while at < line.len() {
+        if !is_digit(line.byte(at), 10) {
+            at += 1
+            continue
+        }
+        let number = read_number(line, at)
+        if number.end > position { return .Some(number) }
+        at = number.end
+    }
+    .None
+}
+
+/// Reads the number whose first digit is at `start`.
+priv fn read_number(line: str, start: u64) -> Number {
+    let base: u64 = if line.byte(start) != '0' || start + 2 >= line.len() { 10 } else {
+        match line.byte(start + 1) {
+            'x' | 'X' => 16
+            'b' | 'B' => 2
+            _ => 10
+        }
+    }
+    if base != 10 && !is_digit(line.byte(start + 2), base) { base = 10 }
+    let digits = if base == 10 { start } else { start + 2 }
+    let end = digits
+    while end < line.len() && is_digit(line.byte(end), base) { end += 1 }
+    let is_negative = base == 10 && start > 0 && line.byte(start - 1) == '-'
+    Number { start: if is_negative { start - 1 } else { start }, digits, end, base, is_negative }
+}
+
+priv fn is_digit(byte: u8, base: u64) -> bool { value_of_digit(byte) < base }
+
+/// 255 for what is no digit at all.
+priv fn value_of_digit(byte: u8) -> u64 {
+    let small = std.text.ascii_lower(byte)
+    if byte >= '0' && byte <= '9' { byte.to_u64() - 48 } else if small >= 'a' && small <= 'f' { small.to_u64() - 87 } else { 255 }
+}
+
+/// The number as it is written after adding `by`, or after taking it away. Zeros at the start stay, so `007` becomes
+/// `008`, and `0x10` never gets shorter.
+priv fn sum(line: str, number: Number, by: u64, up: bool) -> str {
+    let digits = line[number.digits..number.end]
+    let value = value_of(digits, number.base)
+    let is_negative = false
+    if number.base != 10 {
+        // These have no sign, and go round: one less than 0 is the largest one.
+        value = if up { std.u64.wrapping_add(value, by) } else { std.u64.wrapping_sub(value, by) }
+    } else if up != number.is_negative {
+        value = std.u64.saturating_add(value, by)
+        is_negative = number.is_negative
+    } else {
+        is_negative = if by > value { !number.is_negative } else { number.is_negative && by < value }
+        value = if by > value { by - value } else { value - by }
+    }
+    let new = written_in(value, number.base, has_large_letters(digits))
+    if (number.base != 10 || digits.starts_with("0")) && new.len() < digits.len() { new = "${"0".repeat(digits.len() - new.len())}$new" }
+    let sign = if is_negative { "-" } else { "" }
+    let prefix = if number.base == 10 { "" } else { line[number.start..number.digits] }
+    "$sign$prefix$new"
+}
+
+/// A number that is too large counts as the largest one.
+priv fn value_of(digits: str, base: u64) -> u64 {
+    let value: u64 = 0
+    for byte in std.bytes.of_str(digits) { value = std.u64.saturating_add(std.u64.saturating_mul(value, base), value_of_digit(byte)) }
+    value
+}
+
+priv fn written_in(value: u64, base: u64, large: bool) -> str {
+    let all = ""
+    let rest = value
+    loop {
+        let digit = "0123456789abcdef"[rest % base..rest % base + 1]
+        all = "$digit$all"
+        rest = rest / base
+        if rest == 0 { break }
+    }
+    if large { std.text.upper(all) } else { all }
+}
+
+/// The last letter says how to write the others.
+priv fn has_large_letters(digits: str) -> bool {
+    let large = false
+    for byte in std.bytes.of_str(digits) { if byte >= 'A' { large = byte <= 'F' } }
+    large
+}

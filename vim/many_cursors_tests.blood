@@ -1,0 +1,49 @@
+namespace vim
+
+/// What is left after some keys, with a `|` at each cursor.
+priv fn play_many(text: str, written: str) -> str {
+    let state = State.new()
+    let buffer = edit.Buffer.new(1, text)
+    let selections = edit.Selections.one(0)
+    for key in keys(written) { let _ = state.press(key, mut buffer, mut selections) }
+    for i in 0..selections.all.len() {
+        let place = selections.all[selections.all.len() - 1 - i].head
+        buffer.text.replace(place, place, "|")
+    }
+    buffer.text.to_str()
+}
+
+// What Neovim does too is tested in tests/vim. Here it loses cursors, or does something only at some of them.
+test "several cursors do what one would do" {
+    let cases = [
+        // The cursors have become one, and it gets all the lines.
+        ("a\nb\nc\nd", "Qjddp", "c\n|a\nb\nd")
+        ("a\nb\nc\nd", "QjdduQ", "|a\n|b\nc\nd")
+        ("a 1\nb 2", "QjohiX<Esc>", "a 1\nhi|X\nb 2\nhi|X\n")
+        // Two in one line, so the new lines are in another order than the cursors.
+        ("a b", "QwQoX<Esc>gg0.", "a b\n|X\nX\n|X\nX\n|X\n")
+        // The last of them fails, and the others still know which text is theirs.
+        ("ab\ncd\n\nef", "VGQylP", "|aab\n|ccd\n|\n|eef")
+        // A motion that the main cursor can't do moves none of them.
+        ("a\nb\nc", "Qj1q=jjjx", "a\n|\n|\n")
+        // Undo brings cursors back that a change has brought together, but not those that somebody took away.
+        ("one\ntwo", "Qjx<C-l>u", "|one\ntwo")
+    ]
+    let wrong: Vec<str> = []
+    for (text, written, result) in cases {
+        let played = play_many(text, written)
+        if played != result { wrong.push("$written: $played") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "the number of cursors has a limit" {
+    let text = "a ".repeat(MOST_CURSORS + 5)
+    let state = State.new()
+    let buffer = edit.Buffer.new(1, text)
+    let selections = edit.Selections.one(0)
+    let outcome = Outcome.Done
+    for key in keys("zqw") { outcome = state.press(key, mut buffer, mut selections) }
+    assert outcome is .Say(_)
+    assert selections.all.len() == MOST_CURSORS
+}
