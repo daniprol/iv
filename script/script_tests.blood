@@ -8,8 +8,9 @@ priv const INIT: str = "/home/ada/.config/iv/init.lua"
 priv fn open(text: str, files: Vec<(str, str)>) -> Session {
     let editor = iv.Editor.new(text)
     let folders = Folders {
-        settings: "/home/ada/.config/iv", state: .Some("/state"), home: .Some("/home/ada"), project: "/project"
+        settings: "/home/ada/.config/iv", state: .Some("/state"), home: .Some("/home/ada")
     }
+    editor.folder = "/project"
     let jobs = ask_for_settings(folders, mut editor)
     let engine = Engine.start(folders, jobs, mut editor)
     let all: Map<str, str> = Map.new()
@@ -288,13 +289,13 @@ test "settings of a project run after yours, also if yours have to wait" {
     let project = "iv.opt.tabstop = iv.opt.tabstop + 1"
     let trusted = "${trust_line("/project", project)}\n"
     let session = open("", [
-        (INIT, "iv.fs.read('/a') iv.opt.tabstop = 4"), (".iv.lua", project), ("/state/trusted", trusted)
+        (INIT, "iv.fs.read('/a') iv.opt.tabstop = 4"), ("/project/.iv.lua", project), ("/state/trusted", trusted)
     ])
     assert session.editor.message == "" && session.editor.options.tabstop == 5
 }
 
 test "settings of a project only run when they are trusted, and again only if they didn't change" {
-    let files: Vec<(str, str)> = [(INIT, "iv.opt.tabstop = 2"), (".iv.lua", "iv.opt.tabstop = 5")]
+    let files: Vec<(str, str)> = [(INIT, "iv.opt.tabstop = 2"), ("/project/.iv.lua", "iv.opt.tabstop = 5")]
     let session = open("", files)
     assert session.editor.options.tabstop == 2
     assert session.editor.message.contains(":trust")
@@ -302,10 +303,27 @@ test "settings of a project only run when they are trusted, and again only if th
     settle(mut session)
     assert session.editor.options.tabstop == 5
     let list = session.files.lookup("/state/trusted") ?? ""
-    let again = open("", [(INIT, ""), (".iv.lua", "iv.opt.tabstop = 5"), ("/state/trusted", list.clone())])
+    let again = open("", [(INIT, ""), ("/project/.iv.lua", "iv.opt.tabstop = 5"), ("/state/trusted", list.clone())])
     assert again.editor.options.tabstop == 5 && again.editor.message == ""
-    let changed = open("", [(INIT, ""), (".iv.lua", "iv.opt.tabstop = 6"), ("/state/trusted", list.clone())])
+    let changed = open("", [(INIT, ""), ("/project/.iv.lua", "iv.opt.tabstop = 6"), ("/state/trusted", list.clone())])
     assert changed.editor.options.tabstop == 8 && changed.editor.message.contains(":trust")
+}
+
+test "another project brings its own settings, and those of the last one go" {
+    let one = "iv.opt.tabstop = 3"
+    let two = "iv.opt.number = true"
+    let session = open("", [
+        (INIT, "iv.opt.scrolloff = 1"), ("/project/.iv.lua", one.clone()), ("/two/.iv.lua", two.clone())
+        ("/state/trusted", "${trust_line("/project", one)}\n${trust_line("/two", two)}\n")
+    ])
+    assert session.editor.options.tabstop == 3
+    session.editor.enter_folder("/two")
+    settle(mut session)
+    let iv.Options { tabstop, number, scrolloff, .. } = session.editor.options
+    assert (tabstop, number, scrolloff) == (8, true, 1)
+    session.editor.enter_folder("/three")
+    settle(mut session)
+    assert !session.editor.options.number && session.editor.message == ""
 }
 
 test "trusting a changed file replaces the old line, and keeps those of other projects" {
