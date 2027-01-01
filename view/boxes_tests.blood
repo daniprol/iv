@@ -1,0 +1,79 @@
+namespace view
+
+/// The box of an editor with 30 columns and 12 rows, and the cursor after `typed`.
+priv fn picture_with(move box: iv.FloatingBox, typed: str) -> BoxPicture {
+    let editor = iv.Editor.new("")
+    editor.resize(30, 12)
+    editor.insert(typed)
+    editor.show_box(move box)
+    let all = picture(mut editor, 1.0, 0, iv.cells).boxes
+    all[0].clone()
+}
+
+priv fn numbered(count: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for i in 0..count { lines.push("line $i") }
+    lines
+}
+
+priv fn place(column: u64, row: u64, columns: u64, rows: u64) -> BoxPlace { BoxPlace { column, row, columns, rows } }
+
+test "a box is as large as its content, and where it was asked to be" {
+    let cases: Vec<(iv.Anchor, str, BoxPlace)> = [
+        (.Middle, "", place(9, 3, 11, 5))
+        (.Bottom, "", place(0, 6, 11, 5))
+        (.Cursor, "abc", place(3, 1, 11, 5))
+        // No room below, so it is above the cursor.
+        (.Cursor, "\n\n\n\n\n\n\n\nabc", place(3, 3, 11, 5))
+        // No room on the right.
+        (.Cursor, "abcdefghijklmnopqrstuvwxyz", place(19, 1, 11, 5))
+    ]
+    for (anchor, typed, expected) in cases {
+        let box = iv.FloatingBox { name: "test", lines: ["short", "longer", "longest"], anchor }
+        assert (anchor, picture_with(move box, typed).place) == (anchor, expected)
+    }
+}
+
+test "text wraps between words" {
+    let box = iv.FloatingBox { name: "test", lines: ["one two three four"], columns: 14 }
+    let picture = picture_with(move box, "")
+    assert texts(picture.rows) == ["one two ", "three four"]
+    assert picture.selected_row is .None
+}
+
+test "a list scrolls to the selected line, and cuts long ones" {
+    let box = iv.FloatingBox { name: "test", lines: numbered(40), selected: .Some(20), columns: 9, rows: 6 }
+    let picture = picture_with(move box, "")
+    assert texts(picture.rows) == ["line ", "line ", "line ", "line "]
+    assert picture.rows[0].line == 17 && picture.selected_row == .Some(3)
+    let wrong = iv.FloatingBox { name: "test", lines: numbered(3), selected: .Some(9) }
+    assert picture_with(move wrong, "").selected_row == .Some(2)
+}
+
+test "a message that is too long for the last line gets a box until the next key" {
+    provide { iv.Plugins.Last } {
+        let editor = iv.Editor.new("")
+        editor.resize(20, 10)
+        editor.message = "A mistake\nin line 5 of a file with a long name"
+        let first = picture(mut editor, 1.0, 0, iv.cells)
+        assert first.last_line.text == "A mistake…"
+        assert texts(first.boxes[0].rows) == ["A mistake", "in line 5 of a ", "file with a ", "long name"]
+        editor.handle(.Key { key: vim.Key.new("l") })
+        assert picture(mut editor, 1.0, 0, iv.cells).boxes.is_empty()
+        editor.run("messages")
+        assert picture(mut editor, 1.0, 0, iv.cells).boxes[0].title == "Messages"
+    }
+}
+
+test "boxes work on a screen of any size" {
+    for size in 0..12u64 {
+        for anchor in [iv.Anchor.Middle, iv.Anchor.Bottom, iv.Anchor.Cursor] {
+            let editor = iv.Editor.new("one\ntwo")
+            editor.resize(size, size)
+            editor.show_box(iv.FloatingBox { name: "test", title: "A title", lines: numbered(30), anchor })
+            for box in picture(mut editor, 1.0, 0, iv.cells).boxes {
+                assert box.place.column + box.place.columns <= size && box.place.row + box.place.rows < size
+            }
+        }
+    }
+}

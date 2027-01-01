@@ -43,15 +43,23 @@ pub struct Row {
 /// smoothly.
 pub fn rows(editor: iv.Editor, window: iv.Window, column_width: f64, extra_rows: u64, measure: str -> f64) -> Vec<Row> {
     let .Some(index) = editor.index_of(window.buffer) else { return [] }
+    let ruler = window.ruler(editor.options, editor.buffers[index].text, column_width, measure)
+    rows_with(mut ruler, editor, window, column_width, extra_rows, measure)
+}
+
+/// Like `rows`, with the ruler that the window was scrolled with. It still knows where a long line wraps.
+priv fn rows_with(
+    mut ruler: iv.Ruler, editor: iv.Editor, window: iv.Window, column_width: f64, extra_rows: u64, measure: str -> f64,
+) -> Vec<Row> {
+    let .Some(index) = editor.index_of(window.buffer) else { return [] }
     let text = editor.buffers[index].text
-    let ruler = window.ruler(editor.options, text, column_width, measure)
     let numbers_width = iv.number_columns(editor.options, text).to_f64() * column_width
     let most = window.rows + extra_rows
     let rows: Vec<Row> = []
     let line = window.top_line
     let first_row = window.top_row
     while rows.len() < most && line < vim.shown_lines(text) {
-        let shown = Line.read(editor, window, text, line, ruler, measure)
+        let shown = Line.read(editor, window, text, line, mut ruler, measure)
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
@@ -74,10 +82,10 @@ priv struct Line {
 }
 
 priv fn Line.read(
-    editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, ruler: iv.Ruler, measure: str -> f64,
+    editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, mut ruler: iv.Ruler, measure: str -> f64,
 ) -> Line {
     let content = text.line(number)
-    let starts = window.row_starts(text, number, ruler, measure)
+    let starts = window.row_starts(text, number, mut ruler, measure)
     let selected = if is_active(editor, window) {
         selected_parts(window, text, editor.vim.mode, number, content, ruler, measure)
     } else {
@@ -108,7 +116,7 @@ priv fn Line.row(
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: numbers_width + indent, right: numbers_width + ruler.width }
     let characters = place_characters(line.content, start, end, hidden, edges, ruler, measure)
-    add_spans(mut row, line, characters, ruler)
+    add_spans(mut row, line.content, line.selected, characters, ruler)
     let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
     if is_last && is_selected(line.selected, end) && after < edges.right {
         // The newline is selected too.
@@ -158,17 +166,17 @@ priv fn place_characters(
 }
 
 /// Joins characters that look the same.
-priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: iv.Ruler) {
+priv fn add_spans(mut row: Row, line: str, selected: Vec<Selected>, characters: Vec<Placed>, ruler: iv.Ruler) {
     // Where the next character would be if it simply followed the text of the last span.
     let next_x: Option<f64> = .None
     for character in characters {
-        let original = line.content[character.at..character.end].clone()
+        let original = line[character.at..character.end].clone()
         let (text, tone) = match character.kind {
             .Plain => (original, Tone.Plain)
             .Tab => (" ".repeat((character.width / ruler.column()).round().to_u64()), Tone.Plain)
             .Hidden => (iv.hidden_text(original), Tone.Control)
         }
-        let is_selected = is_selected(line.selected, character.at)
+        let is_selected = is_selected(selected, character.at)
         let last = row.spans.len()
         // With letters of different widths, a tab is not as wide as some number of spaces.
         let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }

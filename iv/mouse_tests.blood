@@ -1,0 +1,70 @@
+namespace iv
+
+priv fn click(mut editor: Editor, clicks: u64, position: u64) needs { Plugins } {
+    editor.handle(.Mouse { action: .Press { clicks }, window: 1, position })
+}
+
+priv fn drag(mut editor: Editor, position: u64) needs { Plugins } {
+    editor.handle(.Mouse { action: .Drag, window: 1, position })
+}
+
+test "a click moves the cursor, and two or three select" {
+    let cases = [
+        (1u64, 5u64, vim.Mode.Normal, 5u64, 5u64)
+        // In Normal mode, a cursor can't stand after the line.
+        (1, 14, .Normal, 13, 13)
+        (2, 5, .Visual, 4, 10)
+        (2, 12, .Visual, 11, 13)
+        (2, 3, .Visual, 3, 3)
+        (3, 5, .VisualLine, 5, 5)
+        (1, 999, .Normal, 16, 16)
+    ]
+    provide { Plugins.Last } {
+        for (clicks, position, mode, anchor, head) in cases {
+            let editor = Editor.new("one größe+=!\nab")
+            click(mut editor, clicks, position)
+            let selection = editor.windows[0].selections.all[0]
+            assert (clicks, position, editor.vim.mode, selection) == (clicks, position, mode, edit.Selection { anchor, head })
+        }
+    }
+}
+
+test "dragging selects, and the next click ends it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        click(mut editor, 1, 2)
+        drag(mut editor, 2)
+        assert editor.vim.mode == .Normal
+        drag(mut editor, 5)
+        assert editor.vim.mode == .Visual
+        assert editor.windows[0].selections.all == [edit.Selection { anchor: 2, head: 5 }]
+        click(mut editor, 1, 0)
+        assert editor.vim.mode == .Normal && editor.windows[0].selections == edit.Selections.one(0)
+    }
+}
+
+test "a click goes to another window, and typing goes on there" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        editor.split(.Right)
+        editor.handle(.Key { key: vim.Key.new("i") })
+        editor.handle(.Mouse { action: .Press { clicks: 1 }, window: 1, position: 3 })
+        editor.handle(.Key { key: vim.Key.new("x") })
+        assert editor.buffers[0].text.to_str() == "onex"
+        assert editor.windows[editor.active].id == 1
+        // This window is closed since.
+        editor.handle(.Mouse { action: .Press { clicks: 1 }, window: 9, position: 0 })
+        assert editor.windows[editor.active].id == 1
+    }
+}
+
+test "the wheel scrolls the window under the mouse, and the message stays" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("line\n".repeat(50))
+        editor.split(.Right)
+        editor.message = "Saved."
+        editor.handle(.Scroll { window: 1, rows: 3, direction: .Down })
+        assert editor.windows[0].top_line == 3 && editor.windows[1].top_line == 0
+        assert editor.message == "Saved."
+    }
+}
