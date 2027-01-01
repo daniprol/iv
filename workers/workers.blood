@@ -92,11 +92,18 @@ pub fn work(
         let serving = fork { look_after_servers(for_servers, from_workers, folders, stopped, programs, wake) }
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        while next_request(to_workers) is .Some(request) {
-            if request is .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent {
+        // The newest `Pause`, and when it ends.
+        let newest_pause: u64 = 0
+        let pause_end: Option<u64> = .None
+        while next_request_before(to_workers, pause_end, newest_pause) is .Some(request) {
+            if request is .StartJob { .. } | .OpenDesktop { .. } | .FindLook | .FindRecent | .EndPause { .. } {
+                if request is .EndPause { .. } { pause_end = .None }
                 let _ = waiting.try_send(move request)
                 forget_ended_tasks(mut jobs)
                 jobs.push_linear(fork { do_waiting_job(waiting, folders, stopped, programs, from_workers, wake) })
+            } else if request is .Pause { pause, milliseconds } {
+                newest_pause = pause
+                pause_end = .Some(std.sys.Clock.now() + milliseconds * 1_000_000)
             } else if request is .StopJob { job } {
                 stopped.with { mut stopped => { let _ = stopped.jobs.insert(job) } }
             } else if request is .Search { .. } | .StopSearch | .ReadPreview { .. } {
@@ -145,6 +152,8 @@ priv fn do_waiting_job(
     let .Ok(request) = waiting.try_recv() else { return }
     if request is .StartJob { job, work } {
         reply(.JobEnded { job, result: do_job(job, work, stopped, programs) }, from_workers, wake)
+    } else if request is .EndPause { pause } {
+        reply(.PauseEnded { pause }, from_workers, wake)
     } else if request is .OpenDesktop { folder, path } && open_desktop(folder, path) is .Some(problem) {
         reply(.DesktopFailed { problem }, from_workers, wake)
     } else if request is .FindLook && find_look(folders, stopped) is .Some(is_light) {
@@ -152,6 +161,17 @@ priv fn do_waiting_job(
     } else if request is .FindRecent {
         // Here, a file on a slow network holds up nobody.
         reply(.RecentFound { recent: find_recent(folders) }, from_workers, wake)
+    }
+}
+
+/// Like `next_request`, but answers `EndPause` if nothing comes before `end`, in nanoseconds.
+priv fn next_request_before(to_workers: std.sync.Channel<iv.Request>, end: Option<u64>, pause: u64) -> Option<iv.Request> needs { std.sys.Clock } {
+    let .Some(time) = end else { return next_request(to_workers) }
+    let left = std.u64.saturating_sub(time, std.sys.Clock.now())
+    match to_workers.recv_timeout(left) {
+        .Ok(request) => .Some(request)
+        // If the channel is closed, the next call says so.
+        .Err(_) => .Some(.EndPause { pause })
     }
 }
 
