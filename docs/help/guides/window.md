@@ -41,7 +41,7 @@ doesn't know the app's name:
 exec "$HOME/Applications/iv.app/Contents/MacOS/iv-window" "$@"
 ```
 
-**On Linux**, two files tell the desktop about iv:
+**On Linux**, the installer brings the icon and the entry for the menu. If you have built iv yourself, this adds them:
 
 ```sh
 install -Dm644 app_window/iv.desktop ~/.local/share/applications/iv.desktop
@@ -50,10 +50,13 @@ install -Dm644 art/icon.svg ~/.local/share/icons/hicolor/scalable/apps/iv.svg
 
 ## Linux
 
-Until there is a finished package, you build the window yourself. Besides Clang, it needs these packages (the names are those of Debian and Ubuntu):
+[The installer](install.md) brings the window to every desktop from about 2022 or later. It draws with Vulkan, for which the desktop brings the driver. If
+`iv --window` says that there is none, install `mesa-vulkan-drivers`.
+
+To build the window yourself, you need Clang 19 and these packages (the names are those of Debian and Ubuntu):
 
 ```sh
-sudo apt install pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers
+sudo apt install clang-19 pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers
 ```
 
 It also needs the library [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases), version 29. Put its files in `/usr/local/lib` and its two headers in
