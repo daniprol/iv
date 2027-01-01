@@ -1,0 +1,54 @@
+namespace parser
+
+test "Rust has colours" {
+    provide { TreeSitter } {
+        let cases = [
+            (
+                "fn main() { go(1, true); }",
+                "keyword:fn function:main punctuation:() punctuation:{ function:go punctuation:( number:1 punctuation:, constant:true punctuation:); punctuation:}"
+            )
+            // Fields, methods, and `self`.
+            ("self.a.b()", "variable.builtin:self punctuation:. property:a punctuation:. function:b punctuation:()")
+            // A variant is a type, also if it's called. Only names of two capitals and more are constants.
+            ("Some(MAX)", "type:Some punctuation:( constant:MAX punctuation:)")
+            ("io::Error::new()", "module:io punctuation::: type:Error punctuation::: function:new punctuation:()")
+            ("use crate::a::{self, B};", "keyword:use keyword:crate punctuation::: module:a punctuation:::{ keyword:self punctuation:, type:B punctuation:};")
+            // The `<` of a type is no operator.
+            ("type A = Vec<u8>;", "keyword:type type:A operator:= type:Vec punctuation:< type:u8 punctuation:>;")
+            ("'a: loop { break 'a }", "label:'a punctuation:: keyword:loop punctuation:{ keyword:break label:'a punctuation:}")
+            (r#""a\n""#, r#"string:"a string.escape:\n string:""#)
+            // All of a comment for documentation is a comment, with its third `/`.
+            ("/// Hi", "comment:/// Hi")
+            ("#[test]", "attribute:#[test]")
+            // In a macro, the grammar sees only words.
+            ("vec![a.b(C), x::y]", "function:vec! punctuation:[ punctuation:. function:b punctuation:( type:C punctuation:), module:x punctuation::: punctuation:]")
+        ]
+        for (text, colours) in cases { assert painted("rust", text) == colours }
+    }
+}
+
+test "attributes and the comment above belong to a function of Rust" {
+    provide { TreeSitter } {
+        let text = "fn a() {}\n\n// Other\n\n/// Says hi.\n#[test]\nfn b() { c }"
+        assert objects("rust", text, "function.outer") == ["fn a() {}", "/// Says hi.\n", "#[test]", "fn b() { c }"]
+        assert objects("rust", text, "function.inner") == ["{}", "{ c }"]
+    }
+}
+
+test "Rust has objects" {
+    provide { TreeSitter } {
+        assert objects("rust", "#[a]\npub struct A { b: u8 }", "class.outer") == ["#[a]", "pub struct A { b: u8 }"]
+        assert objects("rust", "fn a(&self, b: u8) {}", "parameter.outer") == ["&self", "b: u8"]
+        assert objects("rust", "a(1, b(2), /* c */)", "parameter.inner") == ["1", "b(2)", "2"]
+        assert objects("rust", "if a { 1 } else { 2 }", "conditional.inner") == ["{ 1 }", "{ 2 }"]
+        assert objects("rust", "while a { b!(1) }", "loop.inner") == ["{ b!(1) }"]
+        assert objects("rust", "while a { b!(1) }", "call.outer") == ["b!(1)"]
+    }
+}
+
+test "each part of an if of Rust folds alone" {
+    provide { TreeSitter } {
+        let text = "fn a() {\n  if b {\n    1\n  } else {\n    2\n  }\n}"
+        assert folds("rust", text) == ["fn a() {", "()", "{", "{"]
+    }
+}
