@@ -1,0 +1,56 @@
+/// One run of the editor, from its start to the last key. The terminal and the desktop both use it; they differ only in how they draw and wait.
+namespace main_loop
+
+/// How long the first picture waits for the file. If it takes longer, iv shows an empty text until then.
+priv const FIRST_PICTURE_MS: u64 = 5
+
+pub struct Session {
+    pub editor: iv.Editor
+    priv engine: script.Engine
+}
+
+/// Starts to read the file, runs the settings meanwhile, and waits a moment for the file. The editor should know
+/// already how large the screen is.
+pub fn start(
+    move editor: iv.Editor, path: Option<str>,
+    to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+) -> Session needs { std.sys.Fs, std.sys.Env, iv.Plugins } {
+    match path {
+        .Some(file) => editor.open(file)
+        .None => editor.requests.push(.FindLostText { buffer: editor.buffers[0].id })
+    }
+    workers.submit(mut editor.requests, to_workers)
+    let engine = script.Engine.new()
+    run_settings(mut engine, mut editor)
+    iv.Plugins.on_event(mut editor, .Started)
+    if path is .Some(_) && workers.next_reply_within(from_workers, FIRST_PICTURE_MS) is .Some(reply) { editor.receive(reply) }
+    Session { editor: move editor, engine: move engine }
+}
+
+/// Takes in what the workers have answered, runs what the last keys have caused, and passes on what the editor
+/// asks for. Call it before each picture.
+pub fn Session.catch_up(
+    mut session: Session, to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+) needs { iv.Plugins } {
+    while workers.next_reply(from_workers) is .Some(reply) { session.editor.receive(reply) }
+    session.engine.run_calls(mut session.editor)
+    session.editor.announce()
+    workers.submit(mut session.editor.requests, to_workers)
+}
+
+pub fn Session.handle(mut session: Session, move inputs: Vec<iv.Input>) needs { iv.Plugins } {
+    for input in move inputs {
+        session.editor.handle(input)
+        session.engine.run_calls(mut session.editor)
+        // What was typed after `:q` is not for us any more.
+        if session.is_over() { return }
+    }
+}
+
+pub fn Session.is_over(session: Session) -> bool { session.editor.quitting == .Now }
+
+/// Call it after the last picture, also when the screen is gone: then the workers keep what isn't saved.
+pub fn Session.end(mut session: Session, to_workers: std.sync.Channel<iv.Request>) {
+    session.editor.end()
+    workers.submit(mut session.editor.requests, to_workers)
+}

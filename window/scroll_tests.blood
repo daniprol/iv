@@ -1,0 +1,114 @@
+namespace window
+
+/// Twenty lines of four letters, in a window with room for five.
+priv fn twenty_lines() -> iv.Editor {
+    let editor = iv.Editor.new("line\n".repeat(20))
+    editor.resize(20, 7)
+    editor
+}
+
+priv fn show(mut scroll: Scroll, mut editor: iv.Editor) -> Drawing {
+    let look = small_look(editor, "")
+    look.scroll = scroll
+    let (_, drawing) = make_drawing(mut look, mut editor, ten_each)
+    scroll = look.scroll
+    drawing
+}
+
+priv fn move_by(mut scroll: Scroll, mut editor: iv.Editor, points: f64) {
+    add_movement(mut scroll, editor.windows[editor.active].id, points, true)
+    let _ = show(mut scroll, mut editor)
+}
+
+test "a trackpad moves the text by points, not by rows" {
+    let editor = twenty_lines()
+    let scroll = Scroll {}
+    move_by(mut scroll, mut editor, 50.0)
+    assert editor.windows[0].top_line == 2
+    assert scroll.hidden == 10.0
+    // Half a row at the top, and half a row behind the bar.
+    let drawing = show(mut scroll, mut editor)
+    assert drawing.text.labels.len() == 6
+    assert drawing.text.labels[0].y == 0.0 - 10.0
+}
+
+test "scrolling stops at both ends of the text" {
+    let editor = twenty_lines()
+    let scroll = Scroll {}
+    move_by(mut scroll, mut editor, 0.0 - 30.0)
+    assert editor.windows[0].top_line == 0
+    assert scroll.hidden == 0.0
+    move_by(mut scroll, mut editor, 9999.0)
+    assert editor.windows[0].top_line == 19
+    assert scroll.hidden == 0.0
+    move_by(mut scroll, mut editor, 0.0 - 9999.0)
+    assert editor.windows[0].top_line == 0
+    assert scroll.hidden == 0.0
+}
+
+test "a wheel needs several pictures, and arrives" {
+    let editor = twenty_lines()
+    let scroll = Scroll {}
+    add_movement(mut scroll, 1, 120.0, false)
+    let _ = show(mut scroll, mut editor)
+    assert editor.windows[0].top_line < 6
+    let pictures: u64 = 1
+    while is_moving(scroll) {
+        let _ = show(mut scroll, mut editor)
+        pictures += 1
+    }
+    assert pictures < 20
+    let arrived = editor.windows[0].top_line.to_f64() * 20.0 + scroll.hidden
+    assert (arrived - 120.0).abs() < 0.01
+}
+
+test "turning the wheel back doesn't wait for the old movement" {
+    let scroll = Scroll {}
+    add_movement(mut scroll, 1, 120.0, false)
+    add_movement(mut scroll, 1, 0.0 - 40.0, false)
+    assert scroll.waiting == 0.0 - 40.0
+}
+
+test "the cursor stays in the rows that are completely visible, in its column" {
+    let editor = twenty_lines()
+    editor.windows[0].selections = edit.Selections.one(3)
+    let scroll = Scroll {}
+    move_by(mut scroll, mut editor, 50.0)
+    // Line 2 is cut off, so it is line 3. Each line has five bytes.
+    assert editor.windows[0].selections.head() == 3 * 5 + 3
+}
+
+test "a cursor in a row that is cut off brings back the whole row" {
+    let editor = twenty_lines()
+    let scroll = Scroll {}
+    move_by(mut scroll, mut editor, 50.0)
+    editor.windows[0].selections = edit.Selections.one(2 * 5)
+    let drawing = show(mut scroll, mut editor)
+    assert editor.windows[0].top_line == 2
+    assert drawing.text.labels[0].y == 0.0
+}
+
+test "a movement ends when another window becomes the active one" {
+    let editor = twenty_lines()
+    editor.run("split")
+    let scroll = Scroll {}
+    move_by(mut scroll, mut editor, 30.0)
+    assert scroll.hidden == 10.0
+    editor.go_to_window(1)
+    move_by(mut scroll, mut editor, 25.0)
+    assert scroll.window == 1
+    assert scroll.hidden == 5.0
+}
+
+test "a window scrolls under the mouse without becoming the active one" {
+    let editor = twenty_lines()
+    editor.resize(20, 14)
+    editor.run("split")
+    let scroll = Scroll {}
+    add_movement(mut scroll, 1, 50.0, true)
+    let _ = show(mut scroll, mut editor)
+    assert editor.windows[editor.active].id == 2
+    assert editor.windows[editor.active].top_line == 0
+    assert editor.windows[0].top_line == 2
+    assert scroll.hidden == 10.0
+}

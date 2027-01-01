@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="art/banner.webp" alt="iv: an old computer with the letters iv on its screen, a bat asleep on top, and a drip that feeds it" width="100%">
+</p>
+
 # iv
 
 A modal text editor for the terminal and the desktop, inspired by Neovim. It is written in
@@ -16,6 +20,15 @@ tools/install_blood.sh
 
 The first command installs Blood, in the version that iv needs, in the folder `~/.blood`.
 
+For a window of its own, build the second program, and put `iv-window` in a folder of your `PATH`. Then `iv --window` works too.
+
+```sh
+~/.blood/bin/blood build app_window.main --release -o target/iv-window
+target/iv-window notes.txt
+```
+
+macOS needs nothing else for it. Linux needs more: [In a window](docs/help/guides/window.md#linux) says what.
+
 Settings are Lua, in `~/.config/iv/init.lua`:
 
 ```lua
@@ -25,7 +38,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 
 ## Find your way
 
-`app/run.blood` is the main loop, and a good place to start reading. From there:
+`app/run.blood` is the main loop, and a good place to start reading, together with `main_loop/session.blood`. From there:
 
 | Folder | What is in it |
 |:--|:--|
@@ -36,7 +49,9 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `script` | Lua |
 | `workers` | Files, on another thread |
 | `term` | The terminal |
-| `app` | The program, which puts them together |
+| `window` | The window on the desktop |
+| `main_loop` | What the terminal and the desktop do in the same way |
+| `app`, `app_window` | The programs `iv` and `iv-window`, which put them together |
 | `plugins` | Plugins in Blood that come with iv, such as the Git signs |
 
 - [docs/rfc.md](docs/rfc.md): how iv is built, and why

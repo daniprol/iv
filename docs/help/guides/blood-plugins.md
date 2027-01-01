@@ -47,8 +47,8 @@ Three lines put it into iv:
 | File | Add |
 |:--|:--|
 | `workspace.blood` | `"plugins/words"` in `members` |
-| `app/package.blood` | `Dep { name: "words" }` in `deps` |
-| `app/main.blood` | `words.Plugin,` before `iv.Plugins.Last` |
+| `main_loop/package.blood` | `Dep { name: "words" }` in `deps` |
+| `main_loop/plugins.blood` | `words.Plugin,` before `iv.Plugins.Last` |
 
 Then build and start it:
 
