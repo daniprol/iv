@@ -71,6 +71,7 @@ programs, and the compiler checks that.
 | `workers` | Files, programs, search, diffs, parsing | `edit`, `iv` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
+| `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
 
 Two more come later, because they are walls too: `parser` (the only package with C code, for Tree-sitter) and `lsp` (the
@@ -317,7 +318,7 @@ These are limits that the build checks. A change that breaks one doesn't get mer
 | What | Limit |
 |:--|--:|
 | Terminal, small file, with settings: start to first picture | 10 ms |
-| Desktop, the same | set after the first measurement |
+| Desktop, the same: what iv adds to the time of an empty window | 10 ms |
 | Terminal, file of 100 MB: first screen | 10 ms |
 | Terminal, file of 100 MB: you can edit | 100 ms |
 | A key until the new picture is written, 1 MB file with Tree-sitter | 2 ms, worst of 1,000 |
@@ -368,7 +369,8 @@ value and the line of Lua that set it.
 
 ## Open questions
 
-1. How fast does a `ui` window open, on each system? If it can't feel instant, does a window that stays ready in the background help?
+1. How fast does a `ui` window open on a real Mac? On virtual machines it is 100 to 300 ms, nearly all of it outside of iv
+   ([window-speed.md](window-speed.md)). If it can't feel instant, does a window that stays ready in the background help?
 2. How many languages can we put inside iv before the program is too large to start fast?
 3. Should the lines of the default keymaps be Lua, which everyone can copy, or Blood data, which starts faster? We measure it.
 4. Does every event need its own function in `iv.Plugins`, or one `on_event` with an enum? The second is less to write and slower to
