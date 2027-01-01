@@ -45,6 +45,9 @@ if [ -f /usr/share/doc/musl-dev/copyright ]; then cp /usr/share/doc/musl-dev/cop
 
 version=$("$folder/bin/iv" --version)
 version=${version#iv }
+for file in app/package.blood app_window/package.blood app_window/main.blood app_window/Info.plist; do
+    grep -qF "$version" "$file" || { echo "iv says that it is version $version, but $file has another number." >&2; exit 1; }
+done
 archive=iv-$version-$system.tar.gz
 cp install.sh "$folder/"
 cd "$folder"
