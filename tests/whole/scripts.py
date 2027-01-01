@@ -107,3 +107,25 @@ def test_a_script_waits_for_a_program(iv, folder):
     session.wait_for("it is done")
     session.type("\x1b:q!\r")
     assert session.exit_code() == 0
+
+
+def test_chooses_from_the_list_of_a_script(iv, folder):
+    write_settings(folder, """
+        iv.command("fruit", function()
+          local fruits = { "apple", "banana", "cherry" }
+          local place = iv.picker.choose("Fruits", fruits)
+          print("You took " .. (fruits[place] or "nothing"))
+        end)
+    """)
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type(":fruit\rban")
+    session.wait_for("banana")
+    session.type("\r")
+    session.wait_for("You took banana")
+    session.type(":fruit\r")
+    session.wait_for("cherry")
+    session.type("\x1b")
+    session.wait_for("You took nothing")
+    session.type(":q\r")
+    assert session.exit_code() == 0

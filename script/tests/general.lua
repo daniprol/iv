@@ -54,3 +54,12 @@ test("iv.cmd runs a command, and iv.key waits only when it is called", function(
   equal(#iv.api.windows(), 1)
   equal(type(iv.key), "function")
 end)
+
+test("iv.picker opens the lists of iv", function()
+  iv.picker.files()
+  iv.picker.files("docs")
+  iv.picker.text("docs")
+  iv.picker.buffers()
+  iv.picker.commands()
+  fails("another list is open already", function() iv.picker.choose("Colours", { "red" }) end)
+end)
