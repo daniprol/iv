@@ -1,0 +1,144 @@
+/// Text objects for words and sentences.
+///
+/// Both are rows of parts that alternate: a word and then blanks, a sentence and then blanks. `i` takes as many
+/// parts as the count says, and `a` takes them in pairs.
+namespace vim
+
+priv fn word_objects() -> Vec<Word> {
+    [
+        object("iw", "The word, or the blanks between two.", { text, selection, ask => inner_parts(text, selection, ask, word_part) })
+        object("aw", "The word and the blanks after it.", { text, selection, ask => outer_parts(text, selection, ask, word_part) })
+        object("iW", "The WORD, or the blanks between two.", { text, selection, ask => inner_parts(text, selection, ask, big_word_part) })
+        object("aW", "The WORD and the blanks after it.", { text, selection, ask => outer_parts(text, selection, ask, big_word_part) })
+        sentence_object("is", "The sentence, or the blanks between two.", { text, selection, ask => inner_parts(text, selection, ask, sentence_part) })
+        sentence_object("as", "The sentence and the blanks after it.", { text, selection, ask => outer_parts(text, selection, ask, sentence_part) })
+    ]
+}
+
+/// Like `(` and `)`, these can work on whole lines.
+priv fn sentence_object(keys: str, about: str, select: fn(edit.Text, edit.Selection, Ask) -> Option<Area>) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .Object(Object { select, reach: .Exclusive }) }
+}
+
+/// A part of the text, and whether it is what separates two others.
+@derive(Copy, Eq, Show)
+priv struct Part { start: u64, end: u64, is_blank: bool }
+
+priv fn word_part(text: edit.Text, position: u64) -> Part { part_of_kind(text, position, false) }
+
+priv fn big_word_part(text: edit.Text, position: u64) -> Part { part_of_kind(text, position, true) }
+
+priv fn part_of_kind(text: edit.Text, position: u64, big: bool) -> Part {
+    let line = text.line_at(position)
+    let line_start = text.line_start(line)
+    let line_end = text.line_end(line)
+    if position == line_end { return Part { start: position, end: position, is_blank: true } }
+    let kind = kind_at(text, position, big)
+    let start = position
+    while start > line_start && kind_at(text, text.previous(start), big) == kind { start = text.previous(start) }
+    Part { start, end: end_of_kind(text, position, line_end, big), is_blank: kind == .Blank }
+}
+
+/// The newline at the end of a line belongs to no part. Only an empty line is a part of its own, newline and all.
+priv fn sentence_part(text: edit.Text, position: u64) -> Part {
+    if is_line_start(text, position) && is_line_end(text, position) {
+        return Part { start: position, end: text.next(position), is_blank: false }
+    }
+    let start = position
+    while start > 0 && !starts_sentence(text, start) { start = text.previous(start) }
+    let next = position
+    let end = text_end(text)
+    if next < end { next = text.next(next) }
+    while next < end && !starts_sentence(text, next) { next = text.next(next) }
+    if is_line_start(text, next) { next = text.previous(next) }
+    // The blanks at the end are a part of their own.
+    let blanks = next
+    while blanks > start && is_blank_at(text, text.previous(blanks)) { blanks = text.previous(blanks) }
+    if position >= blanks && blanks < next {
+        Part { start: blanks, end: next, is_blank: true }
+    } else {
+        Part { start, end: blanks, is_blank: false }
+    }
+}
+
+priv fn inner_parts(text: edit.Text, selection: edit.Selection, ask: Ask, find: fn(edit.Text, u64) -> Part) -> Option<Area> {
+    if is_fresh(selection, ask) {
+        let first = find(text, selection.head)
+        let end = end_of_parts(text, first.end, ask.times - 1, find)
+        return .Some(characters(first.start, end ?? { return .None }))
+    }
+    if selection.head < selection.anchor {
+        let start = start_of_parts(text, selection.head, ask.times, find) ?? { return .None }
+        return .Some(characters(start, text.next(selection.anchor)))
+    }
+    let end = end_of_parts(text, text.next(selection.head), ask.times, find) ?? { return .None }
+    .Some(characters(selection.anchor, end))
+}
+
+priv fn outer_parts(text: edit.Text, selection: edit.Selection, ask: Ask, find: fn(edit.Text, u64) -> Part) -> Option<Area> {
+    if !is_fresh(selection, ask) {
+        if selection.head < selection.anchor {
+            let start = start_of_parts(text, selection.head, 2 * ask.times, find) ?? { return .None }
+            return .Some(characters(start, text.next(selection.anchor)))
+        }
+        let end = end_of_pairs(text, text.next(selection.head), ask.times, find) ?? { return .None }
+        return .Some(characters(selection.anchor, end))
+    }
+    let first = find(text, selection.head)
+    let end = end_of_pairs(text, first.start, ask.times, find) ?? { return .None }
+    let start = first.start
+    // If no blanks come after the last one, those before the first one go along, but not the indentation.
+    if !first.is_blank && !is_blank_at(text, text.previous(end)) && start > 0 {
+        let before = start
+        while before > 0 && is_blank_at(text, text.previous(before)) { before = text.previous(before) }
+        if !is_line_start(text, before) { start = before }
+    }
+    .Some(characters(start, end))
+}
+
+/// The end of `count` parts that start at `position`. Nothing if the text has fewer.
+priv fn end_of_parts(text: edit.Text, position: u64, count: u64, find: fn(edit.Text, u64) -> Part) -> Option<u64> {
+    let at = position
+    for _i in 0..count {
+        if at >= text_end(text) { return .None }
+        at = find(text, start_of_next(text, at, find)).end
+    }
+    .Some(at)
+}
+
+/// Where the next part starts. The newline between two lines belongs to none.
+priv fn start_of_next(text: edit.Text, position: u64, find: fn(edit.Text, u64) -> Part) -> u64 {
+    if find(text, position).end > position { position } else { text.next(position) }
+}
+
+/// The end of `count` pairs: blanks and a word, or a word and blanks. At the end of the text, the blanks may be missing.
+priv fn end_of_pairs(text: edit.Text, position: u64, count: u64, find: fn(edit.Text, u64) -> Part) -> Option<u64> {
+    let at = position
+    for _i in 0..count {
+        if at >= text_end(text) { return .None }
+        let first = find(text, start_of_next(text, at, find))
+        at = first.end
+        if first.is_blank {
+            let next = first
+            while next.is_blank {
+                if next.end >= text_end(text) { return .None }
+                next = find(text, start_of_next(text, next.end, find))
+            }
+            at = next.end
+        } else if at < text_end(text) {
+            let next = find(text, at)
+            if next.is_blank { at = next.end }
+        }
+    }
+    .Some(at)
+}
+
+/// The start of `count` parts that end at `position`.
+priv fn start_of_parts(text: edit.Text, position: u64, count: u64, find: fn(edit.Text, u64) -> Part) -> Option<u64> {
+    let at = position
+    for _i in 0..count {
+        if at == 0 { return .None }
+        at = find(text, text.previous(at)).start
+    }
+    .Some(at)
+}

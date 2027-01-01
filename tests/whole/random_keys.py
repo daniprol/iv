@@ -1,22 +1,45 @@
 """Presses random keys. iv may do anything with them, except stop or hang.
 
-The keys are the same in every run, because each test starts from a fixed number. So if one of these fails, it fails again.
+The tests press the same keys in every run, because each starts from a fixed number. To look for more, for example after
+a change in `vim`, run this file. It tries new keys for a minute, and shortens those that stop iv to the few that matter:
+
+    python3 tests/whole/random_keys.py target/iv
 """
 
+import os
 import random
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
 
-from session import Session
+sys.path.insert(0, str(Path(__file__).parents[2] / "tools"))
+from session import Session  # noqa: E402
 
 KEYS = 400
+SECONDS_TO_SEARCH = 60
+TEXT = "fn main() {\n\tlet x = 1\n}\n\nhéllo 漢字 👍\n" * 30
+
 # The long code for Escape. The short one is also how other codes start: followed by a letter at once, it means Alt, or
 # the start of a message from the terminal.
 ESCAPE = "\x1b[27u"
-LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \"'`.,;<>()[]{}$^%#*@~&|+-=_\\é漢👍"
+# No `Z`: `ZZ` and `ZQ` quit.
+LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXY0123456789 \"'`.,;<>()[]{}$^%#*@~&|+-=_\\é漢👍"
 CTRL = "abdefghjklnoprtuvwxy"
 NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~"]
 # No `:` among the letters: a random command could write files or start programs.
 COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":e a.txt\r"]
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]
+
+
+def random_steps(number):
+    """Keys, and now and then a new size of the terminal. The same for the same number."""
+    choose = random.Random(number)
+    for i in range(KEYS):
+        if i % 50 == 0:
+            yield choose.choice(SIZES)
+        yield random_key(choose)
 
 
 def random_key(choose):
@@ -30,25 +53,39 @@ def random_key(choose):
     return ESCAPE + choose.choice(COMMANDS)
 
 
-def press_random_keys(iv, folder, number):
-    (folder / "a.txt").write_text("fn main() {\n\tlet x = 1\n}\n\nhéllo 漢字 👍\n" * 30)
-    choose = random.Random(number)
+def problem_after(iv, folder, steps):
+    """Takes the steps, and quits. Answers what went wrong, if anything."""
+    (folder / "a.txt").write_text(TEXT)
     session = Session(iv, ["a.txt"], folder)
     session.wait_for("fn main")
-    keys = [random_key(choose) for _ in range(KEYS)]
     try:
-        for i, key in enumerate(keys):
-            if i % 50 == 0:
-                session.resize(*choose.choice(SIZES))
-            session.type(key)
+        for i, step in enumerate(steps):
+            if isinstance(step, tuple):
+                session.resize(*step)
+            else:
+                session.type(step)
             # Let it draw now and then, and not only after the last key.
             if i % 10 == 0:
                 session.read_what_is_there()
         session.resize(24, 80)
-        session.type(f"{ESCAPE}{ESCAPE}:qa!\r")
-        assert session.exit_code() == 0, "iv stopped"
-    except (AssertionError, OSError) as problem:
-        raise AssertionError(f"{problem}\nAfter these keys: {keys}") from problem
+        # Some keys wait for two more, and each of those can be an Escape.
+        session.type(ESCAPE * 4 + ":qa!\r")
+    except OSError:
+        pass  # iv has closed the terminal. The exit code says why.
+    try:
+        code = session.exit_code(seconds=5)
+    except AssertionError as error:
+        return str(error)
+    if code == 0:
+        return None
+    reason = re.search(r"blood trap: [^\r\n\x1b]*", session.last_output.decode(errors="replace"))
+    return f"iv stopped with the exit code {code}. {reason[0] if reason else ''}"
+
+
+def press_random_keys(iv, folder, number):
+    steps = list(random_steps(number))
+    problem = problem_after(iv, folder, steps)
+    assert problem is None, f"{problem}\nAfter these keys and sizes: {steps}"
 
 
 def test_random_keys_1(iv, folder):
@@ -65,3 +102,50 @@ def test_random_keys_3(iv, folder):
 
 def test_random_keys_4(iv, folder):
     press_random_keys(iv, folder, 4)
+
+
+# Looking for more
+
+
+def problem_in_new_folder(iv, steps):
+    with tempfile.TemporaryDirectory() as folder:
+        return problem_after(iv, Path(folder), steps)
+
+
+def first_line(problem):
+    return problem.splitlines()[0] if problem else ""
+
+
+def shortened(iv, steps, problem):
+    """Leaves out as many steps as possible, first many at once and then one by one, as long as the problem stays."""
+    size = len(steps) // 2
+    while size > 0:
+        start = 0
+        while start < len(steps):
+            fewer = steps[:start] + steps[start + size:]
+            if first_line(problem_in_new_folder(iv, fewer)) == first_line(problem):
+                steps = fewer
+            else:
+                start += size
+        size //= 2
+    return steps
+
+
+def search(iv):
+    end = time.monotonic() + SECONDS_TO_SEARCH
+    number = time.time_ns()
+    found = set()
+    while time.monotonic() < end:
+        number += 1
+        steps = list(random_steps(number))
+        problem = problem_in_new_folder(iv, steps)
+        # The same problem comes up again and again. Once is enough.
+        if problem and first_line(problem) not in found:
+            found.add(first_line(problem))
+            print(f"{problem}\n    after {shortened(iv, steps, problem)}\n", flush=True)
+    print(f"Found {len(found)} problems in {SECONDS_TO_SEARCH} seconds.")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(search(os.path.abspath(sys.argv[1])))

@@ -221,6 +221,9 @@ class Screen:
         elif name == "c":
             # "What are you?" A terminal of the kind that everybody imitates.
             self.answers += b"\x1b[?62;22c"
+        elif name == "n" and numbers[0] == 5:
+            # "Are you well?" Neovim waits for this answer before it draws.
+            self.answers += b"\x1b[0n"
         elif name == "n" and numbers[0] == 6:
             self.answers += f"\x1b[{row + 1};{column + 1}R".encode()
         elif name not in WITHOUT_LETTERS and name not in "hl":

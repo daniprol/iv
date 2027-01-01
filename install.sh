@@ -21,6 +21,8 @@ downloads=${IV_DOWNLOADS:-https://github.com/daniprol/iv/releases/latest/downloa
 # The full path of each installed file, one per line. `iv uninstall` deletes these, and `iv update` needs to know whether
 # iv came from here or, for example, from a package manager.
 installed_files=${XDG_DATA_HOME:-$HOME/.local/share}/iv/installed-files
+# iv in a window, for the Dock and Spotlight. `iv-window` in the other folder is a small script that starts it.
+mac_app=$HOME/Applications/iv.app
 
 yes=false
 folder=
@@ -172,11 +174,24 @@ checksum_of() {
 }
 
 put_in_place() {
-    for file in "$unpacked"/bin/*; do stop_if_not_ours "$folder/${file##*/}"; done
+    new_files=$(list_new_files)
+    echo "$new_files" | while read -r file; do stop_if_not_ours "$file"; done
     mkdir -p "$(dirname "$installed_files")"
     # First the list. If we stop in between, `iv uninstall` still finds everything.
-    for file in "$unpacked"/bin/*; do echo "$folder/${file##*/}"; done >"$installed_files"
+    echo "$new_files" >"$installed_files"
     for file in "$unpacked"/bin/*; do mv -f "$file" "$folder/"; done
+    if [ -d "$unpacked/iv.app" ]; then
+        mkdir -p "$HOME/Applications"
+        # An app is a folder, and `mv` would put the new one inside the old one.
+        rm -rf "$mac_app"
+        mv "$unpacked/iv.app" "$mac_app"
+    fi
+}
+
+# Where everything goes that we have unpacked. The programs come first, since `choose_folder` looks at the first line.
+list_new_files() {
+    for file in "$unpacked"/bin/*; do echo "$folder/${file##*/}"; done
+    if [ -d "$unpacked/iv.app" ]; then echo "$mac_app"; fi
 }
 
 # After the first installation: says how to start iv, and offers to put its folder in the PATH.

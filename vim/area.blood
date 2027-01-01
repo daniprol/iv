@@ -51,7 +51,7 @@ priv fn area_of_motion(text: edit.Text, from: u64, to: u64, usual_reach: Reach, 
     match reach {
         .Lines => whole_lines(text, start, end)
         .Inclusive => whole_lines_if_deleted(text, characters(start, after_character(text, end)), command)
-        .Exact => characters(start, end)
+        .Exact => whole_lines_if_deleted(text, characters(start, end), command)
         .Exclusive => {
             let crosses_lines = text.line_at(start) < text.line_at(end)
             if !crosses_lines || !is_line_start(text, end) {
@@ -70,7 +70,7 @@ priv fn whole_lines_if_deleted(text: edit.Text, move area: Area, command: Comman
     if !is_delete || text.line_at(area.start) == text.line_at(area.end) { return area }
     let rest = text.slice(area.end, text.line_end(text.line_at(area.end)))
     if indent_length(rest) < rest.len() || !is_in_indent(text, area.start) { return area }
-    whole_lines(text, area.start, area.end)
+    Area { became_lines: true, ..whole_lines(text, area.start, area.end) }
 }
 
 /// Whether there is nothing but blanks before `position` in its line.
@@ -85,15 +85,23 @@ priv fn after_character(text: edit.Text, position: u64) -> u64 {
     if is_line_end(text, position) { position } else { text.next(position) }
 }
 
-/// The rows of a block, from top to bottom.
-priv fn rows_of(text: edit.Text, area: Area, tabstop: u64) -> Vec<Row> {
+/// The first cell of a block, and the cell after the last one.
+priv fn block_edges(text: edit.Text, area: Area, tabstop: u64) -> (u64, u64) {
     let (start_left, start_right) = cells_at(text, area.start, tabstop)
     let (end_left, end_right) = cells_at(text, area.end, tabstop)
     let left = std.num.min(start_left, end_left)
-    let right = std.num.max(start_right, end_right)
+    if !area.to_line_end { return (left, std.num.max(start_right, end_right)) }
+    let right = left
+    for line in text.line_at(area.start)..=text.line_at(area.end) { right = std.num.max(right, cells(text.line(line), tabstop)) }
+    (left, right)
+}
+
+/// The rows of a block, from top to bottom.
+priv fn rows_of(text: edit.Text, area: Area, tabstop: u64) -> Vec<Row> {
+    let (left, right) = block_edges(text, area, tabstop)
     let all: Vec<Row> = []
     for line in text.line_at(area.start)..=text.line_at(area.end) {
-        all.push(row_of(text, line, left, if area.to_line_end { std.u64.MAX } else { right }, tabstop))
+        all.push(row_of(text, line, left, right, tabstop))
     }
     all
 }
@@ -104,7 +112,7 @@ priv fn row_of(text: edit.Text, line: u64, left: u64, right: u64, tabstop: u64) 
     let content = text.line(line)
     let start = byte_at_cell(content, left, tabstop)
     if start == content.len() {
-        return Row { start: line_start + start, end: line_start + start, is_short: true }
+        return Row { start: line_start + start, end: line_start + start, is_short: cells(content, tabstop) < left }
     }
     let end = byte_at_cell(content, right, tabstop)
     // A tab that the block only covers in part belongs to it, and the rest of it becomes spaces.
@@ -120,15 +128,21 @@ priv fn row_of(text: edit.Text, line: u64, left: u64, right: u64, tabstop: u64) 
     Row { start: line_start + start, end: line_start + end, before, after }
 }
 
-/// The text of an area, as it goes into a register.
-priv fn text_of(text: edit.Text, area: Area, tabstop: u64) -> str {
+/// What an area contains, as it goes into a register.
+priv fn content_of(text: edit.Text, area: Area, tabstop: u64) -> Content {
     match area.shape {
-        .Characters => text.slice(area.start, area.end)
+        .Characters => Content { text: text.slice(area.start, area.end) }
         .Lines => {
             let all = text.slice(area.start, area.end)
-            if all.ends_with("\n") { all[0..all.len() - 1].clone() } else { all }
+            Content { text: if all.ends_with("\n") { all[0..all.len() - 1].clone() } else { all }, shape: .Lines }
         }
-        .Block => std.text.join(rows_of(text, area, tabstop).map { row => text_of_row(text, row, tabstop) }, "\n")
+        .Block => {
+            let (left, right) = block_edges(text, area, tabstop)
+            // Lines that end before the block become blanks. After `$`, the block also has the ends of the lines.
+            let blanks = " ".repeat(if area.to_line_end { right - left + 1 } else { right - left })
+            let rows = rows_of(text, area, tabstop).map { row => if row.is_short { blanks.clone() } else { text_of_row(text, row, tabstop) } }
+            Content { text: std.text.join(rows, "\n"), shape: .Block, width: right - left }
+        }
     }
 }
 
@@ -155,11 +169,4 @@ priv fn text_of_row(text: edit.Text, row: Row, tabstop: u64) -> str {
         at = next
     }
     all
-}
-
-/// How wide a block is, which is as wide as its widest row.
-pub fn block_width(text: str, tabstop: u64 = 8) -> u64 {
-    let width: u64 = 0
-    for row in text.split("\n") { width = std.num.max(width, cells(row, tabstop)) }
-    width
 }
