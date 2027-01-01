@@ -1,0 +1,127 @@
+/// Marks: places with a name, which move along when the text changes. Here are the commands for them, and the ones
+/// that Vim sets itself: `[` and `]` around the last change, `.` where it was.
+namespace vim
+
+/// What a command has changed so far.
+@derive(Copy)
+priv struct Touched {
+    start: u64
+    end: u64
+    /// Where the last change started. While somebody types in one line, that is where the text starts.
+    last: u64
+    /// The cursor was behind what was typed, and so is the mark `]`.
+    was_typed: bool = false
+}
+
+/// What is touched once `change` is done too.
+priv fn touched_with(state: State, text: edit.Text, change: edit.Edit) -> Option<Touched> {
+    if change.changes.is_empty() { return state.touched }
+    let moves = change.moves()
+    let start = change.changes[0].start
+    let end = moves.position(change.changes[change.changes.len() - 1].end, .After)
+    let before = state.touched ?? { return .Some(Touched { start, end, last: start }) }
+    let goes_on = state.is_typing() && start >= before.last && text.line_at(start) == text.line_at(before.last)
+    .Some(Touched {
+        start: std.num.min(moves.position(before.start, .Before), start)
+        end: std.num.max(moves.position(before.end, .After), end)
+        last: if goes_on { before.last } else { start }
+    })
+}
+
+/// For commands that change less than what they work on, such as `>`, or more, such as `o` with its newline.
+priv fn touch(mut state: State, start: u64, end: u64) { state.touched = .Some(Touched { start, end, last: start }) }
+
+/// Sets the marks after a command that has changed something.
+priv fn set_change_marks(mut state: State, mut buffer: edit.Buffer) {
+    let touched = state.touched ?? { return }
+    state.touched = .None
+    mark_range(mut buffer, touched.start, touched.end, touched.was_typed)
+    buffer.marks.set(".", touched.last)
+    add_change(mut state, mut buffer, touched.last)
+}
+
+/// Sets `[` and `]`.
+priv fn mark_range(mut buffer: edit.Buffer, start: u64, end: u64, is_after_end: bool) {
+    buffer.marks.set("[", start)
+    buffer.marks.set("]", if is_after_end || end <= start { end } else { buffer.text.previous(end) })
+}
+
+/// The name of a mark, as the buffer knows it. Some have two.
+priv fn mark_name(character: str) -> str {
+    if character == "'" { "`" } else { character.clone() }
+}
+
+/// `m`
+priv fn set_mark(mut state: State, mut buffer: edit.Buffer, character: str) -> Outcome {
+    let byte = character.byte(0)
+    if character.len() > 1 || !(std.text.is_ascii_alpha(byte) || (byte is '\'' | '`' | '[' | ']' | '<' | '>')) { return .Failed }
+    if mark_name(character) == "`" { return add_jump_here(mut state, mut buffer) }
+    if is_file_mark(character) { state.file_marks.insert(character.clone(), buffer.id) }
+    buffer.marks.set(character, cursor(state))
+    .Done
+}
+
+/// `A` to `Z` are there once for all files. The others are in each buffer.
+priv fn is_file_mark(name: str) -> bool { name.len() == 1 && name.byte(0) >= 'A' && name.byte(0) <= 'Z' }
+
+/// The buffer with a mark that a command goes to, if that is another one than this.
+priv fn buffer_to_go_to(state: State, buffer: edit.Buffer, command: Command) -> Option<u64> {
+    if !(command.word.keys is "`" | "'" | "g`" | "g'") || !is_file_mark(command.character) { return .None }
+    let owner = state.file_marks.get_cloned(command.character) ?? { return .None }
+    if owner == buffer.id { .None } else { .Some(owner) }
+}
+
+/// The place that a motion to a mark goes to.
+priv fn place_for(state: State, buffer: edit.Buffer, command: Command) -> Option<u64> {
+    let times = command.count ?? 1
+    match command.word.keys {
+        "`" | "'" | "g`" | "g'" => place_of_mark(state, buffer, mark_name(command.character))
+        "]`" => mark_after(letter_marks(buffer), cursor(state), times)
+        "[`" => mark_before(letter_marks(buffer), cursor(state), times)
+        // These go to lines, so what counts is another line.
+        "]'" => mark_after(letter_marks(buffer), buffer.text.line_end(buffer.text.line_at(cursor(state))), times)
+        "['" => mark_before(letter_marks(buffer), buffer.text.line_start(buffer.text.line_at(cursor(state))), times)
+        _ => .None
+    }
+}
+
+priv fn place_of_mark(state: State, buffer: edit.Buffer, name: str) -> Option<u64> {
+    let text = buffer.text
+    let here = cursor(state)
+    match name {
+        // These are not set, but always there.
+        "(" => return previous_sentence(text, here, Ask {})
+        ")" => return next_sentence(text, here, Ask {})
+        "{" => return previous_paragraph(text, here, Ask {})
+        "}" => return next_paragraph(text, here, Ask {})
+        _ => {}
+    }
+    if is_file_mark(name) && state.file_marks.get_cloned(name) != .Some(buffer.id) { return .None }
+    let place = buffer.marks.get(name) ?? { return .None }
+    // Whole lines that were selected go from the start of the first one to the end of the last one.
+    let had_lines = state.last_visual is .Some(last) && last.mode == .VisualLine
+    if !had_lines || !(name is "<" | ">") { return .Some(place) }
+    let line = text.line_at(place)
+    .Some(if name == "<" { text.line_start(line) } else { text.line_end(line) })
+}
+
+/// Where the marks `a` to `z` are, from the start of the text to its end.
+priv fn letter_marks(buffer: edit.Buffer) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for byte in 'a'..='z' {
+        if buffer.marks.get(std.text.from_scalar(byte.to_u32())) is .Some(place) { places.push(place) }
+    }
+    places.sort()
+    places
+}
+
+/// The mark that is `times` marks further, or the last one.
+priv fn mark_after(places: Vec<u64>, position: u64, times: u64) -> Option<u64> {
+    let after = places.filter { place => place > position }.map { place => place }
+    if after.is_empty() { .None } else { .Some(after[std.num.min(times, after.len()) - 1]) }
+}
+
+priv fn mark_before(places: Vec<u64>, position: u64, times: u64) -> Option<u64> {
+    let before = places.filter { place => place < position }.map { place => place }
+    if before.is_empty() { .None } else { .Some(before[before.len() - std.num.min(times, before.len())]) }
+}

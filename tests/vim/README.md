@@ -29,3 +29,6 @@ These have no cases here. Tests in `vim/` check them.
 - `c` with nothing to delete, as in `ci(` on `()`, never touches the registers. In Neovim, that depends on the motion.
 - `a(` in Visual mode stops at the outermost brackets. Neovim goes on with the next ones inside.
 - `2.` after a change in Visual mode works on twice as much. Neovim often does nothing then.
+- Undo after `i`, an arrow key and some text takes only that text back, and the cursor goes to it. In Neovim, it goes to
+  where `i` was.
+- The mark `.` is where the last change starts. In Neovim, it is somewhere else after `J` and `3rx`.

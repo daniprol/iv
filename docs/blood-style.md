@@ -136,3 +136,6 @@ All of these are from Blood 0.0.30.
 | Change something inside an `Option` | There is no `is .Some(mut x)` | A struct with its own "nothing", such as `Picker.is_open`. Or `.clone()` it, change it, and put it back |
 
 Found another one? Add a line.
+| Answer `.None`, `.Lines` or a stored function from an `if` or `match` | Blood doesn't know the type | Say it: `let place: Option<u64> = if ..` |
+| Match a range, `'a'..'z'` | There are no such patterns | Compare in an `if`, or list the cases |
+| Show a value when an `assert` fails | `assert` takes no message | `assert (if is_right { "" } else { details }) == ""`, because both sides of `==` are shown |
