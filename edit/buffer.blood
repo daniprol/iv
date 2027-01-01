@@ -37,8 +37,8 @@ pub fn Buffer.apply(mut buffer: Buffer, move edit: Edit, mut selections: Selecti
     if edit.changes.is_empty() { return }
     start_step(mut buffer.history, selections)
     selections.follow(edit)
-    let undo = change_text(mut buffer, move edit)
-    add_undo(mut buffer.history, move undo, buffer.revision)
+    let back = change_text(mut buffer, move edit)
+    add_to_step(mut buffer.history, move back, buffer.revision)
 }
 
 /// Ends a step of undo. Does nothing if nothing has changed since the last one.
@@ -102,7 +102,7 @@ pub fn Buffer.position_now(buffer: Buffer, position: u64, revision: u64, side: S
 /// Undoes the current step, or does one again that comes right after it.
 priv fn flip_step(mut buffer: Buffer, step: u64) -> Restored {
     let is_undo = step == buffer.history.current
-    let edit = take_edit(mut buffer.history, step)
+    let Back { edit, marks } = take_back(mut buffer.history, step)
     let changed = edit.moves().all.map { move_ => move_.new_start }
     let selections = buffer.history.steps[step].before.clone()
     if is_undo {
@@ -118,17 +118,18 @@ priv fn flip_step(mut buffer: Buffer, step: u64) -> Restored {
         selections.merge()
         buffer.history.current = step
     }
-    buffer.history.steps[step].edit = change_text(mut buffer, move edit)
+    buffer.history.steps[step].back = change_text(mut buffer, move edit)
+    restore_marks(mut buffer.marks, move marks)
     Restored { selections: move selections, changed: move changed }
 }
 
-/// Changes the text, and everything that has to hear of it. Answers the edit that takes it back.
-priv fn change_text(mut buffer: Buffer, move edit: Edit) -> Edit {
-    move_marks(mut buffer.marks, buffer.text, edit)
+/// Changes the text, and everything that has to hear of it. Answers the way back.
+priv fn change_text(mut buffer: Buffer, move edit: Edit) -> Back {
+    let marks = move_marks(mut buffer.marks, buffer.text, edit)
     let undo = buffer.text.apply(edit)
     buffer.revision += 1
     if buffer.past_moves.len() == 2 * PAST_MOVES { buffer.past_moves.drop_front(PAST_MOVES) }
     buffer.past_moves.push(edit.moves())
     buffer.new_edits.push(move edit)
-    undo
+    Back { edit: move undo, marks: move marks }
 }
