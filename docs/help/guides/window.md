@@ -26,10 +26,11 @@ languages until then.
 
 ## Linux
 
-Until there is a finished package, you build the window yourself. You need:
+Until there is a finished package, you build the window yourself. Besides Clang, it needs these packages (the names are those of Debian and Ubuntu):
 
-- Clang 19 and `lld`
-- the development packages of Wayland, xkbcommon, XCB, FreeType, HarfBuzz and Fontconfig
-- the library [wgpu-native](https://github.com/gfx-rs/wgpu-native), version 29, and a Vulkan driver
+```sh
+sudo apt install pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers
+```
 
-`blood guide ui` has the details.
+It also needs the library [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases), version 29. Put its files in `/usr/local/lib` and its two headers in
+`/usr/local/include/webgpu`. Then build it as on a Mac, see the [README](../../../README.md#try-it).

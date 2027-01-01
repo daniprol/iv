@@ -2,19 +2,26 @@
 namespace window
 
 /// Tells the editor how many columns and rows there is room for.
-pub fn Screen.measure(screen: Screen, mut editor: iv.Editor) {
+pub fn Screen.measure(screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
     let size = screen.scene.vp()
     let columns = (size.w.to_f64() - 2.0 * MARGIN) / screen.font.column_width
-    let rows = size.h.to_f64() / screen.font.line_height
-    editor.resize(std.num.max(columns, 0.0).to_u64(), rows.to_u64())
+    let rows = (size.h.to_f64() - screen.title_bar_height()) / screen.font.line_height
+    editor.resize(std.num.max(columns, 0.0).to_u64(), std.num.max(rows, 0.0).to_u64())
 }
+
+/// On a Mac, the title bar is a part of the window that we draw on. Elsewhere this is 0.
+priv fn Screen.title_bar_height(screen: Screen) -> f64 needs { ui.WindowHost } { screen.window.titlebar_insets().top.to_f64() }
 
 pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
     screen.measure(mut editor)
     let font = screen.font
+    let look = Look {
+        width: screen.scene.vp().w.to_f64(), top: screen.title_bar_height(), font, mode: editor.vim.mode
+        composing: screen.composing.clone()
+    }
     // A copy, because `measure` needs the screen too.
     let scroll = screen.scroll
-    let drawing = make_drawing(mut scroll, mut editor, screen.scene.vp().w.to_f64(), font, screen.composing, {
+    let drawing = make_drawing(mut scroll, mut editor, look, {
         text => measure(font, screen.window, text)
     })
     screen.scroll = scroll
@@ -24,15 +31,13 @@ pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowH
 }
 
 /// Scrolls, and then draws. Tests can call this without a window.
-priv fn make_drawing(
-    mut scroll: Scroll, mut editor: iv.Editor, width: f64, font: Font, composing: str, measure: str -> f64,
-) -> Drawing {
-    scroll_window(mut scroll, mut editor, font, measure)
+priv fn make_drawing(mut scroll: Scroll, mut editor: iv.Editor, move look: Look, measure: str -> f64) -> Drawing {
+    scroll_window(mut scroll, mut editor, look.font, measure)
     let top = editor.windows[editor.active].top()
     // While the text scrolls, half of the first row and half of the last one are visible, so there is one more.
-    let picture = view.picture(mut editor, font.column_width, 1, measure)
+    let picture = view.picture(mut editor, look.font.column_width, 1, measure)
     show_first_row(mut scroll, editor, top, picture)
-    let look = Look { width, font, mode: editor.vim.mode, scroll, composing: composing.clone() }
+    look.scroll = scroll
     drawing_of(picture, look, measure)
 }
 

@@ -269,7 +269,7 @@ Rule: **the main loop never waits.** Not for a file, a program, a lock or a full
 | programs | Filters, formatters, `git`, commands from plugins |
 
 **Saving is atomic:** write a new file, flush it, rename it over the old one, and keep permissions and links. **Recovery:** while you type,
-iv writes the edits to a recovery file every few seconds. After a crash it offers them. **Files that change on disk** reload by
+iv writes the edits to a recovery file every second. After a crash it offers them. **Files that change on disk** reload by
 themselves if you have no edits, and ask if you do.
 
 ## Colours and structure

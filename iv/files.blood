@@ -1,4 +1,4 @@
-/// Saving, quitting, and what the workers answer about files.
+/// Saving, quitting, and what the workers answer.
 namespace iv
 
 priv fn file_commands() -> Vec<Command> {
@@ -16,10 +16,6 @@ priv fn file_commands() -> Vec<Command> {
             description: "Quits, unless something isn't saved. With !, quits anyway."
         }
         Command {
-            name: "edit", short: "e", run: edit_command
-            description: "Opens a file in this window."
-        }
-        Command {
             name: "wquit", short: "wq", run: write_and_quit_command
             description: "Saves the file, and then quits."
         }
@@ -27,14 +23,6 @@ priv fn file_commands() -> Vec<Command> {
 }
 
 priv fn write_command(mut editor: Editor, arguments: Arguments) { let _ = write(mut editor, arguments) }
-
-priv fn edit_command(mut editor: Editor, arguments: Arguments) {
-    if arguments.text.is_empty() {
-        editor.message = "Which file? For example :e notes.txt"
-    } else {
-        editor.open(arguments.text)
-    }
-}
 
 priv fn quit_command(mut editor: Editor, arguments: Arguments) {
     if editor.windows.len() == 1 {
@@ -69,7 +57,7 @@ priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
     let open = editor.buffers[index]
     // What is being saved right now will be safe in a moment.
     let is_safe = !open.is_changed() || open.saving_revision == .Some(open.text_revision())
-    if is_safe { .None } else { .Some(open.path.clone() ?? "This text") }
+    if is_safe { .None } else { .Some(shown_name(open)) }
 }
 
 /// Asks the workers to save the current buffer. Answers whether there was a name to save it under.
@@ -82,30 +70,36 @@ priv fn write(mut editor: Editor, arguments: Arguments) -> bool {
     }
     let path = if arguments.text.is_empty() { own_path.clone() ?? "" } else { arguments.text.clone() }
     let is_own = own_path == .Some(path.clone())
+    if is_own && editor.buffers[current].read_only && !arguments.force {
+        editor.message = "${short_name(path)} has bytes that are no characters, and saving would lose them. Save it anyway with :w!"
+        return false
+    }
+    // Another file that exists may have a text that somebody still needs.
+    let replace: Replace = if arguments.force { .Anything } else if is_own { .OwnFile } else { .Nothing }
     let buffer = editor.buffers[current].id
     let revision = editor.buffers[current].text_revision()
     let text = editor.buffers[current].text.clone()
+    send_edits(mut editor)
+    let format = editor.buffers[current].format
     if is_own || own_path is .None { editor.buffers[current].saving_revision = .Some(revision) }
-    // Another file that exists may have a text that somebody still needs.
-    editor.requests.push(.WriteFile { buffer, revision, path, text, overwrite: is_own || arguments.force })
+    editor.requests.push(.WriteFile { buffer, revision, path, text, format, replace })
     true
 }
 
 /// What to do with the answer of a worker.
 pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
     match move reply {
-        .FileRead { buffer, text } => finish_loading(mut editor, buffer, .Some(text))
-        .FileMissing { buffer } => {
-            finish_loading(mut editor, buffer, .None)
-            editor.message = "A new file."
+        .FirstPartRead { buffer, text } => show_first_part(mut editor, buffer, text)
+        .FileRead { buffer, text, format, damaged } => finish_loading(mut editor, buffer, text, format, damaged)
+        .FileMissing { buffer } => finish_without_file(mut editor, buffer)
+        .ReadFailed { buffer, problem } => fail_loading(mut editor, buffer, problem)
+        .FileChanged { buffer } => follow_file(mut editor, buffer)
+        .TextWanted { buffer } => {
+            if editor.index_of(buffer) is .Some(index) && editor.buffers[index].is_changed() { keep_text(mut editor, index) }
         }
-        .ReadFailed { buffer, problem } => {
-            // Without a path, `:w` can't replace a file that we couldn't read by an empty one.
-            if editor.index_of(buffer) is .Some(index) { editor.buffers[index].path = .None }
-            finish_loading(mut editor, buffer, .None)
-            editor.message = move problem
-        }
-        .FileWritten { buffer, revision, path } => finish_writing(mut editor, buffer, revision, path)
+        .LostTextFound { buffer, text } => tell_about_lost_text(mut editor, buffer, text)
+        .RecoveryFailed { problem } => editor.message = move problem
+        .FileWritten { buffer, revision, path, format } => finish_writing(mut editor, buffer, revision, path, format)
         .WriteFailed { buffer, problem } => {
             if editor.index_of(buffer) is .Some(index) { editor.buffers[index].saving_revision = .None }
             editor.quitting = .No
@@ -115,19 +109,16 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
     }
 }
 
-priv fn finish_loading(mut editor: Editor, buffer: u64, move text: Option<edit.Text>) needs { Plugins } {
-    let .Some(index) = editor.index_of(buffer) else { return }
-    if move text is .Some(loaded) { editor.buffers[index].text = move loaded }
-    editor.buffers[index].loading = false
-    handle_waiting(mut editor)
-}
-
-priv fn finish_writing(mut editor: Editor, buffer: u64, revision: u64, path: str) needs { Plugins } {
+priv fn finish_writing(
+    mut editor: Editor, buffer: u64, revision: u64, path: str, format: edit.FileFormat,
+) needs { Plugins } {
     editor.message = "Saved $path."
     let .Some(index) = editor.index_of(buffer) else { return }
     if editor.buffers[index].path is .None { editor.buffers[index].path = .Some(path.clone()) }
     if editor.buffers[index].path != .Some(path.clone()) { return }
     editor.buffers[index].saved_revision = revision
+    editor.buffers[index].format = format
+    editor.buffers[index].read_only = false
     // Maybe a newer revision is already on its way.
     if editor.buffers[index].saving_revision == .Some(revision) { editor.buffers[index].saving_revision = .None }
     Plugins.on_save(mut editor, buffer)
@@ -144,3 +135,11 @@ priv fn quit_if_saved(mut editor: Editor) {
     let has_changes = editor.buffers.find_index { buffer => buffer.is_changed() } is .Some(_)
     editor.quitting = if has_changes { .No } else { .Now }
 }
+
+/// For messages.
+priv fn shown_name(buffer: edit.Buffer) -> str {
+    if buffer.path is .Some(path) { short_name(path) } else { "This text" }
+}
+
+/// The name of a file without its folders, so that a message fits on one line.
+pub fn short_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }

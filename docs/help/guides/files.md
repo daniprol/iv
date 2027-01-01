@@ -1,0 +1,49 @@
+<!-- search: w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload, recover, crash, swap, swapfile, autosave -->
+# Opening and saving files
+
+iv saves a file the way it found it, and never replaces something that you haven't seen.
+
+| You type | iv |
+|:--|:--|
+| `:w` | Saves the file |
+| `:w notes.txt` | Saves the text under this name, if there is no such file yet |
+| `:w!` | Saves, whatever speaks against it |
+| `:e notes.txt` | Opens a file |
+| `:e` | Loads the file of this window again, if you have changed nothing |
+| `:e!` | Loads it again, and throws away what you haven't saved. Undo brings it back |
+| `:wq` | Saves and quits |
+| `:recover` | Brings back what you hadn't saved when iv crashed |
+| `:recover!` | Deletes it instead |
+
+## When another program changes the file
+
+iv looks every second. If you have changed nothing, you see the new version at once, and undo goes back to the old one. If you have, iv tells you and does nothing. Then `:e!` loads the other version, and `:w!` keeps yours. `:w` alone never replaces a change that you haven't loaded.
+
+## Encodings and line ends
+
+The text in iv always has simple line ends. The file keeps what it had:
+
+- UTF-8, and UTF-16 with a byte order mark.
+- Latin-1, if the file can't be UTF-8. If you type a character that Latin-1 doesn't have, such as €, `:w` says so, and `:w!` saves the file in UTF-8.
+- Windows line ends, if all lines have them. If only some do, you see `\r` at the end of those.
+- A last line without a newline.
+
+## Files that aren't text
+
+Bytes that are no characters show as �. Saving would lose them, so `:w` refuses, and `:w!` does it anyway.
+
+## Large files
+
+iv shows the first lines at once and loads the rest. What you type in the meantime waits until the file is complete. Files over 1 GB don't open yet.
+
+## If the power goes while you save
+
+Then you have the old file or the new one, and never half of one. iv writes a new file next to the old one, waits until it is on the disk, and then gives it the old name. Permissions stay, and a link still leads to the file.
+
+## If iv or the computer crashes
+
+Open the file again. iv says that there is a lost text, and `:recover` brings it back. All but the last two seconds is there. The file itself hasn't changed, and undo goes back to it. Save with `:w` if you want to keep the lost text. A text that never had a name comes back when you start `iv` without a file.
+
+The same happens when you close the window of the terminal, or when your connection to another computer breaks. Then nothing is missing.
+
+For this, iv keeps what you type in `~/.local/state/iv/recovery`, or in `$XDG_STATE_HOME/iv/recovery`. Only you can read it. iv deletes it when you save the file or quit.
