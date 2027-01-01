@@ -2,13 +2,16 @@ namespace web
 
 /// A session with two files, after these events. Keys are written as in settings.
 priv fn session_after(keys: str) -> Session needs { iv.Plugins, parser.TreeSitter } {
+    session_with("
+iv.keymap.set('n', '<Space>x', function() print('from Lua') end, { desc = 'Say it' })
+iv.keymap.set('n', '<Space>w', ':write<CR>', { desc = 'Save' })
+", keys)
+}
+
+priv fn session_with(settings: str, keys: str) -> Session needs { iv.Plugins, parser.TreeSitter } {
     let files: Vec<PageFile> = [
         PageFile { path: "src/one.ts", text: "const one = 1\nconst two = 2\n" }, PageFile { path: "notes.md", text: "Some notes\n" }
     ]
-    let settings = "
-iv.keymap.set('n', '<Space>x', function() print('from Lua') end, { desc = 'Say it' })
-iv.keymap.set('n', '<Space>w', ':write<CR>', { desc = 'Save' })
-"
     let session = start(files, "src/one.ts", settings, "nord", 60, 10)
     type_keys(mut session, keys)
     session
@@ -86,14 +89,38 @@ test "what is copied reaches the page once" {
     }
 }
 
+/// Nothing happens until the next pause is over.
+priv fn wait(mut session: Session) needs { iv.Plugins, parser.TreeSitter } {
+    session.now += session.pause_length()
+    session.handle(.Quiet)
+}
+
+test "a short keymap waits for a longer one" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let keymaps = "iv.keymap.set('n', 'gz', 'x')\niv.keymap.set('n', 'gzz', 'dd')"
+        let session = session_with(keymaps, "gz")
+        assert text_of(session).starts_with("const one")
+        for _ in 0..3 { if session.pause_length() > 0 { wait(mut session) } }
+        assert text_of(session).starts_with("onst one")
+        assert session.pause_length() == 0
+        assert text_of(session_with(keymaps, "gzz")).starts_with("const two")
+    }
+}
+
+test "a script changes a text before it is saved" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_with("iv.on('before_save', function(event) event.buffer:replace(0, 5, 'let') end)", "Gox<Esc>:w<CR>")
+        assert session.files.texts.get_cloned("$FOLDER/src/one.ts") == .Some("let one = 1\nconst two = 2\nx\n")
+    }
+}
+
 test "the keys that go on from here show when nothing happens for a moment" {
     provide { iv.Plugins.Last, parser.TreeSitter } {
         let session = session_after("<Space>")
         assert !shown(mut session).contains("Say it")
         assert session.pause_length() > 0
-        session.handle(.Quiet)
+        wait(mut session)
         assert shown(mut session).contains("Say it")
-        assert session.pause_length() == 0
     }
 }
 

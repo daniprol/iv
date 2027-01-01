@@ -13,12 +13,14 @@ pub struct Session {
     priv files: Files
     /// What is on the screen now, to know what somebody clicks on.
     priv picture: view.Picture = view.Picture { windows: [], last_line: view.LastLine { text: "" }, boxes: [] }
-    priv pause: Option<Pause> = .None
+    priv pauses: Vec<Pause> = []
+    /// In milliseconds. There is no clock here, so the main loop sets it before each event.
+    priv now: u64 = 0
 }
 
-/// The editor wants to hear when nothing has happened for so long.
+/// The editor wants to hear when this time has come.
 @derive(Copy)
-priv struct Pause { number: u64, milliseconds: u64 }
+priv struct Pause { number: u64, end: u64 }
 
 /// What the last line says at first. A page has no other way out for those who only use the keyboard, so this names it.
 priv const HINT: str = "Press i to write and Esc to stop. Ctrl-P finds files, :help explains, :q leaves iv."
@@ -54,24 +56,49 @@ pub fn Session.catch_up(mut session: Session) needs { iv.Plugins, parser.TreeSit
     // There is no shell to go back to.
     session.editor.pausing = false
     for _ in 0..MAX_ROUNDS {
-        session.engine.run_calls(mut session.editor)
+        session.run_scripts()
         // While a macro plays, nobody can stop it. The texts here are short, so that is soon over.
-        while !session.is_over() && session.editor.play_next_key() { session.engine.run_calls(mut session.editor) }
+        while !session.is_over() && session.editor.play_next_key() { session.run_scripts() }
         session.editor.announce()
-        session.engine.run_calls(mut session.editor)
+        session.run_scripts()
         session.editor.announce_scripts()
+        // One of them may have saved a file, and another one wants to change that before.
+        if session.editor.has_told_saves() { continue }
         let requests = std.mem.take(mut session.editor.requests)
         if requests.is_empty() { return }
         for reply in move session.code.answer(requests) { session.editor.receive(reply) }
         for request in requests {
-            if request is .Pause { pause, milliseconds } { session.pause = .Some(Pause { number: pause, milliseconds }) }
+            if request is .Pause { pause, milliseconds } { session.pauses.push(Pause { number: pause, end: session.now + milliseconds }) }
             if session.files.answer(request) is .Some(reply) { session.editor.receive(reply) }
         }
     }
 }
 
+/// Runs what scripts have to do after a key, and then what had to wait for that: saving a file, or the keys after a keymap.
+priv fn Session.run_scripts(mut session: Session) needs { iv.Plugins } {
+    loop {
+        session.engine.run_calls(mut session.editor)
+        session.editor.save_prepared(session.engine.buffers_before_save())
+        if !session.editor.press_again() { return }
+    }
+}
+
 /// How long the page should wait for something to happen, in milliseconds. 0 means for ever.
-pub fn Session.pause_length(session: Session) -> u64 { if session.pause is .Some(pause) { pause.milliseconds } else { 0 } }
+pub fn Session.pause_length(session: Session) -> u64 {
+    if session.pauses.is_empty() { return 0 }
+    let first = session.pauses[0].end
+    for pause in session.pauses { first = std.num.min(first, pause.end) }
+    std.num.max(std.u64.saturating_sub(first, session.now), 1)
+}
+
+/// Tells the editor which of its pauses are over, the shortest one first.
+pub fn Session.end_pauses(mut session: Session) needs { iv.Plugins } {
+    let now = session.now
+    let over = session.pauses.filter { pause => pause.end <= now }
+    session.pauses.retain { pause => pause.end > now }
+    over.sort_by_key { pause => pause.end }
+    for pause in over { session.editor.receive(.PauseEnded { pause: pause.number }) }
+}
 
 /// Somebody has typed `:q`.
 pub fn Session.is_over(session: Session) -> bool { session.editor.quitting == .Now }

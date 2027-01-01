@@ -58,6 +58,7 @@ export async function startModule(onProgress) {
     iv_page_show(start, length) {
       module.onDrawing(JSON.parse(decoder.decode(new Uint8Array(iv.memory.buffer, start >>> 0, length))))
     },
+    iv_page_now: () => performance.now(),
     iv_page_wait(start, room, longest) {
       if (iv.asyncify_get_state() === RUNNING) {
         milliseconds = longest
