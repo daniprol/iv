@@ -10,6 +10,7 @@ priv fn press(mut editor: iv.Editor, keys: str) needs { iv.Plugins } {
 
 test "the logo is in the middle, and the first row is free" {
     let editor = iv.Editor.new()
+    editor.recent = .Some(iv.Recent {})
     editor.resize(80, 24)
     let rows = picture(mut editor, 1.0, 0, iv.cells).windows[0].rows
     assert rows.len() == 22
@@ -49,4 +50,48 @@ test "a small window, or two of them, have no start screen" {
         press(mut editor, ":split<CR>")
         assert rows_shown(mut editor) == 1
     }
+}
+
+/// The texts of the rows from the first one on that isn't the logo.
+priv fn rows_of_steps(rows: Vec<Row>) -> Vec<str> {
+    let all = rows.map { row => std.text.join(row.spans.map { span => span.text.clone() }, " ") }
+    let first = all.find_index({ text => text.starts_with("Ctrl-P") }) ?? 0
+    all.slice(first, all.len())
+}
+
+test "projects and files that were open lately stand below, and share the room" {
+    let editor = iv.Editor.new()
+    editor.home = "/home/ada"
+    editor.resize(80, 24)
+    let before = picture(mut editor, 1.0, 0, iv.cells).windows[0].rows
+    let recent = iv.Recent {}
+    for i in 0..9 {
+        recent.projects.push("/home/ada/project$i")
+        recent.files.push("/home/ada/project$i/file$i.txt")
+    }
+    editor.recent = .Some(recent.clone())
+    let after = picture(mut editor, 1.0, 0, iv.cells).windows[0].rows
+    let steps = rows_of_steps(after)
+    assert steps.slice(5, steps.len()) == [
+        "", "Enter goes back to", "project0/ ~", "project1/ ~", "file0.txt ~/project0", "file1.txt ~/project1", ""
+    ]
+    // The logo was already where it stays.
+    assert before[1].spans == after[1].spans
+    recent.projects.truncate(1)
+    editor.recent = .Some(recent)
+    assert rows_of_steps(picture(mut editor, 1.0, 0, iv.cells).windows[0].rows)[10] == "file2.txt ~/project2"
+}
+
+test "long names and folders are cut, and a small window has no list" {
+    let editor = iv.Editor.new()
+    editor.recent = .Some(iv.Recent { files: ["/${"folder/".repeat(20)}${"long".repeat(20)}.txt"] })
+    for (columns, rows) in [(80u64, 24u64), (40, 24), (30, 24), (28, 60)] {
+        editor.resize(columns, rows)
+        for row in picture(mut editor, 1.0, 0, iv.cells).windows[0].rows {
+            for span in row.spans { assert (columns, span.text.clone()) == (columns, span.text.clone()) && span.x + iv.cells(span.text) <= columns.to_f64() }
+        }
+    }
+    editor.resize(80, 17)
+    let small = rows_of_steps(picture(mut editor, 1.0, 0, iv.cells).windows[0].rows)
+    assert !small.contains("Enter goes back to") && small[3] == ":q quits"
 }

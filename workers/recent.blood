@@ -1,0 +1,94 @@
+/// Remembers which projects and files people had open lately, for the next time.
+///
+/// They are in the file `~/.local/state/iv/recent`, which only its owner can read. Delete it, and iv has forgotten everything.
+/// Nobody waits for it: we write what was opened with the next round of `look_after_files`, and when iv ends.
+namespace workers
+
+/// What is in the file: whole paths, the last one first.
+@derive(Eq, std.Json)
+priv struct Remembered { projects: Vec<str> = [], files: Vec<str> = [] }
+
+priv const MOST_PROJECTS: u64 = 50
+priv const MOST_FILES: u64 = 200
+
+/// What somebody has opened since we last wrote, the last one at the end.
+priv enum Opened { Project { path: str }, File { path: str } }
+
+/// A folder with one of these is a project.
+priv const SIGNS_OF_PROJECT: [str; 4] = [".git", ".jj", ".hg", ".iv.lua"]
+
+/// How long we wait if another iv is writing at the same moment. If that isn't enough, we try again in the next round.
+priv const PATIENCE_MS: i64 = 100
+
+/// Adds what was opened to the file, and empties the list. If that fails, the list stays for the next time.
+priv fn write_opened(folders: Folders, mut opened: Vec<Opened>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(place) = folders.recent.clone() else { return }
+    if opened.is_empty() { return }
+    std.sys.Fs.make_dir_all(std.path.parent(place) ?? "/")?
+    let lock = std.sys.Fs.lock_path_within(place, std.time.millis(PATIENCE_MS))?
+    defer std.sys.Fs.Lock.release(move lock)
+    let before = read_remembered(place)
+    let now = before.clone()
+    for one in opened { remember(mut now, one, folders.home) }
+    if now != before {
+        // A crash may lose the last ones, but it never leaves half a file. So we don't have to wait for the disk.
+        let file = std.sys.AtomicFile.create(place, 0o600)?
+        std.sys.AtomicFile.write_all(file, std.bytes.of_str(std.json.encode(now))) catch {
+            failed => {
+                std.sys.AtomicFile.abort(move file)
+                fail failed
+            }
+        }
+        std.sys.AtomicFile.commit(move file)?
+    }
+    opened.clear()
+}
+
+/// What was open lately, without what is gone by now.
+priv fn find_recent(folders: Folders) -> iv.Recent needs { std.sys.Fs } {
+    let .Some(place) = folders.recent.clone() else { return iv.Recent {} }
+    let Remembered { projects, files } = read_remembered(place)
+    iv.Recent { projects: projects.filter { path => exists(path) }, files: files.filter { path => exists(path) } }
+}
+
+/// What we can't see counts as gone.
+priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// Without a file, or with one that somebody has damaged, we start from nothing.
+priv fn read_remembered(place: str) -> Remembered needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(place) catch { std.sys.IoError { .. } | std.Malformed { .. } => return Remembered {} }
+    std.json.decode<Remembered>(text) catch { std.json.Bad { .. } => Remembered {} }
+}
+
+priv fn remember(mut all: Remembered, opened: Opened, home: str) needs { std.sys.Fs } {
+    match opened {
+        .Project { path } => put_first(mut all.projects, path, MOST_PROJECTS)
+        .File { path } => {
+            // Git opens an editor for messages and the like. Nobody goes back to those.
+            if !std.path.is_abs(path) || path.contains("/.git/") { return }
+            let file = std.path.normalize(path)
+            put_first(mut all.files, file, MOST_FILES)
+            if project_of(file, all.projects, home) is .Some(project) { put_first(mut all.projects, project, MOST_PROJECTS) }
+        }
+    }
+}
+
+priv fn put_first(mut list: Vec<str>, path: str, most: u64) {
+    list.retain { old => old != path }
+    let _ = list.insert(0, path.clone()) ?? ()
+    list.truncate(most)
+}
+
+/// The closest folder around a file that is a project, by its signs or because somebody has opened it as one. The home folder
+/// never is: some people keep it in Git, but nobody wants a list of all files in there.
+priv fn project_of(file: str, known: Vec<str>, home: str) -> Option<str> needs { std.sys.Fs } {
+    let folder = file.clone()
+    loop {
+        folder = std.path.parent(folder) catch { std.NotFound { .. } => return .None }
+        if folder == "/" || folder == home || folder.is_empty() { return .None }
+        if known.contains(folder) { return .Some(folder) }
+        for sign in SIGNS_OF_PROJECT {
+            if exists("$folder/$sign") { return .Some(folder) }
+        }
+    }
+}

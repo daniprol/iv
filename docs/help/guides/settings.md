@@ -65,7 +65,7 @@ To try something, write it in an empty window and type `:source`. iv runs the te
 
 ## Settings for one project
 
-Put a file `.iv.lua` in the folder of the project, and start iv there. It runs after your own settings.
+Put a file `.iv.lua` in the folder of the project, and start iv there or [open the project](projects.md). It runs after your own settings.
 
 A script can do everything that you can do, so iv doesn't run such a file before you allow it. Read it with `:e .iv.lua`, and then type `:trust`. When the file changes, iv asks again.
 

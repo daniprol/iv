@@ -11,26 +11,33 @@ priv const ROUND: u64 = 1_000_000_000
 /// Answers requests until the channel is closed and empty, and makes its round every second.
 priv fn look_after_files(
     requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
-    recovery_folder: Option<str>, wake: () -> (),
+    folders: Folders, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Clock } {
     let files = Files {}
-    let recovery = new_recovery(recovery_folder.clone())
+    let recovery = new_recovery(folders.recovery.clone())
     defer close_recovery(move recovery)
     let last_round = std.time.Timer.start()
     while true {
         let pause = ROUND - std.num.min(last_round.elapsed_ns(), ROUND)
         match requests.recv_timeout(pause) {
-            .Ok(request) => answer(mut files, mut recovery, request, from_workers, wake)
+            .Ok(request) => {
+                answer(mut files, mut recovery, request, from_workers, wake)
+                // Somebody may look at the list of projects right after this, and then it has to be there.
+                if request is .RememberProject { .. } { write_opened(folders, mut files.opened) ?? () }
+            }
             .Err(.Timeout) => {}
             .Err(.Closed) => break
         }
         // Somebody who types without a break must not keep us from it.
         if last_round.elapsed_ns() < ROUND { continue }
         make_round(mut files, mut recovery, from_workers, wake)
+        // If it fails, the next round tries again. It isn't worth a message: nothing of the user is lost.
+        write_opened(folders, mut files.opened) ?? ()
         last_round = std.time.Timer.start()
     }
     // What was typed last. If this fails, there is nobody left to tell.
     write_edits(mut recovery) ?? ()
+    write_opened(folders, mut files.opened) ?? ()
 }
 
 priv fn make_round(
@@ -56,6 +63,7 @@ priv fn answer(
                 .FileMissing { .. } => find_lost_text(mut recovery, buffer, .Some(path.clone()), edit.Text.from_str(""))
                 _ => .None
             }
+            if read is .FileRead { .. } { files.opened.push(.File { path: path.clone() }) }
             reply(read, from_workers, wake)
             if lost is .Some(text) { reply(.LostTextFound { buffer, text }, from_workers, wake) }
         }
@@ -68,6 +76,7 @@ priv fn answer(
         .WriteFile { buffer, revision, path, text, format, replace } => {
             let written = write_file(mut files, mut recovery, buffer, revision, path, text, format, replace)
             if written is .FileWritten { .. } && owns(files, buffer, path) { forget_edits(mut recovery, buffer) }
+            if written is .FileWritten { .. } { files.opened.push(.File { path: path.clone() }) }
             reply(written, from_workers, wake)
         }
         .Edited { buffer, edit, .. } => keep_edit(mut recovery, buffer, edit)
@@ -79,13 +88,16 @@ priv fn answer(
             forget_file(mut files, buffer)
             forget_edits(mut recovery, buffer)
         }
+        .RememberProject { path } => {
+            if exists(path) { files.opened.push(.Project { path: path.clone() }) } else { reply(.FolderMissing { path: path.clone() }, from_workers, wake) }
+        }
         .WatchFile { path } => watch(mut files, path)
         // If it fails, saving a file in it says why.
         .MakeFolder { path } => std.sys.Fs.make_dir_all(path) ?? ()
         .UnwatchFile { path } => unwatch(mut files, path)
         // `work` gives these to others.
         .StartJob { .. } | .StopJob { .. } | .OpenDesktop { .. } | .Compare { .. } | .StopComparing { .. } => {}
-        .Search { .. } | .StopSearch | .ReadPreview { .. } => {}
+        .Search { .. } | .StopSearch | .ReadPreview { .. } | .FindRecent => {}
         .FollowCode { .. } | .FindColours { .. } | .Pause { .. } | .EndPause { .. } => {}
     }
 }
