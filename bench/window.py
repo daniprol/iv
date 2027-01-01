@@ -21,6 +21,9 @@ STARTS = 20
 # In milliseconds. What iv may add to an empty window, and how long it may work for a key.
 MOST_ADDED = 10
 MOST_FOR_A_KEY = 4
+# GitHub's Macs are shared, and the slowest of 100 keys changes from 2 to 5 ms without a change in iv. Linux has the strict limit.
+if platform.system() == "Darwin" and "CI" in os.environ:
+    MOST_FOR_A_KEY = 8
 MOST_WHILE_IDLE = 20
 
 
