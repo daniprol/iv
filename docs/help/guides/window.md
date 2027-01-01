@@ -33,6 +33,14 @@ languages until then.
 tools/make_app.sh target/iv-window ~/Applications
 ```
 
+For `iv --window`, make a file `iv-window` in a folder of your `PATH` that starts the app, and make it executable with `chmod +x`. A link isn't enough, because then macOS
+doesn't know the app's name:
+
+```sh
+#!/bin/sh
+exec "$HOME/Applications/iv.app/Contents/MacOS/iv-window" "$@"
+```
+
 **On Linux**, two files tell the desktop about iv:
 
 ```sh
