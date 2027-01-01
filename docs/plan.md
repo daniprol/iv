@@ -135,6 +135,12 @@ that never ends doesn't hold anything up.
 
 To add a test of the whole program, write a function `test_…(iv, folder)` in a file of `tests/whole/`. `tests/whole/run.py` finds it.
 
+CI compares the speed of each pull request with `main`, and `tools/compare_speed.sh` does the same here. What counts as too slow is the table in
+`bench/program.py`. If a change is worth being slower, say why in the pull request, with the numbers, and give it the label `slower on purpose`. The
+limits hold for it all the same.
+
+After a change in `vim` or `iv`, `python3 tests/whole/random_keys.py target/iv` looks for a minute for keys that stop iv.
+
 Tests of the whole program through a pseudo-terminal. The speed limits of the RFC in CI, with room for noisy machines: compare with `main` on the same
 machine, several runs. The comparison with Neovim, Helix and Zed.
 

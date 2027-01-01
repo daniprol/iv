@@ -2,6 +2,8 @@ name: check
 
 on:
   pull_request:
+    # Labels too, because of "slower on purpose" below.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
 
@@ -22,6 +24,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          # For a pull request, this is what main would be after the merge. The commit before it is main as it is now.
+          fetch-depth: 2
       - name: Install Blood
         run: |
           tools/install_blood.sh
@@ -35,11 +40,21 @@ jobs:
           tests/vim/judge.sh
           git diff --exit-code tests/vim/expected
       - name: Measure
+        env:
+          # An iv that is compared with itself only has to be within the limits.
+          OTHER: ${{ (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'slower on purpose')) && 'HEAD' || 'HEAD^1' }}
+        shell: bash
         run: |
-          tools/bench.sh > numbers.txt
-          cat numbers.txt
-          { echo "### ${{ matrix.system }}"; echo '```'; cat numbers.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          blood run text_bench.main --release | tee texts.txt
+          tools/compare_speed.sh "$OTHER" | tee speed.md
+      - name: Show the numbers
+        if: always()
+        run: |
+          touch texts.txt speed.md
+          { echo "### ${{ matrix.system }}"; cat speed.md; echo '```'; cat texts.txt; echo '```'; } > numbers.md
+          cat numbers.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: numbers-${{ matrix.system }}
-          path: numbers.txt
+          path: numbers.md
