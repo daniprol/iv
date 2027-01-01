@@ -185,3 +185,71 @@ test "dragging a border changes two windows" {
         assert sizes_now(editor) == [(2, 78, 21), (1, 2, 21)]
     }
 }
+
+test "Alt and a click adds a cursor, and a second one takes it away" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two\nthree")
+        let add = MouseAction.AddCursor
+        editor.handle(.Mouse { action: add, window: 1, position: 4 })
+        editor.handle(.Mouse { action: add, window: 1, position: 99 })
+        assert heads(editor) == [0, 4, 12] && editor.windows[0].selections.head() == 12
+        editor.handle(.Key { key: vim.Key.new("x") })
+        assert editor.buffers[0].text.to_str() == "ne wo\nthre"
+        editor.handle(.Mouse { action: add, window: 1, position: 3 })
+        assert heads(editor) == [0, 9]
+        editor.handle(.Mouse { action: add, window: 1, position: 0 })
+        editor.handle(.Mouse { action: add, window: 1, position: 9 })
+        assert heads(editor) == [9]
+    }
+}
+
+priv fn heads(editor: Editor) -> Vec<u64> { editor.windows[0].selections.all.map { selection => selection.head } }
+
+test "the middle button pastes where it is pressed" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        editor.handle(.Mouse { action: .Paste, window: 1, position: 4 })
+        assert editor.requests.any { request => request is .ReadClipboard { question: 1, what: .Selected } }
+        // What somebody types comes after it.
+        for key in move vim.keys("x") { editor.handle(.Key { key }) }
+        editor.receive(.ClipboardRead { question: 1, text: .Some("and ") })
+        assert editor.buffers[0].text.to_str() == "one and wo"
+    }
+}
+
+test "the right button opens a menu, and keeps what is selected" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        editor.handle(.Mouse { action: .OpenMenu, window: 1, position: 4 })
+        assert menu_lines(editor) == ["Find this word", "Paste", "Select all"]
+        assert editor.windows[0].selections.head() == 4
+        click(mut editor, 2, 5)
+        assert menu_lines(editor).is_empty() && editor.vim.mode == .Visual
+        editor.handle(.Mouse { action: .OpenMenu, window: 1, position: 6 })
+        assert menu_lines(editor) == ["Copy", "Cut", "Paste", "Select all"]
+        assert editor.boxes[0].details == ["y", "d", "\"+p", "ggVG"]
+        editor.handle(.ChooseInMenu { place: 1 })
+        assert editor.buffers[0].text.to_str() == "one " && editor.vim.registers.copied == .Some("two")
+        assert menu_lines(editor).is_empty()
+        // It is gone, so this is too late.
+        editor.handle(.ChooseInMenu { place: 0 })
+        assert editor.vim.mode == .Normal
+    }
+}
+
+priv fn menu_lines(editor: Editor) -> Vec<str> {
+    if editor.boxes.find({ box => box.name == MENU }) is .Some(menu) { menu.lines.clone() } else { [] }
+}
+
+test "keys go through the menu, and others close it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        editor.run("menu")
+        for key in move vim.keys("jj<CR>") { editor.handle(.Key { key }) }
+        assert editor.vim.mode is .Visual | .VisualLine && menu_lines(editor).is_empty()
+        for key in move vim.keys("<Esc>0:menu<CR><Esc>") { editor.handle(.Key { key }) }
+        assert menu_lines(editor).is_empty() && editor.buffers[0].text.to_str() == "one two"
+        for key in move vim.keys("0:menu<CR>x") { editor.handle(.Key { key }) }
+        assert menu_lines(editor).is_empty() && editor.buffers[0].text.to_str() == "ne two"
+    }
+}

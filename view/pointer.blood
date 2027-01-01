@@ -9,15 +9,23 @@ pub enum Target {
     StatusLine { window: u64 }
     /// The line on the right of the window.
     Line { window: u64 }
-    /// The last line of the screen, or a box that floats over the windows.
+    /// An item in the list of the picker: its place in the results.
+    PickerItem { place: u64 }
+    /// The rest of the list, such as what somebody has typed.
+    PickerList
+    PickerPreview
+    MenuItem { place: u64 }
+    /// The last line of the screen, or another box.
     Nothing
 }
 
 /// What is at a column and a row of the screen.
 pub fn Picture.target_at(picture: Picture, column: u64, row: u64) -> Target {
-    for box in picture.boxes {
+    // The last one is on top.
+    for i in 0..picture.boxes.len() {
+        let box = picture.boxes[picture.boxes.len() - 1 - i]
         let BoxPlace { column: left, row: top, columns, rows } = box.place
-        if left <= column && column < left + columns && top <= row && row < top + rows { return .Nothing }
+        if left <= column && column < left + columns && top <= row && row < top + rows { return target_in_box(box, row - top) }
     }
     for window in picture.windows {
         let iv.Place { column: left, row: top, columns, rows, .. } = window.place
@@ -29,6 +37,20 @@ pub fn Picture.target_at(picture: Picture, column: u64, row: u64) -> Target {
         return if row + 1 == top + rows { .StatusLine { window: window.id } } else { .Text { window: window.id } }
     }
     .Nothing
+}
+
+/// What is in a row of a box, counted with its frame.
+priv fn target_in_box(box: BoxPicture, row: u64) -> Target {
+    let is_inside = 0 < row && row + 1 < box.place.rows
+    match box.clicks {
+        .Nothing => .Nothing
+        .PickerPreview => .PickerPreview
+        .Menu => if is_inside { .MenuItem { place: row - 1 } } else { .Nothing }
+        .PickerList { first_row, first, count } => {
+            let has_item = is_inside && first_row < row && row <= first_row + count
+            if has_item { .PickerItem { place: first + row - 1 - first_row } } else { .PickerList }
+        }
+    }
 }
 
 /// The window whose text is at a column and a row of the screen: its place in `picture.windows`.
@@ -52,7 +74,7 @@ pub fn Target.move_border(target: Target, column: u64, row: u64) -> Option<iv.In
     match target {
         .StatusLine { window } => .Some(.MoveBorder { window, direction: .Down, to: row })
         .Line { window } => .Some(.MoveBorder { window, direction: .Right, to: column })
-        .Text { .. } | .Nothing => .None
+        .Text { .. } | .PickerItem { .. } | .PickerList | .PickerPreview | .MenuItem { .. } | .Nothing => .None
     }
 }
 

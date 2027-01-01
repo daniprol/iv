@@ -10,6 +10,25 @@ pub enum MouseAction {
     /// The same, but the mouse is above or below the text of the window, and the text should follow. `rows` says how far.
     /// The position is in the first or the last row.
     DragPast { direction: Scrolling, rows: u64 }
+    /// `Ctrl` and a click. On a Mac's desktop it is `Cmd`.
+    GoToDefinition
+    /// `Alt` and a click. A second one in the same place takes the cursor away.
+    AddCursor
+    /// The middle button.
+    Paste
+    /// The right button.
+    OpenMenu
+}
+
+/// The keys that somebody holds while the button goes down. `goes` is the one for `.GoToDefinition`.
+@derive(Copy)
+pub struct HeldKeys { pub shift: bool = false, pub goes: bool = false, pub alt: bool = false }
+
+/// What the left button does when it goes down on a text. With Shift, a click selects up to there, as in other programs. Many
+/// terminals keep Shift to themselves.
+pub fn MouseAction.of_click(editor: Editor, window: u64, clicks: u64, keys: HeldKeys) -> MouseAction {
+    let is_active = editor.windows[editor.active].id == window
+    if keys.goes { .GoToDefinition } else if keys.alt { .AddCursor } else if keys.shift && is_active { .Drag } else { .Press { clicks } }
 }
 
 /// The last time that the left button went down.
@@ -34,6 +53,53 @@ priv fn handle_mouse(mut editor: Editor, action: MouseAction, window: u64, posit
         }
         .Drag => if is_active { drag_to(mut editor, position) }
         .DragPast { direction, rows } => if is_active { drag_past(mut editor, position, direction, rows) }
+        .GoToDefinition => if go_to_click(mut editor, window, position) && !follow_clicked(mut editor, position) { editor.run("definition") }
+        .AddCursor => if is_active { add_cursor(mut editor, position) } else { let _ = go_to_click(mut editor, window, position) }
+        .Paste => if go_to_click(mut editor, window, position) { paste_selected(mut editor) }
+        .OpenMenu => {
+            if !is_active || !is_selected(editor, position) { let _ = go_to_click(mut editor, window, position) }
+            if editor.windows[editor.active].id == window { open_menu(mut editor, position) }
+        }
+    }
+}
+
+/// Puts the cursor there. Answers false if the window is closed.
+priv fn go_to_click(mut editor: Editor, window: u64, position: u64) -> bool {
+    stop_command(mut editor)
+    editor.go_to_window(window)
+    if editor.windows[editor.active].id != window { return false }
+    press_button(mut editor, 1, position)
+    true
+}
+
+/// One more cursor, which is the main one from now on. If there is one already, it goes away, but not the last one.
+priv fn add_cursor(mut editor: Editor, position: u64) {
+    stop_command(mut editor)
+    let w = editor.active
+    let b = editor.current()
+    editor.buffers[b].end_step()
+    let before = editor.windows[w].selections.clone()
+    let all = before.all.map { selection => edit.Selection.cursor(selection.head) }
+    all.push(edit.Selection.cursor(nearest_character(editor.buffers[b].text, position)))
+    editor.windows[w].selections = edit.Selections { main: all.len() - 1, all }
+    // This also keeps it on a character, as the mode wants it.
+    editor.windows[w].move_cursor(editor.buffers[b].text, editor.windows[w].selections.head(), editor.vim.mode)
+    let is_old = editor.windows[w].selections.all.len() == before.all.len()
+    if !is_old || before.all.len() == 1 { return }
+    let gone = editor.windows[w].selections.head()
+    editor.windows[w].selections.all.retain { selection => selection.head != gone }
+    editor.windows[w].selections.main = editor.windows[w].selections.all.len() - 1
+}
+
+/// Whether a position belongs to what is selected.
+priv fn is_selected(editor: Editor, position: u64) -> bool {
+    if !is_visual(editor.vim.mode) { return false }
+    let text = editor.buffers[editor.current()].text
+    let whole_lines = editor.vim.mode == .VisualLine
+    editor.windows[editor.active].selections.all.any { selection =>
+        let first = if whole_lines { text.line_start(text.line_at(selection.start())) } else { selection.start() }
+        let last = if whole_lines { text.line_end(text.line_at(selection.end())) } else { selection.end() }
+        first <= position && position <= last
     }
 }
 

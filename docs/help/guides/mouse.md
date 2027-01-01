@@ -1,4 +1,4 @@
-<!-- search: mouse, drop, drag and drop, open path, click, select, drag, wheel, resize, border, scroll sideways, suspend, ctrl-z, background, fg, shell, terminal -->
+<!-- search: mouse, drop, drag and drop, open path, click, right click, context menu, popup menu, middle click, double click, select, drag, wheel, resize, border, scroll sideways, suspend, ctrl-z, background, fg, shell, terminal -->
 # Mouse and the shell
 
 Click, select and scroll with the mouse, and go back to the shell for a moment.
@@ -14,10 +14,16 @@ Click, select and scroll with the mouse, and go back to the shell for a moment.
 | Drag the line between two windows, or a status line | Change their size |
 | Turn the wheel | Scroll the window under the mouse |
 | `Shift` and the wheel, or two fingers | Scroll to the side, if long lines don't wrap |
+| Right button | Open a menu with what you can do here, and the key for each |
+| `Ctrl` and a click | Go to where a name is defined. In iv's own window on a Mac it is `Cmd` |
+| `Alt` and a click | Add a cursor there, or take it away |
+| Middle button | Paste. On Linux, that is what you have selected last, in any program |
 
-Everything here has keys too, so you never need the mouse.
+In the [picker](picker.md), a click selects and two clicks open. The wheel goes through the list, or scrolls the preview. A click next to it closes it.
 
-To let the terminal select text, hold `Shift` while you drag. Such a terminal also keeps the other uses of `Shift` for itself. In some terminals on macOS it is `Option` or `Fn`. If you always want that:
+Everything here has keys too, so you never need the mouse. `:menu` opens the menu at the cursor.
+
+To let the terminal select text, hold `Shift` while you drag. Such a terminal also keeps the other uses of `Shift` for itself, and some do the same with `Ctrl` or `Alt`. In some terminals on macOS it is `Option` or `Fn`. If you always want that:
 
 ```lua
 iv.opt.mouse = false

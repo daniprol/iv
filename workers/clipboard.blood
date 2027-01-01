@@ -4,9 +4,9 @@
 /// macOS and that of GNOME, and tmux does too with its usual settings. So we also run the programs that exist for this.
 namespace workers
 
-/// How to put something in a clipboard, and how to read it. Each is a program with its arguments.
+/// How to put something in a clipboard, how to read it, and how to read what is only selected. Each is a program with its arguments.
 @derive(Eq, Show)
-priv struct ClipboardProgram { copy: Vec<str>, read: Vec<str> }
+priv struct ClipboardProgram { copy: Vec<str>, read: Vec<str>, read_selected: Vec<str> }
 
 @derive(Eq, Show)
 priv struct Clipboard {
@@ -32,18 +32,24 @@ priv fn find_clipboard() -> Clipboard needs { std.sys.Env } {
         // Without this variable, they may damage letters such as `é`.
         clipboard.programs.push(ClipboardProgram {
             copy: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbcopy"], read: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbpaste"]
+            read_selected: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbpaste"]
         })
         return clipboard
     }
     let has_wayland = has_variable("WAYLAND_DISPLAY")
     if has_wayland {
-        clipboard.programs.push(ClipboardProgram { copy: ["wl-copy"], read: ["wl-paste", "--no-newline"] })
+        clipboard.programs.push(ClipboardProgram {
+            copy: ["wl-copy"], read: ["wl-paste", "--no-newline"], read_selected: ["wl-paste", "--no-newline", "--primary"]
+        })
     }
     if has_variable("DISPLAY") {
         clipboard.programs.push(ClipboardProgram {
             copy: ["xclip", "-selection", "clipboard"], read: ["xclip", "-selection", "clipboard", "-o"]
+            read_selected: ["xclip", "-selection", "primary", "-o"]
         })
-        clipboard.programs.push(ClipboardProgram { copy: ["xsel", "--clipboard", "--input"], read: ["xsel", "--clipboard", "--output"] })
+        clipboard.programs.push(ClipboardProgram {
+            copy: ["xsel", "--clipboard", "--input"], read: ["xsel", "--clipboard", "--output"], read_selected: ["xsel", "--primary", "--output"]
+        })
     }
     // Terminals made from GNOME's have this variable. They don't take what we copy.
     if has_variable("VTE_VERSION") {
@@ -62,8 +68,8 @@ priv fn look_after_clipboard(
     while next_request(requests) is .Some(request) {
         if request is .Copy { text } && copy_text(text, clipboard) is .Some(problem) {
             reply(.CopyFailed { problem }, from_workers, wake)
-        } else if request is .ReadClipboard { question } {
-            reply(.ClipboardRead { question, text: read_clipboard(clipboard) }, from_workers, wake)
+        } else if request is .ReadClipboard { question, what } {
+            reply(.ClipboardRead { question, text: read_clipboard(clipboard, what) }, from_workers, wake)
         }
     }
 }
@@ -107,9 +113,10 @@ priv fn give_to_program(words: Vec<str>, text: str) -> bool needs { std.sys.Proc
 }
 
 /// The text in the clipboard. Nothing if no program can say it. The clipboard may also have a picture, or be empty.
-priv fn read_clipboard(clipboard: Clipboard) -> Option<str> needs { std.sys.Process } {
+priv fn read_clipboard(clipboard: Clipboard, what: iv.InClipboard) -> Option<str> needs { std.sys.Process } {
     for program in clipboard.programs {
-        let output = std.sys.run_bytes(clipboard_command(program.read), MAX_CLIPBOARD) catch { std.sys.IoError { .. } => continue }
+        let words = match what { .Copied => program.read, .Selected => program.read_selected }
+        let output = std.sys.run_bytes(clipboard_command(words), MAX_CLIPBOARD) catch { std.sys.IoError { .. } => continue }
         if output.status is .Code { code: 0 } { return .Some(std.text.from_utf8_lossy(output.stdout)) }
     }
     .None

@@ -10,6 +10,8 @@ priv const DOUBLE_CLICK: u64 = 500_000_000
 /// How far one step of the wheel scrolls, as in Neovim.
 priv const WHEEL_ROWS: u64 = 3
 priv const WHEEL_COLUMNS: u64 = 6
+/// In a list, each step selects the next item.
+priv const WHEEL_ITEMS: u64 = 1
 /// While somebody holds the mouse above or below a window, its text scrolls this often, in nanoseconds.
 priv const SCROLL_PAUSE: u64 = 50_000_000
 
@@ -37,10 +39,13 @@ priv fn mouse_input(mut screen: Screen, event: terminal.Event, editor: iv.Editor
     }
     if is_drag { return drag_held(mut screen, editor) }
     if kind == terminal.MOUSE_PRESS && button == LEFT { return press_left(mut screen, editor, mods) }
+    if kind == terminal.MOUSE_PRESS { return press_other(screen, editor, button) }
     if is_wheel(kind) { turn_wheel(screen, editor, kind, mods) } else { .None }
 }
 
 priv const LEFT: u8 = 0
+priv const MIDDLE: u8 = 1
+priv const RIGHT: u8 = 2
 
 priv fn is_wheel(kind: u8) -> bool {
     kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN || is_sideways(kind)
@@ -64,14 +69,29 @@ priv fn press_left(mut screen: Screen, editor: iv.Editor, mods: u8) -> Option<iv
     if picture.contents_at(column.to_u64(), row.to_u64()) is .Some(opens) { return .Some(.OpenHelp { target: opens }) }
     match target {
         .Text { window } => {
-            // With Shift, a click selects up to there, as in other programs. Many terminals keep that to themselves.
-            let is_more = mods & terminal.MOD_SHIFT != 0 && window == editor.windows[editor.active].id
-            let action: iv.MouseAction = if is_more { .Drag } else { .Press { clicks: screen.clicks.count } }
+            let keys = iv.HeldKeys {
+                shift: mods & terminal.MOD_SHIFT != 0, goes: mods & terminal.MOD_CTRL != 0, alt: mods & terminal.MOD_ALT != 0
+            }
+            let action = iv.MouseAction.of_click(editor, window, screen.clicks.count, keys)
             .Some(.Mouse { action, window, position: screen.position_in(editor, window)? })
         }
         .StatusLine { window } => .Some(.GoToWindow { window })
-        .Line { .. } | .Nothing => .None
+        .PickerItem { place } => .Some(.PressItem { place, clicks: screen.clicks.count })
+        .MenuItem { place } => .Some(.ChooseInMenu { place })
+        .Line { .. } | .PickerList | .PickerPreview | .Nothing => .None
     }
+}
+
+/// The middle and the right button.
+priv fn press_other(screen: Screen, editor: iv.Editor, button: u8) -> Option<iv.Input> {
+    let .Some(picture) = screen.picture else { return .None }
+    let .Text { window } = picture.target_at(screen.hand.0.to_u64(), screen.hand.1.to_u64()) else { return .None }
+    let action = match button {
+        MIDDLE => iv.MouseAction.Paste
+        RIGHT => iv.MouseAction.OpenMenu
+        _ => return .None
+    }
+    .Some(.Mouse { action, window, position: screen.position_in(editor, window)? })
 }
 
 /// Selecting goes on in the window where it has started, also if the mouse has left it.
@@ -106,12 +126,17 @@ priv fn Screen.position_in(screen: Screen, editor: iv.Editor, id: u64) -> Option
 /// The wheel scrolls the window under the mouse, also if it isn't the active one.
 priv fn turn_wheel(screen: Screen, editor: iv.Editor, kind: u8, mods: u8) -> Option<iv.Input> {
     let .Some(picture) = screen.picture else { return .None }
-    let .Some(index) = picture.window_at(screen.hand.0.to_u64(), screen.hand.1.to_u64()) else { return .None }
-    let window = picture.windows[index].id
+    let direction: iv.Scrolling = if is_back(kind) { .Up } else { .Down }
+    let window = match picture.target_at(screen.hand.0.to_u64(), screen.hand.1.to_u64()) {
+        .Text { window } => window
+        .PickerItem { .. } | .PickerList => return .Some(.ScrollPicker { rows: WHEEL_ITEMS, direction, in_preview: false })
+        .PickerPreview => return .Some(.ScrollPicker { rows: WHEEL_ROWS, direction, in_preview: true })
+        .StatusLine { .. } | .Line { .. } | .MenuItem { .. } | .Nothing => return .None
+    }
     if goes_sideways(kind, mods) {
         return .Some(.ScrollSideways { window, columns: WHEEL_COLUMNS, direction: if is_back(kind) { .Left } else { .Right } })
     }
-    .Some(.Scroll { window, rows: WHEEL_ROWS, direction: if is_back(kind) { .Up } else { .Down } })
+    .Some(.Scroll { window, rows: WHEEL_ROWS, direction })
 }
 
 /// Counts one more click, or starts again if it is somewhere else or too late.

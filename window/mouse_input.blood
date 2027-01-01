@@ -6,7 +6,19 @@ priv const SCROLL_PAUSE_MS: u64 = 50
 /// The text scrolls faster if the mouse is further away. This many rows at a time are enough.
 priv const MOST_ROWS: u64 = 5
 
-priv fn press_left(mut screen: Screen, editor: iv.Editor, has_shift: bool, mut inputs: Vec<iv.Input>) needs { ui.WindowHost } {
+/// Any button goes down. `mods` are the keys that somebody holds.
+priv fn press_button(mut screen: Screen, editor: iv.Editor, button: ui.Button, mods: ui.Mods, mut inputs: Vec<iv.Input>) needs { ui.WindowHost } {
+    let is_mac = std.os.macos()
+    // A Mac knows the right button as Ctrl and a click too. So there, Cmd is the key that goes somewhere.
+    if button == .Left && !(is_mac && mods.ctrl) {
+        press_left(mut screen, editor, iv.HeldKeys { shift: mods.shift, goes: if is_mac { mods.cmd } else { mods.ctrl }, alt: mods.opt }, mut inputs)
+        return
+    }
+    let .Text { window } = target_under_mouse(screen, editor) else { return }
+    add_mouse_input(screen, if button == .Middle { .Paste } else { .OpenMenu }, window, editor, mut inputs)
+}
+
+priv fn press_left(mut screen: Screen, editor: iv.Editor, keys: iv.HeldKeys, mut inputs: Vec<iv.Input>) needs { ui.WindowHost } {
     let target = target_under_mouse(screen, editor)
     screen.mouse.held = target
     if target is .Text { .. } && contents_under_mouse(screen, editor) is .Some(opens) {
@@ -15,12 +27,12 @@ priv fn press_left(mut screen: Screen, editor: iv.Editor, has_shift: bool, mut i
     }
     match target {
         .Text { window } => {
-            // With Shift, a click selects up to there, as in other programs.
-            let is_more = has_shift && window == editor.windows[editor.active].id
-            add_mouse_input(screen, if is_more { .Drag } else { .Press { clicks: screen.mouse.clicks } }, window, editor, mut inputs)
+            add_mouse_input(screen, iv.MouseAction.of_click(editor, window, screen.mouse.clicks, keys), window, editor, mut inputs)
         }
         .StatusLine { window } => inputs.push(.GoToWindow { window })
-        .Line { .. } | .Nothing => {}
+        .PickerItem { place } => inputs.push(.PressItem { place, clicks: screen.mouse.clicks })
+        .MenuItem { place } => inputs.push(.ChooseInMenu { place })
+        .Line { .. } | .PickerList | .PickerPreview | .Nothing => {}
     }
 }
 
@@ -51,6 +63,16 @@ priv fn past_edge_of(screen: Screen, window: u64, look: Look) -> Option<(iv.Scro
     shown.past_edge(((screen.mouse.y - look.top) / look.font.line_height).floor().to_i64())
 }
 
+/// The wheel over the picker: a list moves by items, and the preview by rows.
+priv fn turn_wheel_on_picker(mut screen: Screen, points: f64, in_preview: bool, mut inputs: Vec<iv.Input>) {
+    if screen.mouse.picker_wheel * points < 0.0 { screen.mouse.picker_wheel = 0.0 }
+    screen.mouse.picker_wheel += points
+    let rows = (screen.mouse.picker_wheel.abs() / screen.font.line_height).to_u64()
+    if rows == 0 { return }
+    inputs.push(.ScrollPicker { rows, direction: if points < 0.0 { .Up } else { .Down }, in_preview })
+    screen.mouse.picker_wheel = 0.0
+}
+
 /// Two fingers send small steps. They count together until they are as wide as a column.
 priv fn turn_wheel_sideways(mut screen: Screen, window: u64, points: f64, mut inputs: Vec<iv.Input>) {
     // Turning back starts again.
@@ -69,7 +91,9 @@ priv fn show_what_mouse_does(mut screen: Screen, editor: iv.Editor) needs { ui.W
     let _ = screen.window.set_cursor(match target {
         .Line { .. } => ui.PointerCursor.ResizeEW
         .StatusLine { window } if editor.has_window_below(window) => ui.PointerCursor.ResizeNS
-        .Text { .. } | .StatusLine { .. } | .Nothing => ui.PointerCursor.Default
+        .Text { .. } | .StatusLine { .. } | .PickerItem { .. } | .PickerList | .PickerPreview | .MenuItem { .. } | .Nothing => {
+            ui.PointerCursor.Default
+        }
     })
 }
 
@@ -77,10 +101,6 @@ priv fn target_under_mouse(screen: Screen, editor: iv.Editor) -> view.Target nee
     if !editor.options.mouse { return .Nothing }
     let .Some(picture) = screen.picture else { return .Nothing }
     target_under(screen.mouse, picture, look_of(screen, editor))
-}
-
-priv fn window_under_mouse(screen: Screen, editor: iv.Editor) -> Option<u64> needs { ui.WindowHost } {
-    if target_under_mouse(screen, editor) is .Text { window } { .Some(window) } else { .None }
 }
 
 priv fn contents_under_mouse(screen: Screen, editor: iv.Editor) -> Option<str> needs { ui.WindowHost } {

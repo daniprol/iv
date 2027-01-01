@@ -5,7 +5,9 @@ import time
 from session import Session
 
 LEFT = 0
+RIGHT = 2
 MOVED = 32
+WHEEL_DOWN = 65
 
 
 def mouse(column, row, button=LEFT, is_down=True):
@@ -70,3 +72,35 @@ def test_d_and_a_click(iv, folder):
     session.type(":wq\r")
     assert session.exit_code() == 0
     assert (folder / "a.txt").read_text() == "three\n"
+
+
+def test_the_menu_of_the_right_button(iv, folder):
+    """With the keys next to what they do. A click on a line of it does that."""
+    (folder / "a.txt").write_text("one two\nthree\n")
+    session = Session(iv, ["a.txt"], folder)
+    session.wait_for("NORMAL")
+    session.type(mouse(5, 1) * 2 + mouse(5, 1, RIGHT))
+    session.wait_for("Cut")
+    row, line = next((row, line) for row, line in enumerate(session.screen.lines(), 1) if "Cut" in line)
+    session.type(mouse(line.find("Cut") + 1, row))
+    session.wait_for("NORMAL")
+    session.type(":wq\r")
+    assert session.exit_code() == 0
+    assert (folder / "a.txt").read_text() == "one \nthree\n"
+
+
+def test_two_clicks_open_a_file_in_the_picker(iv, folder):
+    """And the wheel goes through the list."""
+    for name in ["a.txt", "b.txt", "c.txt"]:
+        (folder / name).write_text(f"this is {name}\n")
+    session = Session(iv, [], folder, rows=30, columns=120)
+    session.wait_for("NORMAL")
+    session.type("\x10.txt")
+    session.wait_for("this is a.txt")
+    row, line = next((row, line) for row, line in enumerate(session.screen.lines(), 1) if "│ a.txt" in line)
+    session.type(mouse(line.find("a.txt") + 1, row, WHEEL_DOWN))
+    session.wait_for("this is b.txt")
+    session.type(mouse(line.find("a.txt") + 1, row + 2) * 2)
+    session.wait_for("NORMAL  c.txt")
+    session.type(":q\r")
+    assert session.exit_code() == 0

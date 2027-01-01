@@ -1,4 +1,4 @@
-<!-- search: split, vsplit, pane, side by side, window, <C-w>, ctrl-w, resize, close, layout -->
+<!-- search: split, vsplit, pane, side by side, window, <C-w>, ctrl-w, resize, drag border, mouse, close, layout -->
 # Several windows
 
 See two files, or two places of one file, at the same time.
@@ -51,6 +51,7 @@ iv.opt.splitright = true
 | `Ctrl-W >`, `Ctrl-W <` | Wider, narrower |
 | `Ctrl-W _`, `Ctrl-W \|` | As high as possible, as wide as possible |
 | `Ctrl-W =` | All windows equally large |
+| Drag the line between two windows, or a status line | Gives one more room, and the other less |
 | `Ctrl-W H` `J` `K` `L` | Moves the window to that edge of the screen |
 | `Ctrl-W x` | Exchanges this window and the next one |
 | `Ctrl-W r`, `Ctrl-W R` | Moves all windows of this row or column by one place, or back |

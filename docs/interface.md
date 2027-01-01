@@ -109,6 +109,16 @@ The list is in `iv/language/completion_box.blood`.
 - The list only opens when there is something in it, and doesn't get narrower until the word changes. Never "Loading" in a box: that would cover text to say nothing.
 - The first row is not selected on its own. Enter starts a new line until somebody has chosen a row, so iv never types something that nobody asked for.
 
+## The menu of the right button
+
+Its code is in `iv/menu.blood`.
+
+- It opens below the click and starts in the same column, so what it is about stays visible. What was selected stays selected.
+- At most 8 items, each with its key at the right edge, in `.Comment`. The key is what people should take with them. An item without a key needs a key first.
+- Only what works here: nothing is gray. Without a language server, there is no `Go to definition`.
+- No lines between groups and no menus inside of menus. Something longer is a list in the picker.
+- Nothing opens because the mouse passes over it.
+
 ## Problems in the code
 
 ```
