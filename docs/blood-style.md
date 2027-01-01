@@ -113,6 +113,7 @@ All of these are from Blood 0.0.30.
 | Use a `linear struct` of ours in a `fork` | `worker_violation` | Give the `fork` the channels themselves |
 | Compare with constants in a `match` | `unsupported_pattern`, if the constant comes from another one | A list and a loop, or `if` |
 | Take a pair apart in a closure, `{ (a, b) => .. }` | `syntax_error` | `{ pair => pair.0 }` |
+| Take fields out of a struct with `let edit.Buffer { id, .. } = buffer` | `privacy_violation`, if any other field is `priv` | `buffer.id` |
 | Use `.map` on an `Option` | `convention_mismatch` | `{ move value => .. }`, since it gives the value away |
 | Search in an `if`: `if list.find { x => .. } is .Some(y)` | `syntax_error` | Parentheses: `list.find({ x => .. })` |
 | Save a file that may not exist yet | `std.sys.Fs.write` makes it readable only for its owner | `write_durable` for a new file, `write` for an old one |

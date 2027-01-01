@@ -1,0 +1,62 @@
+/// What the plugin knows about each open file.
+namespace git_signs
+
+priv struct State {
+    files: Vec<File> = []
+    /// What people have asked for and Git is working on, by the number of the job.
+    actions: Map<u64, RunningAction> = Map.new()
+}
+
+/// An open file.
+priv struct File {
+    buffer: u64
+    path: str
+    /// The line ends of the file, and the like. The version in the index usually has the same.
+    format: edit.FileFormat
+    /// Where the index is. Nothing until we know it, or if the file isn't in a repository.
+    index: Option<str> = .None
+    question: Option<Question> = .None
+    /// Nothing until we know it, or if Git doesn't know the file.
+    staged: Option<Staged> = .None
+    hunks: Vec<Hunk> = []
+    /// The revision of the buffer that `hunks` are about. Nothing until iv has compared the text for the first time.
+    revision: Option<u64> = .None
+    /// Somebody has run a command before we knew enough for it.
+    waiting: Option<Action> = .None
+}
+
+/// The version of a file that is in the index.
+priv struct Staged {
+    /// The name that Git has for this content.
+    hash: str
+    /// As it is in Git, maybe with `\r\n`.
+    text: str
+}
+
+/// What we have asked Git about a file. Only the answer to the last question counts.
+priv struct Question { job: u64, about: About }
+
+priv enum About {
+    Index
+    Version
+    /// `hash` is the name of the version.
+    Text { hash: str }
+}
+
+priv fn file_of(state: State, buffer: u64) -> Option<u64> { state.files.find_index { file => file.buffer == buffer } }
+
+/// The name of a file as Git wants to hear it. We run Git in the folder of the file.
+priv fn name_in_git(file: File) -> str { iv.short_name(file.path) }
+
+/// Nothing means the folder where iv was started.
+priv fn folder_of(file: File) -> Option<str> {
+    let folder = std.path.parent(file.path) catch { std.NotFound { .. } => return .None }
+    if folder.is_empty() { .None } else { .Some(folder) }
+}
+
+priv fn has_new_path(state: State, editor: iv.Editor, buffer: u64) -> bool {
+    let .Some(index) = editor.index_of(buffer) else { return false }
+    let .Some(i) = file_of(state, buffer) else { return true }
+    editor.buffers[index].path != .Some(state.files[i].path.clone())
+}
+

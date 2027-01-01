@@ -1,0 +1,53 @@
+/// What we say to Git, and how we read its answers.
+namespace git_signs
+
+/// Runs Git in the folder of a file. The options at the start make sure that settings of a repository, which may come
+/// from somebody else, can't start other programs, and that a name such as `*.txt` only means the file with this name.
+priv fn git(file: File, arguments: Vec<str>, move input: str = "") -> iv.Program {
+    let all: Vec<str> = ["-c", "core.fsmonitor=false", "--no-pager", "--literal-pathspecs"]
+    for argument in arguments { all.push(argument.clone()) }
+    iv.Program { name: "git", arguments: all, folder: folder_of(file), input }
+}
+
+priv fn find_index(file: File) -> iv.Program {
+    git(file, ["rev-parse", "--path-format=absolute", "--git-path", "index"])
+}
+
+priv fn find_version(file: File) -> iv.Program { git(file, ["ls-files", "--stage", "-z", "--", name_in_git(file)]) }
+
+/// The answer to `find_version` is `100644 4cb29ea38f70 0<Tab>notes.txt`: the permissions, the name of the content, and
+/// a number that is only 0 if there is no conflict. Nothing if Git doesn't know the file, or if it isn't a normal one.
+priv fn staged_hash(answer: str) -> Option<str> {
+    let parts = (answer.split("\t").get_cloned(0) ?? "").split(" ")
+    if parts.len() != 3 || !parts[0].starts_with("100") || parts[2] != "0" { return .None }
+    .Some(parts[1].clone())
+}
+
+priv fn read_version(file: File, hash: str) -> iv.Program { git(file, ["cat-file", "blob", hash.clone()]) }
+
+/// Changes only the index, and not the file. Git refuses it if the version there isn't the one that we know.
+priv fn stage(file: File, old: str, new: str) -> iv.Program {
+    let name = name_in_git(file)
+    let patch = diff.format_unified(old, new, "a/$name", "b/$name", 3)
+    git(file, ["apply", "--cached", "--whitespace=nowarn", "-"], std.text.from_utf8_lossy(patch))
+}
+
+/// Asks for the commit of a line, also if the text isn't saved. Lines count from 0.
+priv fn find_commit(file: File, line: u64, move text: str) -> iv.Program {
+    let range = "${line + 1},${line + 1}"
+    let program = git(file, ["blame", "--porcelain", "--no-textconv", "-L", range, "--contents", "-", "--", name_in_git(file)], text)
+    // This looks at the whole history of the file.
+    program.time_limit_ms = 60_000
+    program
+}
+
+/// The answer to `find_commit` starts with the name of the commit. It is all zeros if the line isn't in one yet.
+priv fn commit_of(answer: str) -> Option<str> {
+    let hash = answer.split(" ").get_cloned(0) ?? ""
+    if hash.replace("0", "").is_empty() { .None } else { .Some(hash) }
+}
+
+/// The answer starts with a line for the title. After it comes the message.
+priv fn read_commit(file: File, hash: str) -> iv.Program {
+    git(file, ["show", "--no-patch", "--no-show-signature", "--date=short", "--format=%h %aN, %ar (%ad)%n%B", hash.clone()])
+}

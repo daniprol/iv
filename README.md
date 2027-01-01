@@ -37,6 +37,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `workers` | Files, on another thread |
 | `term` | The terminal |
 | `app` | The program, which puts them together |
+| `plugins` | Plugins in Blood that come with iv, such as the Git signs |
 
 - [docs/rfc.md](docs/rfc.md): how iv is built, and why
 - [docs/plan.md](docs/plan.md): what gets built, in which order

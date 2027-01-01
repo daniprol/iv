@@ -1,0 +1,119 @@
+/// What the plugin knows about each open file, and how it finds that out.
+///
+/// For each file we ask Git three questions, one after the other: where is the index, which version of the file is in
+/// there, and what does that version say. Then iv compares it with the text, and goes on with that after every edit.
+///
+/// The index is the file where Git keeps the versions that are staged. When it changes, because somebody has staged or
+/// committed something, we ask the last two questions again.
+namespace git_signs
+
+/// Starts from the beginning with a file. Its old signs stay until we know more.
+priv fn look_up(mut state: State, mut editor: iv.Editor, buffer: u64) {
+    forget(mut state, mut editor, buffer)
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let .Some(path) = editor.buffers[index].path.clone() else { return }
+    // Git only compares UTF-8 and the like, and what comes back from it has to be a text.
+    if editor.buffers[index].format.encoding != .Utf8 || editor.buffers[index].read_only {
+        remove_signs(mut editor, buffer)
+        return
+    }
+    let file = File { buffer, path, format: editor.buffers[index].format }
+    ask(mut file, mut editor, .Index)
+    state.files.push(move file)
+}
+
+priv fn forget(mut state: State, mut editor: iv.Editor, buffer: u64) {
+    let .Some(i) = file_of(state, buffer) else { return }
+    if state.files[i].index is .Some(path) { editor.unwatch(path) }
+    state.files.retain { file => file.buffer != buffer }
+}
+
+priv fn remove_signs(mut editor: iv.Editor, buffer: u64) {
+    editor.stop_comparing(buffer, NAME)
+    editor.remove_signs(buffer, NAME)
+}
+
+/// The index has changed, so maybe there is another version of some files.
+priv fn look_again(mut state: State, mut editor: iv.Editor, index: str) {
+    for file in mut state.files {
+        if file.index == .Some(index.clone()) { ask(mut file, mut editor, .Version) }
+    }
+}
+
+priv fn ask(mut file: File, mut editor: iv.Editor, move about: About) {
+    let program = match about {
+        .Index => find_index(file)
+        .Version => find_version(file)
+        .Text { hash } => read_version(file, hash)
+    }
+    file.question = .Some(Question { job: editor.start_job(.Run { program }), about })
+}
+
+priv fn continue_looking_up(mut state: State, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    for file in mut state.files {
+        let .Some(Question { job: expected, about }) = std.mem.take(mut file.question) else { continue }
+        if expected != job {
+            file.question = .Some(Question { job: expected, about })
+            continue
+        }
+        // Git isn't installed, or the file isn't in a repository. That's normal, so we don't say anything.
+        let answer = if result is .Ran { exit_code: 0, output, .. } { output.clone() } else { "" }
+        match about {
+            .Index => take_index(mut file, mut editor, answer.trim())
+            .Version => take_version(mut file, mut editor, answer)
+            .Text { hash } => take_text(mut file, mut editor, hash, answer)
+        }
+    }
+}
+
+priv fn take_index(mut file: File, mut editor: iv.Editor, path: str) {
+    if path.is_empty() {
+        give_up(mut file, mut editor)
+        return
+    }
+    file.index = .Some(path.clone())
+    editor.watch(path)
+    ask(mut file, mut editor, .Version)
+}
+
+priv fn take_version(mut file: File, mut editor: iv.Editor, answer: str) {
+    let .Some(hash) = staged_hash(answer) else {
+        give_up(mut file, mut editor)
+        return
+    }
+    if file.staged is .Some(staged) && staged.hash == hash { return }
+    ask(mut file, mut editor, .Text { hash })
+}
+
+priv fn take_text(mut file: File, mut editor: iv.Editor, hash: str, text: str) {
+    // For Git, a file with a zero byte isn't text.
+    if text.contains("\0") {
+        give_up(mut file, mut editor)
+        return
+    }
+    file.staged = .Some(Staged { hash: hash.clone(), text: text.clone() })
+    // This makes room for the signs at once, and not when somebody types the first change.
+    if editor.sign_columns(file.buffer) == 0 { editor.set_signs(file.buffer, NAME, []) }
+    editor.compare(file.buffer, NAME, as_in_buffer(text, file.format))
+}
+
+/// Git doesn't know this file, or no longer.
+priv fn give_up(mut file: File, mut editor: iv.Editor) {
+    file.staged = .None
+    file.hunks.clear()
+    file.revision = .None
+    remove_signs(mut editor, file.buffer)
+    if std.mem.take(mut file.waiting) is .Some(_) { editor.message = UNKNOWN_FILE }
+}
+
+/// iv has compared the text. Shows its signs, and does what had to wait for this.
+priv fn show(mut state: State, mut editor: iv.Editor, buffer: u64, differences: Vec<iv.Difference>) {
+    let .Some(i) = file_of(state, buffer) else { return }
+    let .Some(index) = editor.index_of(buffer) else { return }
+    if state.files[i].staged is .None { return }
+    let hunks = hunks_of(differences, editor.buffers[index].text)
+    state.files[i].revision = .Some(editor.buffers[index].revision)
+    editor.set_signs(buffer, NAME, signs_of(hunks, editor.buffers[index].text))
+    state.files[i].hunks = move hunks
+    if std.mem.take(mut state.files[i].waiting) is .Some(action) { do_action(mut state, mut editor, i, action) }
+}

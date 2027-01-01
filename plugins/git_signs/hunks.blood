@@ -1,0 +1,135 @@
+/// Hunks: places where the text is different from the version in the index.
+namespace git_signs
+
+@derive(Copy)
+priv struct Hunk {
+    lines: iv.Difference
+    /// The position where its first line starts, for commands that come before we hear of the latest edit.
+    start: u64
+}
+
+@derive(Copy)
+priv enum Direction { Next, Previous }
+
+priv fn hunks_of(differences: Vec<iv.Difference>, text: edit.Text) -> Vec<Hunk> {
+    differences.map { lines => Hunk { lines, start: text.line_start(shown_line(lines)) } }
+}
+
+/// The line that has the sign, and where the cursor goes. Deleted lines have their sign next to the line before them.
+priv fn shown_line(lines: iv.Difference) -> u64 {
+    if lines.new_count == 0 { std.u64.saturating_sub(lines.new_line, 1) } else { lines.new_line }
+}
+
+priv fn signs_of(hunks: Vec<Hunk>, text: edit.Text) -> Vec<iv.Sign> {
+    hunks.map { hunk =>
+        let iv.Difference { new_line, new_count, old_count, .. } = hunk.lines
+        if new_count == 0 {
+            // Before the first line, there is no line for the sign, so it is at the top of the first one.
+            return iv.Sign { start: hunk.start, end: hunk.start, text: if new_line == 0 { "▔" } else { "▁" }, tone: .Removed }
+        }
+        let end = text.line_start(new_line + new_count)
+        // Two signs with different shapes, for everybody who can't tell the colours apart.
+        if old_count == 0 { return iv.Sign { start: hunk.start, end, text: "┃", tone: .Added } }
+        iv.Sign { start: hunk.start, end, text: "┇", tone: .Changed }
+    }
+}
+
+/// The hunks in the lines that the selections touch. A cursor is a selection in one line.
+priv fn touched(hunks: Vec<Hunk>, text: edit.Text, selections: edit.Selections) -> Vec<Hunk> {
+    hunks.filter { hunk =>
+        let iv.Difference { new_line, new_count, .. } = hunk.lines
+        // Somebody who has just deleted lines is on the line after them.
+        let last = if new_count == 0 { new_line } else { new_line + new_count - 1 }
+        selections.all.find_index({ selection =>
+            text.line_at(selection.start()) <= last && text.line_at(selection.end()) >= shown_line(hunk.lines)
+        }) is .Some(_)
+    }
+}
+
+/// The position of the next or previous hunk, and its number. Goes on at the other end of the text.
+priv fn neighbour(starts: Vec<u64>, text: edit.Text, position: u64, direction: Direction) -> Option<(u64, u64)> {
+    if starts.is_empty() { return .None }
+    let line = text.line_at(position)
+    let last = starts.len() - 1
+    let found = match direction {
+        .Next => starts.find_index({ start => text.line_at(start) > line }) ?? 0
+        .Previous => {
+            // How many start before this line.
+            let before = starts.filter({ start => text.line_at(start) < line }).len()
+            if before == 0 { last } else { before - 1 }
+        }
+    }
+    .Some((starts[found], found))
+}
+
+/// The text of the index as iv would show it, if it were the file.
+priv fn as_in_buffer(staged: str, format: edit.FileFormat) -> str {
+    let (_, text) = split_byte_order_mark(staged, format)
+    if format.line_ends == .Windows { text.replace("\r\n", "\n") } else { text }
+}
+
+/// The other way around: the text as iv would save it.
+priv fn as_in_file(text: edit.Text, format: edit.FileFormat) -> str {
+    let mark = if format.byte_order_mark { "\u{feff}" } else { "" }
+    let lines = if format.line_ends == .Windows { text.to_str().replace("\n", "\r\n") } else { text.to_str() }
+    "$mark$lines"
+}
+
+/// The mark at the start of some files, or nothing, and the rest. iv doesn't show the mark.
+priv fn split_byte_order_mark(staged: str, format: edit.FileFormat) -> (str, str) {
+    let mark = "\u{feff}"
+    if !format.byte_order_mark || !staged.starts_with(mark) { return ("", staged.clone()) }
+    let rest = staged[mark.len()..staged.len()].clone()
+    (mark, rest)
+}
+
+/// The lines from `first` on, with their line ends.
+priv fn lines_of(text: edit.Text, first: u64, count: u64) -> str {
+    text.slice(text.line_start(first), text.line_start(first + count))
+}
+
+/// The edit that puts the old lines back.
+priv fn restoring(hunks: Vec<Hunk>, old: edit.Text, text: edit.Text) -> edit.Edit {
+    let changes: Vec<edit.Change> = []
+    for hunk in hunks {
+        let iv.Difference { old_line, old_count, new_line, new_count } = hunk.lines
+        changes.push(edit.Change {
+            start: text.line_start(new_line), end: text.line_start(new_line + new_count)
+            added: lines_of(old, old_line, old_count)
+        })
+    }
+    edit.Edit { changes }
+}
+
+/// The version of the index with these hunks in it, for the next commit. `staged` is as it is in Git.
+priv fn with_hunks(staged: str, format: edit.FileFormat, hunks: Vec<Hunk>, text: edit.Text) -> str {
+    let (mark, rest) = split_byte_order_mark(staged, format)
+    let old = edit.Text.from_str(rest)
+    // With its option `autocrlf`, Git has `\n` where the file has `\r\n`.
+    let has_windows_lines = format.line_ends == .Windows && staged.contains("\r\n")
+    let changes: Vec<edit.Change> = []
+    for hunk in hunks {
+        let iv.Difference { old_line, old_count, new_line, new_count } = hunk.lines
+        let added = lines_of(text, new_line, new_count)
+        if has_windows_lines { added = added.replace("\n", "\r\n") }
+        changes.push(edit.Change { start: old.line_start(old_line), end: old.line_start(old_line + old_count), added })
+    }
+    let _ = old.apply(edit.Edit { changes })
+    "$mark${old.to_str()}"
+}
+
+/// The old lines with a `-` and the new ones with a `+`, as Git shows them.
+priv fn preview(hunk: Hunk, old: edit.Text, text: edit.Text) -> iv.FloatingBox {
+    let iv.Difference { old_line, old_count, new_line, new_count } = hunk.lines
+    let box = iv.FloatingBox { name: NAME, lines: [], anchor: .Cursor, closes_on_key: true }
+    add_lines(mut box, "-", lines_of(old, old_line, old_count), .Removed)
+    add_lines(mut box, "+", lines_of(text, new_line, new_count), .Added)
+    box
+}
+
+priv fn add_lines(mut box: iv.FloatingBox, sign: str, lines: str, tone: iv.Tone) {
+    for line in lines.lines() {
+        box.highlights.push(iv.Highlight { line: box.lines.len(), start: 0, end: line.len() + 1, tone })
+        box.lines.push("$sign$line")
+    }
+}

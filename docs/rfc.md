@@ -71,6 +71,7 @@ programs, and the compiler checks that.
 | `workers` | Files, programs, search, diffs, parsing | `edit`, `iv` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
+| `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
 
 Two more come later, because they are walls too: `parser` (the only package with C code, for Tree-sitter) and `lsp` (the
