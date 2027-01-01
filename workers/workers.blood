@@ -5,16 +5,9 @@
 /// the same time.
 namespace workers
 
-/// How often we look whether another program has changed a file, in nanoseconds: every second.
-///
-/// The system could tell us at once, but not for files on a network, and looking at a few files costs nothing.
-priv const LOOK_FOR_CHANGES: u64 = 1_000_000_000
-
 /// Passes on everything that the editor asks for, and leaves the list empty.
 pub fn submit(mut requests: Vec<iv.Request>, to_workers: std.sync.Channel<iv.Request>) {
     for request in move std.mem.take(mut requests) {
-        // No worker keeps a copy of the text yet.
-        if request is .Edited { .. } { continue }
         // It only fails after the channel is closed, and then nobody waits for a reply any more.
         let _ = to_workers.try_send(move request)
     }
@@ -34,8 +27,12 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 /// This thread only hands the work out. One other thread deals with the files of all buffers, in the order of the
 /// requests, so that nothing overtakes a save. Each job gets a thread of its own, since a program may run for a
 /// long time. At the end, we wait for the files, and stop programs that still run.
-pub fn work(to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ())
-    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+///
+/// Recovery files go to the folder `recovery_folder`. Without one, there are none.
+pub fn work(
+    to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+    recovery_folder: Option<str>, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let for_files = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_files)
     // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
@@ -45,7 +42,7 @@ pub fn work(to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Cha
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
     scope {
-        let files = fork { work_on_files(for_files, from_workers, wake) }
+        let files = fork { look_after_files(for_files, from_workers, recovery_folder, wake) }
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         while next_request(to_workers) is .Some(request) {
@@ -63,37 +60,6 @@ pub fn work(to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Cha
         std.tasks.Task.join_ok(move files)
         stopped.with { mut stopped => stopped.everything = true }
         jobs.drain_with { move job => std.tasks.Task.join_ok(move job) }
-    }
-}
-
-/// Deals with the files of all buffers. When there is nothing to do, it looks for changes by other programs.
-priv fn work_on_files(requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ())
-    needs { std.sys.Fs } {
-    let files = Files {}
-    while true {
-        match requests.recv_timeout(LOOK_FOR_CHANGES) {
-            .Ok(request) => answer(mut files, request, from_workers, wake)
-            .Err(.Timeout) => for change in move changed_files(mut files) { reply(change, from_workers, wake) }
-            .Err(.Closed) => return
-        }
-    }
-}
-
-priv fn answer(
-    mut files: Files, request: iv.Request, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
-) needs { std.sys.Fs } {
-    match request {
-        .ReadFile { buffer, path } => {
-            if read_first_part(buffer, path) is .Some(first) { reply(first, from_workers, wake) }
-            reply(read_file(mut files, buffer, path), from_workers, wake)
-        }
-        .WriteFile { buffer, revision, path, text, format, replace } => {
-            reply(write_file(mut files, buffer, revision, path, text, format, replace), from_workers, wake)
-        }
-        .Closed { buffer } => forget_file(mut files, buffer)
-        .Edited { .. } => {}
-        // `work` deals with these.
-        .StartJob { .. } | .StopJob { .. } => {}
     }
 }
 

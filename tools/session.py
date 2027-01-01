@@ -4,6 +4,7 @@ import fcntl
 import os
 import pty
 import select
+import signal
 import struct
 import termios
 import time
@@ -27,6 +28,7 @@ class Session:
         environment = {
             "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TERM": "xterm-256color",
             "HOME": str(folder), "XDG_CONFIG_HOME": str(folder),
+            "XDG_STATE_HOME": os.path.join(folder, "state"),
         }
         self.started = time.perf_counter()
         self.process, self.terminal = pty.fork()
@@ -78,11 +80,22 @@ class Session:
             pass
         while not self._has_ended():
             if time.perf_counter() > end:
-                self.signal(9)
+                self.signal(signal.SIGKILL)
                 raise AssertionError(f"The program did not quit. The screen:\n{self.picture()}")
             time.sleep(0.001)
         os.close(self.terminal)
         return os.waitstatus_to_exitcode(self._exit)
+
+    def crash(self):
+        """Ends the program without a chance to do anything."""
+        self.signal(signal.SIGKILL)
+        os.waitpid(self.process, 0)
+        os.close(self.terminal)
+
+    def close_terminal(self):
+        """Closes the window that the program runs in."""
+        os.close(self.terminal)
+        os.waitpid(self.process, 0)
 
     def _has_ended(self):
         process, self._exit, self.usage = os.wait4(self.process, os.WNOHANG)

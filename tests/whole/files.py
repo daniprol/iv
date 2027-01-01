@@ -1,6 +1,7 @@
 """Files as people have them: other encodings, large ones, and some that other programs change."""
 
 import os
+import time
 
 from session import Session
 
@@ -61,3 +62,55 @@ def test_opens_large_files(iv, folder):
     session.wait_for("LAST")
     session.type(":q!\r")
     assert session.exit_code() == 0
+
+
+def recovery_files(folder):
+    return [file for file in (folder / "state/iv/recovery").glob("*/*") if file.name != "lock"]
+
+
+def wait_until(condition, seconds=5):
+    end = time.perf_counter() + seconds
+    while not condition():
+        assert time.perf_counter() < end, "It did not happen."
+        time.sleep(0.02)
+
+
+def test_brings_text_back_after_a_crash(iv, folder):
+    """Kills iv, and closes its terminal. Both times the text is there again, with and without a file."""
+    file = folder / "a.txt"
+    file.write_text("one\n")
+    for arguments in [[str(file)], []]:
+        for end in [Session.crash, Session.close_terminal]:
+            session = Session(iv, arguments, folder)
+            session.wait_for("one" if arguments else "[no name]")
+            session.type("iFIRST ")
+            wait_until(lambda: recovery_files(folder))
+            session.type("SECOND ")
+            session.wait_for("SECOND")
+            if end is Session.crash:
+                # A crash may take what was typed in the last second.
+                wait_until(lambda: recovery_files(folder)[0].read_text().count("added") == len("SECOND "))
+            end(session)
+            session = Session(iv, arguments, folder)
+            session.wait_for("wasn't saved when iv crashed")
+            session.type(":recover\r")
+            session.wait_for("FIRST SECOND")
+            session.type(":q!\r")
+            assert session.exit_code() == 0
+            assert recovery_files(folder) == []
+    assert file.read_text() == "one\n"
+
+
+def test_leaves_no_recovery_files(iv, folder):
+    """Not after saving, and a quick change never makes one."""
+    file = folder / "a.txt"
+    file.write_text("one")
+    session = Session(iv, [str(file)], folder)
+    session.wait_for("one")
+    session.type("ix\x1b")
+    wait_until(lambda: recovery_files(folder))
+    session.type(":w\r")
+    wait_until(lambda: recovery_files(folder) == [])
+    session.type(":q\r")
+    assert session.exit_code() == 0
+    assert list((folder / "state/iv/recovery").iterdir()) == []
