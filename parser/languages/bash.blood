@@ -1,6 +1,90 @@
-/// Shell scripts.
+/// Shell scripts, also for other shells than Bash.
 namespace parser
 
 priv fn bash() -> Language needs { TreeSitter } {
-    Language { name: "bash", grammar: TreeSitter.bash() }
+    Language {
+        name: "bash", grammar: TreeSitter.bash()
+        colours: BASH_COLOURS, folds: BASH_FOLDS, inside: BASH_INSIDE, objects: BASH_OBJECTS
+    }
 }
+
+priv const BASH_COLOURS: str = r##"
+["\"" (string_content) (raw_string) (ansi_c_string) (heredoc_start) (heredoc_body) (heredoc_end)] @string
+[(regex) (extglob_pattern)] @string
+[(number) (file_descriptor)] @number
+(comment) @comment
+
+[
+  "!" "&" "&&" "|" "|&" "||" "<" ">" ">>" "<<" "<<-" "<<<" ">&" "<&" "&>" "&>>" ">|"
+  "=" "+=" "-=" "*=" "/=" "==" "!=" "=~" "<=" ">=" "+" "-" "*" "/" "**" "++" "--" ".."
+  (test_operator)
+] @operator
+(expansion operator: _ @operator)
+["(" ")" "((" "))" "[" "]" "[[" "]]" "{" "}" "$" "${" "$(" "$((" "<(" ">(" "`" ";" ";;" ";&" ";;&" ","] @punctuation
+[
+  "case" "declare" "do" "done" "elif" "else" "esac" "export" "fi" "for" "function" "if" "in" "local" "readonly" "select"
+  "then" "typeset" "unset" "unsetenv" "until" "while"
+] @keyword
+
+; `NAME=value` is how settings are written, so names look like keys do elsewhere.
+(variable_name) @property
+((variable_name) @variable.parameter (#any-of? @variable.parameter "0" "1" "2" "3" "4" "5" "6" "7" "8" "9"))
+(special_variable_name) @variable.builtin
+
+((command argument: (word) @attribute) (#match? @attribute "^-"))
+(declaration_command (word) @attribute)
+(command_name) @function
+((command_name) @keyword
+  (#any-of? @keyword "break" "continue" "eval" "exec" "exit" "return" "set" "shift" "source" "trap" "."))
+(function_definition name: (word) @function)
+"##
+
+priv const BASH_FOLDS: str = r##"
+[
+  (function_definition) (compound_statement) (subshell)
+  (if_statement) (elif_clause) (else_clause) (case_statement) (case_item)
+  (for_statement) (c_style_for_statement) (while_statement)
+  (array) (command) (command_substitution) (string) (raw_string) (heredoc_redirect)
+] @fold
+"##
+
+priv const BASH_INSIDE: str = r##"
+; The word that ends a text often says what it is: `<<JSON`. Quotes around it mean that `$` is nothing special.
+(heredoc_redirect (heredoc_body) @injection.content (heredoc_end) @_end
+  (#eq? @_end "JSON") (#set! injection.language "json"))
+(heredoc_redirect (heredoc_body) @injection.content (heredoc_end) @_end
+  (#eq? @_end "HTML") (#set! injection.language "html"))
+(heredoc_redirect (heredoc_body) @injection.content (heredoc_end) @_end
+  (#any-of? @_end "YAML" "YML") (#set! injection.language "yaml"))
+(heredoc_redirect (heredoc_body) @injection.content (heredoc_end) @_end
+  (#eq? @_end "TOML") (#set! injection.language "toml"))
+(heredoc_redirect (heredoc_body) @injection.content (heredoc_end) @_end
+  (#any-of? @_end "PY" "PYTHON") (#set! injection.language "python"))
+(heredoc_redirect (heredoc_body) @injection.content (heredoc_end) @_end
+  (#eq? @_end "LUA") (#set! injection.language "lua"))
+"##
+
+priv const BASH_OBJECTS: str = r##"
+(function_definition body: (_) @function.inner) @function.outer
+
+(command argument: (_) @parameter.inner @parameter.outer)
+(array (_) @parameter.inner @parameter.outer)
+
+(command) @call.outer
+(command name: (_) . argument: (_) @call.inner (_)? @call.inner .)
+
+[(if_statement) (case_statement)] @conditional.outer
+; The commands after `then` have no node of their own, so this goes from the first to the last. They end where another
+; branch starts, which isn't a command.
+(if_statement "then" . (_) @conditional.inner . ["fi" (elif_clause) (else_clause)])
+((if_statement "then" . (_) @conditional.inner (_) @conditional.inner . ["fi" (elif_clause) (else_clause)])
+  (#not-match? @conditional.inner "^(elif|else)\\s"))
+(elif_clause "then" . (_) @conditional.inner (_)? @conditional.inner .)
+(else_clause . (_) @conditional.inner (_)? @conditional.inner .)
+(case_item ")" . (_) @conditional.inner (_)? @conditional.inner .)
+
+[(for_statement) (c_style_for_statement) (while_statement)] @loop.outer
+(do_group . (_) @loop.inner (_)? @loop.inner .)
+
+(comment) @comment.outer
+"##
