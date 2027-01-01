@@ -1,0 +1,157 @@
+/// What `*`, `#`, `gn` and the like take from the text: the word at the cursor, what is selected, or a match.
+namespace vim
+
+/// The word at the cursor, or the next one in its line. Without any, the row of other characters there.
+priv fn word_to_search(text: edit.Text, position: u64) -> Option<(u64, u64)> {
+    let line_end = text.line_end(text.line_at(position))
+    let at = position
+    while at < line_end && (kind_at(text, at, false) is .Blank | .Punctuation) { at = text.next(at) }
+    if at < line_end {
+        let start = at
+        while is_same_word(text, start) { start = text.previous(start) }
+        return .Some((start, end_of_kind(text, start, line_end, false)))
+    }
+    at = position
+    while at < line_end && kind_at(text, at, false) == .Blank { at = text.next(at) }
+    if at == line_end { return .None }
+    while is_same_word(text, at) { at = text.previous(at) }
+    let end = at
+    while end < line_end && kind_at(text, end, false) != .Blank { end = text.next(end) }
+    .Some((at, end))
+}
+
+/// Whether the character before `position` is of the same kind as the one there.
+priv fn is_same_word(text: edit.Text, position: u64) -> bool {
+    position > 0 && kind_at(text, text.previous(position), false) == kind_at(text, position, false)
+}
+
+/// The pattern that finds this word. `whole` means: not inside another one.
+priv fn pattern_of_word(text: edit.Text, word: (u64, u64), backward: bool, whole: bool) -> str {
+    let (start, end) = word
+    let pattern = literal(text.slice(start, end), backward)
+    // `\<` and `\>` only match next to a letter.
+    let is_word = !(kind_at(text, start, false) is .Punctuation)
+    if whole && is_word { "\\<$pattern\\>" } else { pattern }
+}
+
+/// A pattern that finds exactly this text.
+priv fn literal(text: str, backward: bool) -> str {
+    let special = if backward { "?/.*~[^$\\" } else { "/.*~[^$\\" }
+    let all = ""
+    for scalar in std.text.chars(text) {
+        let character = std.text.from_scalar(scalar)
+        if character == "\n" {
+            all.push("\\n")
+            continue
+        }
+        if special.contains(character) { all.push("\\") }
+        all.push(character)
+    }
+    all
+}
+
+/// For operators, as in `cgn`.
+priv fn search_objects() -> Vec<Word> {
+    let about = "The match of the last search at the cursor, or the next one. `cgn` changes it, and then `.` the one after it."
+    let about_before = "The match of the last search at the cursor, or the one before."
+    [
+        object("gn", about, { text, selection, ask => area_of_match(text, match_near(text, selection.head, ask, true, false)) })
+        object("gN", about_before, { text, selection, ask => area_of_match(text, match_near(text, selection.head, ask, false, false)) })
+    ]
+}
+
+/// For the Visual modes.
+priv fn selected_search_actions() -> Vec<Word> {
+    [
+        action("*", "Searches forward for the selected text.", Action { once: true, run: { mut state, mut buffer, command =>
+            search_selected(mut state, mut buffer, command, false)
+        } })
+        action("#", "Searches backward for the selected text.", Action { once: true, run: { mut state, mut buffer, command =>
+            search_selected(mut state, mut buffer, command, true)
+        } })
+    ]
+}
+
+/// The same without an operator. They select it.
+priv fn search_actions() -> Vec<Word> {
+    [
+        action("gn", "Selects the match of the last search at the cursor, or the next one.", Action { run: { mut state, mut buffer, command =>
+            select_match(mut state, buffer, command, true)
+        } })
+        action("gN", "Selects the match of the last search at the cursor, or the one before.", Action { run: { mut state, mut buffer, command =>
+            select_match(mut state, buffer, command, false)
+        } })
+    ]
+}
+
+/// `*` and `#` in Visual mode: looks for exactly the selected text, and ends the mode.
+priv fn search_selected(mut state: State, mut buffer: edit.Buffer, command: Command, backward: bool) -> Outcome {
+    let text = buffer.text
+    let edit.Selection { anchor, head } = state.cursors.all[state.cursors.main]
+    let area = area_of_selection(state, text, state.cursors.all[state.cursors.main])
+    let selected = content_of(text, area, state.options.tabstop).text
+    // The newline at the end of whole lines isn't a part of what to look for.
+    if selected.ends_with("\n") { selected = selected[0..selected.len() - 1].clone() }
+    leave_visual(mut state, buffer)
+    if selected.is_empty() { return .Failed }
+    // In `\V`, only the backslash means something.
+    let pattern = "\\V${selected.replace("\\", "\\\\").replace("\n", "\\n")}"
+    state.history.add(.Search, pattern)
+    remember_search(mut state, LastSearch { pattern, backward, is_word: true })
+    // Backward, the first match is the selected text itself.
+    let count = (command.count ?? 1) + (if backward && head > anchor { 1 } else { 0 })
+    let again = read_command(vim.keys("n"), false) catch { Unfinished { .. } | NoCommand { .. } => return .Failed }
+    again.count = .Some(count)
+    run_search(mut state, mut buffer, again)
+}
+
+priv fn area_of_match(text: edit.Text, found: Option<patterns.Found>) -> Option<Area> {
+    let .Some(patterns.Found { start, end, .. }) = found else { return .None }
+    // An empty match counts as the character that it is at, as in Visual mode.
+    .Some(characters(start, if start == end { std.num.min(text_end(text), text.next(start)) } else { end }))
+}
+
+/// The match at `position`, or else the next one or the one before. `skips` leaves out the one at `position`.
+priv fn match_near(text: edit.Text, position: u64, ask: Ask, forward: bool, skips: bool) -> Option<patterns.Found> {
+    if ask.searches.is_empty() { return .None }
+    let SearchStep { pattern, wraps, .. } = ask.searches[0]
+    let look = Look { pattern: pattern.clone(), around: ask.around.clone(), backward: !forward, wraps }
+    if skips { return find_nth(text, look, position, ask.times) }
+    let near = if forward { first_ending_after(text, look, position) } else { last_starting_at(text, look, position) }
+    let found = near ?? { return .None }
+    if ask.times == 1 { .Some(found) } else { find_nth(text, look, found.start, ask.times - 1) }
+}
+
+priv fn first_ending_after(text: edit.Text, look: Look, position: u64) -> Option<patterns.Found> {
+    let line = text.line_at(position)
+    // One from a line above can go on until here.
+    if last_up_to(text, Look { most: PART, ..look.clone() }, line) is .Some(above) && above.end > position { return .Some(above.clone()) }
+    for found in move look.pattern.in_line(text, line, look.around) { if found.end > position { return .Some(found) } }
+    let next = first_from_line(text, look, line + 1)
+    if next is .None && look.wraps { first_from_line(text, look, 0) } else { next }
+}
+
+priv fn last_starting_at(text: edit.Text, look: Look, position: u64) -> Option<patterns.Found> {
+    let line = text.line_at(position)
+    let last: Option<patterns.Found> = .None
+    for found in move look.pattern.in_line(text, line, look.around) { if found.start <= position { last = .Some(found) } }
+    if last is .None { last = last_up_to(text, look, line) }
+    if last is .None && look.wraps { last_up_to(text, look, shown_lines(text)) } else { last }
+}
+
+/// If something is selected already, the cursor goes on, and the other end stays.
+priv fn select_match(mut state: State, buffer: edit.Buffer, command: Command, forward: bool) -> Outcome {
+    let text = buffer.text
+    let edit.Selection { anchor, head } = state.cursors.all[state.current]
+    let was_visual = state.mode.is_visual()
+    // At the upper end of a selection, `gn` makes the selection smaller, and goes to where the next match starts.
+    let is_upper_end = was_visual && head < anchor
+    let from = if !was_visual || (forward && is_upper_end) { head } else if forward { text.next(head) } else { text.previous(head) }
+    let found = match_near(text, from, ask(state, buffer, command), forward, forward && is_upper_end) ?? { return .Failed }
+    let last = end_of_match(text, found)
+    let goes_to_end = forward && !is_upper_end
+    let (first_end, other_end) = if goes_to_end { (last, found.start) } else { (found.start, last) }
+    state.cursors.all[state.current] = edit.Selection { anchor: if was_visual { anchor } else { other_end }, head: first_end }
+    state.mode = .Visual
+    .Done
+}

@@ -9,6 +9,8 @@ pub struct Span {
     pub text: str
     pub tone: iv.Tone
     pub is_selected: bool = false
+    /// What a search has found has a colour behind it.
+    pub found: Found = Found.No
     /// There is a wavy line in this colour under the text, because something is wrong with it.
     pub underline: Option<iv.Tone> = .None
 }
@@ -65,12 +67,14 @@ priv fn rows_with(
     }
     let code = editor.code_highlights(window, lines)
     let problems = editor.problem_parts(window.buffer, lines)
+    let matches = editor.vim.shown_matches(text, lines, if is_active(editor, window) { window.selections.head() } else { std.u64.MAX })
     let first_row = window.top_row
     for i in 0..lines.len() {
         if rows.len() == most { break }
         let highlights = code.get_cloned(i) ?? []
         let wrong = problems.get_cloned(i) ?? []
-        let shown = Line.read(editor, window, text, lines[i], move highlights, move wrong, mut ruler, measure)
+        let found = matches.get_cloned(i) ?? []
+        let shown = Line.read(editor, window, text, lines[i], move highlights, move wrong, move found, mut ruler, measure)
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
@@ -88,15 +92,17 @@ priv struct Line {
     position: u64
     shown: vim.ShownLine
     starts: Vec<vim.RowStart>
-    selected: Vec<Selected>
+    selected: Vec<Selected> = []
     /// What its parts mean, for the colours.
-    highlights: Vec<iv.Highlight>
-    problems: Vec<iv.ProblemPart>
+    highlights: Vec<iv.Highlight> = []
+    problems: Vec<iv.ProblemPart> = []
+    /// What a search has found in it, from left to right.
+    matches: Vec<vim.ShownMatch> = []
 }
 
 priv fn Line.read(
     editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, move highlights: Vec<iv.Highlight>,
-    move problems: Vec<iv.ProblemPart>, mut ruler: vim.Ruler, measure: str -> f64,
+    move problems: Vec<iv.ProblemPart>, move matches: Vec<vim.ShownMatch>, mut ruler: vim.Ruler, measure: str -> f64,
 ) -> Line {
     let shown = ruler.line(text, number)
     let starts = window.row_starts(text, number, mut ruler, measure)
@@ -105,7 +111,7 @@ priv fn Line.read(
     } else {
         []
     }
-    Line { number, position: text.line_start(number), shown, starts, selected, highlights, problems }
+    Line { number, position: text.line_start(number), shown, starts, selected, highlights, problems, matches }
 }
 
 /// Only the active window shows cursors and selections.
@@ -141,7 +147,7 @@ priv fn Line.row(
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
     let characters = place_characters(line.shown, start, end, hidden, edges, ruler, measure)
-    add_spans(mut row, line.shown.content, line.selected, line.highlights, line.problems, characters, ruler)
+    add_spans(mut row, line, characters, ruler)
     add_hints(mut row, line, characters, measure)
     let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
     if is_last && is_selected(line.selected, end) && after < edges.right {
@@ -265,35 +271,37 @@ priv fn add_hints(mut row: Row, line: Line, characters: Vec<Placed>, measure: st
 }
 
 /// Joins characters that look the same. The highlights are in the order of the line, and don't overlap.
-priv fn add_spans(
-    mut row: Row, line: str, selected: Vec<Selected>, highlights: Vec<iv.Highlight>, problems: Vec<iv.ProblemPart>,
-    characters: Vec<Placed>, ruler: vim.Ruler,
-) {
+priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: vim.Ruler) {
+    let highlights = line.highlights
     // Where the next character would be if it simply followed the text of the last span.
     let next_x: Option<f64> = .None
-    // Both lists go from left to right, so the search for a tone goes on where it has stopped.
+    // All these lists go from left to right, so the search in each goes on where it has stopped.
     let next_highlight: u64 = 0
+    let next_match: u64 = 0
     let sweep = ProblemSweep {}
     for character in characters {
         if character.kind == .Hint { continue }
-        let original = line[character.at..character.end].clone()
+        let original = line.shown.content[character.at..character.end].clone()
         while next_highlight < highlights.len() && highlights[next_highlight].end <= character.at { next_highlight += 1 }
         let (text, tone) = match character.kind {
             .Letter => (original, tone_of(highlights, next_highlight, character.at))
             .Space | .Hint => (" ".repeat((character.width / ruler.column()).round().to_u64()), iv.Tone.Plain)
             .Hidden => (vim.hidden_text(original), iv.Tone.Control)
         }
-        let ProblemLook { underline, is_pale } = look_of_next(mut sweep, problems, character.at, character.end)
+        let ProblemLook { underline, is_pale } = look_of_next(mut sweep, line.problems, character.at, character.end)
         if is_pale { tone = .Hint }
-        let is_selected = is_selected(selected, character.at)
+        let is_selected = is_selected(line.selected, character.at)
+        let position = line.position + character.at
+        while next_match < line.matches.len() && line.matches[next_match].end <= position { next_match += 1 }
+        let found = found_at(line.matches, next_match, position)
         let last = row.spans.len()
         // With letters of different widths, a tab is not as wide as some number of spaces.
         let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
         let looks_same = follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected
-        if looks_same && row.spans[last - 1].underline == underline {
+        if looks_same && row.spans[last - 1].underline == underline && row.spans[last - 1].found == found {
             row.spans[last - 1].text.push(text)
         } else {
-            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, underline })
+            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, found, underline })
         }
         let text_width = if character.kind == .Space { text.len().to_f64() * ruler.column() } else { character.width }
         next_x = .Some(character.x + text_width)
