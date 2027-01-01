@@ -1,47 +1,176 @@
-/// Normal mode: every key is a command.
+/// Normal and Visual mode: waits until a command is complete, and runs it at every cursor.
 namespace vim
 
-priv fn press_in_normal(mut state: State, key: Key, buffer: edit.Buffer, mut selections: edit.Selections) -> Outcome {
-    if is_window_key(state.pending, key) {
-        state.pending.push(key.clone())
-        if state.pending.len() == 1 && starts_window_keys(key) { return .Pending }
-        return .Window { keys: written(std.mem.take(mut state.pending)), count: .None }
+priv fn press_in_normal(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
+    let was_visual = state.mode.is_visual()
+    // While a count is typed, `<Del>` takes its last digit back.
+    if key.name == "Delete" && !state.pending.is_empty() && digit(state.pending[state.pending.len() - 1]) is .Some(_) {
+        state.pending.truncate(state.pending.len() - 1)
+        return .Pending
     }
-    if key.ctrl || key.alt { return .Unknown }
-    if motion_for(key.name) is .Some(motion) {
-        move_cursors(buffer.text, mut selections, motion.target)
-        return .Done
-    }
-    match key.name {
-        "i" => state.mode = .Insert
-        ":" => {
-            state.command_line = ""
-            state.mode = .CommandLine
+    state.pending.push(key.clone())
+    let command = read_command(state.pending, was_visual) catch {
+        Unfinished { after_operator } => {
+            if after_operator { state.mode = .OperatorPending }
+            return .Pending
         }
-        "Escape" => {
-            state.pending.clear()
-            // The mouse starts Visual mode.
+        NoCommand { .. } => {
+            let typed = std.mem.take(mut state.pending)
+            if state.mode == .OperatorPending { state.mode = .Normal }
+            // Escape in the middle of a command forgets it, and alone it ends Visual mode.
+            if !is_escape(key) { return .Unknown }
+            if was_visual && typed.len() == 1 { leave_visual(mut state, buffer) }
+            return .Done
+        }
+    }
+    let typed = std.mem.take(mut state.pending)
+    if state.mode == .OperatorPending { state.mode = .Normal }
+    remember_command(mut state, command, typed, was_visual)
+    let outcome = run_command(mut state, mut buffer, command)
+    if state.mode.is_visual() && !was_visual { state.repeat.visual = move typed }
+    for next in command.rest { let _ = press_key(mut state, next, mut buffer) }
+    outcome
+}
+
+priv fn is_escape(key: Key) -> bool { key.written() is "<Esc>" | "<C-[>" | "<C-c>" }
+
+priv fn run_command(mut state: State, mut buffer: edit.Buffer, typed: Command) -> Outcome {
+    let .Some(command) = filled_in(state, buffer.text, typed) else { return .Failed }
+    if command.word.means is .Action(action) && action.once {
+        let run = action.run
+        return run(mut state, mut buffer, command).clone()
+    }
+    // Not `command`, because that is an `f` too after `;`.
+    if typed.word.keys is "f" | "t" | "F" | "T" {
+        state.last_find = .Some(Find { keys: typed.word.keys.clone(), character: command.character.clone() })
+    }
+    if command.word.means is .Window { return .Window { keys: written(command.keys), count: command.count } }
+    for_each_cursor(mut state, mut buffer) { mut state, mut buffer => run_at_cursor(mut state, mut buffer, command) }
+}
+
+priv fn run_at_cursor(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    match command.word.means {
+        .Action(action) => {
+            let run = action.run
+            run(mut state, mut buffer, command).clone()
+        }
+        .Motion(motion) => run_motion(mut state, mut buffer, motion, command)
+        .Object(object) => run_object(mut state, mut buffer, object, command)
+        .Lines => {
+            let .Some(last) = line_below(buffer.text, cursor(state), (command.count ?? 1) - 1) else { return .Failed }
+            operate(mut state, mut buffer, whole_lines(buffer.text, cursor(state), buffer.text.line_start(last)), command)
+        }
+        // In Visual mode. In Normal mode, an operator always comes with another word.
+        .Operator(operator) => {
+            let area = selected_area(state, buffer.text)
             state.mode = .Normal
-            move_cursors(buffer.text, mut selections, { _, head => head })
+            let run = operator.run
+            run(mut state, mut buffer, area, command).clone()
         }
-        _ => return .Unknown
+        // `read_command` has put the long keys in the place of short ones, and the others are not for here.
+        .Short(_) | .InsertMove(_) | .Window => .Unknown
     }
+}
+
+priv fn run_motion(mut state: State, mut buffer: edit.Buffer, motion: Motion, command: Command) -> Outcome {
+    let from = cursor(state)
+    let to = motion.to
+    let .Some(target) = to(buffer.text, from, ask(state, buffer, command)) else { return .Failed }
+    if command.operator is .Some(_) {
+        let area = area_of_motion(buffer.text, from, target, motion.reach, command)
+        if motion.column == .End && area.shape == .Block { area.to_line_end = true }
+        return operate(mut state, mut buffer, area, command)
+    }
+    let column: Option<Column> = match motion.column {
+        .Here => .None
+        .Same => .Some(column_of(state, buffer.text))
+        .End => .Some(Column.End)
+        .Asked => .Some(Column.Cell((command.count ?? 1) - 1))
+    }
+    if state.mode.is_visual() { place_cursor(mut state, target) } else { move_cursor(mut state, buffer, target) }
+    if column is .Some(kept) { keep_column(mut state, kept) }
     .Done
 }
 
-/// Moves each cursor to the position that `target` answers for its own.
-priv fn move_cursors(text: edit.Text, mut selections: edit.Selections, target: fn(edit.Text, u64) -> u64) {
-    for i in 0..selections.all.len() {
-        selections.all[i] = edit.Selection.cursor(target(text, selections.all[i].head))
+priv fn operate(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    let .Some(operator) = command.operator else { return .Unknown }
+    let run = operator.run
+    // Blood thinks that the answer of a stored function borrows from `state`. The clone makes it ours.
+    run(mut state, mut buffer, area, command).clone()
+}
+
+/// Everything that a motion may want to know.
+priv fn ask(state: State, buffer: edit.Buffer, command: Command) -> Ask {
+    Ask {
+        count: command.count
+        times: command.count ?? 1
+        character: command.character.clone()
+        for_operator: command.operator is .Some(_) || state.mode.is_visual()
+        for_change: command.operator is .Some(operator) && operator.keys == "c"
+        repeats_find: command.repeats_find
+        column: column_of(state, buffer.text)
+        options: state.options
+        view: state.view
+        mark: if command.word.takes == .Character { buffer.marks.get(mark_name(command.character)) } else { .None }
     }
 }
 
-/// Whether `key` belongs to the keys about windows, after those in `pending`.
-priv fn is_window_key(pending: Vec<Key>, key: Key) -> bool {
-    if !pending.is_empty() { return key.name != "Escape" }
-    if starts_window_keys(key) { return true }
-    if key.ctrl { return "eydufbz".contains(key.name) }
-    key.name == "PageUp" || key.name == "PageDown"
+/// Goes to a line, in the column that the cursor was in, or to the first character with the option `startofline`.
+priv fn move_to_line(mut state: State, buffer: edit.Buffer, wanted: u64, column: Column) {
+    let line = std.num.min(wanted, shown_lines(buffer.text) - 1)
+    if state.options.startofline { return move_cursor(mut state, buffer, first_not_blank(buffer.text, line)) }
+    move_cursor(mut state, buffer, place_in_column(buffer.text, line, column, state.options))
+    keep_column(mut state, column)
 }
 
-priv fn starts_window_keys(key: Key) -> bool { key == Key { name: "w", ctrl: true } || key == Key.new("z") }
+/// The last `f`, `t`, `F` or `T`.
+@derive(Eq, Show)
+priv struct Find { keys: str, character: str }
+
+/// Some words depend on what happened before. This puts in their place what they stand for now.
+priv fn filled_in(state: State, text: edit.Text, command: Command) -> Option<Command> {
+    match command.word.keys {
+        ";" | "," => {
+            let .Some(last) = state.last_find else { return .None }
+            let keys = if command.word.keys == ";" { last.keys.clone() } else { opposite(last.keys) }
+            .Some(Command { word: word_named(keys), character: last.character.clone(), repeats_find: true, ..command.clone() })
+        }
+        // With a count, this is a motion over lines.
+        "%" if command.count is .Some(_) => .Some(Command { word: word_named("{count}%"), ..command.clone() })
+        _ => .Some(command.clone())
+    }
+}
+
+priv fn opposite(find: str) -> str {
+    match find {
+        "f" => "F"
+        "F" => "f"
+        "t" => "T"
+        _ => "t"
+    }.clone()
+}
+
+/// The motion with these keys. It has to exist.
+priv fn word_named(keys: str) -> Word {
+    let words = motion_words()
+    words[words.find_index({ word => word.keys == keys }) ?? 0].clone()
+}
+
+/// The column that a cursor aims for, as long as it stays where it was put with it.
+@derive(Copy)
+priv struct KeptColumn { position: u64, column: Column }
+
+priv fn keep_column(mut state: State, column: Column) {
+    let position = cursor(state)
+    state.columns.retain { kept => kept.position != position }
+    state.columns.push(KeptColumn { position, column })
+}
+
+/// The column that the cursor at work aims for. Without one from before, that is where it is.
+priv fn column_of(state: State, text: edit.Text) -> Column {
+    let position = cursor(state)
+    for kept in state.columns { if kept.position == position { return kept.column } }
+    let (first, end) = cells_at(text, position, state.options.tabstop)
+    // In Normal mode, the cursor is shown at the end of a tab.
+    .Cell(if state.mode.is_visual() || state.is_typing() || is_line_end(text, position) || text.byte(position) != '\t' { first } else { end - 1 })
+}

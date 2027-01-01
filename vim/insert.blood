@@ -1,56 +1,226 @@
-/// Insert mode: keys type text, at every cursor.
+/// Insert and Replace mode: how they start, what a key leads to, and how they end.
 namespace vim
 
-priv fn press_in_insert(
-    mut state: State, key: Key, mut buffer: edit.Buffer, mut selections: edit.Selections,
-) -> Outcome {
-    if key.character() is .Some(character) {
-        type_text(character, mut buffer, mut selections)
-        return .Done
-    }
-    if key.ctrl || key.alt { return .Unknown }
-    match key.name {
-        "Escape" => {
-            move_cursors(buffer.text, mut selections, left)
-            state.mode = .Normal
-        }
-        "Enter" => type_text("\n", mut buffer, mut selections)
-        "Tab" => type_text("\t", mut buffer, mut selections)
-        "Backspace" => delete_before(mut buffer, mut selections)
-        "Left" => move_cursors(buffer.text, mut selections, left)
-        "Right" => move_cursors(buffer.text, mut selections, right_while_typing)
-        "Down" => move_cursors(buffer.text, mut selections, down)
-        "Up" => move_cursors(buffer.text, mut selections, up)
-        _ => return .Unknown
-    }
+priv struct Insert {
+    /// How often the text appears in the end, as in `3ix<Esc>`.
+    count: u64 = 1
+    /// `o` and `O` with a count start a line for each time.
+    opens_lines: bool = false
+    /// Keys and text since Insert mode began or a key moved the cursor.
+    keys: Vec<Key> = []
+    text: str = ""
+    /// The blanks before the cursor come from the line above. If nothing is typed after them, they go away again.
+    has_fresh_indent: bool = false
+    /// The indentation that `^ Ctrl-D` took away. The next line gets it back.
+    saved_indent: Option<str> = .None
+    /// The next key that moves the cursor doesn't start a new step for undo.
+    joins_move: bool = false
+    /// A command of Normal mode has just run after `Ctrl-O`. So what comes now is a new change for the command `.`.
+    is_resumed: bool = false
+    /// All cursors but the first are only there for this. `I` and `A` on a block make one for each line.
+    is_block: bool = false
+    /// What Replace mode has typed over, at each cursor. `.None` stands for a character at the end of the line.
+    replaced: Vec<Vec<Option<str>>> = []
+    /// `gR`: a wide character, such as a tab, takes the place of as many others as it covers.
+    keeps_columns: bool = false
+}
+
+/// Insert mode waits while one command of Normal mode runs, after `Ctrl-O`.
+priv struct Pause {
+    mode: Mode
+    keeps_columns: bool
+    /// For each cursor, whether it was behind the last character of its line.
+    at_line_end: Vec<bool>
+}
+
+priv fn start_insert(mut state: State) {
+    state.mode = .Insert
+    state.insert = Insert { is_block: state.insert.is_block && state.current > 0 }
+}
+
+/// The start of `i`, `a` and the like.
+priv fn insert_at(mut state: State, position: u64, command: Command) -> Outcome {
+    place_cursor(mut state, position)
+    start_insert(mut state)
+    state.insert.count = command.count ?? 1
     .Done
 }
 
-/// Types the same text at every cursor. A paste in insert mode does this too.
-pub fn type_text(added: str, mut buffer: edit.Buffer, mut selections: edit.Selections) {
-    let changes: Vec<edit.Change> = []
-    for selection in selections.all {
-        changes.push(edit.Change { start: selection.head, end: selection.head, added: added.clone() })
+priv fn start_replace(mut state: State, command: Command, keeps_columns: bool) -> Outcome {
+    let _ = insert_at(mut state, cursor(state), command)
+    state.insert.keeps_columns = keeps_columns
+    state.mode = .Replace
+    .Done
+}
+
+/// Adds a cursor that types along until Insert mode ends.
+priv fn add_cursor(mut state: State, position: u64) {
+    if position == cursor(state) { return }
+    state.cursors.all.push(edit.Selection.cursor(position))
+    state.insert.is_block = true
+}
+
+priv fn open_line(mut state: State, mut buffer: edit.Buffer, command: Command, side: Side) -> Outcome {
+    let line = buffer.text.line_at(cursor(state))
+    add_line(mut state, mut buffer, line, side)
+    let has_indent = !is_line_start(buffer.text, cursor(state))
+    let _ = insert_at(mut state, cursor(state), command)
+    state.insert.opens_lines = true
+    state.insert.has_fresh_indent = has_indent
+    .Done
+}
+
+/// Adds a line next to line `line`, and puts the cursor into it.
+priv fn add_line(mut state: State, mut buffer: edit.Buffer, line: u64, side: Side) {
+    let indent = indent_for(state, buffer.text, line)
+    let new = if side == .After { line + 1 } else { line }
+    insert_lines(mut state, mut buffer, new, indent)
+    place_cursor(mut state, buffer.text.line_start(new) + indent.len())
+}
+
+priv fn press_in_insert(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
+    remember_typed_key(mut state, key)
+    state.pending.push(key.clone())
+    let reader = Reader { keys: state.pending.clone() }
+    let word = read_word(mut reader, insert_words()) catch {
+        Unfinished { .. } => return .Pending
+        NoCommand { .. } => {
+            state.pending.clear()
+            let .Some(character) = key.character() else { return .Unknown }
+            state.insert.keys.push(key.clone())
+            type_everywhere(mut state, mut buffer, character)
+            return .Done
+        }
     }
-    change(move changes, mut buffer, mut selections)
-}
-
-/// Deletes the character before every cursor. At the start of a line that is the newline.
-priv fn delete_before(mut buffer: edit.Buffer, mut selections: edit.Selections) {
-    let changes: Vec<edit.Change> = []
-    for selection in selections.all {
-        let start = buffer.text.previous(selection.head)
-        if start < selection.head { changes.push(edit.Change { start, end: selection.head, added: "" }) }
+    let argument = read_argument(mut reader, word) catch {
+        Unfinished { .. } => return .Pending
+        NoCommand { .. } => {
+            state.pending.clear()
+            return .Unknown
+        }
     }
-    if !changes.is_empty() { change(move changes, mut buffer, mut selections) }
+    let typed = std.mem.take(mut state.pending)
+    let rest = typed.slice(reader.at, typed.len())
+    typed.truncate(reader.at)
+    let outcome = run_insert_word(mut state, mut buffer, word, argument, typed)
+    for next in rest {
+        // It was remembered already, as a part of the word.
+        if !state.repeat.is_running { state.repeat.keys.truncate(state.repeat.keys.len() - 1) }
+        let _ = press_key(mut state, next, mut buffer)
+    }
+    outcome
 }
 
-priv fn change(move changes: Vec<edit.Change>, mut buffer: edit.Buffer, mut selections: edit.Selections) {
-    buffer.apply(edit.Edit { changes: move changes }, mut selections)
-    selections.merge()
+/// The command `.` also presses the keys of Insert mode again.
+priv fn remember_typed_key(mut state: State, key: Key) {
+    if state.repeat.is_running { return }
+    if state.insert.is_resumed && state.pending.is_empty() {
+        if key.name == "Escape" { return }
+        state.insert.is_resumed = false
+        state.repeat.keys = vim.keys("i")
+        state.repeat.count = .None
+    }
+    state.repeat.keys.push(key.clone())
 }
 
-/// While typing, the cursor can also stand after the last character of a line.
-priv fn right_while_typing(text: edit.Text, position: u64) -> u64 {
-    if position == text.line_end(text.line_at(position)) { position } else { text.next(position) }
+priv fn run_insert_word(mut state: State, mut buffer: edit.Buffer, word: Word, argument: str, typed: Vec<Key>) -> Outcome {
+    if word.means is .InsertMove(to) { return move_while_typing(mut state, mut buffer, word, to) }
+    if word.means is .Window { return .Window { keys: written(typed), count: .None } }
+    let .Action(action) = word.means else { return .Unknown }
+    let command = Command { word: word.clone(), character: argument.clone(), keys: typed.clone() }
+    let run = action.run
+    if action.once { return run(mut state, mut buffer, command).clone() }
+    state.insert.keys.append_cloned(typed)
+    let had_fresh_indent = state.insert.has_fresh_indent
+    state.insert.has_fresh_indent = false
+    for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        // Only the key Enter wants to know.
+        if word.keys == "<CR>" { state.insert.has_fresh_indent = had_fresh_indent }
+        run(mut state, mut buffer, command).clone()
+    }
+}
+
+/// Escape.
+priv fn end_insert(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    repeat_insert(mut state, mut buffer)
+    if state.insert.has_fresh_indent { remove_fresh_indent(mut state, mut buffer) }
+    if !state.insert.is_resumed { remember_typed(mut state.registers, state.insert.text) }
+    if state.insert.is_block {
+        state.cursors = edit.Selections.one(state.cursors.all[0].head)
+        state.insert.is_block = false
+    }
+    buffer.marks.set("^", state.cursors.head())
+    for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        state.mode = .Normal
+        leave_typing_place(mut state, buffer)
+        .Done
+    }
+}
+
+/// Goes from between two characters to the one before.
+priv fn leave_typing_place(mut state: State, buffer: edit.Buffer) {
+    let head = cursor(state)
+    move_cursor(mut state, buffer, if is_line_start(buffer.text, head) { head } else { buffer.text.previous(head) })
+}
+
+/// Types everything again as often as the count says.
+priv fn repeat_insert(mut state: State, mut buffer: edit.Buffer) {
+    let keys = state.insert.keys.clone()
+    let count = state.insert.count
+    state.insert.count = 1
+    for _i in 1..count {
+        if state.insert.opens_lines {
+            let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+                add_line(mut state, mut buffer, buffer.text.line_at(cursor(state)), .After)
+                .Done
+            }
+        }
+        let text = state.insert.text.clone()
+        let _ = press_again(mut state, mut buffer, keys)
+        state.insert.text = move text
+    }
+}
+
+priv fn remove_fresh_indent(mut state: State, mut buffer: edit.Buffer) {
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let head = cursor(state)
+        let start = buffer.text.line_start(buffer.text.line_at(head))
+        if start < head && is_line_end(buffer.text, head) && is_in_indent(buffer.text, head) {
+            apply(mut state, mut buffer, edit.Edit.delete(start, head))
+        }
+        .Done
+    }
+}
+
+/// `Ctrl-O`: the next command runs in Normal mode, and then Insert mode goes on.
+priv fn pause_insert(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    // For the command `.`, this is where the text ends.
+    if !state.repeat.is_running && !state.insert.is_resumed {
+        state.repeat.keys.truncate(state.repeat.keys.len() - 1)
+        state.repeat.keys.push(Key.new("Escape"))
+    }
+    remember_typed(mut state.registers, state.insert.text)
+    buffer.end_step()
+    let at_line_end = state.cursors.all.map { cursor => is_line_end(buffer.text, cursor.head) }
+    state.pause = .Some(Pause { mode: state.mode, keeps_columns: state.insert.keeps_columns, at_line_end })
+    for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        state.mode = .Normal
+        move_cursor(mut state, buffer, cursor(state))
+        .Done
+    }
+}
+
+/// Goes back to Insert mode after the command.
+priv fn resume_insert(mut state: State, mut buffer: edit.Buffer, pause: Pause) {
+    state.pause = .None
+    buffer.end_step()
+    state.insert = Insert { is_resumed: true, keeps_columns: pause.keeps_columns }
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let head = cursor(state)
+        let was_at_end = state.current < pause.at_line_end.len() && pause.at_line_end[state.current]
+        let wants_end = was_at_end || column_of(state, buffer.text) == .End
+        state.mode = pause.mode
+        if wants_end && head == last_character(buffer.text, head) { place_cursor(mut state, after_character(buffer.text, head)) }
+        .Done
+    }
 }

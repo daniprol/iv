@@ -1,0 +1,165 @@
+/// The part of the text that an operator works on, and how motions become one.
+namespace vim
+
+@derive(Copy)
+priv struct Area {
+    shape: Shape
+    /// For whole lines, `start` is where the first one starts, and `end` is after the last one's newline.
+    /// For a block, they are the two corners, and both characters belong to it.
+    start: u64
+    end: u64
+    /// A block that goes to the end of each line, however long. That is what `$` does.
+    to_line_end: bool = false
+    /// Only characters were asked for, but they are all there is on these lines. Then the cursor goes to the
+    /// first character after them, and doesn't stay in its column.
+    became_lines: bool = false
+    /// Where the cursor goes, unless the operator has a better idea.
+    cursor: u64
+}
+
+priv fn characters(start: u64, end: u64) -> Area { Area { shape: .Characters, start, end, cursor: start } }
+
+/// Whole lines, from the one with `first` to the one with `last`.
+priv fn whole_lines(text: edit.Text, first: u64, last: u64) -> Area {
+    let end = text.line_end(text.line_at(last))
+    Area { shape: .Lines, start: text.line_start(text.line_at(first)), end: text.next(end), cursor: first }
+}
+
+/// One line of a block: what it covers there.
+@derive(Copy)
+priv struct Row {
+    start: u64
+    end: u64
+    /// How many cells of a tab stick out on the left and on the right, if the block cuts through one.
+    before: u64 = 0
+    after: u64 = 0
+    /// The line ends before the block starts.
+    is_short: bool = false
+}
+
+/// What an operator gets after a motion `from` one place `to` another.
+priv fn area_of_motion(text: edit.Text, from: u64, to: u64, usual_reach: Reach, command: Command) -> Area {
+    let start = std.num.min(from, to)
+    let end = std.num.max(from, to)
+    let reach: Reach = match command.forced {
+        .None => usual_reach
+        .Some(.Lines) => .Lines
+        .Some(.Block) => return Area { shape: .Block, start, end, cursor: start }
+        // `v` also switches between with and without the character at the end.
+        .Some(.Characters) => if usual_reach == .Exclusive || usual_reach == .Exact { .Inclusive } else { .Exclusive }
+    }
+    match reach {
+        .Lines => whole_lines(text, start, end)
+        .Inclusive => whole_lines_if_deleted(text, characters(start, after_character(text, end)), command)
+        .Exact => characters(start, end)
+        .Exclusive => {
+            let crosses_lines = text.line_at(start) < text.line_at(end)
+            if !crosses_lines || !is_line_start(text, end) {
+                return whole_lines_if_deleted(text, characters(start, end), command)
+            }
+            // `d}` at the start of a paragraph deletes its lines, and elsewhere it leaves the last newline alone.
+            if is_in_indent(text, start) { return Area { became_lines: true, ..whole_lines(text, start, text.previous(end)) } }
+            whole_lines_if_deleted(text, characters(start, text.previous(end)), command)
+        }
+    }
+}
+
+/// `d` over several lines with nothing but blanks around what it deletes takes the lines as a whole.
+priv fn whole_lines_if_deleted(text: edit.Text, move area: Area, command: Command) -> Area {
+    let is_delete = command.operator is .Some(operator) && operator.takes_whole_lines
+    if !is_delete || text.line_at(area.start) == text.line_at(area.end) { return area }
+    let rest = text.slice(area.end, text.line_end(text.line_at(area.end)))
+    if indent_length(rest) < rest.len() || !is_in_indent(text, area.start) { return area }
+    whole_lines(text, area.start, area.end)
+}
+
+/// Whether there is nothing but blanks before `position` in its line.
+priv fn is_in_indent(text: edit.Text, position: u64) -> bool {
+    let start = text.line_start(text.line_at(position))
+    let before = text.slice(start, position)
+    indent_length(before) == before.len()
+}
+
+/// The place after the character at `position`, but never past the end of the line.
+priv fn after_character(text: edit.Text, position: u64) -> u64 {
+    if is_line_end(text, position) { position } else { text.next(position) }
+}
+
+/// The rows of a block, from top to bottom.
+priv fn rows_of(text: edit.Text, area: Area, tabstop: u64) -> Vec<Row> {
+    let (start_left, start_right) = cells_at(text, area.start, tabstop)
+    let (end_left, end_right) = cells_at(text, area.end, tabstop)
+    let left = std.num.min(start_left, end_left)
+    let right = std.num.max(start_right, end_right)
+    let all: Vec<Row> = []
+    for line in text.line_at(area.start)..=text.line_at(area.end) {
+        all.push(row_of(text, line, left, if area.to_line_end { std.u64.MAX } else { right }, tabstop))
+    }
+    all
+}
+
+/// What the cells from `left` up to `right` cover in one line.
+priv fn row_of(text: edit.Text, line: u64, left: u64, right: u64, tabstop: u64) -> Row {
+    let line_start = text.line_start(line)
+    let content = text.line(line)
+    let start = byte_at_cell(content, left, tabstop)
+    if start == content.len() {
+        return Row { start: line_start + start, end: line_start + start, is_short: true }
+    }
+    let end = byte_at_cell(content, right, tabstop)
+    // A tab that the block only covers in part belongs to it, and the rest of it becomes spaces.
+    let before = left - cells(content[0..start], tabstop)
+    let after: u64 = 0
+    if end < content.len() {
+        let end_cell = cells(content[0..end], tabstop)
+        if end_cell < right {
+            end = std.text.next_grapheme(content, end)
+            after = cells(content[0..end], tabstop) - right
+        }
+    }
+    Row { start: line_start + start, end: line_start + end, before, after }
+}
+
+/// The text of an area, as it goes into a register.
+priv fn text_of(text: edit.Text, area: Area, tabstop: u64) -> str {
+    match area.shape {
+        .Characters => text.slice(area.start, area.end)
+        .Lines => {
+            let all = text.slice(area.start, area.end)
+            if all.ends_with("\n") { all[0..all.len() - 1].clone() } else { all }
+        }
+        .Block => std.text.join(rows_of(text, area, tabstop).map { row => text_of_row(text, row, tabstop) }, "\n")
+    }
+}
+
+/// A tab that is cut becomes as many spaces as are inside the block.
+priv fn text_of_row(text: edit.Text, row: Row, tabstop: u64) -> str {
+    if row.before == 0 && row.after == 0 { return text.slice(row.start, row.end) }
+    let line = text.line_at(row.start)
+    let first = cells(text.slice(text.line_start(line), row.start), tabstop)
+    let all = ""
+    let cell = first
+    let at = row.start
+    while at < row.end {
+        let next = text.next(at)
+        let character = text.slice(at, next)
+        let width = width_of(character, cell, tabstop)
+        let cut_left = if at == row.start { row.before } else { 0 }
+        let cut_right = if next == row.end { row.after } else { 0 }
+        if cut_left + cut_right > 0 {
+            all.push(" ".repeat(width - cut_left - cut_right))
+        } else {
+            all.push(character)
+        }
+        cell += width
+        at = next
+    }
+    all
+}
+
+/// How wide a block is, which is as wide as its widest row.
+pub fn block_width(text: str, tabstop: u64 = 8) -> u64 {
+    let width: u64 = 0
+    for row in text.split("\n") { width = std.num.max(width, cells(row, tabstop)) }
+    width
+}

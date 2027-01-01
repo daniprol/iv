@@ -1,0 +1,137 @@
+/// Places in a text that many commands ask for. Positions are bytes, cells are columns on the screen.
+namespace vim
+
+/// Like `line_count`, but without the empty line after the last newline. Vim doesn't show that one.
+pub fn shown_lines(text: edit.Text) -> u64 {
+    let count = text.line_count()
+    if count > 1 && text.line_start(count - 1) == text.len() { count - 1 } else { count }
+}
+
+priv fn ends_with_newline(text: edit.Text) -> bool { text.len() > 0 && text.byte(text.len() - 1) == '\n' }
+
+/// The end of the last line that Vim shows.
+priv fn text_end(text: edit.Text) -> u64 { text.line_end(shown_lines(text) - 1) }
+
+/// The line `count` lines further down, or the last one. Nothing if this is the last one already.
+priv fn line_below(text: edit.Text, position: u64, count: u64) -> Option<u64> {
+    let line = text.line_at(position)
+    let last = shown_lines(text) - 1
+    if line == last && count > 0 { return .None }
+    .Some(std.num.min(line + count, last))
+}
+
+priv fn is_line_start(text: edit.Text, position: u64) -> bool { text.line_start(text.line_at(position)) == position }
+
+priv fn is_line_end(text: edit.Text, position: u64) -> bool { text.line_end(text.line_at(position)) == position }
+
+/// The last character of the line at `position`. In an empty line, the start of the line.
+priv fn last_character(text: edit.Text, position: u64) -> u64 {
+    let line = text.line_at(position)
+    let end = text.line_end(line)
+    if end == text.line_start(line) { end } else { text.previous(end) }
+}
+
+/// The first character of a line that is not blank, or its last one if all are.
+priv fn first_not_blank(text: edit.Text, line: u64) -> u64 {
+    let start = text.line_start(line)
+    std.num.min(start + indent_length(text.line(line)), last_character(text, start))
+}
+
+/// How many bytes of a line are its indentation.
+priv fn indent_length(line: str) -> u64 {
+    std.text.skip_bytes(line, 0) { byte => byte == ' ' || byte == '\t' }
+}
+
+/// How wide one visible character is, when it starts at `cell`. A tab goes on to the next tab stop.
+priv fn width_of(character: str, cell: u64, tabstop: u64) -> u64 {
+    if character == "\t" { return tabstop - cell % tabstop }
+    // Shown as `^A`.
+    if character.byte(0) < 32 || character.byte(0) == 127 { return 2 }
+    std.text.grapheme_width(character)
+}
+
+/// How many cells a text takes, if it starts at the left.
+priv fn cells(line: str, tabstop: u64) -> u64 {
+    let cell: u64 = 0
+    let at: u64 = 0
+    while at < line.len() {
+        let next = std.text.next_grapheme(line, at)
+        cell += width_of(line[at..next], cell, tabstop)
+        at = next
+    }
+    cell
+}
+
+/// The character of a line that is shown at `cell`, or the last one if the line is shorter.
+priv fn position_at_cell(text: edit.Text, line: u64, cell: u64, tabstop: u64) -> u64 {
+    let start = text.line_start(line)
+    let found = byte_at_cell(text.line(line), cell, tabstop)
+    std.num.min(start + found, last_character(text, start))
+}
+
+/// The same inside one line. Answers the length of the line if it is shorter.
+priv fn byte_at_cell(line: str, cell: u64, tabstop: u64) -> u64 {
+    let reached: u64 = 0
+    let at: u64 = 0
+    while at < line.len() {
+        let next = std.text.next_grapheme(line, at)
+        reached += width_of(line[at..next], reached, tabstop)
+        if reached > cell { return at }
+        at = next
+    }
+    at
+}
+
+/// The first cell of the character at `position`, and the cell after it.
+priv fn cells_at(text: edit.Text, position: u64, tabstop: u64) -> (u64, u64) {
+    let start = text.line_start(text.line_at(position))
+    let first = cells(text.slice(start, position), tabstop)
+    let end = if is_line_end(text, position) { first + 1 } else {
+        first + width_of(text.slice(position, text.next(position)), first, tabstop)
+    }
+    (first, end)
+}
+
+/// How much of the text to look at in one go. Slices of this size cost little in a large file.
+priv const PART: u64 = 65536
+
+/// The first place from `start` on where the text has `wanted`.
+priv fn find_text(text: edit.Text, wanted: str, start: u64) -> Option<u64> {
+    let at = start
+    while at < text.len() {
+        let end = part_end(text, at)
+        // A little more than one part, for what lies across the end of it.
+        let part = text.slice(at, part_end_near(text, std.num.min(end + wanted.len() - 1, text.len())))
+        if (try part.find(wanted)).ok() is .Some(i) { return .Some(at + i) }
+        at = end
+    }
+    .None
+}
+
+/// The last place where the text has `wanted`, all of it before `end`.
+priv fn find_text_before(text: edit.Text, wanted: str, end: u64) -> Option<u64> {
+    let at = end
+    while at > 0 {
+        let start = part_start(text, at)
+        let part = text.slice(start, part_end_near(text, std.num.min(at + wanted.len() - 1, end)))
+        if (try part.rfind(wanted)).ok() is .Some(i) { return .Some(start + i) }
+        at = start
+    }
+    .None
+}
+
+/// Where a part ends that starts at `start`, but not inside a character.
+priv fn part_end(text: edit.Text, start: u64) -> u64 { part_end_near(text, std.num.min(start + PART, text.len())) }
+
+/// The first place from `end` on that is not inside a character.
+priv fn part_end_near(text: edit.Text, end: u64) -> u64 {
+    let at = end
+    while !text.is_between_characters(at) { at += 1 }
+    at
+}
+
+priv fn part_start(text: edit.Text, end: u64) -> u64 {
+    let start = if end > PART { end - PART } else { 0 }
+    while !text.is_between_characters(start) { start -= 1 }
+    start
+}

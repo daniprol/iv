@@ -1,8 +1,13 @@
 /// The start of everything that Vim does: a key comes in, and changes the text, the cursors, or the mode.
+///
+/// Every command is written for one cursor. With several, it runs once for each, so each cursor does what
+/// it would do alone.
 namespace vim
 
 @derive(Copy, Eq, Show)
 pub enum Mode { Normal, Insert, Replace, Visual, VisualLine, VisualBlock, OperatorPending, CommandLine }
+
+pub fn Mode.is_visual(mode: Mode) -> bool { mode is .Visual | .VisualLine | .VisualBlock }
 
 /// What Vim remembers between two keys.
 pub struct State {
@@ -11,17 +16,29 @@ pub struct State {
     pub pending: Vec<Key> = []
     /// What stands after the `:`, in the mode `CommandLine`.
     pub command_line: str = ""
-    /// What the active window shows. The editor fills it in before each key.
+    pub options: Options = Options {}
+    pub registers: Registers = Registers {}
+    /// Whoever runs Vim fills it in before each key.
     pub view: View = View {}
-    /// A text for the clipboard of the system. The frontend takes it out and passes it on.
-    pub copied: Option<str> = .None
-    /// What was in the clipboard of the system when somebody last looked.
-    pub clipboard: str = ""
+
+    /// The cursors, as long as a key is at work. Between two keys, the window has them.
+    priv cursors: edit.Selections = edit.Selections.one(0)
+    /// Which of them the command works for now.
+    priv current: u64 = 0
+    /// For each cursor, the column that `j` and `k` aim for.
+    priv columns: Vec<KeptColumn> = []
+    priv last_find: Option<Find> = .None
+    priv repeat: Repeat = Repeat {}
+    priv insert: Insert = Insert {}
+    priv pause: Option<Pause> = .None
+    priv last_visual: Option<LastVisual> = .None
 }
 
-/// The part of a window that keys such as `H` and `L` need.
+pub fn State.new(options: Options = Options {}) -> State { State { options } }
+
+/// Which lines the window shows, for `H`, `M` and `L`.
 @derive(Copy, Eq, Show)
-pub struct View { pub top_line: u64 = 0, pub height: u64 = 24 }
+pub struct View { pub top_line: u64 = 0, pub height: u64 = 24, pub width: u64 = 80 }
 
 /// What a key led to, for the part that is not about text.
 @derive(Eq, Show)
@@ -31,6 +48,8 @@ pub enum Outcome {
     Pending
     /// Not a key of Vim's, or not one in this mode.
     Unknown
+    /// The command makes no sense here, such as `h` at the start of a line. Nothing has changed.
+    Failed
     /// A command, such as `w notes.txt` after `:w notes.txt`.
     Run { command: str }
     /// Keys about windows or scrolling, as people write them in settings: `<C-w>v`, `zt`. The editor knows what
@@ -38,29 +57,42 @@ pub enum Outcome {
     Window { keys: str, count: Option<u64> }
 }
 
+/// Whether keys go into the text. All of them together are one step of undo.
+pub fn State.is_typing(state: State) -> bool { state.mode is .Insert | .Replace }
+
 /// Changes `buffer` and `selections` as Vim does for this key.
 pub fn State.press(mut state: State, key: Key, mut buffer: edit.Buffer, mut selections: edit.Selections) -> Outcome {
-    // Terminals send Alt and `x` as Escape and then `x`, so the two can't be told apart. In these modes,
-    // Neovim also takes it as Escape.
-    if key.alt && (state.mode == .Insert || state.mode == .CommandLine) {
-        let _ = state.press(Key.new("Escape"), mut buffer, mut selections)
-        return state.press(Key { alt: false, ..key.clone() }, mut buffer, mut selections)
-    }
-    let outcome = match state.mode {
-        .Insert => press_in_insert(mut state, without_ctrl(key), mut buffer, mut selections)
-        .CommandLine => press_in_command_line(mut state, without_ctrl(key))
-        // The other modes have no keys yet, and nothing switches to them.
-        .Normal | .Replace | .Visual | .VisualLine | .VisualBlock | .OperatorPending => {
-            press_in_normal(mut state, key, buffer, mut selections)
-        }
-    }
-    // One command is one step of undo, and so is everything that is typed until Escape.
-    if !state.is_typing() { buffer.end_step() }
+    std.mem.swap(mut state.cursors, mut selections)
+    let outcome = press_key(mut state, key, mut buffer)
+    state.cursors.merge()
+    std.mem.swap(mut state.cursors, mut selections)
     outcome
 }
 
-/// Whether keys go into the text. Undo takes back all that was typed in one go.
-pub fn State.is_typing(state: State) -> bool { state.mode == .Insert || state.mode == .Replace }
+priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
+    // Terminals send Alt and `x` as Escape and then `x`, so the two can't be told apart. No key of Vim's has Alt,
+    // so it was Escape, unless a keymap has taken it before.
+    if key.alt {
+        let _ = press_key(mut state, Key.new("Escape"), mut buffer)
+        return press_key(mut state, Key { alt: false, ..key.clone() }, mut buffer)
+    }
+    let was_typing = state.is_typing()
+    let outcome = match state.mode {
+        .Insert | .Replace => press_in_insert(mut state, without_ctrl(key), mut buffer)
+        .CommandLine => press_in_command_line(mut state, without_ctrl(key))
+        .Normal | .Visual | .VisualLine | .VisualBlock | .OperatorPending => press_in_normal(mut state, key, mut buffer)
+    }
+    if !state.is_typing() && !state.repeat.is_running { buffer.end_step() }
+    if !was_typing && state.pause is .Some(pause) {
+        if state.is_typing() {
+            // The command has started Insert mode itself.
+            state.pause = .None
+        } else if state.mode == .Normal && state.pending.is_empty() {
+            resume_insert(mut state, mut buffer, pause.clone())
+        }
+    }
+    outcome
+}
 
 /// Some keys are the same as a letter with Ctrl, since the first terminals. People use both while they type.
 priv fn without_ctrl(key: Key) -> Key {
@@ -72,5 +104,52 @@ priv fn without_ctrl(key: Key) -> Key {
         "h" => Key.new("Backspace")
         "i" => Key.new("Tab")
         _ => key.clone()
+    }
+}
+
+/// Runs something once for every cursor. Answers what it led to, and `Failed` only if it failed for all.
+priv fn for_each_cursor(mut state: State, mut buffer: edit.Buffer, run: (mut State, mut edit.Buffer) -> Outcome) -> Outcome {
+    let mode = state.mode
+    let mode_after = mode
+    let outcome = Outcome.Failed
+    let count = state.cursors.all.len()
+    state.registers.cursors = count
+    for i in 0..count {
+        state.current = i
+        state.registers.cursor = i
+        state.mode = mode
+        let result = run(mut state, mut buffer)
+        if state.mode != mode { mode_after = state.mode }
+        if result != .Failed { outcome = result }
+    }
+    state.mode = mode_after
+    outcome
+}
+
+/// Where the cursor at work is.
+priv fn cursor(state: State) -> u64 { state.cursors.all[state.current].head }
+
+/// Moves the cursor at work, with no question whether it may stand there.
+priv fn place_cursor(mut state: State, position: u64) {
+    let anchor = if state.mode.is_visual() { state.cursors.all[state.current].anchor } else { position }
+    state.cursors.all[state.current] = edit.Selection { anchor, head: position }
+}
+
+/// Moves the cursor at work. In Normal mode, it can't stand behind the last character of a line.
+priv fn move_cursor(mut state: State, buffer: edit.Buffer, position: u64) {
+    let end = text_end(buffer.text)
+    let inside = std.num.min(position, end)
+    place_cursor(mut state, if is_line_end(buffer.text, inside) { last_character(buffer.text, inside) } else { inside })
+}
+
+/// Changes the text. All cursors move along.
+priv fn apply(mut state: State, mut buffer: edit.Buffer, move change: edit.Edit) {
+    let had_newline = ends_with_newline(buffer.text)
+    buffer.apply(move change, mut state.cursors)
+    // In a text such as `one\n`, there is no line after the newline. So if the last line becomes empty, it
+    // needs a newline of its own, or it would be gone.
+    if !had_newline && ends_with_newline(buffer.text) {
+        let cursors = state.cursors.clone()
+        buffer.apply(edit.Edit.insert(buffer.text.len(), "\n"), mut cursors)
     }
 }

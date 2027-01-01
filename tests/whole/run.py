@@ -1,0 +1,78 @@
+"""Runs the tests of the whole program. Every function in this folder whose name starts with `test_` is one.
+
+    python3 tests/whole/run.py target/iv           all tests
+    python3 tests/whole/run.py target/iv resize    those with "resize" in their name
+
+A test gets the path of iv and an empty folder. Each one runs in a process of its own, so they can run at the same time.
+"""
+
+import concurrent.futures
+import importlib
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE.parents[1] / "tools"))
+
+SECONDS_PER_TEST = 60
+# iv uses more than one thread, and so does the test next to it.
+AT_THE_SAME_TIME = max(os.cpu_count() // 2, 1)
+
+
+def all_tests():
+    """Pairs of a file and a function in it."""
+    for file in sorted(HERE.glob("*.py")):
+        if file != Path(__file__):
+            module = importlib.import_module(file.stem)
+            yield from ((file.stem, name) for name in vars(module) if name.startswith("test_"))
+
+
+def run_in_own_process(program, test):
+    """Answers whether it worked, and the line to show."""
+    start = time.perf_counter()
+    try:
+        result = subprocess.run(
+            [sys.executable, __file__, "--one", program, *test],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SECONDS_PER_TEST,
+        )
+        worked, output = result.returncode == 0, result.stdout
+    except subprocess.TimeoutExpired:
+        worked, output = False, f"It did not end within {SECONDS_PER_TEST} seconds.\n"
+    name = f"{test[0]}.{test[1]}"
+    return worked, f"{'ok' if worked else 'FAILED'} {name} ({time.perf_counter() - start:.1f} s)\n{output}"
+
+
+def run_here(program, file, name):
+    with tempfile.TemporaryDirectory() as folder:
+        getattr(importlib.import_module(file), name)(program, Path(folder))
+
+
+def main():
+    if sys.argv[1] == "--one":
+        run_here(*sys.argv[2:])
+        return 0
+    program = os.path.abspath(sys.argv[1])
+    wanted = sys.argv[2] if len(sys.argv) > 2 else ""
+    tests = [test for test in all_tests() if wanted in ".".join(test)]
+    if not tests:
+        print(f"No test has {wanted!r} in its name.")
+        return 1
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(AT_THE_SAME_TIME) as pool:
+        results = pool.map(lambda test: run_in_own_process(program, test), tests)
+        for test, (worked, line) in zip(tests, results):
+            print(line, end="", flush=True)
+            if not worked:
+                failed.append(".".join(test))
+    print(f"{len(tests) - len(failed)} of {len(tests)} tests passed")
+    if failed:
+        print("These failed: " + ", ".join(failed))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
