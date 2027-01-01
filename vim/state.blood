@@ -60,6 +60,14 @@ pub struct State {
     priv playing: Vec<Playing> = []
     priv last_played: Option<str> = .None
     priv last_command: Option<str> = .None
+    /// How many lines after `:` run now, each one inside the one before. `:g` and `:norm` do that.
+    priv lines_at_work: u64 = 0
+    /// `:s` with the flag `c` waits for an answer.
+    priv asking: Option<Asking> = .None
+    /// The lines that `:g` still has to visit, one entry for each `:g` that is at work.
+    priv waiting_lines: Vec<WaitingLines> = []
+    /// `:retab 4` also sets the option `tabstop`. Whoever runs Vim takes this out and remembers it.
+    pub new_tabstop: Option<u64> = .None
     priv last_visual: Option<LastVisual> = .None
     /// What the last command in Visual mode worked on. `3v` selects three times as much.
     priv last_size: Option<LastVisual> = .None
@@ -92,8 +100,9 @@ pub enum Outcome {
     Unknown
     /// The command makes no sense here, such as `h` at the start of a line. Nothing has changed.
     Failed
-    /// A command, such as `w notes.txt` after `:w notes.txt`.
-    Run { command: str }
+    /// A command that Vim doesn't know, such as `w notes.txt` after `:w notes.txt`, and the lines that stood before it.
+    /// After a `|`, there can be more commands. `run_line` runs those.
+    Run { command: str, lines: Option<TypedLines> }
     /// Keys about windows or scrolling, as people write them in settings: `<C-w>v`, `zt`. The editor knows what
     /// they do.
     Window { keys: str, count: Option<u64> }
@@ -132,17 +141,22 @@ pub fn State.press(mut state: State, key: Key, mut buffer: edit.Buffer, mut sele
     std.mem.swap(mut state.cursors, mut selections)
     if state.is_typing() { start_over_if_moved(mut state, mut buffer) }
     // All that a macro does is one step for undo.
-    let is_new = state.pending.is_empty() && state.mode != .CommandLine
+    let is_new = state.pending.is_empty() && state.mode != .CommandLine && !state.is_asking()
     if !state.is_typing() && state.playing.is_empty() && is_new { buffer.begin_step(state.cursors) }
     let outcome = press_key(mut state, key, mut buffer)
     if outcome is .Failed | .Unknown { state.stop_playing() }
+    finish_press(mut state, mut buffer)
+    std.mem.swap(mut state.cursors, mut selections)
+    outcome
+}
+
+/// What every key and every line needs at its end.
+priv fn finish_press(mut state: State, mut buffer: edit.Buffer) {
     if !state.is_typing() { set_change_marks(mut state, mut buffer) }
     state.cursors.merge()
     forget_columns(mut state)
     state.insert.left_at = .Some(state.cursors.head())
     state.clicked = .None
-    std.mem.swap(mut state.cursors, mut selections)
-    outcome
 }
 
 priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
@@ -155,13 +169,20 @@ priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcom
         let _ = press_key(mut state, Key.new("Escape"), mut buffer)
         return press_key(mut state, Key { alt: false, ..key.clone() }, mut buffer)
     }
+    if state.is_asking() {
+        state.current = state.cursors.main
+        let outcome = press_answer(mut state, without_ctrl(key), mut buffer)
+        if !state.is_asking() { buffer.end_step() }
+        return outcome
+    }
     let was_typing = state.is_typing()
     let outcome = match state.mode {
         .Insert | .Replace => press_in_insert(mut state, without_ctrl(key), mut buffer)
         .CommandLine => press_in_command_line(mut state, without_ctrl(key), mut buffer)
         .Normal | .Visual | .VisualLine | .VisualBlock | .OperatorPending => press_in_normal(mut state, key, mut buffer)
     }
-    if !state.is_typing() && !state.repeat.is_running && state.playing.is_empty() { buffer.end_step() }
+    let is_alone = !state.repeat.is_running && state.playing.is_empty() && state.lines_at_work == 0 && !state.is_asking()
+    if !state.is_typing() && is_alone { buffer.end_step() }
     if !was_typing && state.pause is .Some(pause) {
         if state.is_typing() {
             // The command has started Insert mode itself.
@@ -232,6 +253,7 @@ priv fn apply(mut state: State, mut buffer: edit.Buffer, move change: edit.Edit)
     let had_newline = buffer.text.ends_with_newline()
     state.touched = touched_with(state, buffer.text, change)
     remember_line(mut state, buffer, change)
+    for waiting in mut state.waiting_lines { follow(mut waiting, buffer.text, change) }
     buffer.apply(move change, mut state.cursors)
     // In a text such as `one\n`, there is no line after the newline. So if the last line becomes empty, it
     // needs a newline of its own, or it would be gone.

@@ -23,7 +23,8 @@ pub enum Input {
     /// Somebody has dropped these files and folders on iv, or has opened them with iv in the program that shows their files. The
     /// paths start at the root. Without a window, they are for the active one.
     OpenPaths { paths: Vec<str>, window: Option<u64> }
-    /// Somebody has chosen a command in the menu of the system. `line` is what you would type after `:`.
+    /// A command, as after `:`, that somebody has chosen in the menu of the system. Also what comes after the `|` in `:e notes.txt | 20`,
+    /// which has to wait for the file.
     Run { line: str }
     /// iv has come to the front, or another program has.
     FrontChanged { is_in_front: bool }
@@ -115,8 +116,11 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     }
     // Not Escape, because that is a part of `cifnew text<Esc>`, and somebody can type faster than the worker answers.
     if input is .Key { key } && editor.question is .Some(_) && key.written() == "<C-c>" {
+        let is_program = editor.question is .Some(question) && question.waiting is .Program { .. }
         stop_question(mut editor)
+        if is_program { return }
     }
+    if input is .Key { key } && key.written() == "<C-c>" && stop_programs(mut editor) { return }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.waits_for_worker() {
         if !(input is .Mouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .ChooseInMenu { .. }) { editor.waiting.push(move input) }
@@ -179,6 +183,8 @@ priv fn handle_waiting(mut editor: Editor) needs { Plugins } {
 
 /// A key goes to the keymaps first, and then to Vim.
 priv fn press(mut editor: Editor, key: vim.Key) {
+    // The answer to a question of `:s/a/b/c` is no keymap.
+    if editor.vim.is_asking() { return press_in_vim(mut editor, key) }
     match editor.keymaps.press(editor.vim.mode, key) {
         .Found { target } => run_target(mut editor, target)
         .Waiting => {}
@@ -203,12 +209,15 @@ priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
     editor.vim.options = editor.options.vim
     if editor.asks_for_clipboard && editor.vim.wants_clipboard(key) { return ask_for_clipboard(mut editor, key) }
     if editor.vim.wants_code(key) && ask_for_objects(mut editor, key) { return }
-    press_in_vim_now(mut editor, key)
+    give_to_vim(mut editor, .Key { key: key.clone() })
 }
 
-priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
+/// What Vim can take: a key, or a line as after `:`.
+priv enum ForVim { Key { key: vim.Key }, Line { line: str } }
+
+priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
     let current = editor.current()
-    if editor.buffers[current].locked { return press_in_locked(mut editor, key) }
+    if editor.buffers[current].locked { return give_to_vim_locked(mut editor, input) }
     let edits_before = editor.buffers[current].new_edits.len()
     let Window { id, top_line, rows, left, .. } = editor.windows[editor.active]
     editor.vim.view = vim.View { window: id, top_line, height: rows, width: active_ruler(editor).width.to_u64(), left }
@@ -216,7 +225,10 @@ priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
     editor.vim.options = editor.options.vim
     choose_indentation(mut editor)
     let was_in_line = editor.vim.mode == .CommandLine
-    let outcome = editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
+    let outcome = match input {
+        .Key { key } => editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
+        .Line { line } => editor.vim.run_line(line, mut editor.buffers[current], mut editor.windows[editor.active].selections)
+    }
     follow_new_edits(mut editor, edits_before)
     if was_in_line {
         if editor.before_line is .Some(view) { go_back_to_view(mut editor, view) }
@@ -228,8 +240,9 @@ priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
     if std.mem.take(mut editor.vim.notice) is .Some(notice) {
         if notice.is_problem { editor.show_problem(notice.message) } else { editor.message = notice.message.clone() }
     }
+    if std.mem.take(mut editor.vim.new_tabstop) is .Some(cells) { editor.options.vim.tabstop = cells }
     match outcome {
-        .Run { command } => editor.run(command)
+        .Run { command, lines } => run_own_command(mut editor, command, lines)
         .Window { keys, count } => run_window_key(mut editor, keys, count)
         .OtherBuffer { buffer, mark } => go_to_mark(mut editor, buffer, mark)
         .Say { message } => editor.message = message.clone()
@@ -239,13 +252,13 @@ priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
 
 /// Lets Vim read a text that nobody may change. Moving and copying are fine. After anything else, the text and the
 /// cursors are as they were.
-priv fn press_in_locked(mut editor: Editor, key: vim.Key) {
+priv fn give_to_vim_locked(mut editor: Editor, move input: ForVim) {
     let current = editor.current()
     let before = editor.buffers[current].clone()
     // Other windows with the same text follow its changes too.
     let selections = editor.windows.filter({ window => window.buffer == before.id }).map { window => (window.id, window.selections.clone()) }
     editor.buffers[current].locked = false
-    press_in_vim(mut editor, key)
+    give_to_vim(mut editor, input)
     let .Some(index) = editor.index_of(before.id) else { return }
     editor.buffers[index].locked = true
     if editor.buffers[index].revision == before.revision && !editor.vim.is_typing() { return }

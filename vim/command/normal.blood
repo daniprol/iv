@@ -1,0 +1,42 @@
+/// `:norm`: presses keys in each of the lines, and the keys that a macro plays there.
+namespace vim
+
+priv fn normal_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let keys = keys_of_text(typed.text)
+    if typed.given == 0 { return press_keys_to_end(mut state, mut buffer, keys, true)? }
+    // The line with the next number comes next, even if the keys have deleted or added some.
+    for line in typed.lines.first - 1..typed.lines.last {
+        place_cursor(mut state, buffer.text.line_start(std.num.min(line, shown_lines(buffer.text) - 1)))
+        let _ = press_keys_to_end(mut state, mut buffer, keys, false)?
+    }
+    .Done
+}
+
+/// Presses keys that nobody types, and all keys of the macros that they play. A command that isn't complete at the end is
+/// forgotten. Only the last key may ask for something that Vim can't do itself, such as scrolling.
+priv fn press_keys_to_end(mut state: State, mut buffer: edit.Buffer, keys: Vec<Key>, can_ask: bool) -> Outcome fails { CommandProblem } {
+    let waiting = std.mem.replace(mut state.playing, [Playing { keys: keys.clone(), times_left: 0 }])
+    let asked: Option<Outcome> = .None
+    while state.next_key() is .Some(key) {
+        if asked is .Some(_) {
+            state.playing = move waiting
+            fail CommandProblem { message: "Only the last key here can be one for windows, files or scrolling." }
+        }
+        let outcome = press_key(mut state, key, mut buffer)
+        if outcome is .Run { .. } | .Window { .. } | .OtherBuffer { .. } { asked = .Some(outcome.clone()) }
+        if outcome is .Failed | .Unknown { break }
+    }
+    state.playing = move waiting
+    forget_what_waits(mut state, mut buffer)
+    let outcome = asked ?? { return .Done }
+    if !can_ask { fail CommandProblem { message: "Keys for windows, files or scrolling don't work in many lines." } }
+    outcome
+}
+
+/// Forgets a command that isn't complete, and stops typing. What is selected stays so.
+priv fn forget_what_waits(mut state: State, mut buffer: edit.Buffer) {
+    state.pending.clear()
+    if state.mode == .CommandLine { let _ = close_line(mut state, buffer) }
+    if state.mode == .OperatorPending { state.mode = .Normal }
+    if state.is_typing() { let _ = press_key(mut state, Key.new("Escape"), mut buffer) }
+}
