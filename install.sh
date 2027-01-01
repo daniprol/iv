@@ -175,7 +175,7 @@ stop_if_not_ours() {
 ask_to_install() {
     with_window=
     case $system in linux-*) if $window; then with_window=", also in a window for your desktop"; fi ;; esac
-    if [ "$current" = "iv $version" ] && { ! $window || has_window; }; then
+    if [ "$current" = "iv $version" ] && { [ -z "$with_window" ] || has_window; }; then
         echo "You have iv $version, and there is nothing newer."
         exit
     elif [ -n "$current" ]; then
