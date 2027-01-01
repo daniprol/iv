@@ -1,0 +1,74 @@
+/// The thread that compares texts with older ones, such as a file with its last version in Git.
+///
+/// It keeps a text of its own for each comparison and follows the edits, so the main loop copies a text once and
+/// not for every key.
+namespace workers
+
+priv struct Comparison {
+    buffer: u64
+    name: str
+    text: edit.Text
+    revision: u64
+    /// Has the old text, and finds the differences. It does little work if only one place has changed.
+    differ: diff.Differ
+    /// Whether the editor knows the differences of this revision.
+    is_told: bool = false
+}
+
+/// Answers requests until the channel is closed and empty.
+priv fn compare_texts(
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) {
+    let all: Vec<Comparison> = []
+    while next_request(requests) is .Some(first) {
+        follow(mut all, first)
+        // Nobody needs the differences of a text that has changed again already.
+        while requests.try_recv().ok() is .Some(next) { follow(mut all, next) }
+        for comparison in mut all {
+            if !comparison.is_told { reply(comparison.tell(), from_workers, wake) }
+        }
+    }
+}
+
+priv fn follow(mut all: Vec<Comparison>, request: iv.Request) {
+    if request is .Compare { buffer, name, revision, old, text } {
+        stop_comparing(mut all, buffer, name)
+        let differ = diff.Differ.new(std.bytes.of_str(old))
+        all.push(Comparison { buffer, name: name.clone(), text: text.clone(), revision, differ })
+    } else if request is .StopComparing { buffer, name } {
+        stop_comparing(mut all, buffer, name)
+    } else if request is .Closed { buffer } {
+        all.retain { comparison => comparison.buffer != buffer }
+    } else if request is .Edited { buffer, revision, edit } {
+        for comparison in mut all {
+            // The text may have come with this edit already.
+            if comparison.buffer != buffer || revision <= comparison.revision { continue }
+            let _ = comparison.text.apply(edit)
+            comparison.revision = revision
+            comparison.is_told = false
+        }
+    }
+}
+
+priv fn stop_comparing(mut all: Vec<Comparison>, buffer: u64, name: str) {
+    all.retain { comparison => comparison.buffer != buffer || comparison.name != name }
+}
+
+priv fn Comparison.tell(mut comparison: Comparison) -> iv.Reply {
+    comparison.is_told = true
+    comparison.differ.update(comparison.text.to_str(), .Standard)
+    let Comparison { buffer, name, revision, .. } = comparison
+    .Compared { buffer, name: name.clone(), revision, differences: differences(comparison.differ.edits()) }
+}
+
+/// What `diff` finds is a list of lines that are the same, deleted or added. Where something is deleted and
+/// something else added, that is one difference.
+priv fn differences(edits: [diff.Edit]) -> Vec<iv.Difference> {
+    let all: Vec<iv.Difference> = []
+    for hunk in diff.group_hunks(edits, 0) {
+        let old_line = hunk.edits[0].a_start
+        let new_line = hunk.edits[0].b_start
+        all.push(iv.Difference { old_line, old_count: hunk.a_count, new_line, new_count: hunk.b_count })
+    }
+    all
+}

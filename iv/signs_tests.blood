@@ -1,0 +1,72 @@
+namespace iv
+
+/// The text of the sign next to each line, or `.` if there is none.
+priv fn signs_of(editor: Editor) -> str {
+    let buffer = editor.buffers[0]
+    let all = ""
+    for line in 0..buffer.text.line_count() {
+        let sign = editor.sign_at(buffer.id, buffer.text.line_start(line), buffer.text.line_end(line))
+        all.push(if sign is .Some(found) { found.text.clone() } else { "." })
+    }
+    all
+}
+
+test "signs are next to the lines that their text touches, and move along" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one\ntwo\nthree\nfour")
+        editor.set_signs(1, "test", [
+            Sign { start: 4, end: 14, text: "+", tone: .Added }
+            Sign { start: 14, end: 14, text: "-", tone: .Removed }
+        ])
+        assert signs_of(editor) == ".++-"
+        // A new first line.
+        assert editor.change(1, edit.Edit.insert(0, "\n"))
+        editor.announce()
+        assert signs_of(editor) == "..++-"
+        // A line in the middle of the added ones belongs to them.
+        assert editor.change(1, edit.Edit.insert(8, "\n"))
+        editor.announce()
+        assert signs_of(editor) == "..+++-"
+        // Without their text, they are gone.
+        assert editor.change(1, edit.Edit.delete(5, 16))
+        editor.announce()
+        assert signs_of(editor) == "..-"
+    }
+}
+
+test "the first feature wins if two have a sign for the same line" {
+    let editor = Editor.new("one")
+    editor.set_signs(1, "first", [])
+    editor.set_signs(1, "second", [Sign { start: 0, end: 3, text: "2", tone: .Plain }])
+    assert signs_of(editor) == "2"
+    editor.set_signs(1, "first", [Sign { start: 0, end: 3, text: "1", tone: .Plain }])
+    assert signs_of(editor) == "1"
+    editor.remove_signs(1, "first")
+    assert signs_of(editor) == "2"
+}
+
+test "there is room for signs if a feature has some, or if the option says so" {
+    let editor = Editor.new("one")
+    assert editor.sign_columns(1) == 0
+    editor.set_signs(1, "test", [])
+    assert editor.sign_columns(1) == 2
+    assert editor.options.set("signcolumn", .Text { text: "no" }) is .None
+    assert editor.sign_columns(1) == 0
+    assert editor.options.set("signcolumn", .Text { text: "yes" }) is .None
+    assert editor.sign_columns(7) == 2
+    assert editor.options.set("signcolumn", .Text { text: "maybe" }) is .Some(_)
+    assert editor.options.get("signcolumn") == .Some(.Text { text: "yes" })
+}
+
+test "plugins only hear of differences that fit the text" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        editor.compare(1, "test", "two")
+        let .Compare { revision, .. } = editor.requests[0] else { assert false; return }
+        editor.receive(.Compared { buffer: 1, name: "test", revision, differences: [] })
+        assert editor.events.len() == 1
+        assert editor.change(1, edit.Edit.insert(0, "x"))
+        editor.receive(.Compared { buffer: 1, name: "test", revision, differences: [] })
+        assert editor.events.len() == 1
+    }
+}
