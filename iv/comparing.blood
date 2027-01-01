@@ -1,0 +1,30 @@
+/// Comparing the text of a buffer with an older one, line by line. Another thread does the work.
+namespace iv
+
+/// Lines that are different: `old_count` lines of the old text from `old_line` on, which are now `new_count` lines
+/// from `new_line` on. Lines count from 0. If there are no new lines, the old ones were before `new_line`.
+@derive(Copy, Eq, Show)
+pub struct Difference { pub old_line: u64, pub old_count: u64, pub new_line: u64, pub new_count: u64 }
+
+/// Compares a buffer with `old`, now and after every edit, until the buffer is closed. Plugins hear of
+/// `Event.Compared` with the same name, which is the name of your feature, such as `git_signs`. A second call with
+/// the same name replaces the old text.
+pub fn Editor.compare(mut editor: Editor, buffer: u64, name: str, old: str) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let text = editor.buffers[index].text.clone()
+    let revision = editor.buffers[index].revision
+    editor.requests.push(.Compare { buffer, name: name.clone(), revision, old: old.clone(), text })
+}
+
+pub fn Editor.stop_comparing(mut editor: Editor, buffer: u64, name: str) {
+    editor.requests.push(.StopComparing { buffer, name: name.clone() })
+}
+
+/// Plugins only hear of differences that fit the text as it is now. If somebody has typed in the meantime, the
+/// worker has the edits too, and the next reply is on its way.
+priv fn finish_comparing(
+    mut editor: Editor, buffer: u64, move name: str, revision: u64, move differences: Vec<Difference>,
+) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    if editor.buffers[index].revision == revision { editor.events.push(.Compared { buffer, name, differences }) }
+}
