@@ -23,15 +23,23 @@ priv fn project_commands() -> Vec<Command> {
 pub fn Editor.open_project(mut editor: Editor, name: str) {
     let path = std.path.normalize(editor.full_path(name))
     editor.enter_folder(path)
-    editor.requests.push(.RememberProject { path: path.clone() })
+    remember_project(mut editor, path)
     editor.open_picker("Files in ${short_name(path)}", .Files { folder: "" })
 }
 
 /// Opens a window of iv of its own for this project, and changes nothing here.
 pub fn Editor.open_project_on_desktop(mut editor: Editor, name: str) {
     let path = std.path.normalize(editor.full_path(name))
-    editor.requests.push(.RememberProject { path: path.clone() })
+    remember_project(mut editor, path)
     editor.requests.push(.OpenDesktop { folder: path, path: .None })
+}
+
+/// The workers write it down for the next time. Until we hear of it from them, we know it ourselves: somebody may look at the
+/// list before the file is written.
+priv fn remember_project(mut editor: Editor, path: str) {
+    editor.new_projects.retain { old => old != path }
+    let _ = editor.new_projects.insert(0, path.clone()) ?? ()
+    editor.requests.push(.RememberProject { path: path.clone() })
 }
 
 /// Opens a file that somebody had open before. If nothing else is open yet, iv also works in its project, so that other files
@@ -57,7 +65,10 @@ priv fn project_of(editor: Editor, path: str) -> Option<str> {
 /// The projects to go to, so without the one that is open.
 pub fn Editor.other_projects(editor: Editor) -> Vec<str> {
     let .Some(recent) = editor.recent else { return [] }
-    recent.projects.filter { path => path != editor.folder }.map { path => path.clone() }
+    let projects = editor.new_projects.filter({ path => !recent.projects.contains(path) }).map({ path => path.clone() })
+    for path in recent.projects { projects.push(path.clone()) }
+    projects.retain { path => path != editor.folder }
+    projects
 }
 
 /// The files to go to, so without the one in the active window.
@@ -102,6 +113,7 @@ priv fn press_on_start_screen(mut editor: Editor, key: vim.Key) -> bool {
 
 /// The workers have found what was open lately.
 priv fn take_recent(mut editor: Editor, move recent: Recent) needs { Plugins } {
+    editor.new_projects.retain { path => !recent.projects.contains(path) }
     editor.recent = .Some(move recent)
     if !editor.picker.is_open || !(editor.picker.source is .Projects | .Recent) { return }
     find_results(mut editor)

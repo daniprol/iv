@@ -1,0 +1,100 @@
+/// The part of the text that a search looks at. A text is a list of pieces, and looking through one `str` is much faster.
+namespace patterns
+
+priv struct Chunk {
+    /// If this is the last part of the text, it always ends with a newline, as all lines do for Vim.
+    text: str
+    /// Where it starts in the whole text. Inside the chunk, all places count from here.
+    start: u64
+    /// The first place where a search can begin. What comes before is only there to look back at.
+    first: u64
+    starts_line: bool
+    is_last: bool
+}
+
+/// The chunk of a search that has not begun.
+priv fn no_chunk() -> Chunk { Chunk { text: "", start: 0, first: 1, starts_line: true, is_last: false } }
+
+/// A chunk for a search from `at`, with at least `size` bytes after that if there are any.
+priv fn load_chunk(text: edit.Text, at: u64, size: u64, looks_back: bool) -> Chunk {
+    let start = if looks_back { text.line_start(std.u64.saturating_sub(text.line_at(at), 1)) } else { text.previous(at) }
+    // If a lot of text comes before, then also a lot after: else we would load the same long line again and again.
+    let end = text.boundary_before(std.num.min(at + std.num.max(size, at - start), text.len()))
+    let part = text.slice(start, end)
+    let is_last = end == text.len()
+    if is_last && !text.ends_with_newline() { part.push("\n") }
+    Chunk { text: part, start, first: at - start, starts_line: start == 0 || looks_back, is_last }
+}
+
+/// Whether a search can begin at this position of the text.
+pub fn Chunk.has(chunk: Chunk, position: u64) -> bool {
+    position >= chunk.start + chunk.first && (position < chunk.start + chunk.text.len() || chunk.is_last)
+}
+
+/// The place after the character at `at`, if the set has it.
+@inline
+pub fn Chunk.after(chunk: Chunk, set: Set, at: u64, mut progress: Progress) -> Option<u64> {
+    let text: [u8] = chunk.text
+    // Two ASCII characters after each other are never one, so this is enough for nearly all text.
+    if at + 1 < text.len() && text[at] < 128 && text[at + 1] < 128 {
+        return if set.ascii.contains(text[at]) { .Some(at + 1) } else { .None }
+    }
+    chunk.after_slowly(set, at, mut progress)
+}
+
+pub fn Chunk.after_slowly(chunk: Chunk, set: Set, at: u64, mut progress: Progress) -> Option<u64> {
+    let size = chunk.text.len()
+    if at >= size {
+        progress.reached_end = true
+        return .None
+    }
+    let end = std.text.next_grapheme(chunk.text, at)
+    // There may be more of it in the next chunk.
+    if end == size { progress.reached_end = true }
+    let has = if end == at + 1 { set.ascii.contains(chunk.text.byte(at)) } else { set.has_other(chunk.text[at..end]) }
+    if has { .Some(end) } else { .None }
+}
+
+/// The place where the character before `at` starts. There has to be one.
+pub fn Chunk.before(chunk: Chunk, at: u64) -> u64 {
+    if chunk.text.byte(at - 1) < 128 { at - 1 } else { std.text.prev_grapheme(chunk.text, at) }
+}
+
+/// The end of the row of characters from `start` on that the set has, but at most `most` of them.
+pub fn Chunk.end_of_row(chunk: Chunk, set: Set, start: u64, most: Option<u64>, mut progress: Progress) -> u64 {
+    let at = start
+    if most is .Some(count) {
+        for _i in 0..count {
+            let .Some(next) = chunk.after(set, at, mut progress) else { break }
+            at = next
+        }
+        return at
+    }
+    let text: [u8] = chunk.text
+    while at < text.len() {
+        if text[at] < 128 {
+            at = chunk.end_of_ascii(set, at)
+            if at == text.len() || text[at] < 128 { break }
+            // The character before may have an accent, and then it's another one.
+            if at > start && !(set.others is .Everything) { at -= 1 }
+        }
+        let .Some(next) = chunk.after_slowly(set, at, mut progress) else { break }
+        at = next
+    }
+    if at == text.len() { progress.reached_end = true }
+    at
+}
+
+/// The first place from `start` on with an ASCII character that isn't in the set, or with a character that isn't ASCII.
+pub fn Chunk.end_of_ascii(chunk: Chunk, set: Set, start: u64) -> u64 {
+    set.ascii.find_first_not(chunk.text, start) ?? chunk.text.len()
+}
+
+/// Whether a character starts here, and not only a part of one.
+pub fn Chunk.is_character_start(chunk: Chunk, at: u64) -> bool {
+    let text: [u8] = chunk.text
+    if at == 0 || at >= text.len() || text[at] < 128 { return true }
+    if text[at] < 0xc0 { return false }
+    let end = at + std.text.scalar_len(text[at])
+    std.text.prev_grapheme(chunk.text, end) == at
+}

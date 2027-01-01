@@ -1,0 +1,184 @@
+/// Snippets: texts with places to fill in, such as `for ${1:item} in ${2:items} {\n\t$0\n}`.
+///
+/// `$1`, `$2` and so on are stops, in the order in which people go through them. `$0` is the last one. A stop can have a text that
+/// people may want to keep or replace, and it can be in several places, which then always have the same text.
+namespace lsp
+
+@derive(Eq, Show)
+pub struct Snippet {
+    /// What goes into the text.
+    pub text: str
+    /// In no order. Without any, the cursor goes to the end.
+    pub places: Vec<SnippetPlace>
+}
+
+/// A place of a stop: from byte `start` up to `end`. `stop` counts from 0, without gaps, and the last stop has the highest number.
+@derive(Copy, Eq, Show)
+pub struct SnippetPlace { pub stop: u64, pub start: u64, pub end: u64 }
+
+priv enum Part {
+    Text { text: str }
+    /// Without `inside`, it gets the text of another place with the same number.
+    Stop { number: u64, inside: Vec<Part> }
+}
+
+/// What isn't a stop or a variable stays as it is, so every text is a snippet.
+pub fn read_snippet(source: str) -> Snippet {
+    let reader = SnippetReader { source: source.clone() }
+    let parts = reader.parts(false)
+    let snippet = Snippet { text: "", places: [] }
+    write_parts(mut snippet, parts, parts)
+    number_stops(mut snippet)
+    snippet
+}
+
+priv struct SnippetReader { source: str, at: u64 = 0 }
+
+priv fn SnippetReader.is_at(reader: SnippetReader, text: str) -> bool { reader.source[reader.at..reader.source.len()].starts_with(text) }
+
+/// Goes on if `text` comes next. Answers whether it did.
+priv fn SnippetReader.skip(mut reader: SnippetReader, text: str) -> bool {
+    let is_there = reader.is_at(text)
+    if is_there { reader.at += text.len() }
+    is_there
+}
+
+/// Everything up to the end, or up to the `}` that closes the part around it.
+priv fn SnippetReader.parts(mut reader: SnippetReader, is_inside: bool) -> Vec<Part> {
+    let all: Vec<Part> = []
+    let text = ""
+    while reader.at < reader.source.len() && !(is_inside && reader.is_at("}")) {
+        if reader.is_at("$$") {
+            let start = reader.at
+            if reader.part() is .Some(part) {
+                all.push(Part.Text { text: std.mem.take(mut text) })
+                all.push(part)
+                continue
+            }
+            reader.at = start
+        }
+        text.push(reader.character("\\$$}"))
+    }
+    all.push(Part.Text { text })
+    all
+}
+
+/// The next character. A backslash before one of `special` only says that this one means nothing else.
+priv fn SnippetReader.character(mut reader: SnippetReader, special: str) -> str {
+    let next = std.text.next_grapheme(reader.source, reader.at)
+    if reader.is_at("\\") && next < reader.source.len() && special.contains(reader.source[next..next + 1]) {
+        reader.at = next + 1
+        return reader.source[next..next + 1].clone()
+    }
+    let start = reader.at
+    reader.at = next
+    reader.source[start..next].clone()
+}
+
+/// A stop or a variable. Nothing if this `$` is neither.
+priv fn SnippetReader.part(mut reader: SnippetReader) -> Option<Part> {
+    let _ = reader.skip("$$")
+    let has_braces = reader.skip("{")
+    let name = reader.name()
+    if name.is_empty() { return .None }
+    let inside: Vec<Part> = []
+    if has_braces {
+        if reader.skip(":") {
+            inside = reader.parts(true)
+        } else if reader.skip("|") {
+            inside.push(Part.Text { text: reader.first_choice() })
+        } else if reader.skip("/") {
+            // It would change the text with a regular expression. We take it as it is.
+            reader.skip_change()
+        }
+        if !reader.skip("}") { return .None }
+    }
+    if std.text.is_ascii_digit(name.byte(0)) { return .Some(.Stop { number: name.parse_u64() ?? std.u64.MAX, inside }) }
+    // A variable, such as the name of the file. We know none, and then the text inside counts.
+    let known = Snippet { text: "", places: [] }
+    write_parts(mut known, inside, inside)
+    .Some(.Text { text: known.text })
+}
+
+/// The number of a stop, or the name of a variable.
+priv fn SnippetReader.name(mut reader: SnippetReader) -> str {
+    let start = reader.at
+    let is_number = start < reader.source.len() && std.text.is_ascii_digit(reader.source.byte(start))
+    while reader.at < reader.source.len() {
+        let byte = reader.source.byte(reader.at)
+        let is_digit = std.text.is_ascii_digit(byte)
+        let is_letter = byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte == '_'
+        if !is_digit && (is_number || !is_letter) { break }
+        reader.at += 1
+    }
+    reader.source[start..reader.at].clone()
+}
+
+/// From `a,b,c|`, only `a`.
+priv fn SnippetReader.first_choice(mut reader: SnippetReader) -> str {
+    let first = ""
+    let is_first = true
+    while reader.at < reader.source.len() && !reader.skip("|") {
+        if reader.is_at(",") { is_first = false }
+        let character = reader.character("\\,|")
+        if is_first { first.push(character) }
+    }
+    first
+}
+
+priv fn SnippetReader.skip_change(mut reader: SnippetReader) {
+    let depth: u64 = 0
+    while reader.at < reader.source.len() && !(depth == 0 && reader.is_at("}")) {
+        if reader.is_at("{") { depth += 1 }
+        if reader.is_at("}") { depth -= 1 }
+        let _ = reader.character("\\/$$}{")
+    }
+}
+
+/// Adds the parts to the snippet. `all` are those of the whole snippet, where a stop may find its text.
+priv fn write_parts(mut snippet: Snippet, parts: Vec<Part>, all: Vec<Part>) {
+    for part in parts {
+        match part {
+            .Text { text } => snippet.text.push(text)
+            .Stop { number, inside } => {
+                let start = snippet.text.len()
+                if inside.is_empty() { snippet.text.push(text_of_stop(all, number)) } else { write_parts(mut snippet, inside, all) }
+                snippet.places.push(SnippetPlace { stop: number, start, end: snippet.text.len() })
+            }
+        }
+    }
+}
+
+/// The text of the first place of a stop that has one.
+priv fn text_of_stop(parts: Vec<Part>, number: u64) -> str {
+    for part in parts {
+        let .Stop { number: other, inside } = part else { continue }
+        if other == number && !inside.is_empty() { return plain_text(inside) }
+        let found = text_of_stop(inside, number)
+        if !found.is_empty() { return found }
+    }
+    ""
+}
+
+priv fn plain_text(parts: Vec<Part>) -> str {
+    let all = ""
+    for part in parts {
+        match part {
+            .Text { text } => all.push(text)
+            .Stop { inside, .. } => all.push(plain_text(inside))
+        }
+    }
+    all
+}
+
+/// Gives the stops numbers from 0 on. What servers call 0 is the last one, and without it, people end up after the text.
+priv fn number_stops(mut snippet: Snippet) {
+    if snippet.places.is_empty() { return }
+    if !snippet.places.any({ place => place.stop == 0 }) {
+        snippet.places.push(SnippetPlace { stop: 0, start: snippet.text.len(), end: snippet.text.len() })
+    }
+    let numbers: Vec<u64> = []
+    for place in snippet.places { if place.stop != 0 && !numbers.contains(place.stop) { numbers.push(place.stop) } }
+    numbers.sort()
+    for place in mut snippet.places { place.stop = numbers.find_index({ number => number == place.stop }) ?? numbers.len() }
+}

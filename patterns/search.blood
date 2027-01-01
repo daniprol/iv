@@ -1,0 +1,131 @@
+/// Goes through a text until there is a match.
+namespace patterns
+
+/// What a search starts with. Most matches are near.
+priv const FIRST_CHUNK: u64 = 4_096
+
+/// Larger ones only for lines that don't fit. This size is in the cache of every processor.
+priv const USUAL_CHUNK: u64 = 131_072
+
+/// A search for one pattern in one text, for one match after the other.
+priv struct Search {
+    places: Places
+    chunk: Chunk
+    /// For the next chunk.
+    size: u64
+    size_of_text: u64
+    progress: Progress
+}
+
+/// What came out of one chunk.
+priv enum Outcome {
+    Found { found: Found }
+    Nothing
+    /// It needs a chunk that starts here.
+    NextChunk { at: u64 }
+}
+
+pub fn Search.new(pattern: Pattern, text: edit.Text, around: Around, size: u64) -> Search {
+    Search { places: find_places(pattern, text, around), chunk: no_chunk(), size, size_of_text: text.len(), progress: Progress.new(pattern.facts) }
+}
+
+pub fn Search.next(mut search: Search, pattern: Pattern, text: edit.Text, from: u64, limit: u64) -> Option<Found> {
+    let end = std.num.min(limit, last_place(text) + 1)
+    let at = from
+    search.progress.start_over()
+    if at < end && !search.chunk.has(at) { search.load(pattern, text, at) }
+    while at < end {
+        match search.in_chunk(pattern, at, end) {
+            .Found { found } => { return .Some(found) }
+            .Nothing => { return .None }
+            .NextChunk { at: next } => {
+                // If this chunk didn't bring us far, a line or a match is longer than the chunk.
+                if next - at < search.size / 2 || search.size < USUAL_CHUNK { search.size *= 2 }
+                at = next
+                search.load(pattern, text, at)
+            }
+        }
+    }
+    .None
+}
+
+pub fn Search.load(mut search: Search, pattern: Pattern, text: edit.Text, at: u64) {
+    search.chunk = load_chunk(text, at, search.size, pattern.facts.looks_back)
+    search.progress.seen.start_chunk(search.chunk.text.len())
+    search.progress.ruler = Ruler {}
+}
+
+/// Looks for a match that begins in the chunk, from position `from` on and before `end`.
+pub fn Search.in_chunk(mut search: Search, pattern: Pattern, from: u64, end: u64) -> Outcome {
+    let Chunk { start: chunk_start, is_last, .. } = search.chunk
+    let size = search.chunk.text.len()
+    let at = from - chunk_start
+    while true {
+        let start = pattern.facts.start.find(search.chunk, at)
+        if chunk_start + start >= end { return .Nothing }
+        if start >= size && !is_last { return .NextChunk { at: pattern.facts.start.go_on_at(search.chunk, at) + chunk_start } }
+        search.progress.went_on(start - at, search.chunk)
+        at = start
+        if search.chunk.is_character_start(at) {
+            search.progress.reached_end = false
+            let match_end = run(pattern, search.places, search.chunk, mut search.progress, 0, at, .None)
+            // With more text, it might be another match, or one at all.
+            if search.progress.reached_end && !is_last {
+                search.progress.undo(0)
+                return .NextChunk { at: at + chunk_start }
+            }
+            if match_end is .Some(place) { return .Found { found: search.found(at, place) } }
+            if search.progress.gave_up { return .Nothing }
+        }
+        if at >= size { return .Nothing }
+        let next = search.after_failing(pattern, at)
+        search.progress.went_on(next - at, search.chunk)
+        at = next
+    }
+    .Nothing
+}
+
+/// Where a match could start next if there is none at `at`.
+pub fn Search.after_failing(search: Search, pattern: Pattern, at: u64) -> u64 {
+    let next = at + std.text.scalar_len(search.chunk.text.byte(at))
+    // `\w\+x` has looked at a whole word, and can't match from the middle of it either. In 100 MB, this takes 0.7 s instead
+    // of 2.6 s.
+    let end: Option<u64> = if pattern.facts.first_row is .Some(fork) { search.progress.seen.row_with(fork, next) } else { .None }
+    end ?? next
+}
+
+/// The match that the slots describe. `start` and `end` are only for patterns without `\zs` and `\ze`.
+pub fn Search.found(search: Search, start: u64, end: u64) -> Found {
+    let slots = search.progress.slots
+    let groups = Vec.with_capacity<Option<(u64, u64)>>(9)
+    for number in 1..=9u64 {
+        let slot = group_slot(number)
+        groups.push(if slots[slot] is .Some(a) && slots[slot + 1] is .Some(b) { .Some((search.position(a), search.position(b))) } else { .None })
+    }
+    Found { start: search.position(slots[START_SLOT] ?? start), end: search.position(slots[END_SLOT] ?? end), begin: search.position(start), groups }
+}
+
+/// From a place in the chunk to a position in the text. The chunk can have a newline at the end that the text doesn't have.
+pub fn Search.position(search: Search, place: u64) -> u64 { std.num.min(search.chunk.start + place, search.size_of_text) }
+
+/// The next place from `at` on where a match can start, or the end of the chunk.
+pub fn Start.find(start: Start, chunk: Chunk, at: u64) -> u64 {
+    let text: [u8] = chunk.text
+    match start {
+        .Anything => at
+        .Text { text: wanted } => std.bytes.find(text, at, text.len(), wanted)
+        .Bytes { set } => set.find_first(text, at) ?? text.len()
+        .LineStart => {
+            if at == 0 && chunk.starts_line || at > 0 && text[at - 1] == '\n' { return at }
+            let newline = std.bytes.find_byte(text, at, text.len(), '\n')
+            std.num.min(newline + 1, text.len())
+        }
+    }
+}
+
+/// Where to go on in the next chunk if there is nothing from `at` on in this one.
+pub fn Start.go_on_at(start: Start, chunk: Chunk, at: u64) -> u64 {
+    // The text that we look for may begin in this chunk and end in the next one.
+    let overlap = if start is .Text { text } { text.len() - 1 } else { 0 }
+    std.num.max(at, chunk.text.floor_char_boundary(std.u64.saturating_sub(chunk.text.len(), overlap)))
+}

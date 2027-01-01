@@ -95,12 +95,16 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
             editor.key_for_script = .Some(key.clone())
         }
         .Key { key } => if !press_on_page(mut editor, key) && !Plugins.on_key(mut editor, key) { press(mut editor, key) }
-        .Paste { text } => paste(mut editor, text)
+        .Paste { text } => {
+            clear_selected_place(mut editor)
+            paste(mut editor, text)
+        }
         .Mouse { action, window, position } => handle_mouse(mut editor, action, window, position)
         .OpenHelp { target } => if !target.is_empty() { editor.open_help(target) }
         .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit => {}
     }
     let typed = typed_character(editor, typed_key, revision)
+    follow_snippet(mut editor)
     follow_typed_word(mut editor, typed)
     follow_call(mut editor, typed)
     suggest_keys(mut editor, has_key_box)
@@ -131,7 +135,8 @@ priv fn press(mut editor: Editor, key: vim.Key) {
         .Found { target } => run_target(mut editor, target)
         .Waiting => {}
         .Nothing { keys } => for unused in keys {
-            if press_in_completion(mut editor, unused) || run_system_key(mut editor, unused) { continue }
+            if press_in_completion(mut editor, unused) || press_in_snippet(mut editor, unused) { continue }
+            if run_system_key(mut editor, unused) { continue }
             if press_on_start_screen(mut editor, unused) { continue }
             press_in_vim(mut editor, unused)
         }
@@ -160,9 +165,18 @@ priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
     editor.vim.folds = editor.windows[editor.active].folds.hidden.clone()
     editor.vim.options = editor.options.vim
     choose_indentation(mut editor)
+    let was_in_line = editor.vim.mode == .CommandLine
     let outcome = editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
     follow_new_edits(mut editor, edits_before)
+    if was_in_line {
+        if editor.before_line is .Some(view) { go_back_to_view(mut editor, view) }
+    } else if editor.vim.mode == .CommandLine {
+        editor.before_line = .Some(view_now(editor))
+    }
     show_cursor(mut editor)
+    if std.mem.take(mut editor.vim.notice) is .Some(notice) {
+        if notice.is_problem { editor.show_problem(notice.message) } else { editor.message = notice.message.clone() }
+    }
     match outcome {
         .Run { command } => editor.run(command)
         .Window { keys, count } => run_window_key(mut editor, keys, count)
@@ -177,19 +191,18 @@ priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
 priv fn press_in_locked(mut editor: Editor, key: vim.Key) {
     let current = editor.current()
     let before = editor.buffers[current].clone()
-    // All of them, because other windows with this text move their cursors along with an edit.
-    let windows = editor.windows.clone()
+    // Other windows with the same text follow its changes too.
+    let selections = editor.windows.filter({ window => window.buffer == before.id }).map { window => (window.id, window.selections.clone()) }
     editor.buffers[current].locked = false
     press_in_vim(mut editor, key)
     let .Some(index) = editor.index_of(before.id) else { return }
     editor.buffers[index].locked = true
     if editor.buffers[index].revision == before.revision && !editor.vim.is_typing() { return }
     editor.vim.leave_mode()
-    for old in move windows {
-        if old.buffer != before.id { continue }
-        if editor.window_index(old.id) is .Some(w) && editor.windows[w].buffer == old.buffer { editor.windows[w] = move old }
-    }
     editor.buffers[index] = move before
+    for window in mut editor.windows {
+        if selections.find({ old => old.0 == window.id }) is .Some(old) { window.selections = old.1.clone() }
+    }
     let _ = is_locked(mut editor)
 }
 
@@ -207,7 +220,7 @@ priv fn go_to_mark(mut editor: Editor, buffer: u64, mark: str) {
 priv fn paste(mut editor: Editor, text: str) {
     if editor.vim.mode == .CommandLine {
         // The command line has one line.
-        editor.vim.command_line.push(text.replace("\n", " "))
+        editor.vim.type_in_command_line(text.replace("\n", " "))
     } else {
         editor.insert(text)
     }
