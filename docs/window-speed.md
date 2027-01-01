@@ -18,7 +18,28 @@ memory yet.
 | Linux, Wayland, no graphics card | 180 | 170 to 300 |
 | Linux, X11, no graphics card | 199 | 560 |
 
-`python3 bench/window.py target/window_bench` measures it. First build the program with `blood build window_bench.main --release -o target/window_bench`.
+The workflow "window" measures it again whenever the window changes, next to an empty window, so that only what iv adds counts. The time in which the system opens the window is left out, because it changes by 10 ms from one start to the next. To do it yourself, which takes half a minute:
+
+```sh
+blood build app_window.main --release -o target/iv-window
+blood build window_bench.main --release -o target/window_bench
+python3 bench/window.py target/iv-window target/window_bench
+```
+
+On Linux, `tools/build_linux_window.sh target/iv-window target/window_bench` builds both.
+
+## What iv adds, and how long a key takes
+
+Linux, X11, no graphics card, 4 processors. The file for keys and scrolling has 1 MB, and the window 200 columns and 60 rows.
+
+| What | ms | Limit |
+|:--|--:|--:|
+| Opening: what iv adds to an empty window, with settings and a small file | 3.4 | 10 |
+| A key: the work of iv until the picture is handed over, 99 of 100 | 1.5 | 4 |
+| A step of scrolling, the same | 1.8 | 4 |
+| Work in 3 seconds without a key | 0 | 20 |
+
+Until the picture is really done, a key takes 17 ms here, because the processor has to do the work of a graphics card. So this says nothing about a real computer.
 
 ## How far to trust them
 
@@ -51,8 +72,8 @@ pays for it.
 | The device and the shaders | 18 |
 | The rest: the window, font, drawing | 28 |
 
-Here there is something to gain. With a library that only knows Vulkan, the first step took 35 ms. Text and boxes need two of the seven ways of drawing; the others could wait
-until something uses them, as on macOS. Both are changes to Blood's `ui`.
+Here there is something to gain. The library also starts the drivers for OpenGL, which `ui` never uses. `tools/build_linux_window.sh` turns that off, which
+saves 9 ms of 165 here. Text and boxes need two of the seven ways of drawing; the others could wait until something uses them, as on macOS. That is a change to Blood's `ui`.
 
 ## What we do with it
 
