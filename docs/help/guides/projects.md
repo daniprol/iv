@@ -13,6 +13,8 @@ Start `iv` without a file, press `Enter`, type a few letters of what you want, a
 
 [The list](picker.md) has the same keys as the one for files. For a project, it shows the files that you had open there.
 
+`Ctrl-S` or `Ctrl-V` on a project opens it [in a window of its own](window.md) on your desktop, and leaves everything here as it is.
+
 To have a key for it, put this in your `init.lua`:
 
 ```lua
