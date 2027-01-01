@@ -155,14 +155,18 @@ machine, several runs. The comparison with Neovim, Helix and Zed.
 
 **Done when** a pull request that makes the start 2 ms slower fails, and a page shows all editors side by side.
 
-### R. Installing — owns `install.sh`, `tools/package.sh`, `.github/workflows/release.yml`, `tests/whole/install.py`
+### R. Installing — owns `install.sh`, `tools/package.sh`, `tools/build_linux_window.sh`, `.github/workflows/release.yml`, `tests/whole/install.py`, `tests/desktop/`
 
 One line with `curl` that installs iv without Blood, `iv update` and `iv uninstall`. Each asks first. Ready-built downloads for Linux on x86-64 and arm64, and for macOS
 on arm64. `iv update` runs the newest installer, so there is one way to replace iv and not two.
 
-Later: `iv-window` for Linux comes with O, which also decides about packages for package managers. The website (Q) shows the line, and can offer a shorter address for it.
+Where there is a desktop, the same line brings iv in a window, with its icon and its place in the menu. On Linux, the library that draws (wgpu-native) is inside the program. We
+build it on an old system, so that it runs on desktops from 2022 on.
 
-**Done when** the line installs, updates and deletes iv on a fresh macOS, a Debian from 2021 and Alpine, CI tests that before each release, and a release needs one click, by a person.
+Later: packages for package managers, and Flatpak. The website (Q) shows the line, and can offer a shorter address for it.
+
+**Done when** the line installs, updates and deletes iv on a fresh macOS, a Debian from 2021 and Alpine, and the window opens a file and saves it on Ubuntu, Debian and Fedora. CI tests
+that before each release, and a release needs one click, by a person.
 
 **Step 1 is done when** we write iv's own code in iv, with settings in Lua, and nobody lost a file.
 
@@ -185,7 +189,7 @@ Later: `iv-window` for Linux comes with O, which also decides about packages for
 |:--|:--|:--|:--|
 | M | **Plugins.** `iv.pack` with lock file and loading on first use. `iv build` for Blood plugins. A template for each kind | `iv/pack/`, `workers/pack/`, `tools/build/` | 50 waiting plugins cost 1 ms, and somebody who knows no Blood can build the template plugin |
 | Q | **Learning iv.** The website with mdBook, "your first ten minutes", "coming from Neovim", "learn Blood with iv", pages from plugins in the search | `docs/help/`, `.github/` for the website | The website has the same pages as iv, and somebody who uses Neovim has moved their settings with the guide alone |
-| O | **Desktop, all of it.** Everything that the terminal can do, fonts, menus, files dropped on the window, packages for macOS and Linux, then Windows | `window/` | Step 2 works in the window, and the limit for its start holds |
+| O | **Desktop, all of it.** Everything that the terminal can do, fonts, menus, files dropped on the window, then Windows | `window/` | Step 2 works in the window, and the limit for its start holds |
 | P | **Files as text, and a terminal.** Directories that you edit. A terminal in a window, with Blood's `vt` and `pty` | `iv/directory/`, `iv/terminal/` | A hundred files renamed with `:s` and `:w`, after a preview; `htop` looks right |
 
 **Step 3 is done when** version 0.1 is out, with downloads, and people that we don't know have written plugins.
@@ -194,6 +198,8 @@ Later: `iv-window` for Linux comes with O, which also decides about packages for
 
 - **Text from several files in one buffer:** results of a search, references, renames before they happen.
 - **Agents:** `iv ctl`, then review of an agent's edits in such a buffer, through the Agent Client Protocol.
+- **`iv --headless`:** iv without a screen. It runs keys, commands and Lua on files, for scripts and for tests. It is small, needs nothing else from this step, and can come earlier
+  if somebody wants it. Nobody owns it yet. Later it is the server for the next point.
 - **Remote** over SSH, with several clients on one session. Then the browser.
 - **Accessibility:** screen readers on the desktop.
 
