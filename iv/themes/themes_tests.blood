@@ -1,0 +1,82 @@
+namespace iv
+
+test "every theme of iv has a name of its own, and another colour for its text than behind it" {
+    let themes = built_in_themes()
+    assert themes.len() > 10
+    for theme in themes {
+        assert themes.filter({ other => other.name == theme.name }).len() == 1
+        for behind in [theme.background, theme.cursor_line, theme.selection] { assert (theme.name.clone(), behind) != (theme.name.clone(), theme.foreground) }
+        assert (theme.name.clone(), theme.active_bar) != (theme.name.clone(), theme.active_bar_text)
+    }
+}
+
+test "light themes are known by their colours, not by their names" {
+    for theme in built_in_themes() {
+        let says_light = ["-light", "-latte", "-lotus", "-dawn", "-day"].find({ end => theme.name.ends_with(end) }) is .Some(_)
+        assert (theme.name.clone(), theme.is_light()) == (theme.name.clone(), says_light)
+    }
+}
+
+test "the option takes the name of a theme, and default for none" {
+    let options = Options {}
+    assert options.get("theme") == .Some(.Text { text: "default" })
+    assert options.set("theme", .Text { text: "nord" }) is .None
+    assert options.theme_name() == "nord"
+    assert options.set("theme", .Text { text: "nrod" }) is .Some(_)
+    assert options.set("theme", .Switch { on: true }) is .Some(_)
+    assert options.theme_name() == "nord"
+    assert options.set("theme", .Text { text: "default" }) is .None
+    assert options.theme is .None
+}
+
+test "while the list is open, the selected theme shows, and Escape brings the old one back" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.run("theme nord")
+        editor.run("theme")
+        assert editor.theme() == .Some(nord())
+        type_keys(mut editor, "gruvbox light")
+        assert editor.theme() == .Some(gruvbox_light())
+        type_keys(mut editor, "<Esc>")
+        assert editor.theme() == .Some(nord())
+    }
+}
+
+test "Enter in the list keeps the theme, and says how to keep it for good" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.run("theme")
+        type_keys(mut editor, "dracula<CR>")
+        assert editor.options.theme_name() == "dracula" && !editor.picker.is_open
+        assert editor.message.contains("iv.opt.theme = \"dracula\"")
+        editor.run("colorscheme none")
+        assert editor.options.theme_name() == "dracula"
+        assert editor.message == "There is no theme none. :theme shows all of them."
+    }
+}
+
+test "a script can change some colours of a theme, and replace one of iv" {
+    let options = Options {}
+    assert options.add_theme("mine", "nord", [("keyword", "#ff8800"), ("type", "#00FF0a")]) is .None
+    let .Some(mine) = options.theme_named("mine") else { fail std.NotFound {} }
+    assert mine == Theme { name: "mine", keyword: 0xFF8800, type: 0x00FF0A, ..nord() }
+    assert options.add_theme("nord", "mine", []) is .None
+    assert options.all_themes().filter({ theme => theme.name == "nord" }).map({ theme => theme.keyword }) == [0xFF8800]
+}
+
+test "what is wrong in a theme of a script is said, and nothing is added" {
+    let options = Options {}
+    let cases = [
+        ("mine", "nrod", "keyword", "#ff8800", "There is no theme nrod. :theme shows all of them.")
+        ("mine", "nord", "keywrod", "#ff8800", "A theme has no colour keywrod.")
+        ("mine", "nord", "name", "#ff8800", "A theme has no colour name.")
+        ("mine", "nord", "keyword", "ff8800", "keyword can't be \"ff8800\". Write a colour like \"#ff8800\".")
+        ("mine", "nord", "keyword", "#ff880", "keyword can't be \"#ff880\". Write a colour like \"#ff8800\".")
+        ("mine", "nord", "keyword", "#ff88é", "keyword can't be \"#ff88é\". Write a colour like \"#ff8800\".")
+        ("default", "nord", "keyword", "#ff8800", "A theme can't have the name \"default\".")
+    ]
+    for (name, from, part, colour, problem) in cases {
+        assert options.add_theme(name, from, [(part.clone(), colour.clone())]) == .Some(problem.clone())
+    }
+    assert options.own_themes.is_empty()
+}
