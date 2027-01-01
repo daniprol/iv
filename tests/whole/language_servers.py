@@ -131,10 +131,11 @@ def test_renames_in_two_files(iv, folder):
 
 def test_nobody_notices_a_server_that_hangs(iv, folder):
     session = start(iv, folder, "hangs")
-    # More than fits in the pipe to the server, which reads nothing any more.
-    for _ in range(40):
-        session.type("yyP")
-        session.type(f"o{'x' * 2_000}\x1b")
+    # With each line the server gets the whole text, which is soon more than fits in the pipe to it. It reads nothing any more.
+    # We read after each line, as a terminal does. Otherwise iv waits for us on macOS, while we wait for iv.
+    for number in range(40):
+        session.type(f"oline {number} {'x' * 200}\x1b")
+        session.wait_for(f"line {number} x", 1)
     session.type("K")
     session.type("ggO")
     for number in range(20):
