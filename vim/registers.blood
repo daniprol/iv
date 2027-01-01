@@ -10,6 +10,16 @@ pub struct Register {
     /// One text for each cursor that wrote to it. Lines and the rows of a block are separated by `\n`.
     pub texts: Vec<str>
     pub shape: Shape
+    /// How many cells wide a block is.
+    pub width: u64 = 0
+}
+
+/// What goes into a register, or comes out of it, for one cursor.
+@derive(Eq, Show)
+priv struct Content {
+    text: str
+    shape: Shape = Shape.Characters
+    width: u64 = 0
 }
 
 pub struct Registers {
@@ -32,10 +42,11 @@ pub fn Registers.get(registers: Registers, name: str) -> Option<Register> {
 }
 
 /// What the cursor at work gets from a register. If as many cursors wrote to it as there are now, each gets its own.
-priv fn read_register(registers: Registers, name: str) -> Option<(str, Shape)> {
-    let .Some(register) = registers.get(name) else { return .None }
-    if register.texts.len() == registers.cursors { return .Some((register.texts[registers.cursor].clone(), register.shape)) }
-    .Some((std.text.join(register.texts, "\n"), register.shape))
+priv fn read_register(registers: Registers, name: str) -> Option<Content> {
+    let register = registers.get(name) ?? { return .None }
+    let has_own = register.texts.len() == registers.cursors
+    let text = if has_own { register.texts[registers.cursor].clone() } else { std.text.join(register.texts, "\n") }
+    .Some(Content { text, shape: register.shape, width: register.width })
 }
 
 priv fn clipboard_register(text: str) -> Option<Register> {
@@ -47,19 +58,20 @@ priv fn clipboard_register(text: str) -> Option<Register> {
 }
 
 /// For `y`. Without a name, the text goes to `0`.
-priv fn store_copied(mut registers: Registers, name: Option<str>, text: str, shape: Shape) {
-    store(mut registers, name ?? "0", text, shape)
+priv fn store_copied(mut registers: Registers, name: Option<str>, content: Content) {
+    store(mut registers, name ?? "0", content)
 }
 
 /// For `d`, `c` and the like. Large texts move the registers 1 to 9 on by one. Small ones, inside one line, go to `-`.
-priv fn store_deleted(mut registers: Registers, name: Option<str>, text: str, shape: Shape, is_large: bool) {
+priv fn store_deleted(mut registers: Registers, name: Option<str>, content: Content, is_large: bool) {
     if name == .Some("_") { return }
-    if is_large || shape == .Lines || text.contains("\n") {
+    let has_lines = content.shape == .Lines || content.text.contains("\n")
+    if is_large || has_lines {
         if registers.cursor == 0 { move_numbered(mut registers) }
-        store(mut registers, "1", text, shape)
+        store(mut registers, "1", content)
     }
-    if name is .None && shape == .Characters && !text.contains("\n") { store(mut registers, "-", text, shape) }
-    if name is .Some(own) { store(mut registers, own, text, shape) }
+    if name is .None && !has_lines { store(mut registers, "-", content) }
+    if name is .Some(own) { store(mut registers, own, content) }
 }
 
 priv fn move_numbered(mut registers: Registers) {
@@ -71,25 +83,26 @@ priv fn move_numbered(mut registers: Registers) {
 }
 
 /// Puts a text in a register, for the cursor at work. An upper case name adds to what is there.
-priv fn store(mut registers: Registers, name: str, text: str, shape: Shape) {
+priv fn store(mut registers: Registers, name: str, content: Content) {
     if name == "_" { return }
     if name == "+" || name == "*" {
-        copy_to_clipboard(mut registers, text, shape)
+        copy_to_clipboard(mut registers, content.text, content.shape)
         return
     }
     let lower = std.text.ascii_lower_str(name)
     let adds = lower != name
-    let register = Register { texts: [], shape }
+    let register = Register { texts: [], shape: content.shape }
     if registers.named.remove(lower) is .Some(old) {
         if adds || registers.cursor > 0 { register = old.clone() }
     }
     if adds && registers.cursor < register.texts.len() {
         let index = registers.cursor
-        register.texts[index] = joined(register.texts[index], register.shape, text, shape)
-        if shape == .Lines { register.shape = .Lines }
+        register.texts[index] = joined(register.texts[index], register.shape, content.text, content.shape)
+        if content.shape == .Lines { register.shape = .Lines }
     } else {
-        register.texts.push(text.clone())
+        register.texts.push(content.text.clone())
     }
+    register.width = std.num.max(register.width, content.width)
     // Names that only Vim itself writes to, such as `.`, are not what `p` should read.
     if name != "." && name != ":" && name != "/" { registers.last_used = lower.clone() }
     registers.named.insert(move lower, move register)

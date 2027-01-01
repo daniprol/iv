@@ -1,18 +1,78 @@
-/// The three Visual modes: select first, and then say what to do with it.
+/// The three Visual modes: how a selection starts, changes, ends, and comes back with `gv`.
 namespace vim
 
-/// What `gv` needs to select the same again. The places are the marks `<` and `>`.
+/// What `gv` needs to select the same again, next to the marks `<` and `>`.
 @derive(Copy, Eq, Show)
 priv struct LastVisual {
     mode: Mode
     /// The cursor was at the end that comes first in the text.
     head_first: bool
     to_line_end: bool
+    /// For `1v`, which selects as much as the last time: from the first to the last character.
+    lines: u64
+    /// In one line, how many characters. In several, the place in the last one.
+    cells: u64
 }
 
-priv fn start_visual(mut state: State, mode: Mode) -> Outcome {
+/// Where a selection was, before the command that ends Visual mode changes the text.
+@derive(Copy)
+priv struct Selected {
+    last: LastVisual
+    start: (u64, u64)
+    end: (u64, u64)
+}
+
+priv fn start_visual(mut state: State, mode: Mode, count: Option<u64>, mut buffer: edit.Buffer) -> Outcome {
+    // The column is the one of Normal mode, where the cursor is at the end of a tab.
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let column = column_of(state, buffer.text)
+        keep_column(mut state, column)
+        .Done
+    }
     state.mode = mode
+    if count is .Some(times) { select_size(mut state, mut buffer, times) }
     .Done
+}
+
+/// `3v` selects three times as much as the last command worked on. If there was none, it is a number of
+/// characters or lines.
+priv fn select_size(mut state: State, mut buffer: edit.Buffer, times: u64) {
+    let size = state.last_size ?? { return select_count(mut state, mut buffer, times) }
+    state.mode = size.mode
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let start = cursor(state)
+        // A few characters in one line stay in one line, and get longer.
+        let lines = if state.mode == .Visual && size.lines == 1 { 1 } else { size.lines * times }
+        let line = std.num.min(buffer.text.line_at(start) + lines - 1, shown_lines(buffer.text) - 1)
+        let first = match column_of(state, buffer.text) {
+            .Cell(cell) => cell
+            .End => cells_at(buffer.text, start, state.options.tabstop).0
+        }
+        let cell = match state.mode {
+            .Visual if size.lines == 1 => first + size.cells * times - 1
+            .VisualBlock => first + size.cells * times - 1
+            _ => size.cells - 1
+        }
+        let column = if size.to_line_end { Column.End } else { Column.Cell(cell) }
+        place_cursor(mut state, if state.mode == .VisualLine { buffer.text.line_start(line) } else {
+            place_in_column(buffer.text, line, column, state.options, false)
+        })
+        if size.to_line_end { keep_column(mut state, .End) }
+        .Done
+    }
+}
+
+priv fn select_count(mut state: State, mut buffer: edit.Buffer, count: u64) {
+    let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+        let start = cursor(state)
+        if state.mode == .VisualLine {
+            let line = std.num.min(buffer.text.line_at(start) + count, shown_lines(buffer.text)) - 1
+            place_cursor(mut state, buffer.text.line_start(line))
+        } else {
+            for _i in 1..count { place_cursor(mut state, after_character(buffer.text, cursor(state))) }
+        }
+        .Done
+    }
 }
 
 /// `v` in the mode of `v` ends it, and in another one switches to it.
@@ -21,38 +81,120 @@ priv fn switch_visual(mut state: State, buffer: edit.Buffer, mode: Mode) -> Outc
     .Done
 }
 
-/// Goes back to Normal mode, and remembers what was selected.
-priv fn leave_visual(mut state: State, _buffer: edit.Buffer) {
+priv fn leave_visual(mut state: State, buffer: edit.Buffer) {
     state.mode = .Normal
-    for cursor in mut state.cursors.all { cursor.anchor = cursor.head }
+    for i in 0..state.cursors.all.len() {
+        state.current = i
+        // In Visual mode, the cursor can also be behind the last character.
+        move_cursor(mut state, buffer, cursor(state))
+    }
+}
+
+/// What the main cursor has selected.
+priv fn selected_now(state: State, text: edit.Text) -> Selected {
+    let selection = state.cursors.all[state.cursors.main]
+    let start = place_of(text, selection.start())
+    let end = place_of(text, selection.end())
+    let (first_cell, first_cell_end) = cells_at(text, selection.start(), state.options.tabstop)
+    let (last_cell, last_cell_end) = cells_at(text, selection.end(), state.options.tabstop)
+    let lines = end.0 - start.0 + 1
+    let cells = match state.mode {
+        .VisualBlock => std.num.max(first_cell_end, last_cell_end) - std.num.min(first_cell, last_cell)
+        _ => if lines == 1 { last_cell_end - first_cell } else { last_cell_end }
+    }
+    let to_line_end = state.selects_to_line_end(selection)
+    let last = LastVisual { mode: state.mode, head_first: selection.head < selection.anchor, to_line_end, lines, cells }
+    Selected { last, start, end }
+}
+
+/// The line of a position, and the byte in it.
+priv fn place_of(text: edit.Text, position: u64) -> (u64, u64) {
+    let line = text.line_at(position)
+    (line, position - text.line_start(line))
+}
+
+/// Remembers a selection for `gv`. After a change, that is the same place in the text, as far as it still exists.
+priv fn remember_visual(mut state: State, mut buffer: edit.Buffer, selected: Selected) {
+    state.last_visual = .Some(selected.last)
+    for (name, (line, byte)) in [("<", selected.start), (">", selected.end)] {
+        let line = std.num.min(line, shown_lines(buffer.text) - 1)
+        let start = buffer.text.line_start(line)
+        let position = std.num.min(start + byte, buffer.text.line_end(line))
+        while !buffer.text.is_between_characters(position) { position -= 1 }
+        buffer.marks.set(name, position)
+    }
+}
+
+/// `gv`. In Visual mode, it exchanges this selection and the last one.
+priv fn select_last(mut state: State, mut buffer: edit.Buffer) -> Outcome {
+    let last = state.last_visual ?? { return .Failed }
+    let start = buffer.marks.get("<") ?? { return .Failed }
+    let end = buffer.marks.get(">") ?? { return .Failed }
+    if state.mode.is_visual() {
+        let now = selected_now(state, buffer.text)
+        remember_visual(mut state, mut buffer, now)
+    }
+    state.mode = last.mode
+    let (anchor, head) = if last.head_first { (end, start) } else { (start, end) }
+    state.cursors = edit.Selections { all: [edit.Selection { anchor, head }] }
+    state.current = 0
+    if last.to_line_end { keep_column(mut state, .End) }
+    .Done
+}
+
+/// `o`: the cursor goes to the other end.
+priv fn exchange_ends(mut state: State) -> Outcome {
+    let edit.Selection { anchor, head } = state.cursors.all[state.current]
+    state.cursors.all[state.current] = edit.Selection { anchor: head, head: anchor }
+    .Done
+}
+
+/// `O`: in a block, the cursor goes to the other corner in the same line.
+priv fn exchange_corners(mut state: State, text: edit.Text) -> Outcome {
+    if state.mode != .VisualBlock { return exchange_ends(mut state) }
+    let edit.Selection { anchor, head } = state.cursors.all[state.current]
+    let (anchor_cell, _) = cells_at(text, anchor, state.options.tabstop)
+    let (head_cell, _) = cells_at(text, head, state.options.tabstop)
+    state.cursors.all[state.current] = edit.Selection {
+        anchor: place_in_column(text, text.line_at(anchor), .Cell(head_cell), state.options, true)
+        head: place_in_column(text, text.line_at(head), .Cell(anchor_cell), state.options, true)
+    }
+    .Done
 }
 
 /// What is selected at the cursor at work.
 priv fn selected_area(state: State, text: edit.Text) -> Area {
-    area_of_selection(text, state.cursors.all[state.current], state.mode, column_of(state, text) == .End)
+    area_of_selection(state, text, state.cursors.all[state.current])
 }
 
-priv fn area_of_selection(text: edit.Text, selection: edit.Selection, mode: Mode, to_line_end: bool) -> Area {
+priv fn area_of_selection(state: State, text: edit.Text, selection: edit.Selection) -> Area {
+    let tabstop = state.options.tabstop
     let start = selection.start()
     let end = selection.end()
-    match mode {
-        .VisualLine => whole_lines(text, start, end)
-        .VisualBlock => Area { shape: .Block, start, end, to_line_end, cursor: start }
+    match state.mode {
+        .VisualLine => Area { cursor: selection.head, ..whole_lines(text, start, end) }
+        .VisualBlock => {
+            let to_line_end = state.selects_to_line_end(selection)
+            let block = Area { shape: .Block, start, end, to_line_end, cursor: start }
+            let (left, _) = block_edges(text, block, tabstop)
+            Area { cursor: position_at_cell(text, text.line_at(start), left, tabstop), ..block }
+        }
         // The character at the end belongs to it, also if it is the newline.
-        _ => characters(start, text.next(end))
+        // But the last newline of the text only ends its last line.
+        _ => characters(start, if end >= text_end(text) { end } else { text.next(end) })
     }
 }
 
-priv fn visual_action_words() -> Vec<Word> {
-    [
-        action("v", "Selects characters, or ends that.", Action { once: true, run: { mut state, mut buffer, _command =>
-            switch_visual(mut state, buffer, .Visual)
-        } })
-        action("V", "Selects lines, or ends that.", Action { once: true, run: { mut state, mut buffer, _command =>
-            switch_visual(mut state, buffer, .VisualLine)
-        } })
-        action("<C-v>", "Selects a block, or ends that.", Action { once: true, run: { mut state, mut buffer, _command =>
-            switch_visual(mut state, buffer, .VisualBlock)
-        } })
-    ]
+/// Whether a selection reaches the end of every line, however long, as after `$`.
+pub fn State.selects_to_line_end(state: State, selection: edit.Selection) -> bool {
+    state.columns.any { kept => kept.position == selection.head && kept.column == .End }
+}
+
+/// Where a mark is. For whole lines, `<` and `>` are where the first one starts and the last one ends.
+priv fn place_of_mark(state: State, buffer: edit.Buffer, name: str) -> Option<u64> {
+    let place = buffer.marks.get(name) ?? { return .None }
+    let has_lines = state.last_visual is .Some(last) && last.mode == .VisualLine
+    if !has_lines || !(name is "<" | ">") { return .Some(place) }
+    let line = buffer.text.line_at(place)
+    .Some(if name == "<" { buffer.text.line_start(line) } else { last_character(buffer.text, buffer.text.line_end(line)) })
 }
