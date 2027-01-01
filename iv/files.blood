@@ -43,9 +43,8 @@ priv fn write_command(mut editor: Editor, arguments: Arguments) {
 }
 
 priv fn write_all_command(mut editor: Editor, arguments: Arguments) {
-    if !save_all_folders(mut editor) { return }
     for i in 0..editor.buffers.len() {
-        if !editor.buffers[i].is_changed() || editor.is_folder(editor.buffers[i].id) { continue }
+        if !editor.buffers[i].is_changed() { continue }
         if !write(mut editor, i, Arguments { force: arguments.force }) { return }
     }
 }
@@ -86,7 +85,7 @@ priv fn exit_command(mut editor: Editor, arguments: Arguments) {
 
 priv fn about_file(editor: Editor) -> str {
     let buffer = editor.buffers[editor.current()]
-    let name = buffer.path.clone() ?? editor.folder_name(buffer.id) ?? "This text has no name"
+    let name = buffer.path.clone() ?? "This text has no name"
     if editor.image_of(buffer.id) is .Some(image) {
         return if image.file is .Some(file) { "$name, ${file.format}, ${file.width} × ${file.height} pixels" } else { name }
     }
@@ -102,12 +101,11 @@ priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
     let open = editor.buffers[index]
     // What is being saved right now will be safe in a moment.
     let is_safe = !open.is_changed() || open.saving_revision == .Some(open.text_revision())
-    if is_safe { .None } else { .Some(editor.folder_name(buffer) ?? shown_name(open)) }
+    if is_safe { .None } else { .Some(shown_name(open)) }
 }
 
 /// Asks the workers to save a buffer: its place in `editor.buffers`. Answers whether there was a name to save it under.
 priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
-    if editor.is_folder(editor.buffers[current].id) { return save_folder(mut editor, current, arguments) }
     if editor.image_of(editor.buffers[current].id) is .Some(_) {
         // Its buffer has an empty text, which must never take the place of the image.
         editor.message = if arguments.text.is_empty() { "iv shows images and doesn't change them, so there is nothing to save." } else { "iv can't save images." }
@@ -151,8 +149,6 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .ReadFailed { buffer, problem } => fail_loading(mut editor, buffer, problem)
         .FileChanged { buffer } => follow_file(mut editor, buffer)
         .TextWanted { buffer } => {
-            // The text of a folder is no use without the files that its lines stand for.
-            if editor.is_folder(buffer) { return }
             if editor.index_of(buffer) is .Some(index) && editor.buffers[index].is_changed() { keep_text(mut editor, index) }
         }
         .LostTextFound { buffer, text } => tell_about_lost_text(mut editor, buffer, text)
@@ -194,7 +190,6 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .FolderMissing { path } => leave_missing_folder(mut editor, path)
         .WatchedFileChanged { path } => {
             if editor.files_of_look.contains(path) { editor.requests.push(.FindLook) }
-            follow_folder(mut editor, path)
             editor.events.push(.FileChanged { path })
         }
         .LookFound { is_light, files } => follow_look(mut editor, is_light, files)
@@ -202,9 +197,10 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .FoldsFound { question, revision, folds } => take_folds(mut editor, question, revision, folds)
         .IndentsFound { question, revision, lines } => take_indents(mut editor, question, revision, lines)
         .DesktopFailed { problem } => editor.message = move problem
-        .FolderRead { buffer, path, entries, unreadable } => take_folder(mut editor, buffer, path, entries, unreadable)
+        // Nobody asks for one yet.
+        .FolderRead { .. } => {}
         .StepsChecked { question, details, problem } => show_checked_steps(mut editor, question, details, problem)
-        .StepsDone { question, trashed, problem } => finish_folder_save(mut editor, question, trashed, problem)
+        .StepsDone { question, trashed, problem } => finish_changes(mut editor, question, trashed, problem)
         .JobWrote { job, lines } => editor.job_lines.push(JobLines { job, lines })
         .JobEnded { job, result } => editor.ended_jobs.push(EndedJob { job, result })
     }

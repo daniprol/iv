@@ -1,7 +1,7 @@
-/// The box that shows what saving a folder would do, before anything happens.
+/// The box that shows what would happen to files, before anything does.
 namespace iv
 
-priv const PLAN_BOX: str = "folder plan"
+priv const PLAN_BOX: str = "file changes"
 /// Longer names don't push the arrows of all others to the right.
 priv const LONGEST_ALIGNED: u64 = 32
 /// Longer lists scroll.
@@ -9,16 +9,16 @@ priv const MOST_STEPS_SHOWN: u64 = 15
 
 /// Shows the part of the plan from `top` on, and the keys at the bottom.
 priv fn show_plan(mut editor: Editor) {
-    let .Some(saving) = editor.folders.saving.clone() else { return }
-    let shown = saving.plan.shown
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return }
+    let shown = waiting.plan.shown
     let rows = plan_rows(editor)
-    let box = FloatingBox { name: PLAN_BOX, title: "${summary(saving.plan, false)}?", lines: [], is_list: true, columns: 100, rows: rows + 4 }
-    let end = std.num.min(saving.top + rows, shown.len())
+    let box = FloatingBox { name: PLAN_BOX, title: "${summary(waiting.plan, false)}?", lines: [], is_list: true, columns: 100, rows: rows + 4 }
+    let end = std.num.min(waiting.top + rows, shown.len())
     let widest: u64 = 0
     for step in shown { if !step.to.is_empty() { widest = std.num.max(widest, std.text.grapheme_count(step.from)) } }
-    for i in saving.top..end {
+    for i in waiting.top..end {
         let ShownStep { verb, from, to } = shown[i]
-        let detail = saving.details.get_cloned(i) ?? ""
+        let detail = waiting.details.get_cloned(i) ?? ""
         let word = verb.word()
         box.highlights.push(Highlight { line: box.lines.len(), start: 0, end: word.len(), tone: verb.tone() })
         let gap = " ".repeat(std.u64.saturating_sub(std.num.min(widest, LONGEST_ALIGNED), std.text.grapheme_count(from)))
@@ -29,7 +29,7 @@ priv fn show_plan(mut editor: Editor) {
     box.lines.push("")
     box.highlights.push(Highlight { line: box.lines.len(), start: 0, end: keys.len(), tone: .Comment })
     box.lines.push(keys)
-    if shown.len() > rows { box.part_of = .Some(ListPart { first: saving.top, total: shown.len() + 2 }) }
+    if shown.len() > rows { box.part_of = .Some(ListPart { first: waiting.top, total: shown.len() + 2 }) }
     editor.show_box(move box)
 }
 
@@ -37,24 +37,24 @@ priv fn plan_rows(editor: Editor) -> u64 { std.num.clamp(std.u64.saturating_sub(
 
 /// The same keys as in a text.
 priv fn scroll_plan(mut editor: Editor, key: str) {
-    let .Some(saving) = editor.folders.saving.clone() else { return }
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return }
     let rows = plan_rows(editor)
-    let last = std.u64.saturating_sub(saving.plan.shown.len(), rows)
+    let last = std.u64.saturating_sub(waiting.plan.shown.len(), rows)
     let top = match key {
-        "j" | "<Down>" | "<C-e>" => saving.top + 1
-        "k" | "<Up>" | "<C-y>" => std.u64.saturating_sub(saving.top, 1)
-        "<C-d>" | "<C-f>" | "<PageDown>" | "<Space>" => saving.top + rows
-        "<C-u>" | "<C-b>" | "<PageUp>" => std.u64.saturating_sub(saving.top, rows)
+        "j" | "<Down>" | "<C-e>" => waiting.top + 1
+        "k" | "<Up>" | "<C-y>" => std.u64.saturating_sub(waiting.top, 1)
+        "<C-d>" | "<C-f>" | "<PageDown>" | "<Space>" => waiting.top + rows
+        "<C-u>" | "<C-b>" | "<PageUp>" => std.u64.saturating_sub(waiting.top, rows)
         "G" | "<End>" => last
         "g" | "<Home>" => 0
         _ => return
     }
-    editor.folders.saving = .Some(FolderSave { top: std.num.min(top, last), ..saving })
+    editor.file_changes.waiting = .Some(PlannedChange { top: std.num.min(top, last), ..waiting })
     show_plan(mut editor)
 }
 
 /// `Delete 1 folder, rename 3 files`, or `Deleted 1 folder, renamed 3 files.` when it is done.
-priv fn summary(plan: FolderPlan, is_done: bool) -> str {
+priv fn summary(plan: FilePlan, is_done: bool) -> str {
     let parts: Vec<str> = []
     for verb in ALL_VERBS {
         let count = plan.shown.count({ step => step.verb == verb })
@@ -80,25 +80,4 @@ priv fn StepVerb.past(verb: StepVerb) -> str {
 
 priv fn StepVerb.tone(verb: StepVerb) -> Tone {
     match verb { .Delete => .Removed, .Rename | .Move => .Changed, .Copy | .Create | .BringBack => .Added }
-}
-
-/// The colours of the lines in a folder. Names that saving would change stand out, so that people see it while they type.
-priv fn folder_highlights(editor: Editor, at: u64, text: edit.Text, lines: Vec<u64>) -> Vec<Vec<Highlight>> {
-    let folder = editor.folders.open[at]
-    lines.map { line =>
-        let file: Option<u64> = folder.lines.get_cloned(line) ?? .None
-        let length = text.line_end(line) - text.line_start(line)
-        let tone: Tone = if file is .Some(i) { folder.files[i].tone() } else { .Added }
-        if length == 0 || tone == .Plain { [] } else { [Highlight { line, start: 0, end: length, tone }].to_vec() }
-    }
-}
-
-priv fn ListedFile.tone(file: ListedFile) -> Tone {
-    match file.standing {
-        .New | .Elsewhere | .InTrash => .Added
-        .Gone => .Problem
-        .Here if file.text != name_in_list(file) => .Changed
-        .Here if file.text.starts_with(".") => .Comment
-        .Here => if file.is_folder { .Type } else { .Plain }
-    }
 }
