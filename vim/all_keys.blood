@@ -1,0 +1,138 @@
+/// Every key that Vim and Neovim have, for the help, and what iv does with it.
+///
+/// Keys that work describe themselves in the vocabulary, `words.blood`. This file adds those that the grammar reads
+/// itself, and `missing_keys.blood` the ones that don't work, and why. A test compares all of it with the help of Neovim.
+namespace vim
+
+pub struct VimKey {
+    /// `Normal`, `Insert`, `Visual` for all three Visual modes, or `OperatorPending`: what can follow after `d`.
+    pub mode: Mode
+    /// As people write them in settings, such as `<C-w>v`.
+    pub keys: str
+    pub kind: KeyKind
+    /// Its first sentence is enough on its own.
+    pub about: str
+    pub state: KeyState
+}
+
+/// For the help, which has a page for each.
+@derive(Copy, Eq, Show)
+pub enum KeyKind {
+    /// Goes somewhere.
+    Motion
+    /// Picks a part of the text, such as a word or what is in brackets.
+    Object
+    /// Waits for a motion or an object, and does something with the text.
+    Operator
+    /// Does something at once.
+    Action
+    /// Does something while you type.
+    Typing
+    /// Doesn't work in iv, or belongs to no other kind.
+    Other
+}
+
+@derive(Eq, Show)
+pub enum KeyState {
+    Done
+    /// iv doesn't have it yet.
+    Later { needs: str }
+    Never { because: str }
+}
+
+/// All keys but those for windows and scrolling. Whoever runs Vim knows about these.
+pub fn all_keys() -> Vec<VimKey> {
+    let all: Vec<VimKey> = []
+    all.append_move(known(.Normal, normal_words()))
+    all.append_move(known(.Visual, visual_words()))
+    all.append_move(known(.OperatorPending, object_words()))
+    all.append_move(known(.Insert, insert_words()))
+    all.append_move(grammar_keys())
+    all.append_move(mark_keys())
+    all.append_move(other_names())
+    all.append_move(missing_keys())
+    all
+}
+
+priv fn known(mode: Mode, words: Vec<Word>) -> Vec<VimKey> {
+    words.filter { word => !(word.means is .Window) }.map { word =>
+        VimKey { mode, keys: word.keys.replace("<lt>", "<"), kind: kind_of_word(mode, word, words), about: word.about.clone(), state: .Done }
+    }
+}
+
+priv fn kind_of_word(mode: Mode, word: Word, words: Vec<Word>) -> KeyKind {
+    if mode == .Insert { return .Typing }
+    match word.means {
+        .Motion(_) | .InsertMove(_) => .Motion
+        .Object(_) => .Object
+        .Operator(_) => .Operator
+        .Action(_) | .Lines => .Action
+        // `<Left>` is short for the motion `h`, but `x` stands for an operator with its motion.
+        .Short(long) => {
+            let same_word = words.find({ other => other.keys == long })
+            if same_word is .Some(other) { kind_of_word(mode, other, words) } else { .Action }
+        }
+        .Window => .Other
+    }
+}
+
+/// The same for several keys, with a space between them.
+priv fn same(mode: Mode, keys: str, about: str, state: KeyState) -> Vec<VimKey> {
+    let kind: KeyKind = if mode == .Insert { .Typing } else { .Other }
+    keys.split(" ").map { one => VimKey { mode, keys: one.clone(), kind, about: about.clone(), state: state.clone() } }
+}
+
+/// What the grammar reads itself, and the mouse, which the editor deals with.
+priv fn grammar_keys() -> Vec<VimKey> {
+    let all: Vec<VimKey> = []
+    all.append_move(same(.Normal, "\"", "Chooses a register for the next command. `\"ayy` copies the line into `a`.", .Done))
+    all.append_move(same(.Normal, "1 2 3 4 5 6 7 8 9", "Does the next command several times. `3w` goes three words on.", .Done))
+    all.append_move(same(.Normal, "cc dd yy >> << g?? g?g?", "The operator for the whole line. `3dd` deletes three lines.", .Done))
+    all.append_move(same(.Normal, "<Esc> <C-c>", "Forgets a command that isn't complete yet.", .Done))
+    all.append_move(same(.Normal, "<C-w><C-c>", "Forgets the `<C-w>`.", .Done))
+    all.append_move(same(.Normal, "<C-\\><C-n> <C-\\><C-g>", "Goes to Normal mode, from everywhere. That is useful in keymaps.", .Done))
+    all.append_move(same(.Normal, "@@", "Plays the macro again that was played last.", .Done))
+    all.append_move(same(.Normal, "@:", "Runs the last command again that was typed after `:`.", .Done))
+    all.append_move(same(.Visual, "<Esc>", "Goes back to Normal mode.", .Done))
+    all.append_move(same(.OperatorPending, "v V <C-v>", "Lets the operator work on characters, lines or a block. `dVw` deletes the whole line.", .Done))
+    all.append_move(same(.Insert, "0<C-d>", "Takes all of the indentation away.", .Done))
+    all.append_move(same(.Insert, "^<C-d>", "Takes all of the indentation away, and the next line gets it again.", .Done))
+    all.append_move(same(.Insert, "<PageDown> <S-Down> <PageUp> <S-Up>", "Scrolls one screen down or up, and you can type on there.", .Done))
+    for mode in [Mode.Normal, Mode.Insert] {
+        all.append_move(same(mode, "<LeftMouse>", "Goes to the character under the mouse.", .Done))
+        all.append_move(same(mode, "<ScrollWheelDown> <ScrollWheelUp>", "Scrolls the window under the mouse.", .Done))
+    }
+    all
+}
+
+/// Marks that Vim sets. The words `\`` and `'` only say that the name of a mark follows.
+priv fn mark_keys() -> Vec<VimKey> {
+    let all: Vec<VimKey> = []
+    for (names, about) in [
+        ("'' ``", "where you were before the last jump in this file")
+        ("'. `.", "the last change")
+        ("'^ `^", "where you typed last")
+        ("'[ `[", "the start of what was changed or copied last")
+        ("'] `]", "the end of what was changed or copied last")
+        ("'< `<", "the start of what was selected last")
+        ("'> `>", "the end of what was selected last")
+        ("'( `(", "the start of this sentence")
+        ("') `)", "the end of this sentence")
+        ("'{ `{", "the start of this paragraph")
+        ("'} `}", "the end of this paragraph")
+    ] {
+        all.append_move(same(.Normal, names, "Goes to $about. With `'`, to the first character in that line.", .Done))
+    }
+    for key in mut all { key.kind = .Motion }
+    all
+}
+
+/// Since the first terminals, these are the same keys.
+priv fn other_names() -> Vec<VimKey> {
+    let all: Vec<VimKey> = []
+    for (keys, other) in [("<C-h>", "<BS>"), ("<C-i>", "<Tab>"), ("<C-j> <C-m>", "<CR>"), ("<C-[>", "<Esc>")] {
+        all.append_move(same(.Insert, keys, "The same as `$other`.", .Done))
+    }
+    all.append_move(same(.Insert, "<C-g><C-j>", "The same as `<C-g>j`.", .Done))
+    all
+}

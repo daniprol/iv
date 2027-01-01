@@ -14,20 +14,6 @@ else:             goes back as soon as you have typed it
 - **Tab** and **Backspace** go one step further or back. So do `>>` and `<<` for lines that are there already.
 - **A line that you have indented yourself** stays where you have put it.
 
-## Choosing another indentation
-
-`indent` is for files that have no indentation yet. Write it in [your settings](settings.md):
-
-```lua
-iv.opt.indent = 4
-```
-
-| Value | Means |
-|:--|:--|
-| `"auto"` | What most people use in the language. Without a language, tabs |
-| `"tabs"` | Tabs |
-| `4` | So many spaces |
-
-It takes the place of `expandtab`, `shiftwidth` and `softtabstop` in Neovim. `iv.opt.tabstop = 4` says how wide a tab looks.
+`iv.opt.tabstop = 4` in [your settings](settings.md) says how wide a tab looks.
 
 See also: [Folding code](folds.md), [Your settings](settings.md)

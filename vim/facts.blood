@@ -1,0 +1,75 @@
+/// Keys that only say something: about the character at the cursor, and about where we are in the text.
+namespace vim
+
+/// `ga`: the characters of Unicode. What people see as one can be several, such as a letter and its accent.
+priv fn tell_character(state: State, text: edit.Text) -> Outcome {
+    let .Some(character) = character_here(state, text) else { return .Say { message: "There is no character here." } }
+    let all: Vec<str> = []
+    for scalar: u32 in std.text.chars(character) {
+        // Control characters have no form of their own.
+        let shown = if scalar < 32 || scalar == 127 { "" } else { "${std.text.from_scalar(scalar)}  " }
+        all.push("${shown}U+${std.text.upper(hex(scalar.to_u64(), 4))}  $scalar")
+    }
+    .Say { message: std.text.join(all, ", ") }
+}
+
+/// `g8`: the bytes of the character, as they are in the file.
+priv fn tell_bytes(state: State, text: edit.Text) -> Outcome {
+    let .Some(character) = character_here(state, text) else { return .Say { message: "There is no character here." } }
+    .Say { message: std.text.join(std.bytes.of_str(character).map { byte => hex(byte.to_u64(), 2) }, " ") }
+}
+
+priv fn character_here(state: State, text: edit.Text) -> Option<str> {
+    let head = cursor(state)
+    if is_line_end(text, head) { .None } else { .Some(text.slice(head, text.next(head))) }
+}
+
+/// With zeros at the start, so that there are at least `length` digits.
+priv fn hex(number: u64, length: u64) -> str {
+    let digits = written_in(number, 16, false)
+    "${"0".repeat(std.u64.saturating_sub(length, digits.len()))}$digits"
+}
+
+/// `g Ctrl-G`: where the cursor is, or how much is selected.
+priv fn tell_place(state: State, text: edit.Text) -> Outcome {
+    let all = count_in(text, 0, text.len())
+    let lines = shown_lines(text)
+    if state.mode.is_visual() {
+        let rows = lines_in(text, selected_area(state, text), state.options.tabstop)
+        let part = Counts { words: 0, characters: 0, bytes: 0 }
+        for row in rows { part = part.plus(count_in(text, row.start, row.end)) }
+        return .Say {
+            message: "Selected ${rows.len()} of $lines lines, ${part.words} of ${all.words} words, ${part.characters} of ${all.characters} characters, ${part.bytes} of ${all.bytes} bytes"
+        }
+    }
+    let line = text.line_at(cursor(state))
+    let here = count_in(text, 0, after_character(text, cursor(state)))
+    .Say {
+        message: "Line ${line + 1} of $lines, word ${here.words} of ${all.words}, character ${here.characters} of ${all.characters}, byte ${here.bytes} of ${all.bytes}"
+    }
+}
+
+@derive(Copy)
+priv struct Counts { words: u64, characters: u64, bytes: u64 }
+
+priv fn Counts.plus(counts: Counts, more: Counts) -> Counts {
+    Counts {
+        words: counts.words + more.words
+        characters: counts.characters + more.characters
+        bytes: counts.bytes + more.bytes
+    }
+}
+
+/// Words are separated by blanks here.
+priv fn count_in(text: edit.Text, start: u64, end: u64) -> Counts {
+    let counts = Counts { words: 0, characters: 0, bytes: end - start }
+    let in_word = false
+    for byte in std.bytes.of_str(text.slice(start, end)) {
+        let is_blank = byte is ' ' | '\t' | '\n'
+        if !is_blank && !in_word { counts.words += 1 }
+        in_word = !is_blank
+        // The other bytes of a character in UTF-8 are 128 to 191.
+        if byte < 128 || byte >= 192 { counts.characters += 1 }
+    }
+    counts
+}

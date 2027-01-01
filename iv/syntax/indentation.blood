@@ -1,17 +1,11 @@
 /// How deep lines of code are: with tabs or spaces as the file does it, and after which words a line is deeper.
 namespace iv
 
-/// The option `indent`.
+/// One step of indentation.
 @derive(Copy, Eq, Show)
-pub enum Indent {
-    /// What most people use in the language of the file.
-    Auto
-    Tabs
-    Spaces { count: u64 }
-}
+priv enum Indent { Tabs, Spaces { count: u64 } }
 
-/// What the indentation depends on. As long as it stays the same, there is nothing to find out again.
-@derive(Eq)
+/// What we have found out about a text. It counts as long as the other fields stay the same.
 priv struct IndentedText {
     buffer: u64
     path: Option<str>
@@ -22,24 +16,26 @@ priv struct IndentedText {
 /// So much of a file is enough to see how it is indented.
 priv const BYTES_TO_GUESS_FROM: u64 = 64 * 1024
 
-/// Tells Vim's keys how the current text is indented. What the file has already counts more than the option.
+/// Tells Vim's keys how the current text is indented: as the file does it already, or as most people do in its language.
+/// Call it before each key.
 priv fn choose_indentation(mut editor: Editor) {
-    let current = editor.current()
-    let text = IndentedText {
-        buffer: editor.buffers[current].id, path: editor.buffers[current].path.clone()
-        filetype: editor.buffers[current].filetype.clone(), indent: editor.options.indent
-    }
-    if editor.indented is .Some(known) && known == text { return }
-    let language = editor.filetype(text.buffer) ?? ""
-    let indent = guess_indent(editor.buffers[current].text) ?? {
-        if text.indent == .Auto { usual_indent(language) } else { text.indent }
-    }
-    let count = if indent is .Spaces { count } { count } else { 0 }
+    let count = if current_indent(mut editor) is .Spaces { count } { count } else { 0 }
     editor.vim.options.expandtab = count > 0
     editor.vim.options.shiftwidth = count
     editor.vim.options.softtabstop = count
+}
+
+priv fn current_indent(mut editor: Editor) -> Indent {
+    let current = editor.current()
+    let id = editor.buffers[current].id
+    let path = editor.buffers[current].path.clone()
+    let filetype = editor.buffers[current].filetype.clone()
+    if editor.indented is .Some(known) && known.buffer == id && known.path == path && known.filetype == filetype { return known.indent }
+    let language = editor.filetype(id) ?? ""
+    let indent = guess_indent(editor.buffers[current].text) ?? usual_indent(language)
+    editor.indented = .Some(IndentedText { buffer: id, path, filetype, indent })
     editor.vim.indent_rules = indent_rules(language)
-    editor.indented = .Some(move text)
+    indent
 }
 
 /// Looks by how much lines are deeper than the one before, and takes what is there most often.

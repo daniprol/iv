@@ -55,6 +55,8 @@ pub struct State {
     priv last_visual: Option<LastVisual> = .None
     /// What the last command in Visual mode worked on. `3v` selects three times as much.
     priv last_size: Option<LastVisual> = .None
+    priv old_line: Option<OldLine> = .None
+    priv old_cursors: Option<OldCursors> = .None
 }
 
 pub fn State.new(options: Options = Options {}) -> State { State { options } }
@@ -86,6 +88,8 @@ pub enum Outcome {
     Window { keys: str, count: Option<u64> }
     /// The place that somebody wants to go to is in another buffer. It has this mark there.
     OtherBuffer { buffer: u64, mark: str }
+    /// Something for people to read, as after `ga`.
+    Say { message: str }
 }
 
 /// Whether keys go into the text. All of them together are one step of undo.
@@ -156,6 +160,7 @@ priv fn for_each_cursor(mut state: State, mut buffer: edit.Buffer, run: (mut Sta
     let outcome = Outcome.Failed
     let count = state.cursors.all.len()
     state.registers.cursors = count
+    state.registers.command += 1
     for i in 0..count {
         state.current = i
         state.registers.cursor = i
@@ -179,15 +184,20 @@ priv fn place_cursor(mut state: State, position: u64) {
 
 /// Moves the cursor at work. In Normal mode, it can't stand behind the last character of a line.
 priv fn move_cursor(mut state: State, buffer: edit.Buffer, position: u64) {
-    let end = text_end(buffer.text)
-    let inside = std.num.min(position, end)
-    place_cursor(mut state, if is_line_end(buffer.text, inside) { last_character(buffer.text, inside) } else { inside })
+    place_cursor(mut state, standing_place(buffer.text, position))
+}
+
+/// The place closest to `position` where a cursor can be in Normal mode.
+priv fn standing_place(text: edit.Text, position: u64) -> u64 {
+    let inside = std.num.min(position, text_end(text))
+    if is_line_end(text, inside) { last_character(text, inside) } else { inside }
 }
 
 /// Changes the text. All cursors move along.
 priv fn apply(mut state: State, mut buffer: edit.Buffer, move change: edit.Edit) {
     let had_newline = buffer.text.ends_with_newline()
     state.touched = touched_with(state, buffer.text, change)
+    remember_line(mut state, buffer, change)
     buffer.apply(move change, mut state.cursors)
     // In a text such as `one\n`, there is no line after the newline. So if the last line becomes empty, it
     // needs a newline of its own, or it would be gone.

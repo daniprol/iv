@@ -12,6 +12,8 @@
 - [Several windows](guides/windows.md)
 - [Going back to a place](guides/going-back.md)
 - [Recording keys and playing them](guides/macros.md)
+- [Typing in many places at once](guides/many-cursors.md)
+- [Counting up, and breaking long lines](guides/small-changes.md)
 - [Mouse, pasting and the shell](guides/mouse.md)
 - [Your settings](guides/settings.md)
 - [Writing a Lua plugin](guides/lua-plugin.md)
