@@ -69,3 +69,36 @@ test "a keymap and a macro wait too, and what somebody types comes after them" {
         assert editor.buffers[0].text.to_str() == "\n= 1\n"
     }
 }
+
+/// The lines that `=` has asked for.
+priv fn lines_asked(editor: Editor) -> Vec<vim.LineRange> {
+    let all: Vec<vim.LineRange> = []
+    for request in editor.requests { if request is .FindIndents { lines, .. } { all.append_copy(lines) } }
+    all
+}
+
+test "= indents lines as the worker says, in one step, and . does it again" {
+    provide { Plugins.Last } {
+        let editor = with_keys("j==x")
+        assert lines_asked(editor) == [vim.LineRange { first: 1, last: 1 }]
+        let found: Vec<vim.LineIndent> = [vim.LineIndent { line: 1, depth: .Top }]
+        editor.receive(.IndentsFound { question: 1, revision: editor.buffers[0].revision, lines: found.clone() })
+        // The cursor is at the first letter, so that is what `x` has deleted.
+        assert editor.buffers[0].text.to_str() == "def one():\nass\n\nx = 1\n"
+        for key in vim.keys("uu") { editor.handle(.Key { key: key.clone() }) }
+        assert editor.buffers[0].text.to_str() == TWO
+        for key in vim.keys("==3j.") { editor.handle(.Key { key: key.clone() }) }
+        editor.receive(.IndentsFound { question: 2, revision: editor.buffers[0].revision, lines: [] })
+        assert lines_asked(editor).get_cloned(2) == .Some(vim.LineRange { first: 3, last: 3 })
+    }
+}
+
+test "without a language, = says what is missing" {
+    provide { Plugins.Last } {
+        let editor = Editor.new(TWO)
+        for key in vim.keys("==") { editor.handle(.Key { key: key.clone() }) }
+        assert editor.message.contains(":filetype")
+        editor.handle(.Key { key: vim.Key.new("x") })
+        assert editor.buffers[0].text.to_str() == "ef one():\n    pass\n\nx = 1\n"
+    }
+}

@@ -1,0 +1,75 @@
+/// The blocks and the statements of Blood, for `=`.
+///
+/// Tree-sitter's grammar for Blood is older than the Blood of today. A closure that it can't read often hides where a function
+/// ends. But Blood's own package `syntax` knows what is a text and what is a comment, and for the rest it is enough to count
+/// brackets.
+namespace workers
+
+/// A bracket that isn't closed yet. The first one stands for the whole text.
+priv struct OpenBracket {
+    start: u64
+    /// Where the last statement in it starts.
+    statement: Option<u64> = .None
+    /// Its last line ends with something like `=`, so the next one belongs to it.
+    goes_on: bool = false
+}
+
+/// A line that starts with one of these belongs to the statement before it.
+priv const STARTS_OF_MORE: str = "&& || ?? | + - * / % == != <= >= < > = -> needs fails else catch"
+/// The same for a line after one that ends with one of these.
+priv const ENDS_BEFORE_MORE: str = "&& || ?? | + - * / % == != <= >= ="
+
+/// Everything from the start of the text to the end of line `last`.
+priv fn blood_parts(text: edit.Text, last: u64) -> Vec<CodePart> {
+    let all: Vec<CodePart> = []
+    let open: Vec<OpenBracket> = [OpenBracket { start: 0 }]
+    let lexer = syntax.start("blood")
+    let spans: Vec<syntax.Span> = []
+    // Where the code ends that we have seen so far.
+    let seen: u64 = 0
+    for line in 0..=last {
+        let start = text.line_start(line)
+        let content = text.line(line)
+        let is_in_text = lexer.state() != .Normal
+        syntax.lex_line(mut lexer, content, mut spans)
+        if is_in_text { all.push(code_part(text, .Quoted, Range { start: start - 1, end: start + content.len() + 1 })) }
+        let code = spans.filter { span => !(span.tone is .Space | .Comment) }
+        if code.is_empty() { continue }
+        let first = content[code[0].start..content.len()].clone()
+        let innermost = open.len() - 1
+        if !is_in_text && !(first.byte(0) is '}' | ')' | ']') && !(open[innermost].goes_on || continues(first)) {
+            end_statement(mut all, text, open[innermost], seen)
+            open[innermost].statement = .Some(start + code[0].start)
+        }
+        for span in code {
+            if span.tone == .StringLit { continue }
+            for at in span.start..span.end {
+                if content.byte(at) is '{' | '(' | '[' { open.push(OpenBracket { start: start + at }) }
+                if content.byte(at) is '}' | ')' | ']' && open.len() > 1 {
+                    let closed = open.pop() ?? { continue }
+                    end_statement(mut all, text, closed, seen)
+                    all.push(code_part(text, .Block, Range { start: closed.start, end: start + at + 1 }))
+                }
+            }
+        }
+        let end = code[code.len() - 1].end
+        seen = start + end
+        open[open.len() - 1].goes_on = ENDS_BEFORE_MORE.split(" ").any { sign => content[0..end].ends_with(" $sign") }
+    }
+    for i in 0..open.len() {
+        end_statement(mut all, text, open[i], text.len())
+        if i > 0 { all.push(code_part(text, .Block, Range { start: open[i].start, end: text.len() + 1 })) }
+    }
+    all
+}
+
+priv fn end_statement(mut all: Vec<CodePart>, text: edit.Text, bracket: OpenBracket, end: u64) {
+    let .Some(start) = bracket.statement else { return }
+    if start < end { all.push(code_part(text, .Statement, Range { start, end })) }
+}
+
+/// Whether a line goes on with the one before. `.map` does, and `.Some` is a pattern of a `match`.
+priv fn continues(line: str) -> bool {
+    if line.byte(0) == '.' { return line.len() > 1 && line.byte(1) >= 'a' && line.byte(1) <= 'z' }
+    STARTS_OF_MORE.split(" ").any { sign => line.starts_with("$sign ") }
+}

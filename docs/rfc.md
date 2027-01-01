@@ -306,6 +306,10 @@ themselves if you have no edits, and ask if you do.
 the line above, with a small table for each language that says what opens and what closes a block. Tabs or spaces, and how many, iv
 finds out from the file.
 
+Only `=` asks the worker, because it indents code that is there already, and one key may wait 20 ms. The tree says which block a line
+is in. A line that goes on with a statement keeps its distance to it, and so does everything that we don't understand: `=` must never
+make code worse. For the same reason it does nothing after a syntax error, until the next block.
+
 We bind the C library of Tree-sitter in the package `parser`. Blood's own `tree_sitter` has no full error recovery and only one of the
 external scanners, and code that you are typing is always full of errors. Blood's version can replace the
 C one later.
@@ -320,7 +324,7 @@ The C code of the grammars, 103 MB of tables that a program has written, is in `
 larger.
 
 The grammar for Blood doesn't know all of Blood 0.0.30. So Blood gets its colours from `syntax`, and only folds and text objects from
-the tree.
+the tree. For `=`, iv counts the brackets of Blood.
 
 ## Built in, or a plugin
 
