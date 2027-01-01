@@ -149,6 +149,15 @@ machine, several runs. The comparison with Neovim, Helix and Zed.
 
 **Done when** a pull request that makes the start 2 ms slower fails, and a page shows all editors side by side.
 
+### R. Installing — owns `install.sh`, `tools/package.sh`, `.github/workflows/release.yml`, `tests/whole/install.py`
+
+One line with `curl` that installs iv without Blood, `iv update` and `iv uninstall`. Each asks first. Ready-built downloads for Linux on x86-64 and arm64, and for macOS
+on arm64. `iv update` runs the newest installer, so there is one way to replace iv and not two.
+
+Later: `iv-window` for Linux comes with O, which also decides about packages for package managers. The website (Q) shows the line, and can offer a shorter address for it.
+
+**Done when** the line installs, updates and deletes iv on a fresh macOS, a Debian from 2021 and Alpine, CI tests that before each release, and a release needs a tag and one click.
+
 **Step 1 is done when** we write iv's own code in iv, with settings in Lua, and nobody lost a file.
 
 ## Step 2: the daily driver

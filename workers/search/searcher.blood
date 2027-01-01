@@ -1,0 +1,100 @@
+/// The thread that looks for files, and for text in files.
+///
+/// People type faster than a large folder can be searched. So this thread works in short steps, and looks for newer
+/// requests after each one. A newer search takes the place of the one before. After each step, the editor gets what
+/// has been found until then.
+namespace workers
+
+/// How long a step takes, in nanoseconds: 10 ms. The first results are there after one step.
+priv const SEARCH_STEP: u64 = 10_000_000
+
+/// What this thread remembers from one step to the next.
+priv struct Searcher {
+    /// The files of the folder where somebody searches. They are good for as long as the picker is open.
+    files: FileList
+    search: Search = Search {}
+    /// The preview that somebody waits for.
+    preview: Option<WantedPreview> = .None
+}
+
+priv struct Search {
+    number: u64 = 0
+    kind: iv.SearchKind = iv.SearchKind.Files
+    query: str = ""
+    /// Only for text.
+    found: FoundLines = FoundLines {}
+    is_done: bool = true
+}
+
+priv struct WantedPreview { path: str, line: Option<u64> }
+
+/// Answers requests until the channel is closed.
+priv fn search_when_asked(
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Clock } {
+    let searcher = Searcher { files: no_files() }
+    loop {
+        if searcher.search.is_done && searcher.preview is .None {
+            let .Some(request) = next_request(requests) else { return }
+            take_search_request(mut searcher, request, folders)
+        }
+        // Only the newest request of each kind matters, so we take all that are there.
+        loop {
+            match requests.try_recv() {
+                .Ok(request) => take_search_request(mut searcher, request, folders)
+                .Err(.Empty) => break
+                .Err(.Closed) => return
+            }
+        }
+        if std.mem.take(mut searcher.preview) is .Some(wanted) { reply(read_preview(wanted), from_workers, wake) }
+        if !searcher.search.is_done { reply(search_one_step(mut searcher), from_workers, wake) }
+    }
+}
+
+/// Remembers what somebody wants, and forgets what they wanted before.
+priv fn take_search_request(mut searcher: Searcher, request: iv.Request, folders: Folders) needs { std.sys.Fs } {
+    if request is .Search { search, kind, folder, query } {
+        if searcher.files.folder != .Some(folder.clone()) { searcher.files = files_in(folder, folders) }
+        searcher.search = Search { number: search, kind, query: query.clone(), is_done: false }
+    } else if request is .ReadPreview { path, line } {
+        searcher.preview = .Some(WantedPreview { path: path.clone(), line })
+    } else if request is .StopSearch {
+        searcher = Searcher { files: no_files() }
+    }
+}
+
+/// Goes on with the search for a short time. Answers what has been found until now.
+priv fn search_one_step(mut searcher: Searcher) -> iv.Reply needs { std.sys.Fs, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    while !searcher.search.is_done && timer.elapsed_ns() < SEARCH_STEP {
+        match searcher.search.kind {
+            .Files => {
+                find_more(mut searcher.files)
+                searcher.search.is_done = searcher.files.is_complete
+            }
+            .Text => look_in_next_file(mut searcher.search, mut searcher.files)
+        }
+    }
+    match searcher.search.kind {
+        .Files => matching_files(searcher.search, searcher.files)
+        .Text => matching_lines(searcher.search)
+    }
+}
+
+/// The files whose paths match.
+priv fn matching_files(search: Search, files: FileList) -> iv.Reply {
+    let ranking = iv.rank(search.query, files.paths, .Letters, iv.MOST_RESULTS)
+    let items: Vec<iv.PickerItem> = []
+    for i in ranking.best {
+        let path = path_of(files, i)
+        // The query looks at the path inside the folder, and the list shows the folder too.
+        let folder_length = path.len() - files.paths[i].len()
+        items.push(iv.PickerItem {
+            matched: iv.matched_parts(search.query, files.paths[i], .Letters).map { part => part.moved(folder_length) }
+            choice: .Open { path: path.clone() }, text: path
+        })
+    }
+    .SearchFound {
+        search: search.number, items, matching: ranking.count, total: files.paths.len(), is_done: search.is_done
+    }
+}

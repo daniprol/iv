@@ -1,0 +1,95 @@
+/// Finds what people mean when they type a few letters. The editor uses it for short lists, and the workers for
+/// files and text, so that a query means the same everywhere.
+///
+/// A query is a few words. All have to match, in any order. Blood's package `fuzzy` also knows the signs of the
+/// program `fzf`: `^start`, `end$`, `'exact` and `!not`.
+namespace iv
+
+/// How a plain word of a query matches.
+@derive(Copy, Eq, Show)
+pub enum Precision {
+    /// The letters are there in this order, maybe with others between them: `edbl` finds `editor.blood`.
+    Letters
+    /// The word itself is there.
+    Words
+}
+
+/// Which lines match, as places in the list. `best` has the best first, and is cut off somewhere. `count` has them
+/// all.
+pub struct Ranking { pub best: Vec<u64>, pub count: u64 }
+
+/// A part of a text, in bytes. `end` is the first byte after it.
+@derive(Copy, Eq, Show)
+pub struct MatchedPart { pub start: u64, pub end: u64 }
+
+/// The same part, if something `length` long is put before the text.
+pub fn MatchedPart.moved(part: MatchedPart, length: u64) -> MatchedPart {
+    MatchedPart { start: part.start + length, end: part.end + length }
+}
+
+/// The lines that match a query, and the best `most` of them. An empty query matches all, in their own order.
+pub fn rank(query: str, lines: [str], precision: Precision, most: u64) -> Ranking {
+    if query.trim().is_empty() {
+        let shown = std.num.min(lines.len(), most)
+        return Ranking { best: Vec.from_fn(shown, { i => i }), count: lines.len() }
+    }
+    // 0 asks for all matches. We need to know how many there are.
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let ranked = matcher.rank_lines(query, lines, 0, mode_of(precision))
+    let best: Vec<u64> = []
+    for i in 0..std.num.min(ranked.len(), most) { best.push(ranked[i].index) }
+    Ranking { best, count: ranked.len() }
+}
+
+/// The parts of a text that a query has found, from left to right, to highlight them.
+pub fn matched_parts(query: str, text: str, precision: Precision) -> Vec<MatchedPart> {
+    let parts: Vec<MatchedPart> = []
+    let matcher = fuzzy.Matcher.new(.Smart)
+    for term in fuzzy.parse_terms(query, mode_of(precision)) {
+        if term.negate { continue }
+        if anchor_of(term.kind) is .Some(anchor) {
+            let searched = fuzzy.AnchorSlot.new(term.text, fuzzy.fold_of(.Smart, term.text))
+            if matcher.anchored_span(searched, text, anchor) is .Some(span) {
+                parts.push(MatchedPart { start: span.start, end: span.end })
+            }
+        } else if matcher.match_indices(term.text, text) is .Some(found) {
+            for at in found.positions { parts.push(MatchedPart { start: at, end: at + 1 }) }
+        }
+    }
+    joined(parts)
+}
+
+/// Where a word with a sign has to be. Nothing for a plain word, whose letters can be anywhere.
+pub fn anchor_of(kind: fuzzy.TermKind) -> Option<fuzzy.Anchor> {
+    match kind {
+        .Fuzzy => .None
+        .Exact => .Some(.Exact)
+        .Boundary => .Some(.Boundary)
+        .Prefix => .Some(.Prefix)
+        .Suffix => .Some(.Suffix)
+        .Whole => .Some(.Whole)
+    }
+}
+
+priv fn mode_of(precision: Precision) -> fuzzy.QueryMode {
+    match precision {
+        .Letters => .Fuzzy
+        .Words => .Exact
+    }
+}
+
+/// Sorts the parts, and makes one of those that touch or overlap.
+priv fn joined(parts: Vec<MatchedPart>) -> Vec<MatchedPart> {
+    let sorted = parts.clone()
+    sorted.sort_by_key { part => part.start }
+    let all: Vec<MatchedPart> = []
+    for part in sorted {
+        let last = all.len()
+        if last > 0 && part.start <= all[last - 1].end {
+            all[last - 1].end = std.num.max(all[last - 1].end, part.end)
+        } else {
+            all.push(part)
+        }
+    }
+    all
+}

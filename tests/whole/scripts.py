@@ -18,7 +18,7 @@ def test_broken_settings_still_give_an_editor(iv, folder):
     for source, problem in [
         ("iv.opt.number = true\niv.opt.nmuber = true", "~/iv/init.lua:2: There is no option nmuber."),
         ("iv.opt.number = true\nlocal = 3", "~/iv/init.lua:2:"),
-        ("iv.opt.number = true\nwhile true do end", "endless loop"),
+        ("iv.opt.number = true\nwhile true do end", "~/iv/init.lua:2: this script ran for too long"),
     ]:
         write_settings(folder, source)
         session = Session(iv, [], folder)
