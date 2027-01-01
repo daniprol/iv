@@ -10,9 +10,14 @@ priv fn word_objects() -> Vec<Word> {
         object("aw", "The word and the blanks after it.", { text, selection, ask => outer_parts(text, selection, ask, word_part) })
         object("iW", "The WORD, or the blanks between two.", { text, selection, ask => inner_parts(text, selection, ask, big_word_part) })
         object("aW", "The WORD and the blanks after it.", { text, selection, ask => outer_parts(text, selection, ask, big_word_part) })
-        object("is", "The sentence, or the blanks between two.", { text, selection, ask => inner_parts(text, selection, ask, sentence_part) })
-        object("as", "The sentence and the blanks after it.", { text, selection, ask => outer_parts(text, selection, ask, sentence_part) })
+        sentence_object("is", "The sentence, or the blanks between two.", { text, selection, ask => inner_parts(text, selection, ask, sentence_part) })
+        sentence_object("as", "The sentence and the blanks after it.", { text, selection, ask => outer_parts(text, selection, ask, sentence_part) })
     ]
+}
+
+/// Like `(` and `)`, these can work on whole lines.
+priv fn sentence_object(keys: str, about: str, select: fn(edit.Text, edit.Selection, Ask) -> Option<Area>) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .Object(Object { select, reach: .Exclusive }) }
 }
 
 /// A part of the text, and whether it is what separates two others.
@@ -34,24 +39,27 @@ priv fn part_of_kind(text: edit.Text, position: u64, big: bool) -> Part {
     Part { start, end: end_of_kind(text, position, line_end, big), is_blank: kind == .Blank }
 }
 
+/// The newline at the end of a line belongs to no part. Only an empty line is a part of its own, newline and all.
 priv fn sentence_part(text: edit.Text, position: u64) -> Part {
+    if is_line_start(text, position) && is_line_end(text, position) {
+        return Part { start: position, end: text.next(position), is_blank: false }
+    }
     let start = position
     while start > 0 && !starts_sentence(text, start) { start = text.previous(start) }
     let next = position
     let end = text_end(text)
     if next < end { next = text.next(next) }
     while next < end && !starts_sentence(text, next) { next = text.next(next) }
+    if is_line_start(text, next) { next = text.previous(next) }
     // The blanks at the end are a part of their own.
     let blanks = next
-    while blanks > start && is_blank_or_newline(text, text.previous(blanks)) { blanks = text.previous(blanks) }
+    while blanks > start && is_blank_at(text, text.previous(blanks)) { blanks = text.previous(blanks) }
     if position >= blanks && blanks < next {
         Part { start: blanks, end: next, is_blank: true }
     } else {
         Part { start, end: blanks, is_blank: false }
     }
 }
-
-priv fn is_blank_or_newline(text: edit.Text, position: u64) -> bool { text.byte(position) is ' ' | '\t' | '\n' }
 
 priv fn inner_parts(text: edit.Text, selection: edit.Selection, ask: Ask, find: fn(edit.Text, u64) -> Part) -> Option<Area> {
     if is_fresh(selection, ask) {
@@ -93,10 +101,14 @@ priv fn end_of_parts(text: edit.Text, position: u64, count: u64, find: fn(edit.T
     let at = position
     for _i in 0..count {
         if at >= text_end(text) { return .None }
-        if is_line_end(text, at) { at = text.next(at) }
-        at = find(text, at).end
+        at = find(text, start_of_next(text, at, find)).end
     }
     .Some(at)
+}
+
+/// Where the next part starts. The newline between two lines belongs to none.
+priv fn start_of_next(text: edit.Text, position: u64, find: fn(edit.Text, u64) -> Part) -> u64 {
+    if find(text, position).end > position { position } else { text.next(position) }
 }
 
 /// The end of `count` pairs: blanks and a word, or a word and blanks. At the end of the text, the blanks may be missing.
@@ -104,13 +116,15 @@ priv fn end_of_pairs(text: edit.Text, position: u64, count: u64, find: fn(edit.T
     let at = position
     for _i in 0..count {
         if at >= text_end(text) { return .None }
-        if is_line_end(text, at) { at = text.next(at) }
-        let first = find(text, at)
+        let first = find(text, start_of_next(text, at, find))
         at = first.end
         if first.is_blank {
-            if at >= text_end(text) { return .None }
-            if is_line_end(text, at) { at = text.next(at) }
-            at = find(text, at).end
+            let next = first
+            while next.is_blank {
+                if next.end >= text_end(text) { return .None }
+                next = find(text, start_of_next(text, next.end, find))
+            }
+            at = next.end
         } else if at < text_end(text) {
             let next = find(text, at)
             if next.is_blank { at = next.end }

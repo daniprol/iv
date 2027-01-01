@@ -42,11 +42,12 @@ priv fn in_brackets(text: edit.Text, selection: edit.Selection, ask: Ask) -> Opt
     if fresh && start < text.len() && text.byte(start) == open {
         found = .Some(start)
         count -= 1
+    } else if fresh && find_opening(text, start, search) is .None {
+        // Outside of any brackets, the next ones count.
+        found = .Some(find_next(text, start, search, count) ?? { return .None })
+        count = 0
     }
-    for _i in 0..count {
-        found = find_opening(text, found ?? start, search)
-        if found is .None { return .None }
-    }
+    for _i in 0..count { found = .Some(find_opening(text, found ?? start, search) ?? { return .None }) }
     loop {
         let first = found ?? { return .None }
         let last = find_closing(text, first, search) ?? { return .None }
@@ -55,6 +56,18 @@ priv fn in_brackets(text: edit.Text, selection: edit.Selection, ask: Ask) -> Opt
         if fresh || area.start < selection.start() || area.end > text.next(selection.end()) { return .Some(area) }
         found = find_opening(text, first, search)
     }
+}
+
+/// The first bracket after `position`. With a count, one that stands that many brackets deep.
+priv fn find_next(text: edit.Text, position: u64, search: BracketSearch, count: u64) -> Option<u64> {
+    let bracket = std.text.from_scalar(search.open.to_u32())
+    let at = find_text(text, bracket, position) ?? { return .None }
+    for _i in 1..count {
+        let end = find_closing(text, at, search) ?? { return .None }
+        at = find_text(text, bracket, at + 1) ?? { return .None }
+        if at > end { return .None }
+    }
+    .Some(at)
 }
 
 /// What is between two brackets. If they stand at the end and at the start of their lines, only the lines in between.
@@ -114,13 +127,13 @@ priv fn in_tags(text: edit.Text, selection: edit.Selection, ask: Ask) -> Option<
     for element in elements_around(text, start, end) {
         let area = if is_outer(ask) { characters(element.start, element.end) } else { characters(element.inner_start, element.inner_end) }
         let is_larger = area.start < selection.start() || area.end > text.next(selection.end())
-        if !fresh && !is_larger {
+        if ask.in_visual && !is_larger {
             if is_outer(ask) || area.start > selection.start() || area.end < text.next(selection.end()) { continue }
             // All that is inside is selected already, so take the tags too.
             area = characters(element.start, element.end)
         }
         left -= 1
-        if left == 0 { return .Some(if area.start == area.end { characters(element.start, element.inner_start) } else { area }) }
+        if left == 0 { return .Some(if area.start == area.end && ask.in_visual { characters(element.start, element.inner_start) } else { area }) }
     }
     .None
 }
@@ -144,7 +157,7 @@ priv fn elements_around(text: edit.Text, start: u64, end: u64) -> Vec<Element> {
             if index > 0 {
                 index -= 1
                 let (_, open_start, open_end) = open[index].clone()
-                open.truncate(index)
+                let _ = try open.remove(index)
                 if open_start <= start && end < tag_end {
                     found.push(Element { start: open_start, inner_start: open_end, inner_end: tag_start, end: tag_end })
                 }
@@ -153,6 +166,7 @@ priv fn elements_around(text: edit.Text, start: u64, end: u64) -> Vec<Element> {
             open.push((tag_name(inside), tag_start, tag_end))
         }
     }
+    found.sort_by { a, b => b.start.cmp(a.start) }
     found
 }
 

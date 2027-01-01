@@ -41,14 +41,16 @@ priv fn operator_words() -> Vec<Word> {
 }
 
 priv fn copy(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
-    let copied = text_of(buffer.text, area, state.options.tabstop)
-    store_copied(mut state.registers, command.register, copied, area.shape)
+    store_copied(mut state.registers, command.register, content_of(buffer.text, area, state.options.tabstop))
     move_cursor(mut state, buffer, area.cursor)
     .Done
 }
 
 priv fn delete(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
-    if area.start == area.end && area.shape == .Characters { return .Done }
+    if area.start == area.end && area.shape == .Characters {
+        move_cursor(mut state, buffer, area.cursor)
+        return .Done
+    }
     keep_deleted(mut state, buffer.text, area, command)
     match area.shape {
         .Characters => {
@@ -80,10 +82,9 @@ priv fn move_after_lines(mut state: State, buffer: edit.Buffer, area: Area, line
 
 /// Puts the text that is about to go away in a register.
 priv fn keep_deleted(mut state: State, text: edit.Text, area: Area, command: Command) {
-    let deleted = text_of(text, area, state.options.tabstop)
     // These motions count as large, even inside one line.
     let is_large = command.word.keys is "%" | "(" | ")" | "`" | "/" | "?" | "n" | "N" | "{" | "}"
-    store_deleted(mut state.registers, command.register, deleted, area.shape, is_large)
+    store_deleted(mut state.registers, command.register, content_of(text, area, state.options.tabstop), is_large)
 }
 
 /// Deletes whole lines. If the last line has no newline, the one before the lines goes away instead.
@@ -98,8 +99,7 @@ priv fn delete_lines(mut state: State, mut buffer: edit.Buffer, area: Area) {
 
 priv fn change(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
     if area.shape == .Block { return change_block(mut state, mut buffer, area, command) }
-    let is_nothing = area.start == area.end && command.word.means is .Motion(motion) && motion.reach == .Exclusive
-    if !is_nothing { keep_deleted(mut state, buffer.text, area, command) }
+    if area.start < area.end || area.shape != .Characters { keep_deleted(mut state, buffer.text, area, command) }
     let start = area.start
     let end = area.end
     if area.shape == .Lines {
@@ -189,7 +189,8 @@ priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Co
     let first = buffer.text.line_at(area.start)
     let last = buffer.text.line_at(if area.end > area.start && area.shape != .Block { buffer.text.previous(area.end) } else { area.end })
     let times = if command.operator is .None { command.count ?? 1 } else { 1 }
-    let column = column_of(state, buffer.text)
+    // After a motion such as `}`, the lines start at the cursor. An object such as `i{` may start elsewhere.
+    let column = if area.became_lines { Column.Cell(cells_at(buffer.text, area.cursor, state.options.tabstop).0) } else { column_of(state, buffer.text) }
     let changes: Vec<edit.Change> = []
     for line in first..=last {
         let start = buffer.text.line_start(line)
@@ -200,7 +201,7 @@ priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Co
         changes.push(edit.Change { start, end: start + length, added: indentation(width, state.options) })
     }
     if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
-    move_after_lines(mut state, buffer, area, first, column)
+    move_to_line(mut state, buffer, first, column)
     .Done
 }
 
