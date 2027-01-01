@@ -1,0 +1,245 @@
+/// Finds out how deep lines of code should be, for `=`.
+///
+/// The tree of the code tells which block a line is in. One in brackets looks the same in nearly all languages, so they need
+/// few rules of their own: `Language.indents` has those.
+///
+/// A line that goes on with a statement keeps its distance to it. There are too many ways to write such lines, and most
+/// people have chosen one on purpose. So whatever we don't understand stays as it is.
+namespace workers
+
+/// Something in the code that has more than one line, or that `Language.indents` has a word for.
+@derive(Copy)
+priv struct CodePart { kind: PartKind, range: Range, first_line: u64 }
+
+@derive(Copy, Eq)
+priv enum PartKind {
+    /// The lines in it are one step deeper.
+    Block
+    /// The same, but people like to align those lines in other ways, so they may also be deeper.
+    Loose
+    /// A statement, or a part of one.
+    Statement
+    /// A word such as `end`, which is as deep as the start of the block.
+    Edge
+    /// A `case` or a comment. Some people write it as deep as the start of the block, and some one step deeper.
+    Either
+    /// Something between quotes. Its lines belong to it, with their blanks.
+    Quoted
+    /// A line that starts with it stays as it is, such as `#if` in C.
+    Fixed
+    /// The grammar can't read this. What is open here may have started in it, so the lines after it stay as they are.
+    Mistake
+}
+
+/// One answer for each line that should change, or that can. They are in the order of the lines.
+priv fn find_indents(mut reader: CodeReader, buffer: u64, wanted: Vec<vim.LineRange>) -> Vec<vim.LineIndent>
+    needs { parser.TreeSitter } {
+    let .Some(index) = reader.all.find_index { code => code.buffer == buffer } else { return [] }
+    if reader.all[index].language == "blood" {
+        let text = reader.all[index].text
+        let all: Vec<vim.LineIndent> = []
+        for range in wanted { all.append_move(depths_of(text, text.to_str(), blood_parts(text, range.last), range)) }
+        return all
+    }
+    let .Some(language) = open_language(mut reader.grammars, reader.all[index].language) else { return [] }
+    if !read_again(mut reader.all[index], reader.grammars[language].grammar) { return [] }
+    let Code { source, text, .. } = reader.all[index]
+    let .Some(tree) = reader.all[index].tree else { return [] }
+    let all: Vec<vim.LineIndent> = []
+    for range in wanted {
+        // A mistake further up can matter too, and so does a text in quotes that ends just before these lines.
+        let start = if tree.has_mistakes() { 0 } else { std.u64.saturating_sub(text.line_start(range.first), 1) }
+        let place = Range { start, end: text.line_end(range.last) }
+        let parts: Vec<CodePart> = []
+        parts_in(mut parts, mut reader.grammars, language, tree, text, source, place, 0)
+        all.append_move(depths_of(text, source, parts, range))
+    }
+    all
+}
+
+/// The parts of a tree that touch `place`, and then those of the languages inside it.
+priv fn parts_in(
+    mut all: Vec<CodePart>, mut languages: Vec<OpenLanguage>, language: u64, tree: parser.Tree, text: edit.Text,
+    source: str, place: Range, depth: u64,
+) needs { parser.TreeSitter } {
+    if languages[language].indents is .None {
+        if parser.language(languages[language].name) is .Some(known) {
+            languages[language].indents = open_query(known.grammar, "(_) @part (ERROR) @mistake\n${known.indents}")
+        }
+    }
+    if languages[language].indents is .Some(query) { all.append_move(read_parts(query, tree, text, source, place)) }
+    if languages[language].colours is .Some(colours) {
+        for capture in colours.query.captures(tree, source, place.start, place.end) {
+            let name = colours.query.names[capture.name.to_u64()]
+            if !name.starts_with("string") && !name.starts_with("markup.raw") { continue }
+            // In some languages the quote at the end has a name of its own, and a line can start with it.
+            let part = code_part(text, .Quoted, Range { start: capture.start.to_u64(), end: capture.end.to_u64() + 1 })
+            if text.line_at(capture.end.to_u64()) > part.first_line { all.push(part) }
+        }
+    }
+    if depth == DEEPEST { return }
+    for inside in find_inside(languages[language], tree, source, place.start, place.end) {
+        let .Some(inner) = open_language(mut languages, inside.language) else { continue }
+        let pieces = parts_without_holes(inside, text)
+        if pieces.is_empty() { continue }
+        let .Some(inner_tree) = parser.Tree.read(languages[inner].grammar, source, pieces) else { continue }
+        parts_in(mut all, mut languages, inner, inner_tree, text, source, place, depth + 1)
+        parser.Tree.close(move inner_tree)
+    }
+}
+
+priv fn read_parts(query: parser.Query, tree: parser.Tree, text: edit.Text, source: str, place: Range) -> Vec<CodePart>
+    needs { parser.TreeSitter } {
+    let named = Map.new<(u64, u64), PartKind>()
+    let lists = Map.new<(u64, u64), bool>()
+    let ranges: Vec<Range> = []
+    let all: Vec<CodePart> = []
+    for capture in query.captures(tree, source, place.start, place.end) {
+        let range = trimmed(source, Range { start: capture.start.to_u64(), end: capture.end.to_u64() })
+        if range.start == range.end { continue }
+        let key = (range.start, range.end)
+        match query.names[capture.name.to_u64()] {
+            "part" => ranges.push(range)
+            "loose" => if is_in_brackets(source, range) { let _ = named.insert(key, .Loose) }
+            "block" => { let _ = named.insert(key, .Block) }
+            "statement" => { let _ = named.insert(key, .Statement) }
+            "list" => { let _ = lists.insert(key, true) }
+            "quoted" => { let _ = named.insert(key, .Quoted) }
+            "either" => all.push(code_part(text, .Either, range))
+            "edge" => all.push(code_part(text, .Edge, range))
+            "fixed" => all.push(code_part(text, .Fixed, range))
+            "mistake" => {
+                ranges.push(range)
+                all.push(code_part(text, .Mistake, range))
+            }
+            _ => {}
+        }
+    }
+    // The first one is the whole text, and that is no statement.
+    ranges = ranges.slice(std.num.min(ranges.len(), 1), ranges.len())
+    ranges.sort_by { a, b => if a.start == b.start { a.end.cmp(b.end) } else { a.start.cmp(b.start) } }
+    // `(a) + (b)` starts and ends with brackets too, but not with a pair. Before it comes `(a)`, which has the same start.
+    let last_pair: Option<Range> = .None
+    for range in ranges {
+        // A list with one statement comes before it and has the same range.
+        if lists.remove((range.start, range.end)) is .Some(_) { continue }
+        let kind = named.get((range.start, range.end)) ?? PartKind.Statement
+        if kind == .Statement && !named.contains((range.start, range.end)) && is_in_brackets(source, range) {
+            let is_pair = if last_pair is .Some(other) {
+                other.start != range.start || other.end == range.end || source.byte(range.start) == '<'
+            } else { true }
+            if is_pair {
+                kind = .Block
+                last_pair = .Some(range)
+            }
+        }
+        let part = code_part(text, kind, range)
+        if text.line_at(range.end) > part.first_line { all.push(part) }
+    }
+    all
+}
+
+priv fn code_part(text: edit.Text, kind: PartKind, range: Range) -> CodePart {
+    CodePart { kind, range, first_line: text.line_at(range.start) }
+}
+
+priv fn is_in_brackets(source: str, range: Range) -> bool {
+    // In Blood, a block whose last bracket is missing goes on behind the text.
+    if range.end > source.len() { return false }
+    let last = source.byte(range.end - 1)
+    match source.byte(range.start) {
+        '{' => last == '}'
+        '(' => last == ')'
+        '[' => last == ']'
+        '<' => last == '>'
+        _ => false
+    }
+}
+
+/// Goes along the lines once, and knows at each one what is open there.
+priv fn depths_of(text: edit.Text, source: str, parts: Vec<CodePart>, lines: vim.LineRange) -> Vec<vim.LineIndent> {
+    let sorted = parts.clone()
+    sorted.sort_by { a, b => if a.range.start == b.range.start { b.range.end.cmp(a.range.end) } else { a.range.start.cmp(b.range.start) } }
+    let all: Vec<vim.LineIndent> = []
+    let open: Vec<CodePart> = []
+    let next: u64 = 0
+    let last_mistake: Option<u64> = .None
+    for line in lines.first..=lines.last {
+        let end = text.line_end(line)
+        let first = std.num.min(skip_blanks(source, text.line_start(line)), end)
+        while next < sorted.len() && sorted[next].range.start <= first {
+            if sorted[next].kind == .Mistake { last_mistake = .Some(sorted[next].range.start) } else { open.push(sorted[next]) }
+            next += 1
+        }
+        open.retain { part => part.range.end > first }
+        if depth_of(text, source, open, last_mistake, line, first, first == end) is .Some(depth) { all.push(vim.LineIndent { line, depth }) }
+    }
+    all
+}
+
+/// The depth of a line whose first character that isn't blank is at `first`. Nothing if it should stay as it is. `open` has what
+/// is around that character, from the largest to the smallest.
+priv fn depth_of(
+    text: edit.Text, source: str, open: Vec<CodePart>, last_mistake: Option<u64>, line: u64, first: u64, is_empty: bool,
+) -> Option<vim.LineDepth> {
+    if open.any({ part => part.kind == .Quoted && part.first_line < line }) { return .None }
+    if is_empty { return .Some(.Top) }
+    if open.any({ part => part.kind == .Fixed && part.range.start == first }) { return .None }
+    let block: Option<u64> = .None
+    for i in 0..open.len() { if open[i].kind is .Block | .Loose && open[i].first_line < line { block = .Some(i) } }
+    let block_start = if block is .Some(i) { open[i].range.start } else { 0 }
+    if last_mistake is .Some(start) && start >= block_start { return .None }
+    let inside = open.clone()
+    if block is .Some(i) {
+        let outside = line_of_block(text, source, open, i)
+        let aligns = open[i].kind == .Loose || is_aligned(text, source, open[i].range)
+        if ends_at(source, open[i].range, first) { return .Some(if aligns { .GoesOn { line: outside } } else { .Same { line: outside } }) }
+        if open.any({ part => part.kind == .Edge && part.range.start == first }) { return .Some(.Same { line: outside }) }
+        let is_either = open.any { part => part.kind == .Either && part.range.start == first }
+        if is_either && indent_of(text, line) == indent_of(text, outside) { return .Some(.Same { line: outside }) }
+        inside = open.slice(i + 1, open.len()).filter { part => part.range != open[i].range }
+    }
+    if inside.find({ part => part.kind == .Statement && part.first_line < line }) is .Some(statement) {
+        return .Some(.GoesOn { line: statement.first_line })
+    }
+    let .Some(i) = block else { return .Some(.Top) }
+    let outside = line_of_block(text, source, open, i)
+    let is_loose = open[i].kind == .Loose || source.byte(open[i].range.start) == '(' || is_aligned(text, source, open[i].range)
+    .Some(if is_loose { .Inside { line: outside } } else { .Deeper { line: outside } })
+}
+
+/// Whether the lines of a block may be aligned with what stands behind its bracket, as in `f(a,`. What only names the
+/// arguments of a closure, such as `{ a =>`, is nothing to align with.
+priv fn is_aligned(text: edit.Text, source: str, block: Range) -> bool {
+    if !(source.byte(block.start) is '(' | '[' | '{') { return false }
+    let rest = source[block.start + 1..std.num.min(text.line_end(text.line_at(block.start)), source.len())].trim()
+    let is_comment = rest.starts_with("//") || rest.starts_with("/*") || rest.starts_with("#")
+    let names_arguments = rest.ends_with("=>") || rest.ends_with("->") || rest.ends_with("|")
+    !rest.is_empty() && !is_comment && !names_arguments && !(rest.byte(rest.len() - 1) is '{' | '(' | '[')
+}
+
+priv fn indent_of(text: edit.Text, line: u64) -> str {
+    let content = text.line(line)
+    content[0..content.len() - content.trim_start().len()].clone()
+}
+
+/// Whether the last bracket of a block is at `first`.
+priv fn ends_at(source: str, block: Range, first: u64) -> bool {
+    if !is_in_brackets(source, block) { return false }
+    if source.byte(block.start) == '<' && source.byte(first) == '<' && first + 1 < source.len() && source.byte(first + 1) == '/' { return true }
+    first + 1 == block.end || source[first..block.end] == "/>"
+}
+
+/// The line that tells how deep a block is: the one where it starts. But the condition of an `if` can have several lines, and
+/// then it is the line of the `if`. Calls that hang below each other, as in `.map { .. }`, have their blocks for themselves.
+priv fn line_of_block(text: edit.Text, source: str, open: Vec<CodePart>, i: u64) -> u64 {
+    let CodePart { range, first_line, .. } = open[i]
+    let first = skip_blanks(source, text.line_start(first_line))
+    if first == range.start || source.byte(first) is '.' | '?' || source.byte(range.start) is '(' | '[' | '<' { return first_line }
+    for distance in 1..i + 1 {
+        let outer = open[i - distance]
+        if outer.range == range { continue }
+        return if outer.kind == .Statement { outer.first_line } else { first_line }
+    }
+    first_line
+}

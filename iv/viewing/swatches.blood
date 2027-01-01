@@ -1,0 +1,209 @@
+/// Finds colours that are written in a text, such as `#ff8800` or `rgb(255 136 0)`, so that iv can show what they look like.
+///
+/// A swatch is the start of such a code on a tile in its own colour: the `#`, or the name before the parenthesis. So
+/// nothing in the line moves, and the text stays as it is.
+namespace iv
+
+/// The tile goes from `start` to `end`, in bytes. `opacity` is in percent: 0 can't be seen at all.
+@derive(Copy, Eq, Show)
+pub struct Swatch { pub start: u64, pub end: u64, pub colour: u32, pub opacity: u64 = 100 }
+
+/// Nobody writes a colour that is longer than this.
+priv const LONGEST_CODE: u64 = 100
+
+/// Whether `#fff` is a colour everywhere in this text. In others it can be the number of an issue, as in `#123`, so there it has
+/// to stand in quotation marks.
+pub fn Editor.has_short_colours(editor: Editor, buffer: u64) -> bool {
+    if editor.filetype(buffer) is .Some(name) && (name == "css" || name == "html") { return true }
+    let .Some(index) = editor.index_of(buffer) else { return false }
+    let path = editor.buffers[index].path ?? ""
+    path.ends_with(".scss") || path.ends_with(".sass") || path.ends_with(".less")
+}
+
+/// The swatches of the colours that start between two bytes of a line. Only reads that part, because a line can have a
+/// megabyte.
+pub fn swatches(line: str, start: u64, end: u64, has_short: bool) -> Vec<Swatch> {
+    let found: Vec<Swatch> = []
+    let at = start
+    while at < end {
+        let byte = line.byte(at)
+        if byte == '#' {
+            if hex_swatch(line, at, has_short) is .Some(swatch) { found.push(swatch) }
+        } else if byte == '(' {
+            if function_swatch(line, at) is .Some(swatch) && swatch.start >= start { found.push(swatch) }
+        }
+        at += 1
+    }
+    found
+}
+
+/// `#ff8800`, `#ff880080` with its opacity, and the short forms `#f80` and `#f808`.
+priv fn hex_swatch(line: str, start: u64, has_short: bool) -> Option<Swatch> {
+    // `&#123456;` is a character in HTML, `a#b` a place in a page, and `](#facade)` a link in Markdown.
+    if start > 0 {
+        let before = line.byte(start - 1)
+        if is_name_byte(before) || before == '&' || before == '#' || before == '/' { return .None }
+        if before == '(' && start > 1 && line.byte(start - 2) == ']' { return .None }
+    }
+    let digits: Vec<u32> = []
+    let end = start + 1
+    while end < line.len() && digits.len() < 9 {
+        let .Some(digit) = std.enc.hex_nibble(line.byte(end)) else { break }
+        digits.push(digit.to_u32())
+        end += 1
+    }
+    if end < line.len() && is_name_byte(line.byte(end)) { return .None }
+    // `#facade {` in CSS is the name of an element.
+    if next_visible(line, end) is .Some(next) && next == '{' { return .None }
+    if digits.len() == 3 || digits.len() == 4 {
+        if !has_short && !is_quoted(line, start, end) { return .None }
+        let twice: Vec<u32> = []
+        for digit in digits {
+            twice.push(digit)
+            twice.push(digit)
+        }
+        digits = move twice
+    }
+    if digits.len() != 6 && digits.len() != 8 { return .None }
+    let colour: u32 = 0
+    for digit in digits[0..6] { colour = colour << 4 | digit }
+    let opacity: u64 = if digits.len() == 8 { ((digits[6] * 16 + digits[7]) * 100 / 255).to_u64() } else { 100 }
+    .Some(Swatch { start, end: start + 1, colour, opacity })
+}
+
+priv fn is_name_byte(byte: u8) -> bool { is_word_byte(byte) || byte == '-' || byte >= 128 }
+
+priv fn next_visible(line: str, from: u64) -> Option<u8> {
+    for at in from..std.num.min(from + LONGEST_CODE, line.len()) { if line.byte(at) != ' ' { return .Some(line.byte(at)) } }
+    .None
+}
+
+priv fn is_quoted(line: str, start: u64, end: u64) -> bool {
+    if start == 0 || end >= line.len() { return false }
+    let before = line.byte(start - 1)
+    (before == '"' || before == '\'' || before == '`') && line.byte(end) == before
+}
+
+/// `rgb(255 136 0)` and the other functions of CSS. `open` is where the parenthesis stands.
+priv fn function_swatch(line: str, open: u64) -> Option<Swatch> {
+    let start = open
+    while start > 0 && open - start < 6 && std.text.is_ascii_alpha(line.byte(start - 1)) { start -= 1 }
+    if start > 0 && is_name_byte(line.byte(start - 1)) { return .None }
+    let name = line[start..open].lower()
+    let .Some(values) = colour_values(line, open + 1) else { return .None }
+    if values.len() != 3 && values.len() != 4 { return .None }
+    let (first, second, third) = (values[0], values[1], values[2])
+    let colour = match name {
+        "rgb" | "rgba" => from_parts(first.of(255.0) / 255.0, second.of(255.0) / 255.0, third.of(255.0) / 255.0)
+        "hsl" | "hsla" => from_hsl(first.number, second.number / 100.0, third.number / 100.0)
+        "hwb" => from_hwb(first.number, second.number / 100.0, third.number / 100.0)
+        "oklab" => from_oklab(first.of(1.0), second.of(0.4), third.of(0.4))
+        "oklch" => {
+            let (sin, cos) = std.f64.sin_cos(third.number * std.f64.PI / 180.0)
+            from_oklab(first.of(1.0), second.of(0.4) * cos, second.of(0.4) * sin)
+        }
+        _ => return .None
+    }
+    let opacity = if values.len() == 4 { std.f64.clamp(values[3].of(1.0), 0.0, 1.0) } else { 1.0 }
+    .Some(Swatch { start, end: open, colour, opacity: (opacity * 100.0).round().to_u64() })
+}
+
+@derive(Copy)
+priv struct ColourValue { number: f64, is_percent: bool }
+
+/// What the value is if 100 % means `whole`.
+priv fn ColourValue.of(value: ColourValue, whole: f64) -> f64 {
+    if value.is_percent { value.number / 100.0 * whole } else { value.number }
+}
+
+/// The numbers up to the closing parenthesis. Nothing if something else is there, such as a variable.
+priv fn colour_values(line: str, start: u64) -> Option<Vec<ColourValue>> {
+    let end = start
+    while end < line.len() && line.byte(end) != ')' {
+        if end - start > LONGEST_CODE || line.byte(end) >= 128 { return .None }
+        end += 1
+    }
+    if end == line.len() { return .None }
+    let values: Vec<ColourValue> = []
+    let words = line[start..end].clone().replace(",", " ").replace("/", " ")
+    for word in words.split(" ") {
+        if word.is_empty() { continue }
+        let .Some(value) = colour_value(word) else { return .None }
+        values.push(value)
+    }
+    .Some(values)
+}
+
+/// `50%`, `0.5`, `none`, or an angle such as `120deg` or `0.5turn`, which becomes degrees.
+priv fn colour_value(word: str) -> Option<ColourValue> {
+    if word == "none" { return .Some(ColourValue { number: 0.0, is_percent: false }) }
+    let units: [(str, f64); 6] = [("%", 1.0), ("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / std.f64.PI), ("turn", 360.0), ("", 1.0)]
+    for (unit, factor) in units {
+        if !word.ends_with(unit) { continue }
+        let number = std.num.parse_f64(word[0..word.len() - unit.len()]) ?? std.f64.NAN
+        if !std.f64.is_finite(number) { return .None }
+        return .Some(ColourValue { number: number * factor, is_percent: unit == "%" })
+    }
+    .None
+}
+
+/// Each part is from 0 to 1. What is outside of that can't be shown, and becomes the nearest that can.
+priv fn from_parts(red: f64, green: f64, blue: f64) -> u32 {
+    let colour: u32 = 0
+    for part in [red, green, blue] { colour = colour << 8 | (std.f64.clamp(part, 0.0, 1.0) * 255.0).round().to_u32() }
+    colour
+}
+
+/// A hue, where the weakest and the strongest of red, green and blue have these parts.
+priv fn hue_between(hue: f64, weakest: f64, strongest: f64) -> u32 {
+    let range = strongest - weakest
+    from_parts(
+        weakest + part_of_hue(hue, 0.0) * range, weakest + part_of_hue(hue, 240.0) * range
+        weakest + part_of_hue(hue, 120.0) * range
+    )
+}
+
+/// How much of red, green or blue is in a pure hue. `shift` is 0 for red, 240 for green and 120 for blue.
+priv fn part_of_hue(hue: f64, shift: f64) -> f64 {
+    let sixth = std.f64.rem_euclid(hue + shift, 360.0) / 60.0
+    std.f64.clamp((sixth - 3.0).abs() - 1.0, 0.0, 1.0)
+}
+
+priv fn from_hsl(hue: f64, saturation: f64, lightness: f64) -> u32 {
+    let strength = (1.0 - (2.0 * lightness - 1.0).abs()) * std.f64.clamp(saturation, 0.0, 1.0)
+    let darkest = lightness - strength / 2.0
+    hue_between(hue, darkest, darkest + strength)
+}
+
+priv fn from_hwb(hue: f64, white: f64, black: f64) -> u32 {
+    if white + black >= 1.0 {
+        let grey = white / (white + black)
+        return from_parts(grey, grey, grey)
+    }
+    hue_between(hue, white, 1.0 - black)
+}
+
+/// The numbers are those of Björn Ottosson, who made Oklab: https://bottosson.github.io/posts/oklab/
+priv fn from_oklab(lightness: f64, a: f64, b: f64) -> u32 {
+    let long = cubed(lightness + 0.3963377774 * a + 0.2158037573 * b)
+    let medium = cubed(lightness - 0.1055613458 * a - 0.0638541728 * b)
+    let short = cubed(lightness - 0.0894841775 * a - 1.2914855480 * b)
+    from_parts(
+        from_linear(4.0767416621 * long - 3.3077115913 * medium + 0.2309699292 * short)
+        from_linear(-1.2684380046 * long + 2.6097574011 * medium - 0.3413193965 * short)
+        from_linear(-0.0041960863 * long - 0.7034186147 * medium + 1.7076147010 * short)
+    )
+}
+
+priv fn cubed(value: f64) -> f64 { value * value * value }
+
+/// From an amount of light to the numbers that screens use.
+priv fn from_linear(light: f64) -> f64 {
+    if light <= 0.0031308 { 12.92 * light } else { 1.055 * std.f64.pow(light, 1.0 / 2.4) - 0.055 }
+}
+
+/// Black or white, whichever can be read on this colour. The eye sees green as much brighter than blue.
+pub fn ink_on(colour: u32) -> u32 {
+    let light = (colour >> 16 & 0xFF) * 299 + (colour >> 8 & 0xFF) * 587 + (colour & 0xFF) * 114
+    if light > 128_000 { 0x000000 } else { 0xFFFFFF }
+}

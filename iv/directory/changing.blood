@@ -1,0 +1,212 @@
+/// The one way in which iv changes files outside of a text: renaming, moving, copying, making and deleting them.
+///
+/// 1. Somebody calls `change_files` with some steps, and the workers look whether they can work.
+/// 2. A box shows what would happen. Until somebody presses `y`, nothing has.
+/// 3. The workers do all of it, or nothing.
+/// 4. Open files with new names learn where they are now. `take_back_files` does the opposite of the last steps, in the same way.
+namespace iv
+
+pub struct FileChanges {
+    /// What somebody has to say yes to, or what the workers are doing.
+    priv waiting: Option<PlannedChange> = .None
+    /// The last one is the first that somebody can take back.
+    priv done: Vec<DoneChange> = []
+    priv next_question: u64 = 1
+}
+
+priv struct PlannedChange {
+    /// Answers with another number are for a plan that nobody wants any more.
+    question: u64
+    /// The folder that somebody looks at.
+    folder: str
+    plan: FilePlan
+    to_trash: bool
+    /// It takes the last change back.
+    is_undo: bool
+    /// What the workers say about each step, such as `12 files, to the trash`.
+    details: Vec<str> = []
+    /// The first step that the box shows.
+    top: u64 = 0
+    stage: ChangeStage = ChangeStage.Checking
+}
+
+@derive(Copy, Eq, Show)
+priv enum ChangeStage { Checking, Asking, Working }
+
+/// `trashed` says where deleted files are now.
+priv struct DoneChange { folder: str, steps: Vec<WantedStep>, trashed: Vec<Moved> }
+
+/// Shows what these steps would do, and does it if somebody says yes. Names in `folder` are short in that list.
+pub fn Editor.change_files(mut editor: Editor, folder: str, steps: Vec<WantedStep>) {
+    ask_to_change(mut editor, folder, steps, Set.new(), false)
+}
+
+/// The same for the opposite of what was done last. Deleted files come back from the trash.
+pub fn Editor.take_back_files(mut editor: Editor) {
+    let count = editor.file_changes.done.len()
+    if count == 0 {
+        editor.message = "There is no change of files to take back."
+        return
+    }
+    let DoneChange { folder, steps: done, trashed } = editor.file_changes.done[count - 1].clone()
+    let steps: Vec<WantedStep> = []
+    let in_trash: Set<str> = Set.new()
+    for WantedStep { step, is_folder } in done {
+        let back: FileStep = match step {
+            .Create { path, .. } => .Delete { path: path.clone() }
+            .Copy { to, .. } => .Delete { path: to.clone() }
+            .Move { from, to } => .Move { from: to.clone(), to: from.clone() }
+            .Delete { path } => {
+                let .Some(moved) = trashed.find({ moved => moved.from == path }) else {
+                    editor.show_problem("${short_name(path)} didn't go to the trash, so iv can't bring it back.")
+                    return
+                }
+                let _ = in_trash.insert(moved.to.clone())
+                .Move { from: moved.to.clone(), to: path.clone() }
+            }
+        }
+        steps.push(WantedStep { step: move back, is_folder })
+    }
+    ask_to_change(mut editor, folder, steps, in_trash, true)
+}
+
+priv fn ask_to_change(mut editor: Editor, folder: str, steps: Vec<WantedStep>, in_trash: Set<str>, is_undo: bool) {
+    if editor.file_changes.waiting is .Some(waiting) && waiting.stage == .Working {
+        editor.show_problem("iv is still busy with the files that you have changed before.")
+        return
+    }
+    let plan = plan_for(editor, folder, steps, in_trash) catch {
+        Impossible { problem } => {
+            editor.show_problem(problem)
+            return
+        }
+    }
+    if plan.steps.is_empty() {
+        editor.message = "No file has to change."
+        return
+    }
+    let question = editor.file_changes.next_question
+    editor.file_changes.next_question += 1
+    let to_trash = editor.options.trash
+    editor.requests.push(.CheckSteps { question, steps: only_steps(plan), to_trash })
+    editor.file_changes.waiting = .Some(PlannedChange { question, folder: folder.clone(), plan: move plan, to_trash, is_undo })
+}
+
+priv fn only_steps(plan: FilePlan) -> Vec<FileStep> { plan.steps.map { wanted => wanted.step.clone() } }
+
+/// The workers have looked at the plan.
+priv fn show_checked_steps(mut editor: Editor, question: u64, details: Vec<str>, problem: Option<str>) {
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return }
+    if waiting.question != question { return }
+    if problem is .Some(text) {
+        stop_changing(mut editor)
+        editor.show_problem(text)
+        return
+    }
+    editor.file_changes.waiting = .Some(PlannedChange { details: details.clone(), stage: .Asking, ..waiting })
+    show_plan(mut editor)
+}
+
+/// Nothing happens.
+priv fn stop_changing(mut editor: Editor) {
+    editor.file_changes.waiting = .None
+    editor.close_box(PLAN_BOX)
+}
+
+/// While the box asks, all keys are for it. Answers whether it is open.
+priv fn press_on_plan(mut editor: Editor, input: Input) -> bool {
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return false }
+    if waiting.stage != .Asking { return false }
+    // A macro can't say yes: nobody has read the list then. A click or a paste can't either.
+    let .Key { key } = input else { return true }
+    if editor.vim.is_playing() { return true }
+    match key.written() {
+        "y" => do_plan(mut editor, waiting)
+        "n" | "q" | "<Esc>" | "<C-c>" => {
+            stop_changing(mut editor)
+            editor.message = "No file has changed."
+        }
+        other => scroll_plan(mut editor, other)
+    }
+    true
+}
+
+priv fn do_plan(mut editor: Editor, waiting: PlannedChange) {
+    let steps = only_steps(waiting.plan)
+    if file_being_saved(editor, steps) is .Some(path) {
+        stop_changing(mut editor)
+        editor.show_problem("${short_name(path)} is being saved right now. Try again.")
+        return
+    }
+    editor.close_box(PLAN_BOX)
+    editor.requests.push(.DoSteps { question: waiting.question, steps, to_trash: waiting.to_trash })
+    editor.file_changes.waiting = .Some(PlannedChange { stage: .Working, ..waiting.clone() })
+}
+
+/// A file whose text is on its way to the disk, while the steps would give it another path.
+priv fn file_being_saved(editor: Editor, steps: Vec<FileStep>) -> Option<str> {
+    for buffer in editor.buffers {
+        let .Some(path) = buffer.path.clone() else { continue }
+        if buffer.saving_revision is .None { continue }
+        for step in steps {
+            let .Move { from, .. } | .Delete { path: from } = step else { continue }
+            if path == from || is_path_inside(path, from) { return .Some(path) }
+        }
+    }
+    .None
+}
+
+/// The workers have done everything, or nothing.
+priv fn finish_changes(mut editor: Editor, question: u64, trashed: Vec<Moved>, problem: Option<str>) {
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return }
+    if waiting.question != question { return }
+    stop_changing(mut editor)
+    if problem is .Some(text) {
+        editor.show_problem(text)
+        return
+    }
+    let moves: Vec<Moved> = []
+    for wanted in waiting.plan.steps { if wanted.step is .Move { from, to } { moves.push(Moved { from: from.clone(), to: to.clone() }) } }
+    follow_moved_files(mut editor, moves)
+    if waiting.is_undo {
+        editor.file_changes.done.truncate(editor.file_changes.done.len() - 1)
+    } else {
+        editor.file_changes.done.push(DoneChange { folder: waiting.folder.clone(), steps: waiting.plan.steps.clone(), trashed: trashed.clone() })
+    }
+    editor.message = summary(waiting.plan, true)
+}
+
+/// Open files whose path is another one now.
+priv fn follow_moved_files(mut editor: Editor, moves: Vec<Moved>) {
+    let paths = new_paths(moves)
+    for i in 0..editor.buffers.len() {
+        let .Some(old) = editor.buffers[i].path.clone() else { continue }
+        let .Some(path) = paths.of(old) else { continue }
+        let buffer = editor.buffers[i].id
+        editor.buffers[i].path = .Some(path.clone())
+        editor.requests.push(.FileMoved { buffer, path })
+        // Its recovery file has the old path.
+        if editor.buffers[i].is_changed() { keep_text(mut editor, i) }
+        editor.events.push(.Opened { buffer })
+    }
+    for file in mut editor.recent_files { if paths.of(file) is .Some(path) { file = path } }
+}
+
+/// Where paths have gone. What is in a folder goes with it.
+priv struct NewPaths { by_old: Map<str, str> = Map.new() }
+
+priv fn new_paths(moves: Vec<Moved>) -> NewPaths {
+    let paths = NewPaths {}
+    for moved in moves { paths.by_old.insert(moved.from.clone(), moved.to.clone()) }
+    paths
+}
+
+/// Nothing if it is where it was.
+priv fn NewPaths.of(paths: NewPaths, path: str) -> Option<str> {
+    let folder = path.clone()
+    while !folder.is_empty() && folder != "/" {
+        if paths.by_old.lookup(folder) is .Some(now) { return .Some("$now${path[folder.len()..path.len()]}") }
+        folder = std.path.parent(folder) ?? ""
+    }
+    .None
+}

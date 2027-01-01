@@ -19,6 +19,9 @@ priv struct World {
     functions: Vec<luna.Pin> = []
     /// What `iv.on` has asked for.
     handlers: Vec<Handler> = []
+    /// Functions that hear of the lines of a program, and of what people do with a picker.
+    listeners: Vec<Listener> = []
+    pickers: Vec<PickerOfScript> = []
     /// What the running script waits for. The function that makes it wait writes it here.
     wait: Option<Wait> = .None
     /// What `<leader>` stands for.
@@ -32,9 +35,15 @@ priv struct World {
 
 priv struct Handler { event: str, function: u64 }
 
+@derive(Copy)
+priv struct Listener { job: u64, function: luna.Pin }
+
+@derive(Copy)
+priv struct PickerOfScript { picker: u64, function: luna.Pin }
+
 /// What a script waits for.
 @derive(Copy, Eq, Show)
-priv enum Wait { Job { job: u64 }, Key, Motion, Choice }
+priv enum Wait { Job { job: u64 }, Key, Motion, PickerEnd { picker: u64 } }
 
 /// What a script gets when it starts or goes on.
 priv enum Given {
@@ -45,13 +54,14 @@ priv enum Given {
     Key { key: vim.Key }
     /// Empty if somebody has pressed Escape instead.
     Picked { all: Vec<vim.Picked> }
-    /// The place of an item in the list of `iv.picker.choose`, from 0. Nothing if somebody has closed the list.
-    Chosen { place: Option<u64> }
+    Lines { lines: Vec<str> }
+    PickerUsed { how: iv.PickerUse }
 }
 
 /// How far a script came.
 priv enum Progress {
-    Done
+    /// `is_refused` if its function has answered `false`.
+    Done { is_refused: bool }
     /// Go on with `script` when what it waits for is there.
     Waiting { script: PausedScript, wait: Wait }
     /// `message` is for the user, and says where: `init.lua:2: there is no option tabstpo`.
@@ -103,6 +113,34 @@ priv fn start(mut machine: Machine, mut editor: iv.Editor, function: luna.Value,
     }
 }
 
+/// Gives lines of a program to the function that wants them, if there is one.
+priv fn start_listener(mut machine: Machine, mut editor: iv.Editor, written: iv.JobLines) -> Option<Progress> {
+    let .Some(listener) = machine.vm.world.listeners.find { listener => listener.job == written.job } else { return .None }
+    let function = machine.vm.pinned(listener.function)
+    .Some(start(mut machine, mut editor, function, .Lines { lines: written.lines.clone() }))
+}
+
+priv fn forget_listener(mut machine: Machine, job: u64) {
+    for listener in machine.vm.world.listeners.clone() { if listener.job == job { machine.vm.unpin(listener.function) } }
+    machine.vm.world.listeners.retain { listener => listener.job != job }
+}
+
+/// Tells a script what somebody does with its picker.
+priv fn start_picker_function(mut machine: Machine, mut editor: iv.Editor, used: iv.UsedPicker) -> Option<Progress> {
+    let .Some(picker) = machine.vm.world.pickers.find { picker => picker.picker == used.picker } else { return .None }
+    let function = machine.vm.pinned(picker.function)
+    if used.how is .Chosen { .. } | .Closed {
+        // This is the last that we hear of it. All items go with the function.
+        machine.vm.unpin(picker.function)
+        machine.vm.world.pickers.retain { other => other.picker != used.picker }
+    }
+    if used.how is .Closed { return .None }
+    .Some(start(mut machine, mut editor, function, .PickerUsed { how: used.how.clone() }))
+}
+
+/// Lets go of a script that waits, and that nobody needs any more.
+priv fn drop_script(mut machine: Machine, script: PausedScript) { machine.vm.unpin(script.coroutine) }
+
 /// Goes on with a script until it is done or waits again.
 priv fn go_on(mut machine: Machine, mut editor: iv.Editor, script: PausedScript, given: Given) -> Progress {
     lend(mut machine, mut editor)
@@ -110,7 +148,7 @@ priv fn go_on(mut machine: Machine, mut editor: iv.Editor, script: PausedScript,
     let arguments = values_of(given, machine.vm.world.buffer_kind)
     let progress: Progress = try {
         match machine.vm.resume(script.coroutine, arguments)? {
-            .Done(_) => .Done
+            .Done(value) => .Done { is_refused: value == .Bool(false) }
             .Yielded(_) => paused(mut machine, script)
         }
     } catch { error => .Failed { message: explain(mut machine.vm, error) } }

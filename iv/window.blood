@@ -13,6 +13,8 @@ pub struct Window {
     pub top_row: u64 = 0
     /// How many columns are hidden on the left. Always 0 if lines wrap.
     pub left: u64 = 0
+    /// The buffer that it showed before this one, for `Ctrl-^`.
+    pub previous_buffer: Option<u64> = .None
     pub colours: Colours = Colours {}
     pub folds: ClosedFolds = ClosedFolds {}
     pub hints: Hints = Hints {}
@@ -24,6 +26,8 @@ pub struct Window {
     /// Left of a page of the help, this many columns are free or for the contents. Signs and numbers would only be in the
     /// way there. `view` decides this too.
     pub page_margin: Option<u64> = .None
+    /// For a page on the desktop: where its letters stand.
+    pub set_lines: Vec<vim.SetLine> = []
 }
 
 pub fn Window.new(id: u64, buffer: u64) -> Window { Window { id, buffer, selections: edit.Selections.one(0) } }
@@ -41,13 +45,22 @@ pub fn Window.side_columns(window: Window, options: Options, text: edit.Text) ->
     window.page_margin ?? window.sign_columns + window.number_columns(options, text)
 }
 
+/// No line of a page has more letters than this.
+priv const MORE_THAN_A_PAGE: f64 = 1000.0
+
 /// The ruler for a window in a frontend where a column is `column_width` wide.
 pub fn Window.ruler(window: Window, options: Options, text: edit.Text, column_width: f64, measure: str -> f64) -> vim.Ruler {
     let columns = std.u64.saturating_sub(window.columns, window.side_columns(options, text))
     let width = columns.to_f64() * column_width
     // A page is easy to read, whatever somebody has set for other texts.
     if window.page_margin is .Some(_) {
-        return vim.Ruler.new(width, vim.Options { wrap: true, linebreak: true, breakindent: true }, measure)
+        let options = vim.Options { wrap: true, linebreak: true, breakindent: true }
+        if window.set_lines.is_empty() { return vim.Ruler.new(width, options, measure) }
+        // Commands count in cells, and know nothing of real widths. For them, each line of the page is one row, as on the screen.
+        if column_width == 1.0 { return vim.Ruler.new(MORE_THAN_A_PAGE, options, measure) }
+        let ruler = vim.Ruler.new(width, options, measure)
+        ruler.set_lines = window.set_lines.clone()
+        return ruler
     }
     let ruler = vim.Ruler.new(width, options.vim, measure)
     ruler.folds = window.folds.hidden.clone()

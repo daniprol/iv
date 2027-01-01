@@ -1,0 +1,42 @@
+namespace workers
+
+/// What the check says about steps, which are written as in `changing_tests.blood`.
+priv fn checked(written: str, trash: Option<Trash> = .None) -> str needs { std.sys.Fs } {
+    let .StepsChecked { details, problem, .. } = check_steps(1, steps(written), trash) else { return "no answer" }
+    problem ?? std.text.join(details, "|")
+}
+
+test "what goes away is counted, and people hear where it goes" {
+    provide { std.sys.MemFs } {
+        make_work("a empty/ one/x three/x three/y three/deep/z")?
+        assert checked("-a -empty -one -three") == "for good|empty, for good|1 file, for good|3 files, for good"
+        let trash = find_trash("/home/ada", "", false)
+        assert checked("-a -three", trash) == "to the trash|3 files, to the trash"
+        assert checked("a>b three+copy *c") == "|3 files|"
+    }
+}
+
+test "what can't work is refused before anything happens" {
+    provide { std.sys.MemFs } {
+        make_work("a b folder/x")?
+        for (written, expected) in [
+            ("a>b", "b exists already. Nothing has changed.")
+            ("*folder/", "folder exists already. Nothing has changed.")
+            ("a>b b>c", "|")
+            ("a>A", "")
+            ("none>c", "none isn't there any more.")
+            ("a>b/c", "Nothing can go into b, because it isn't a folder.")
+            ("a>new/folder/c", "")
+        ] { assert "$written: ${checked(written)}" == "$written: $expected" }
+        assert files_now()? == "a=a b=b folder/ folder/x=folder/x"
+    }
+}
+
+test "a folder is listed with its folders first, whatever the case" {
+    provide { std.sys.MemFs } {
+        make_work("b.txt C.txt a.txt .hidden src/ Docs/")?
+        let assert .FolderRead { entries, path: "/work", .. } = read_folder(1, "/work")
+        assert std.text.join(entries.map { entry => entry.name.clone() }, " ") == "Docs src .hidden a.txt b.txt C.txt"
+        assert entries[1].is_folder && !entries[2].is_folder
+    }
+}

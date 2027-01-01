@@ -1,0 +1,157 @@
+/// The fonts for prose: pages of the help, cards and documentation. Everything else has the font for code, from `font.blood`.
+///
+/// The editor decides where each letter stands, and has to know for that how wide the letters are. This file measures them: the common ones
+/// when the first picture is on the screen, and the others when a page with them is there.
+namespace window
+
+/// How a kind of letters is drawn: the number that `ui` has for the font, and the size in points.
+@derive(Copy, Eq, Show)
+priv struct LetterStyle {
+    face: u8 = ui.FACE_REGULAR
+    size: f32 = 0.0
+    /// `ui` puts a text in the middle of its row. Moved down by this much, it stands on the same line as code next to it. A title is too
+    /// large for that, so it starts at the top of its row.
+    lower: f64 = 0.0
+    /// How much of the next row a title needs. A page has an empty row there.
+    below: f64 = 0.0
+    /// Room for the whole letters. It is a row, or more for a title. `ui` puts a text in the middle only if there isn't room for two lines.
+    height: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+priv struct ProseFont {
+    prose: LetterStyle = LetterStyle {}
+    strong: LetterStyle = LetterStyle {}
+    heading: LetterStyle = LetterStyle {}
+    title: LetterStyle = LetterStyle {}
+}
+
+/// What the letters of prose depend on. If it changes, they have to be measured again.
+@derive(Eq, Show)
+priv struct ProseChoice { names: Vec<str>, size: f64, code_size: f32, code_face: u8, scripts: u8 }
+
+/// Times the size of other prose.
+priv const HEADING_SIZE: f32 = 1.28
+priv const TITLE_SIZE: f32 = 1.65
+
+/// The numbers that `ui` has for the fonts of `proportionalfont`. The ones before belong to `scripts.blood`.
+priv const FACE_PROSE: u8 = ui.FACE_USER + 10
+priv const FACE_PROSE_BOLD: u8 = ui.FACE_USER + 11
+/// What `ui` calls the weight of bold letters.
+priv const SEMIBOLD: u8 = 2
+
+/// Nothing for letters of code.
+priv fn style_of(font: Font, face: vim.Face) -> Option<LetterStyle> {
+    match face {
+        .Code => .None
+        .Prose => .Some(font.prose.prose)
+        .Strong => .Some(font.prose.strong)
+        .Heading => .Some(font.prose.heading)
+        .Title => .Some(font.prose.title)
+    }
+}
+
+/// Measures the letters if somebody has changed a font or its size. The first picture doesn't wait for that, because it has no prose.
+priv fn follow_prose_font(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    if !screen.has_asked_for_look { return }
+    let wanted = editor.options.proportionalfont
+    let choice = ProseChoice {
+        names: wanted.names.clone(), size: editor.prose_size(), code_size: screen.font.size, code_face: screen.font.face, scripts: screen.font.scripts
+    }
+    if screen.prose_choice == .Some(choice.clone()) { return }
+    let (regular, strong) = find_prose_fonts(mut screen, mut editor, wanted.names)
+    // Larger letters would touch the row above.
+    let size = std.num.min(editor.prose_size(), screen.font.line_height * 0.8).to_f32()
+    screen.font.prose = ProseFont {
+        prose: letter_style(screen, regular, size), strong: letter_style(screen, strong, size)
+        heading: letter_style(screen, strong, size * HEADING_SIZE), title: letter_style(screen, strong, size * TITLE_SIZE)
+    }
+    screen.prose_choice = .Some(move choice)
+    editor.use_letters(common_letters(screen, editor.letters.revision + 1))
+}
+
+/// The fonts for ordinary and for bold letters. Without the option, those of the system.
+priv fn find_prose_fonts(mut screen: Screen, mut editor: iv.Editor, names: Vec<str>) -> (u8, u8) needs { ui.WindowHost } {
+    for name in names {
+        if !screen.window.font(FACE_PROSE, name, REGULAR) { continue }
+        let has_bold = screen.window.font(FACE_PROSE_BOLD, name, SEMIBOLD)
+        return (FACE_PROSE, if has_bold { FACE_PROSE_BOLD } else { FACE_PROSE })
+    }
+    let is_new = match screen.prose_choice { .Some(before) => before.names != names, .None => true }
+    if !names.is_empty() && is_new {
+        editor.show_problem("This computer doesn't have the font ${std.text.join(names, " or ")}. iv uses the one of your system.")
+    }
+    (ui.FACE_REGULAR, ui.FACE_SEMIBOLD)
+}
+
+priv fn letter_style(screen: Screen, face: u8, size: f32) -> LetterStyle needs { ui.WindowHost } {
+    let lower = middle_of(screen, screen.font.face, screen.font.size) - middle_of(screen, face, size)
+    let height = screen.font.line_height
+    let .Some(metrics) = screen.window.font_metrics(size, face) else { return LetterStyle { face, size, lower, height } }
+    // Some small letters, such as `l`, are a little higher than the large ones.
+    let above = metrics.cap_height.to_f64() * 1.08 + 1.0
+    let baseline = height / 2.0 + middle_of(screen, screen.font.face, screen.font.size)
+    let moved = std.num.max(above - baseline, 0.0)
+    // Letters such as `g` go down by about a quarter of their size.
+    let below = std.num.max(baseline + moved + 0.25 * size.to_f64() - height, 0.0)
+    LetterStyle {
+        face, size, lower: lower + moved, below: below.ceil(), height: std.num.max(metrics.line_h().to_f64().ceil(), height)
+    }
+}
+
+/// How far the line that letters stand on is below the middle of their row.
+priv fn middle_of(screen: Screen, face: u8, size: f32) -> f64 needs { ui.WindowHost } {
+    let .Some(metrics) = screen.window.font_metrics(size, face) else { return 0.0 }
+    (metrics.ascent - metrics.descent).to_f64() / 2.0
+}
+
+priv fn common_letters(screen: Screen, revision: u64) -> iv.Letters needs { ui.WindowHost } {
+    let faces: Vec<iv.FaceLetters> = []
+    for face in ALL_FACES {
+        let ascii: Vec<f64> = []
+        for byte in iv.FIRST_ASCII..=iv.LAST_ASCII {
+            ascii.push(width_of(screen, face, std.text.from_utf8([byte]) ?? " "))
+        }
+        faces.push(iv.FaceLetters.new(move ascii))
+    }
+    iv.Letters { revision, column: screen.font.column_width, faces }
+}
+
+/// In the order of `vim.Face`.
+priv const ALL_FACES: [vim.Face; 5] = [.Code, .Prose, .Strong, .Heading, .Title]
+
+priv fn width_of(screen: Screen, face: vim.Face, text: str) -> f64 needs { ui.WindowHost } {
+    let .Some(style) = style_of(screen.font, face) else { return measure(screen.font, screen.window, text) }
+    let width = 0.0
+    for run in runs_of(screen.font, style.face, text) { width += screen.window.measure_text(run.text, style.size, run.face, "").to_f64() }
+    width
+}
+
+/// Measures what the visible pages have and nobody has measured yet.
+priv fn measure_unknown_letters(screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    let unknown = editor.unknown_letters()
+    if unknown.is_empty() { return }
+    let widths: Vec<f64> = []
+    for letters in unknown { widths.push(width_of(screen, letters.face, letters.text)) }
+    editor.learn_letters(unknown, widths)
+}
+
+// ---- Drawing ----
+
+/// Adds a span of prose to a layer. `x` is where it starts, and `y` the top of its row.
+priv fn add_prose(mut layer: Layer, span: view.Span, face: vim.Face, x: f64, y: f64, colour: u32, font: Font) {
+    let .Some(style) = style_of(font, face) else { return }
+    // Large letters need more than their row, so their middle is the middle of the row.
+    let top = y + style.lower - (style.height - font.line_height) / 2.0
+    let at: u64 = 0
+    for run in runs_of(font, style.face, span.text) {
+        layer.labels.push(Label {
+            text: run.text.clone(), x: x + span.places[at], y: top, colour
+            height: .Some(style.height), face: .Some(run.face), size: .Some(style.size)
+        })
+        at += run.text.len()
+    }
+}
+
+/// How much of the next row a span needs.
+priv fn room_below(span: view.Span, font: Font) -> f64 { (style_of(font, span.face ?? .Code) ?? LetterStyle {}).below }

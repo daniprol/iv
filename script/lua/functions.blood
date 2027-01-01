@@ -42,11 +42,14 @@ priv fn add_functions(mut vm: luna.Vm<World>) {
     add_general_functions(mut vm)
     add_keymap_functions(mut vm)
     add_waiting_functions(mut vm)
+    add_picker_functions(mut vm)
     add_buffer_functions(mut vm)
     add_window_functions(mut vm)
-    // It is our own script and always the same, so a mistake in it is a mistake in iv.
-    let problem: Option<str> = try { vm.run(PRELUDE, "iv")?; .None } catch { error => .Some(vm.explain(error)) }
-    assert problem is .None
+    // These are our own scripts and always the same, so a mistake in them is a mistake in iv.
+    for source in [PRELUDE, PICKERS] {
+        let problem: Option<str> = try { vm.run(source, "iv")?; .None } catch { error => .Some(vm.explain(error)) }
+        assert problem is .None
+    }
 }
 
 /// Gives scripts a function, and describes it for the help.
@@ -93,19 +96,18 @@ priv fn add_general_functions(mut vm: luna.Vm<World>) {
         }
     } }
 
-    // All four do the same with their own name.
-    let pickers = [
-        ("files", "Opens the list of files, to find one by a few letters. With the name of a folder, only those in there.")
-        ("text", "Opens the list where you find a line in all files. With the name of a folder, only in those in there.")
-        ("buffers", "Opens the list of files that you had open.")
-        ("commands", "Opens the list of everything that iv can do.")
-    ]
-    for (kind, description) in pickers {
-        add(mut vm, "iv.picker.$kind", if kind == "files" || kind == "text" { "(folder)" } else { "()" }, description) { mut vm => try {
-            let folder: Option<str> = vm.arg(1)?
-            open_picker(mut vm.world.editor, vm.called().replace("iv.picker.", ""), folder ?? "")
-        } }
-    }
+    add(
+        mut vm, "iv.notify", "(text, { title = text, on_click = run })"
+        "Shows a message. If you are looking at another program, the system shows it too, for work that took long. A click on that comes back to iv and calls the function."
+    ) { mut vm => try {
+        let text: str = vm.arg(1)?
+        let given: Option<NotifyOptions> = vm.arg(2)?
+        let options = given ?? NotifyOptions { title: .None, on_click: .Nil }
+        let on_click: Option<iv.Target> = if options.on_click is .Nil { .None } else {
+            .Some(.Script { function: keep_value(mut vm, 2, options.on_click)? })
+        }
+        vm.world.editor.notify(options.title.clone() ?? "iv", text, on_click)
+    } }
 
     add(
         mut vm, "iv.theme.add", "(name, { from = theme, keyword = colour, .. })"
@@ -156,6 +158,9 @@ priv fn is_event(name: str) -> bool { name == "open" || name == "edit" || name =
 
 @derive(luna.FromLua)
 priv struct Description { desc: Option<str> }
+
+@derive(luna.FromLua)
+priv struct NotifyOptions { title: Option<str>, on_click: luna.Value }
 
 /// The `desc` in a table of options, which may be missing.
 priv fn description_in(mut vm: luna.Vm<World>, argument: u64) -> str fails { luna.Error } {

@@ -50,6 +50,8 @@ priv fn write_all_command(mut editor: Editor, arguments: Arguments) {
 }
 
 priv fn quit_command(mut editor: Editor, arguments: Arguments) {
+    // A preview without its text makes no sense.
+    close_preview_with(mut editor, editor.windows[editor.active].id)
     if editor.windows.len() == 1 {
         quit_all_command(mut editor, arguments)
     } else {
@@ -137,10 +139,12 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
     match move reply {
         .FirstPartRead { buffer, text } => show_first_part(mut editor, buffer, text)
         .FileRead { buffer, text, format, damaged } => finish_loading(mut editor, buffer, text, format, damaged)
+        .FileFound { path } => open_wanted_file(mut editor, path)
         .FileMissing { buffer } => finish_without_file(mut editor, buffer)
         .ImageFound { buffer, file } => open_image(mut editor, buffer, .Some(file), "")
         .ImageFailed { buffer, version: .Some(version), problem } => fail_image(mut editor, buffer, version, problem)
         .ImageFailed { buffer, version: .None, problem } => open_image(mut editor, buffer, .None, problem)
+        .PageMade { version, page } => take_page(mut editor, version, move page)
         .ImageDrawn { order, bytes } => take_pixels(mut editor, order, bytes)
         .ReadFailed { buffer, problem } => fail_loading(mut editor, buffer, problem)
         .FileChanged { buffer } => follow_file(mut editor, buffer)
@@ -152,12 +156,14 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .FileWritten { buffer, revision, path, format } => finish_writing(mut editor, buffer, revision, path, format)
         .WriteFailed { buffer, problem } => {
             if editor.index_of(buffer) is .Some(index) { editor.buffers[index].saving_revision = .None }
-            editor.quitting = .No
+            stay_open(mut editor)
             editor.show_problem(problem)
         }
         .SearchFound { search, items, matching, total, is_done } => {
             take_results(mut editor, search, items, matching, total, is_done)
         }
+        .PathsFound { files, folders, window, pasted } => open_found(mut editor, files, folders, window, pasted)
+        .NotificationClicked { number } => run_clicked(mut editor, number)
         .PauseEnded { pause } => end_pause(mut editor, pause)
         .PreviewRead { path, line, lines, first_line } => take_preview(mut editor, path, line, lines, first_line)
         .ColoursFound { window, buffer, revision, start, end, parts } => {
@@ -184,7 +190,13 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .LookFound { is_light, files } => follow_look(mut editor, is_light, files)
         .ObjectsFound { question, revision, objects } => take_objects(mut editor, question, revision, objects)
         .FoldsFound { question, revision, folds } => take_folds(mut editor, question, revision, folds)
+        .IndentsFound { question, revision, lines } => take_indents(mut editor, question, revision, lines)
         .DesktopFailed { problem } => editor.message = move problem
+        // Nobody asks for one yet.
+        .FolderRead { .. } => {}
+        .StepsChecked { question, details, problem } => show_checked_steps(mut editor, question, details, problem)
+        .StepsDone { question, trashed, problem } => finish_changes(mut editor, question, trashed, problem)
+        .JobWrote { job, lines } => editor.job_lines.push(JobLines { job, lines })
         .JobEnded { job, result } => editor.ended_jobs.push(EndedJob { job, result })
     }
 }
@@ -216,6 +228,9 @@ priv fn quit_if_saved(mut editor: Editor) {
     let has_changes = editor.buffers.find_index { buffer => buffer.is_changed() } is .Some(_)
     editor.quitting = if has_changes { .No } else { .Now }
 }
+
+/// Something can't be saved, so `:wq` must not end iv. After `:q!`, nobody cares.
+priv fn stay_open(mut editor: Editor) { if editor.quitting == .WhenSaved { editor.quitting = .No } }
 
 /// For messages.
 priv fn shown_name(buffer: edit.Buffer) -> str {
