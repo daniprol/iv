@@ -1,0 +1,32 @@
+# Temporary, only on this branch: does the app show its icon on macOS, and does a link to the program in it work?
+name: app-try
+on:
+  push:
+    branches: [claude/project-thread-p2eh34]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          tools/install_blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood build app_window.main --release -o target/iv-window
+      - run: |
+          tools/make_app.sh target/iv-window target
+          find target/iv.app -type f | xargs ls -l; codesign --verify --strict --verbose target/iv.app; plutil -lint target/iv.app/Contents/Info.plist
+          mkdir -p ~/Applications ~/.local/bin; cp -R target/iv.app ~/Applications/
+          ln -s ~/Applications/iv.app/Contents/MacOS/iv-window ~/.local/bin/iv-window
+          printf '#!/bin/sh\nexec "$HOME/Applications/iv.app/Contents/MacOS/iv-window" "$@"\n' > ~/.local/bin/iv-script; chmod +x ~/.local/bin/iv-script
+          printf 'one\n' > /tmp/notes.txt
+          shot() { screencapture -x /tmp/$1.png; sips -Z 1000 -s format jpeg -s formatOptions 60 /tmp/$1.png --out /tmp/$1.jpg >/dev/null; echo "SHOT $1 $(base64 -i /tmp/$1.jpg | tr -d '\n')"; }
+          for way in target/iv-window ~/.local/bin/iv-window ~/.local/bin/iv-script; do
+            echo "== $way"; $way /tmp/notes.txt & pid=$!; sleep 4
+            lsappinfo info -only bundlepath,name,bundleid $pid; lsappinfo info $(lsappinfo find pid=$pid) | head -5
+            shot $(basename $way)-$(dirname $way | tr -dc a-z | tail -c 5)
+            osascript -e 'tell application "System Events" to keystroke ":q"' -e 'tell application "System Events" to key code 36'; sleep 1; kill $pid 2>/dev/null && echo "had to be killed"; wait $pid || true
+          done
+          echo "== open"; open ~/Applications/iv.app; sleep 4; shot open; pgrep -fl iv.app; pkill -f iv.app/Contents
