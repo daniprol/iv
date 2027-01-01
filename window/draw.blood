@@ -13,32 +13,41 @@ pub fn Screen.measure(screen: Screen, mut editor: iv.Editor) needs { ui.WindowHo
 priv fn Screen.title_bar_height(screen: Screen) -> f64 needs { ui.WindowHost } { screen.window.titlebar_insets().top.to_f64() }
 
 pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    send_copied(screen, mut editor)
     screen.measure(mut editor)
     let font = screen.font
-    let look = Look {
-        width: screen.scene.vp().w.to_f64(), top: screen.title_bar_height(), font, mode: editor.vim.mode
-        composing: screen.composing.clone()
-    }
-    // A copy, because `measure` needs the screen too.
-    let scroll = screen.scroll
-    let drawing = make_drawing(mut scroll, mut editor, look, {
-        text => measure(font, screen.window, text)
-    })
-    screen.scroll = scroll
+    let look = look_of(screen, editor)
+    let (picture, drawing) = make_drawing(mut look, mut editor, { text => measure(font, screen.window, text) })
+    screen.scroll = look.scroll
+    screen.picture = .Some(move picture)
     screen.show(drawing)
     if drawing.main_cursor is .Some(cursor) { screen.place_input_method(cursor) }
     screen.show_title(editor.buffers[editor.current()].path ?? "iv")
 }
 
+priv fn look_of(screen: Screen, editor: iv.Editor) -> Look needs { ui.WindowHost } {
+    Look {
+        width: screen.scene.vp().w.to_f64(), top: screen.title_bar_height(), font: screen.font, mode: editor.vim.mode
+        scroll: screen.scroll, composing: screen.composing.clone()
+    }
+}
+
 /// Scrolls, and then draws. Tests can call this without a window.
-priv fn make_drawing(mut scroll: Scroll, mut editor: iv.Editor, move look: Look, measure: str -> f64) -> Drawing {
-    scroll_window(mut scroll, mut editor, look.font, measure)
-    let top = editor.windows[editor.active].top()
+priv fn make_drawing(mut look: Look, mut editor: iv.Editor, measure: str -> f64) -> (view.Picture, Drawing) {
+    scroll_window(mut look.scroll, mut editor, look.font, measure)
+    let top = top_of(editor, look.scroll.window)
     // While the text scrolls, half of the first row and half of the last one are visible, so there is one more.
     let picture = view.picture(mut editor, look.font.column_width, 1, measure)
-    show_first_row(mut scroll, editor, top, picture)
-    look.scroll = scroll
-    drawing_of(picture, look, measure)
+    show_first_row(mut look.scroll, editor, top, picture)
+    let drawing = drawing_of(picture, look, measure)
+    (picture, drawing)
+}
+
+/// Puts text that somebody has copied in the clipboard of the system.
+priv fn send_copied(screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    if std.mem.take(mut editor.vim.copied) is .Some(text) {
+        if !screen.window.clipboard_write(text) { editor.message = "That didn't reach the clipboard. On Linux, the limit is 4 MB." }
+    }
 }
 
 priv fn Screen.show(mut screen: Screen, drawing: Drawing) needs { ui.WindowHost } {

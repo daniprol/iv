@@ -13,6 +13,7 @@ The same keys, commands and settings work in both. `iv --window` starts the prog
 
 - **Scrolling is smooth.** With a trackpad, the text follows your fingers. The cursor stays visible, as in Vim.
 - **Paste** is `Cmd-V` on a Mac, and `Ctrl-Shift-V` or `Shift-Insert` on Linux. `Ctrl-V` stays a key of Vim.
+- **The mouse** moves the cursor, selects, and scrolls the window under it. What you copy goes to the clipboard of the system.
 - **Closing the window** is like `:quitall`: it stays open if something isn't saved.
 - On Linux, `Ctrl-Q` closes the window too, so you can't use it in keymaps. `Cmd` on a Mac, and the Windows key on Linux, belong to the system.
 
