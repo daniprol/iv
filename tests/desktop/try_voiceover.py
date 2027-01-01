@@ -60,7 +60,7 @@ STORY = [
     ("<Enter>", "Saved notes.txt."),
     ("/", "search"),
     ("p", "p, port = 8080"),
-    ("<Enter>", "line 2, port = 8080, 1 of 1"),
+    ("<Enter>", "The search went on from the start of the text. line 2, port = 8080, 1 of 1"),
     ("<Ctrl-P>", "Files, notes.txt, 1 of 2"),
     ("<Down>", "other.txt, 2 of 2"),
     ("<Enter>", "other.txt, line 1, something else"),

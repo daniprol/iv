@@ -1,0 +1,42 @@
+/// The same as in `changing_tests.blood`, on the real disk. A Mac has other rules for names than Linux, and no test of a made-up disk
+/// would notice.
+namespace workers
+
+/// Does the steps, which are written as in `changing_tests.blood`, in a folder that exists only for this test. Answers the problem or the
+/// files, and then those in the trash.
+priv fn after_on_disk(before: str, written: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let temporary = std.r#test.TempDir.with_prefix("iv-steps")?
+    defer std.r#test.TempDir.close_quiet(move temporary)
+    let root = temporary.path()
+    for name in before.split(" ") { std.sys.write_text("$root/$name", name)? }
+    let trash = find_trash("$root/home", "", std.os.macos())
+    let here = steps(written).map { step =>
+        match step {
+            .Move { from, to } => iv.FileStep.Move { from: from.replace("/work", root), to: to.replace("/work", root) }
+            .Copy { from, to } => iv.FileStep.Copy { from: from.replace("/work", root), to: to.replace("/work", root) }
+            .Create { path, is_folder } => iv.FileStep.Create { path: path.replace("/work", root), is_folder }
+            .Delete { path } => iv.FileStep.Delete { path: path.replace("/work", root) }
+        }
+    }
+    let .StepsChecked { problem: nothing_done, .. } = check_steps(1, here, trash) else { return "no answer" }
+    if nothing_done is .Some(problem) { return problem.clone() }
+    let .StepsDone { trashed, problem, .. } = do_steps(1, here, trash) else { return "no answer" }
+    if problem is .Some(text) { return text.clone() }
+    for moved in trashed { assert std.sys.Fs.read_text(moved.to)? == iv.short_name(moved.from) }
+    let all = all_files_in(root, "")?.filter { file => !file.starts_with("home/") }
+    all.sort()
+    "${std.text.join(all, " ")}${if trashed.is_empty() { "" } else { ", ${trashed.len()} in the trash" }}"
+}
+
+test "names change on the real disk, and no file gets lost" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        for (before, written, expected) in [
+            ("a b", "a>b b>a", "a=b b=a")
+            ("a b c", "-c a>b b>a", "a=b b=a, 1 in the trash")
+            // On a Mac, `notes` and `Notes` are the same file, so the new name seems to be there already.
+            ("notes", "notes>Notes", "Notes=notes")
+            ("a", "a>new/deep/a", "new/ new/deep/ new/deep/a=a")
+            ("a b", "a>b", "b exists already. Nothing has changed.")
+        ] { assert "$written: ${after_on_disk(before, written)?}" == "$written: $expected" }
+    }
+}
