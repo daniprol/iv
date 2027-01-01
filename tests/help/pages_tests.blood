@@ -1,0 +1,62 @@
+/// Checks the pages themselves, those of `docs/help` and those that iv makes.
+namespace help_tests
+
+test "every page is in the contents, says what it is for, and has no dead link" {
+    let editor = whole_editor()
+    let in_contents = iv.help_contents(editor).map { line => line.target.clone() }
+    let problems: Vec<str> = []
+    let all: u64 = 0
+    for entry in iv.help_entries(editor) {
+        // What stands after a `#` is a part of a page.
+        if entry.kind != .Guide || entry.target.contains("#") { continue }
+        all += 1
+        if !in_contents.contains(entry.target) { problems.push("${entry.target} isn't in SUMMARY.md") }
+        if entry.about.len() < 10 { problems.push("${entry.target} doesn't say what it is for") }
+        let page = iv.help_page(editor, entry.target, iv.PAGE_COLUMNS) ?? iv.Page {}
+        for link in page.links {
+            if !link.target.contains("://") && !is_there(editor, link.target) { problems.push("${entry.target} has the dead link ${link.target}") }
+        }
+    }
+    for target in in_contents { if !target.is_empty() && !is_there(editor, target) { problems.push("SUMMARY.md has the dead link $target") } }
+    assert std.text.join(problems, "\n") == ""
+    assert all > 25
+}
+
+priv fn is_there(editor: iv.Editor, target: str) -> bool {
+    let (path, anchor) = iv.split_target(target)
+    let .Some(page) = iv.help_page(editor, path, iv.PAGE_COLUMNS) else { return false }
+    page.place_of(anchor) is .Some(_)
+}
+
+test "everything that the search finds is where it says, and the other words belong to something" {
+    let editor = whole_editor()
+    let problems: Vec<str> = []
+    for entry in iv.help_entries(editor) {
+        if !is_there(editor, entry.target) { problems.push("${entry.name} isn't at ${entry.target}") }
+        if entry.about.trim().is_empty() { problems.push("${entry.name} has no description") }
+    }
+    let names = iv.help_entries(editor).map { entry => entry.name.clone() }
+    for name in iv.names_with_other_words() {
+        if !names.contains(name) { problems.push("There are other words for $name, which doesn't exist") }
+    }
+    assert std.text.join(problems, "\n") == ""
+}
+
+test "every example in Lua runs" {
+    let editor = whole_editor()
+    let problems: Vec<str> = []
+    let count: u64 = 0
+    for line in iv.help_contents(editor) {
+        let .Some(page) = iv.help_page(editor, line.target, iv.PAGE_COLUMNS) else { continue }
+        for example in page.examples {
+            if example.language != "lua" { continue }
+            count += 1
+            let (engine, tried) = start()
+            engine.run(mut tried, example.code, "example")
+            engine.run_calls(mut tried)
+            if tried.message.contains("example:") { problems.push("${page.path}: ${tried.message}\n${example.code}") }
+        }
+    }
+    assert std.text.join(problems, "\n") == ""
+    assert count > 25
+}

@@ -1,4 +1,4 @@
-<!-- search: pick, picker, fuzzy, find file, open file, telescope, fzf, grep, live grep, ripgrep, search in files, project search, buffers, ls, command palette, ctrl-p, gitignore -->
+<!-- search: pick, picker, fuzzy, find file, open file, telescope, fzf, grep, live grep, ripgrep, search in files, project search, buffers, ls, command palette, ctrl-p, gitignore, everywhere -->
 # Finding files and text
 
 Type a few letters of a file, a text or a command, and choose from what iv finds.

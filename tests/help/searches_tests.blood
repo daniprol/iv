@@ -1,0 +1,72 @@
+/// Plays `searches.txt`: whether people find the right place when they type what they think of.
+namespace help_tests
+
+priv layer Plugins = { git_signs.Plugin, iv.Plugins.Last }
+
+/// An editor as people have it, with all functions of Lua and the commands of plugins.
+priv fn whole_editor() -> iv.Editor {
+    let (_, editor) = start()
+    editor
+}
+
+priv fn start() -> (script.Engine, iv.Editor) {
+    let editor = iv.Editor.new("one \ntwo")
+    let folders = script.Folders { settings: "/settings", state: .None, home: .None }
+    let jobs = script.ask_for_settings(folders, mut editor)
+    let engine = script.Engine.start(folders, jobs, mut editor)
+    provide { Plugins } { iv.Plugins.on_event(mut editor, .Started) }
+    (engine, editor)
+}
+
+priv fn kind_word(kind: iv.HelpKind) -> str {
+    match kind {
+        .Option => "option"
+        .Command => "command"
+        .Key => "key"
+        .Function => "function"
+        .Guide => "guide"
+        .Missing => "missing"
+    }
+}
+
+/// An entry as the file writes it, such as `key zz`. Any part of a guide will do: `guide settings`.
+priv fn written(entry: iv.HelpEntry) -> str {
+    let name = match entry.kind {
+        .Guide => file_name(entry.target)
+        .Command => entry.name.replace(":", "")
+        _ => entry.name.clone()
+    }
+    "${kind_word(entry.kind)} $name"
+}
+
+/// `settings` for `guides/settings.md#your-keys`.
+priv fn file_name(target: str) -> str {
+    let parts = target.split("#")[0].split("/")
+    parts[parts.len() - 1].replace(".md", "")
+}
+
+test "nine of ten searches have the right place among the first three" {
+    provide { std.sys.Host } {
+        let index = iv.HelpIndex.new(iv.help_entries(whole_editor()))
+        let (all, found): (u64, u64) = (0, 0)
+        let report = ""
+        for written_line in std.sys.Fs.read_text("tests/help/searches.txt")?.lines() {
+            let line = written_line.trim()
+            if line.is_empty() || line.starts_with("#") { continue }
+            let (start, end) = (line.rfind(" -> ")?, line.len())
+            let query = line[0..start].trim()
+            let answers = line[start + 4..end].clone()
+            let expected = answers.split(" | ")
+            all += 1
+            let results = index.search(query)
+            let place = results.find_index { i => expected.contains(written(index.entries[i])) }
+            if place is .Some(number) && number < 3 { found += 1; continue }
+            let first = results.slice(0, std.num.min(results.len(), 3)).map { i => written(index.entries[i]) }
+            let where = if place is .Some(number) { "${number + 1}" } else { "-" }
+            report.push("$where\t$query -> ${std.text.join(expected, " | ")}\tgot ${std.text.join(first, "; ")}\n")
+        }
+        report.push("$found of $all\n")
+        std.sys.Stdio.eprintln(report)
+        assert found * 10 >= all * 9
+    }
+}

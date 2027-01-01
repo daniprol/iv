@@ -1,4 +1,4 @@
-<!-- search: split, vsplit, pane, side by side, window, <C-w>, ctrl-w, resize, close -->
+<!-- search: split, vsplit, pane, side by side, window, <C-w>, ctrl-w, resize, close, layout -->
 # Several windows
 
 See two files, or two places of one file, at the same time.

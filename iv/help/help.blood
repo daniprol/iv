@@ -1,0 +1,237 @@
+/// The window with the help: how it opens and closes, and which page it shows.
+///
+/// A page is a buffer without a file that nobody can change. So every key of Vim works in it, and `Ctrl-O` goes back to the
+/// page before. What the keys of the help do is in `reader.blood`.
+namespace iv
+
+pub struct Help {
+    /// The `id` of the window with the pages. Nothing means that the help is closed.
+    pub window: Option<u64> = .None
+    /// The windows that the help covers. Nothing if there was room next to them.
+    priv covered: Option<Layout> = .None
+    /// Pages stay open until the help closes, so that `Ctrl-O` finds them.
+    priv pages: Vec<OpenPage> = []
+    pub contents: Vec<ContentsLine> = []
+    /// Where the card that somebody sees comes from, such as `reference/options/tabs.md#tabstop`.
+    priv card: str = ""
+    /// The number of the last key. See `suggest_keys`.
+    priv pause: u64 = 0
+}
+
+/// `columns` is how wide its lines may be. The buffer has the text of the page.
+priv struct OpenPage { buffer: u64, page: Page, columns: u64 }
+
+/// The help opens next to your text if both get 80 columns, with a line between them. Otherwise it takes the whole screen.
+priv const COLUMNS_FOR_BOTH: u64 = 161
+
+/// The page that a buffer shows, if it is one of the help.
+pub fn Editor.page_in(editor: Editor, buffer: u64) -> Option<view Page> from { editor } {
+    for i in 0..editor.help.pages.len() {
+        if editor.help.pages[i].buffer == buffer { return .Some(editor.help.pages[i].page) }
+    }
+    .None
+}
+
+pub fn Editor.is_page(editor: Editor, buffer: u64) -> bool { editor.help.pages.any({ open => open.buffer == buffer }) }
+
+/// Shows a place in the help, such as `reference/options/tabs.md#tabstop`. `Ctrl-O` comes back.
+pub fn Editor.open_help(mut editor: Editor, target: str) {
+    // Typing ends in its own text, so that undo and marks are right there.
+    if editor.vim.is_typing() { press_in_vim(mut editor, vim.Key.new("Escape")) }
+    let (path, anchor) = split_target(target)
+    let buffer = buffer_of_page(mut editor, path) ?? {
+        editor.show_problem("The help has no page $path.")
+        return
+    }
+    if editor.help.window is .Some(open) {
+        editor.go_to_window(open)
+        let Window { id, selections, .. } = editor.windows[editor.active]
+        editor.vim.add_jump(id, mut editor.buffers[editor.current()], selections.head())
+        if editor.windows[editor.active].buffer != buffer { change_buffer(mut editor, buffer) }
+    } else {
+        open_help_window(mut editor, buffer)
+        editor.message = "Links: Enter. Back: Ctrl-O. All pages: gO. Close: q."
+    }
+    editor.vim.leave_mode()
+    fit_pages(mut editor)
+    let place = match editor.page_in(buffer) { .Some(page) => page.place_of(anchor) ?? 0, .None => 0 }
+    show_place(mut editor, place)
+}
+
+/// Puts the cursor at a place of the page, and its line at the top.
+priv fn show_place(mut editor: Editor, place: u64) {
+    let text = editor.buffers[editor.current()].text
+    editor.windows[editor.active].top_line = text.line_at(place)
+    editor.windows[editor.active].top_row = 0
+    editor.windows[editor.active].selections = edit.Selections.one(place)
+}
+
+/// The buffer with this page, which may be new. Nothing if there is no such page.
+priv fn buffer_of_page(mut editor: Editor, path: str) -> Option<u64> {
+    if editor.help.pages.find_index({ open => open.page.path == path }) is .Some(open) { return .Some(editor.help.pages[open].buffer) }
+    // The window may be narrower. Then `fit_pages` makes the page again.
+    let page = help_page(editor, path, PAGE_COLUMNS)?
+    let buffer = edit.Buffer.new(editor.next_buffer, page.text)
+    editor.next_buffer += 1
+    buffer.locked = true
+    let id = buffer.id
+    editor.buffers.push(move buffer)
+    editor.help.pages.push(OpenPage { buffer: id, page: move page, columns: PAGE_COLUMNS })
+    .Some(id)
+}
+
+priv fn open_help_window(mut editor: Editor, buffer: u64) {
+    let active = editor.windows[editor.active]
+    let id = editor.next_window
+    editor.next_window += 1
+    if active.columns >= COLUMNS_FOR_BOTH {
+        editor.layout = editor.layout.split(active.id, id, .Right, false).with_equal_shares()
+    } else {
+        editor.help.covered = .Some(editor.layout.clone())
+        editor.layout = .Window { id }
+    }
+    editor.windows.push(Window.new(id, buffer))
+    editor.help.window = .Some(id)
+    editor.help.contents = help_contents(editor)
+    // What you see there has nothing to do with your text, so its jumps start empty.
+    editor.vim.forget_jumps(id)
+    arrange(mut editor)
+    editor.go_to_window(id)
+}
+
+/// What the status line calls a page: `Help › Options › Tabs and indentation`.
+pub fn Editor.page_name(editor: Editor, buffer: u64) -> Option<str> {
+    let .Some(page) = editor.page_in(buffer) else { return .None }
+    let group = group_of(page.path)
+    .Some(if group.is_empty() { "Help › ${page.title}" } else { "Help › ${group_title(group)} › ${page.title}" })
+}
+
+/// Closes the help, and puts the windows back as they were.
+pub fn Editor.close_help(mut editor: Editor) {
+    let .Some(id) = editor.help.window else { return }
+    let .Some(layout) = layout_after_help(editor, id) else {
+        // There is nothing else on the screen.
+        editor.help = Help {}
+        editor.open_empty()
+        return
+    }
+    let next_active = window_after_closing(editor, id)
+    let buffers = editor.help.pages.map { open => open.buffer }
+    editor.help = Help {}
+    editor.layout = layout.with_equal_shares()
+    editor.windows.retain { window => window.id != id }
+    // Somebody may have split the window with the help.
+    let others = editor.windows.filter { window => buffers.contains(window.buffer) }.map { window => window.id }
+    for other in others {
+        let .Some(rest) = editor.layout.without(other) else { continue }
+        editor.layout = move rest
+        editor.windows.retain { window => window.id != other }
+    }
+    editor.active = editor.window_index(next_active) ?? 0
+    editor.vim.leave_mode()
+    close_unused_buffers(mut editor)
+    arrange(mut editor)
+}
+
+/// The windows that were there before are back in the place of the help, except those that have closed meanwhile.
+priv fn layout_after_help(editor: Editor, id: u64) -> Option<Layout> {
+    let .Some(covered) = editor.help.covered.clone() else { return editor.layout.without(id) }
+    for window in covered.windows() {
+        if editor.window_index(window) is .None { covered = covered.without(window)? }
+    }
+    .Some(editor.layout.with_layout_at(id, covered))
+}
+
+/// Files don't open in the window with the help, but in the one where you were before. If the help covers that one, it
+/// closes.
+priv fn leave_help(mut editor: Editor) {
+    if editor.help.window != .Some(editor.windows[editor.active].id) { return }
+    if editor.help.covered is .Some(_) { return editor.close_help() }
+    let others: Vec<u64> = [editor.previous_window]
+    others.append_move(editor.layout.windows())
+    for id in others {
+        if editor.help.window == .Some(id) || editor.window_index(id) is .None { continue }
+        return editor.go_to_window(id)
+    }
+    editor.close_help()
+}
+
+/// Makes the lines of the pages that are visible as long as their windows are wide.
+priv fn fit_pages(mut editor: Editor) {
+    for w in 0..editor.windows.len() {
+        let window = editor.windows[w]
+        let .Some(open) = editor.help.pages.find_index { open => open.buffer == window.buffer } else { continue }
+        let room = std.u64.saturating_sub(window.columns, margin_in(window.columns))
+        let columns = std.num.clamp(room, 20, PAGE_COLUMNS)
+        if editor.help.pages[open].columns != columns { lay_out_again(mut editor, open, columns) }
+    }
+}
+
+priv fn lay_out_again(mut editor: Editor, open: u64, columns: u64) {
+    let OpenPage { buffer, page: old, .. } = editor.help.pages[open].clone()
+    let .Some(page) = help_page(editor, old.path, columns) else { return }
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let shown = edit.Buffer.new(buffer, page.text)
+    shown.locked = true
+    shown.marks = editor.buffers[index].marks.moved { position => same_place(old, position, page) }
+    for window in mut editor.windows {
+        if window.buffer != buffer { continue }
+        let top = same_place(old, editor.buffers[index].text.line_start(window.top_line), page)
+        window.top_line = shown.text.line_at(top)
+        window.selections = edit.Selections.one(same_place(old, window.selections.head(), page))
+    }
+    editor.buffers[index] = move shown
+    editor.help.pages[open] = OpenPage { buffer, page: move page, columns }
+}
+
+/// The place of the same letter in a page with lines of another length. Words don't change, only the spaces between them
+/// do. In a table, they can also change their order, so we count from the heading above.
+priv fn same_place(old: Page, position: u64, new: Page) -> u64 {
+    let heading = old.heading_at(position)
+    let has_heading = old.headings.len() > 0
+    let from = if has_heading { old.headings[heading].position } else { 0 }
+    let to = if has_heading { new.headings[heading].position } else { 0 }
+    let letters: u64 = 0
+    for at in from..std.num.max(from, std.num.min(position, old.text.len())) { if is_letter(old.text.byte(at)) { letters += 1 } }
+    let at = to
+    while at < new.text.len() && (letters > 0 || !is_letter(new.text.byte(at))) {
+        if is_letter(new.text.byte(at)) { letters -= 1 }
+        at += 1
+    }
+    std.num.min(at, new.text.len())
+}
+
+/// Not a space, and not a part of a line, which is as long as the page is wide.
+priv fn is_letter(byte: u8) -> bool { byte > 32 && byte < 128 }
+
+// ---- The contents next to a page ----
+
+/// How many columns the contents take, with the line next to them.
+pub const CONTENTS_COLUMNS: u64 = 34
+/// A page needs about 75 columns to be easy to read. In a window with less than both, `gO` shows the contents.
+priv const COLUMNS_FOR_CONTENTS: u64 = 110
+
+/// How many columns are left of the page in a window, if it shows one.
+pub fn Editor.page_margin(editor: Editor, window: Window) -> Option<u64> {
+    if editor.is_page(window.buffer) { .Some(margin_in(window.columns)) } else { .None }
+}
+
+priv fn margin_in(columns: u64) -> u64 { if columns >= COLUMNS_FOR_CONTENTS { CONTENTS_COLUMNS + 1 } else { 2 } }
+
+/// The contents for a window with a page: all sections and pages, and the headings of the open page. `gO` has the same.
+pub fn Editor.contents_for(editor: Editor, window: Window) -> Vec<ContentsLine> {
+    let .Some(page) = editor.page_in(window.buffer) else { return [] }
+    let group = group_of(page.path)
+    let lines: Vec<ContentsLine> = []
+    for line in editor.help.contents {
+        // `Options` is always there, and its pages only after somebody has opened one of them.
+        if line.level == 2 && group_of(line.target) != group { continue }
+        lines.push(line.clone())
+        if line.target != page.path || line.level == 1 && is_in_group(line.target) { continue }
+        for heading in page.headings {
+            if heading.level != 2 { continue }
+            lines.push(ContentsLine { title: heading.text.clone(), level: line.level + 1, target: "${page.path}#${heading.anchor}" })
+        }
+    }
+    lines
+}

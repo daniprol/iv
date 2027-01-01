@@ -15,25 +15,39 @@ pub struct Command {
 @derive(Eq, Show)
 pub struct Arguments { pub force: bool = false, pub text: str = "" }
 
+/// Commands about the same thing, for the help.
+pub struct CommandGroup { pub title: str, pub commands: Vec<Command> }
+
 /// All commands of iv itself. Each feature has a list of its own, and a line here.
 ///
 /// The list is not a field of `Editor`, because Blood can't move a value that contains functions in and
 /// out of the Lua machine.
+pub fn command_groups() -> Vec<CommandGroup> {
+    let files = loading_commands()
+    files.append_move(file_commands())
+    files.append_move(recovery_commands())
+    let finding = picker_commands()
+    finding.append_move(project_commands())
+    let looks = theme_commands()
+    looks.append_move(syntax_commands())
+    let help = help_commands()
+    help.append_move(message_commands())
+    [
+        CommandGroup { title: "Files and leaving iv", commands: move files }
+        CommandGroup { title: "Changing the text", commands: editing_commands() }
+        CommandGroup { title: "Windows", commands: window_commands() }
+        CommandGroup { title: "Finding things", commands: move finding }
+        CommandGroup { title: "Language servers", commands: language_commands() }
+        CommandGroup { title: "Colours", commands: move looks }
+        CommandGroup { title: "iv on the desktop", commands: desktop_commands() }
+        CommandGroup { title: "Settings and scripts", commands: script_commands() }
+        CommandGroup { title: "Help and messages", commands: move help }
+    ]
+}
+
 pub fn commands() -> Vec<Command> {
     let all: Vec<Command> = []
-    all.append_move(loading_commands())
-    all.append_move(file_commands())
-    all.append_move(recovery_commands())
-    all.append_move(window_commands())
-    all.append_move(script_commands())
-    all.append_move(message_commands())
-    all.append_move(picker_commands())
-    all.append_move(project_commands())
-    all.append_move(syntax_commands())
-    all.append_move(theme_commands())
-    all.append_move(editing_commands())
-    all.append_move(desktop_commands())
-    all.append_move(language_commands())
+    for group in move command_groups() { all.append_move(group.commands) }
     all
 }
 
@@ -49,8 +63,18 @@ pub fn Editor.run(mut editor: Editor, line: str) {
     } else if editor.script_commands.find({ command => command.name == name }) is .Some(command) {
         editor.script_calls.push(.Function { function: command.function, argument: arguments.text.clone() })
     } else {
-        editor.show_problem("There is no command $name.")
+        let guess = did_you_mean(name, command_names(editor))
+        // The help knows what to use instead of `:set` and many others.
+        let is_in_help = guess.is_empty() && !entries_called(help_entries(editor), ":$name").is_empty()
+        editor.show_problem("There is no command $name.${if is_in_help { " Type :help :$name" } else { guess }}")
     }
+}
+
+priv fn command_names(editor: Editor) -> Vec<str> {
+    let names = commands().map { command => command.name.clone() }
+    for command in editor.plugin_commands { names.push(command.name.clone()) }
+    for command in editor.script_commands { names.push(command.name.clone()) }
+    names
 }
 
 /// The name of a command ends at the first character that is not a letter.
