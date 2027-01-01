@@ -8,7 +8,8 @@
 /// file `lock` in it. The system lets go of the lock when iv ends in whatever way. A folder that nobody holds
 /// belongs to an iv that has crashed.
 ///
-/// A buffer gets a recovery file a moment after its first edit, and loses it when it's saved or closed.
+/// A buffer gets a recovery file a moment after its first edit, and loses it when it's saved or closed. Some files
+/// can only be saved by overwriting them, and then a copy of the text is here for that moment. See `save`.
 namespace workers
 
 priv linear struct Recovery {
@@ -96,15 +97,28 @@ priv fn wanted_texts(mut recovery: Recovery) -> Vec<u64> {
 /// Starts the recovery file of a buffer with its text. Edits that come later belong to this text.
 priv fn keep_text(mut recovery: Recovery, buffer: u64, path: Option<str>, text: str)
     needs { std.sys.Fs } fails { std.sys.IoError } {
-    let .Some(folder) = own_folder(mut recovery)? else { return }
-    let full_path = full_path_of(path)?
-    let file = "$folder/${start_of_name(full_path)}$buffer"
-    let start = checked_line(std.json.encode(full_path))
-    start.push(checked_line(std.json.encode(text)))
-    // If there is such a file already, this replaces it in one step.
-    std.sys.Fs.write_durable(file, start, .Ordered)?
+    let .Some(file) = start_file(mut recovery, path, "$buffer", text)? else { return }
     recovery.buffers.retain { kept => kept.buffer != buffer }
     recovery.buffers.push(KeptBuffer { buffer, file: .Some(file), is_complete: true })
+}
+
+/// Keeps a text while its file is overwritten, which may be another file than that of its buffer. Answers the
+/// recovery file, or nothing if we have no place for it.
+priv fn keep_copy(mut recovery: Recovery, path: str, text: str) -> Option<str>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    start_file(mut recovery, .Some(path.clone()), "copy", text)?
+}
+
+/// Writes a recovery file that has no edits yet. If there is such a file already, this replaces it in one step.
+priv fn start_file(mut recovery: Recovery, path: Option<str>, end_of_name: str, text: str) -> Option<str>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(folder) = own_folder(mut recovery)? else { return .None }
+    let full_path = full_path_of(path)?
+    let file = "$folder/${start_of_name(full_path)}$end_of_name"
+    let start = checked_line(std.json.encode(full_path))
+    start.push(checked_line(std.json.encode(text)))
+    std.sys.Fs.write_durable(file, start, .Ordered)?
+    .Some(file)
 }
 
 /// Writes what has been typed since the last time.
@@ -241,6 +255,8 @@ priv fn own_folder(mut recovery: Recovery) -> Option<str> needs { std.sys.Fs } f
             other => fail other
         }
     }
+    // After a power cut, a file is only there if its folder is.
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(place))?
     let path = "$place/$number"
     let lock = std.sys.Fs.open("$path/$LOCK", .ReadWriteCreate)?
     errdefer std.sys.Fs.close_quiet(move lock)

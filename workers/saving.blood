@@ -1,0 +1,54 @@
+/// Getting a text to the disk so that a crash never leaves half a file.
+///
+/// Usually we write a new file next to the old one, wait until the disk has it, and give it the name of the old
+/// one. So whenever the power goes, one of the two is there.
+///
+/// That doesn't work for a file with several names (hard links), because the other names would still lead to the
+/// old file. Nor does it work in a folder where we may not make files, or for a single file that somebody has
+/// mounted into a container. There we have to overwrite the file where it is. A crash in that moment does leave
+/// half a file, so a copy of the text goes to our recovery files first.
+namespace workers
+
+/// Replaces a file, or makes a new one. Answers why we didn't, for the user, or nothing if it worked.
+priv fn save(mut recovery: Recovery, path: str, text: edit.Text, bytes: [u8], replace: iv.Replace) -> Option<str>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if put_new_file(path, bytes)? { return .None }
+    let copy = keep_copy(mut recovery, path, text.to_str()) catch { std.sys.IoError { .. } => .None }
+    if copy is .None && replace != .Anything {
+        return .Some(
+            "iv can only save ${iv.short_name(path)} by overwriting it, and has no place for a safety copy. Do it with :w!"
+        )
+    }
+    overwrite(path, bytes)?
+    // If the copy stays, the next iv sees that it's the same as the file, and deletes it.
+    if copy is .Some(file) { std.sys.Fs.remove(file) ?? () }
+    .None
+}
+
+/// Writes a new file, in the place of the old one if there is one. It gets the same permissions. Answers false if
+/// this file has to be overwritten instead. Then nothing has changed.
+priv fn put_new_file(path: str, bytes: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? {
+        std.sys.Fs.write_durable(path, bytes, .Stable)?
+        return true
+    }
+    if std.sys.Fs.stat(path)?.nlink > 1 { return false }
+    try {
+        std.sys.Fs.write(path, bytes.to_vec())?
+        true
+    } catch {
+        std.sys.IoError { kind: .Denied | .NotPermitted, .. } => false
+        // The file is mounted by itself, and the folder around it may be read-only.
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.EBUSY || code == std.os.EROFS => false
+        other => fail other
+    }
+}
+
+/// Writes over the old content, and waits until the disk has it.
+priv fn overwrite(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .WriteOnly)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes)?
+    std.sys.Fs.truncate(file, bytes.len())?
+    std.sys.Fs.sync(file, .Stable)?
+}
