@@ -159,9 +159,9 @@ See also: [Writing a Lua plugin](../guides/lua-plugin.md), [`timeoutlen`](../ref
 ```text
 docs/help/
   SUMMARY.md     the contents, in reading order
-  start/         welcome, how to use the help; later: your first ten minutes, coming from Neovim
+  start/         welcome, your first ten minutes, coming from Neovim, how to use the help
   guides/        how to do one thing: language servers, a Lua plugin, a Blood plugin
-  inside/        how iv works, learn Blood with iv (not written yet)
+  inside/        learn Blood with iv
 ```
 
 `reference/` isn't there, because iv makes it. Pages for people who build iv, such as this one, stay in `docs/`.
