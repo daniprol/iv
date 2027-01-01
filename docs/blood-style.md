@@ -124,6 +124,7 @@ All of these are from Blood 0.0.30.
 | Move a value into a `fork` | `view_escapes`: a `fork` only borrows | Put it in a channel, and let the fork take it out |
 | Call a closure that you have as a parameter, after a `fork` in a loop used it | `check` is fine and `build` says `UseUninit` | Use it only inside forks |
 | Call a method `copy` | `not_built_yet: ownership` | Say what it does: `send_copied` |
+| Add to a `str` with `text += more` | `invalid_operator`: `str` has no `+` | `text.push(more)`, or `"$text$more"` |
 | Cut a `str` inside a character, `text[0..n]` | The program stops there | Look for the boundary first, or work with `[u8]` |
 
 Found another one? Add a line.

@@ -1,0 +1,220 @@
+"""Installs, updates and deletes iv as a person would, from downloads in a folder on this computer."""
+
+import hashlib
+import os
+import platform
+import pty
+import select
+import shutil
+import subprocess
+import tarfile
+import time
+from pathlib import Path
+
+INSTALLER = Path(__file__).parents[2] / "install.sh"
+SYSTEM = {"Linux x86_64": "linux-x86_64", "Linux aarch64": "linux-arm64", "Darwin arm64": "macos-arm64"}[
+    f"{platform.system()} {platform.machine()}"
+]
+
+
+class Computer:
+    """A home folder, and a folder with downloads that stands for the releases on GitHub."""
+
+    def __init__(self, folder, shell="/bin/zsh"):
+        # Without links, as the installer writes its paths. On macOS the folder for temporary files is a link.
+        folder = folder.resolve()
+        self.home = folder / "home"
+        self.home.mkdir()
+        self.downloads = folder / "downloads"
+        self.downloads.mkdir()
+        self.program = self.home / ".local/bin/iv"
+        # No variables with folders, so that the tests see the ones that most people have.
+        self.environment = {
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8", "HOME": str(self.home), "SHELL": shell,
+            "IV_DOWNLOADS": self.downloads.as_uri(),
+        }
+
+    def release(self, version, program):
+        """Makes `program` the newest version. It is a path, or the text of a script."""
+        bin_folder = self.downloads / version / "bin"
+        bin_folder.mkdir(parents=True)
+        if isinstance(program, Path):
+            shutil.copy(program, bin_folder / "iv")
+        else:
+            (bin_folder / "iv").write_text(program)
+        (bin_folder / "iv").chmod(0o755)
+        name = f"iv-{version}-{SYSTEM}.tar.gz"
+        with tarfile.open(self.downloads / name, "w:gz") as archive:
+            archive.add(bin_folder, "bin")
+        checksum = hashlib.sha256((self.downloads / name).read_bytes()).hexdigest()
+        (self.downloads / "checksums.txt").write_text(f"{'0' * 64}  iv-{version}-other.tar.gz\n{checksum}  {name}\n")
+        shutil.copy(INSTALLER, self.downloads / "install.sh")
+
+    def run(self, *command, answers=None):
+        """Runs a command, and types an answer at each question. Without `answers` there is no terminal at all.
+
+        Gives back the exit code, and everything that was on the screen."""
+        if answers is None:
+            result = subprocess.run(
+                command, env=self.environment, cwd=self.home, text=True, timeout=30, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            return result.returncode, result.stdout
+        answers = list(answers)
+        process, terminal = pty.fork()
+        if process == 0:
+            try:
+                os.chdir(self.home)
+                os.execvpe(command[0], command, self.environment)
+            finally:
+                os._exit(127)
+        output, seen, end = "", 0, time.monotonic() + 30
+        while time.monotonic() < end and select.select([terminal], [], [], end - time.monotonic())[0]:
+            try:
+                new = os.read(terminal, 10_000)
+            except OSError:
+                new = b""
+            if not new:
+                break
+            output += new.decode(errors="replace").replace("\r\n", "\n")
+            if answers and output[seen:].endswith(("[Y/n] ", "[y/N] ")):
+                seen = len(output)
+                os.write(terminal, f"{answers.pop(0)}\n".encode())
+        else:
+            raise AssertionError(f"It doesn't end. So far:\n{output}")
+        os.close(terminal)
+        code = os.waitstatus_to_exitcode(os.waitpid(process, 0)[1])
+        assert not answers, f"It never asked for {answers}:\n{output}"
+        return code, output
+
+    def install(self, *options, answers=None):
+        # As with curl: the script comes through the standard input.
+        return self.run("sh", "-c", 'cat "$0" | sh -s -- "$@"', str(INSTALLER), *options, answers=answers)
+
+    def files(self):
+        return sorted(str(path.relative_to(self.home)) for path in self.home.rglob("*") if path.is_file())
+
+
+def version_of(iv):
+    return subprocess.run([iv, "--version"], capture_output=True, text=True, check=True).stdout.split()[1]
+
+
+def fake(version):
+    """A program that only knows its version."""
+    return f"#!/bin/sh\necho iv {version}\n"
+
+
+def test_installs_after_a_yes(iv, folder):
+    computer = Computer(folder)
+    computer.release(version_of(iv), Path(iv))
+    code, output = computer.install(answers=["", "y"])
+    assert code == 0, output
+    assert f"Install iv {version_of(iv)} in {computer.program.parent}?" in output
+    assert version_of(computer.program) == version_of(iv)
+    assert computer.files() == [".local/bin/iv", ".local/share/iv/installed-files", ".zshrc"]
+    assert (computer.home / ".zshrc").read_text() == f'\n# For iv\nexport PATH="{computer.program.parent}:$PATH"\n'
+
+
+def test_installs_nothing_after_a_no(_iv, folder):
+    computer = Computer(folder)
+    computer.release("1.0.0", fake("1.0.0"))
+    code, output = computer.install(answers=["n"])
+    assert code == 1 and "Nothing was changed." in output, output
+    assert computer.files() == []
+
+
+def test_leaves_the_shell_alone_after_a_no(_iv, folder):
+    computer = Computer(folder)
+    computer.release("1.0.0", fake("1.0.0"))
+    code, output = computer.install(answers=["y", "n"])
+    assert code == 0 and f"add {computer.program.parent} to your PATH" in output, output
+    assert ".zshrc" not in computer.files()
+
+
+def test_needs_an_answer(_iv, folder):
+    """Without a terminal nobody can say yes, so only `--yes` installs."""
+    computer = Computer(folder)
+    computer.release("1.0.0", fake("1.0.0"))
+    code, output = computer.install()
+    assert code == 1 and "Use --yes" in output, output
+    assert computer.files() == []
+    code, output = computer.install("--yes")
+    assert code == 0, output
+    assert computer.program.exists()
+
+
+def test_refuses_a_damaged_download(_iv, folder):
+    computer = Computer(folder)
+    computer.release("1.0.0", fake("1.0.0"))
+    (computer.downloads / f"iv-1.0.0-{SYSTEM}.tar.gz").write_bytes(b"something else")
+    code, output = computer.install("--yes")
+    assert code == 1 and "damaged" in output, output
+    assert computer.files() == []
+
+
+def test_keeps_the_old_version_if_the_new_one_does_not_start(_iv, folder):
+    computer = Computer(folder)
+    computer.release("1.0.0", fake("1.0.0"))
+    computer.install("--yes")
+    computer.release("2.0.0", "#!/bin/sh\nexit 1\n")
+    code, output = computer.install("--yes")
+    assert code == 1 and "doesn't run on this computer" in output, output
+    assert version_of(computer.program) == "1.0.0"
+
+
+def test_replaces_no_other_iv(_iv, folder):
+    computer = Computer(folder)
+    computer.release("1.0.0", fake("1.0.0"))
+    computer.program.parent.mkdir(parents=True)
+    computer.program.write_text("mine")
+    code, output = computer.install("--yes")
+    assert code == 1 and "not from this installer" in output, output
+    assert computer.program.read_text() == "mine"
+
+
+def test_updates_itself_after_a_yes(iv, folder):
+    computer = Computer(folder)
+    computer.release(version_of(iv), Path(iv))
+    computer.install("--yes", "--folder", str(computer.home / "my programs"))
+    program = computer.home / "my programs/iv"
+    code, output = computer.run(str(program), "update")
+    assert code == 0 and "nothing newer" in output, output
+    computer.release("999.0.0", fake("999.0.0"))
+    code, output = computer.run(str(program), "update", answers=["n"])
+    assert code == 1 and version_of(program) == version_of(iv), output
+    code, output = computer.run(str(program), "update", answers=["y"])
+    assert code == 0 and version_of(program) == "999.0.0", output
+
+
+def test_says_why_it_cannot_update(iv, folder):
+    computer = Computer(folder)
+    code, output = computer.run(iv, "update")
+    assert code == 2 and "didn't come from the installer" in output, output
+    computer.release(version_of(iv), Path(iv))
+    computer.install("--yes")
+    (computer.downloads / "install.sh").unlink()
+    code, output = computer.run(str(computer.program), "update")
+    assert code == 2 and "Can't download" in output, output
+
+
+def test_uninstalls_after_a_yes(iv, folder):
+    """Settings and texts that weren't saved stay."""
+    computer = Computer(folder, shell="/bin/unknown")
+    computer.release(version_of(iv), Path(iv))
+    computer.install("--yes")
+    settings = computer.home / ".config/iv/init.lua"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("iv.opt.number = true\n")
+    code, output = computer.run(str(computer.program), "uninstall", answers=[""])
+    assert code == 1 and "Nothing was deleted." in output, output
+    assert computer.program.exists()
+    code, output = computer.run(str(computer.program), "uninstall", answers=["y"])
+    assert code == 0 and str(settings.parent) in output, output
+    assert computer.files() == [".config/iv/init.lua"]
+
+
+def test_uninstalls_only_what_the_installer_brought(iv, folder):
+    computer = Computer(folder)
+    code, output = computer.run(iv, "uninstall", "--yes")
+    assert code == 2 and "didn't come from the installer" in output, output
+    assert Path(iv).exists()

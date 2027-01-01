@@ -5,9 +5,19 @@ A modal text editor for the terminal and the desktop, inspired by Neovim. It is 
 
 iv is at its very beginning. Today it opens a file in the terminal, moves with `h j k l`, inserts with `i`, splits windows with `:split` and `:vsplit`, and knows `:e`, `:w`, `:q` and `:wq`.
 
+## Install
+
+The first version isn't out yet. Once it is, this line installs it on macOS and Linux, after asking:
+
+```sh
+curl -fsSL https://github.com/daniprol/iv/releases/latest/download/install.sh | sh
+```
+
+`iv update` gets the newest version, and `iv uninstall` deletes it. [More about installing](docs/help/guides/install.md).
+
 ## Try it
 
-You need macOS 15 on Apple silicon or Linux, with Clang 16 or newer. In a clone of this repository:
+Until then, or to change iv, build it yourself. You need macOS 15 on Apple silicon or Linux, with Clang 16 or newer. In a clone of this repository:
 
 ```sh
 tools/install_blood.sh
