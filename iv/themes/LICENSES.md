@@ -4,6 +4,7 @@ iv took the colours of these themes and wrote everything else itself. Thank you 
 
 | Theme | Authors | Licence |
 |:--|:--|:--|
+| iv's own, with colours from [Blood's package `ui`](https://github.com/anomalyco/blood) | Copyright (c) 2026 Anomaly | MIT |
 | [Catppuccin](https://github.com/catppuccin/catppuccin) | Copyright (c) 2021 Catppuccin | MIT |
 | [Dracula](https://github.com/dracula/dracula-theme) | Copyright (c) Dracula Theme | MIT |
 | [Everforest](https://github.com/sainnhe/everforest) | Copyright (c) sainnhe | MIT |

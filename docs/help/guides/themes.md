@@ -13,6 +13,7 @@ iv.opt.theme = "gruvbox-dark"
 
 | Family | Dark | Light |
 |:--|:--|:--|
+| iv's own | `blood` | `blood-light` |
 | [Catppuccin](https://catppuccin.com) | `catppuccin-mocha` | `catppuccin-latte` |
 | [Dracula](https://draculatheme.com) | `dracula` | |
 | [Everforest](https://github.com/sainnhe/everforest) | `everforest-dark` | `everforest-light` |
@@ -23,9 +24,30 @@ iv.opt.theme = "gruvbox-dark"
 | [Rosé Pine](https://rosepinetheme.com) | `rose-pine` | `rose-pine-dawn` |
 | [Tokyo Night](https://github.com/folke/tokyonight.nvim) | `tokyonight-moon`, `tokyonight-night` | `tokyonight-day` |
 
-`default` means no theme. In a terminal, iv then uses the 16 colours that you have chosen for the terminal, and its background. The window uses a theme of iv.
+`default` means no theme. In a terminal, iv then uses the 16 colours that you have chosen for the terminal, and its background. The window then uses `blood`.
 
 `:theme nord` takes a theme without the list. `:colorscheme nord` does the same.
+
+## Your own theme
+
+Start with a theme, and name the colours that you want to change:
+
+```lua
+iv.theme.add("mine", { from = "gruvbox-dark", keyword = "#ff8800", comment = "#a0a0a0" })
+iv.opt.theme = "mine"
+```
+
+Your themes are in the list of `:theme` too. One with the name of a theme of iv replaces it. To share a theme, write such a line in a [plugin](lua-plugin.md).
+
+| For | Names |
+|:--|:--|
+| The text | `background`, `foreground`, `cursor`, `cursor_line`, `selection`, `line_number`, `current_line_number` |
+| Status lines | `bar`, `bar_text`, and for the window that you are in `active_bar`, `active_bar_text`, `mode`, `mode_text` |
+| Around boxes, and between windows | `frame` |
+| Code | `keyword`, `string`, `comment`, `number`, `constant`, `type`, `function`, `property`, `parameter`, `operator`, `punctuation`, `tag`, `attribute`, `builtin`, `escape`, `heading` |
+| Changes, and what was found | `added`, `changed`, `removed`, `matched`, `problem` |
+
+In Lua, `function` is a word with a meaning of its own, so write `["function"] = "#ff8800"`.
 
 ## The colours look wrong
 
