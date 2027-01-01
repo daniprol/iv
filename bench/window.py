@@ -40,7 +40,8 @@ def start(program, arguments, environment):
     # Blood's clock is the same one: CLOCK_MONOTONIC on Linux, CLOCK_UPTIME_RAW on macOS.
     started = str(time.monotonic_ns())
     command = [program, *[started if argument == "NOW" else argument for argument in arguments]]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=60, env=environment)
+    # Only for a program that hangs. Without a graphics card, drawing 1600 pictures has taken more than a minute on a slow computer.
+    result = subprocess.run(command, capture_output=True, text=True, timeout=180, env=environment)
     if result.returncode:
         sys.exit(f"{program} did not open a window (exit code {result.returncode}). {result.stderr}")
     return read_steps(result.stderr)
