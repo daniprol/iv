@@ -1,0 +1,59 @@
+<!-- search: wrap, nowrap, word wrap, soft wrap, line numbers, relative numbers, cursorline, scrolloff, center, zz, page down, half page -->
+# Long lines and scrolling
+
+Choose how long lines look, and move the text without moving the cursor.
+
+```lua
+iv.opt.wrap = true          -- long lines go on in the next row
+iv.opt.linebreak = true     -- but only between words
+iv.opt.breakindent = true   -- and with the same indent
+```
+
+Only the picture changes. Your file doesn't get any new lines.
+
+With `iv.opt.wrap = false`, each line has one row, and the window moves sideways with the cursor.
+
+## Scrolling
+
+| Keys | Does |
+|:--|:--|
+| `Ctrl-D`, `Ctrl-U` | Half a window down or up, with the cursor |
+| `Ctrl-F`, `Ctrl-B` | A whole window down or up |
+| `Ctrl-E`, `Ctrl-Y` | One row down or up. The cursor stays where it is, if it can |
+| `zt`, `zz`, `zb` | Puts the line of the cursor at the top, in the middle, at the bottom |
+| `z Enter`, `z.`, `z-` | The same, and the cursor goes to the start of the line |
+
+Without wrapping, these scroll sideways:
+
+| Keys | Does |
+|:--|:--|
+| `zl`, `zh` | One column to the right, to the left |
+| `zL`, `zH` | Half a window to the right, to the left |
+| `zs`, `ze` | Puts the cursor at the left edge, at the right edge |
+
+To always see some rows around the cursor:
+
+```lua
+iv.opt.scrolloff = 5
+iv.opt.sidescrolloff = 10   -- the same for columns, without wrapping
+```
+
+## Finding your place
+
+```lua
+iv.opt.number = true           -- the number of each line
+iv.opt.relativenumber = true   -- how far away each line is, for 5j and the like
+iv.opt.cursorline = true       -- highlights the line of the cursor
+```
+
+With both kinds of numbers, the line of the cursor shows its own number, and the others show how far away they are.
+
+## What the signs mean
+
+| You see | It is |
+|:--|:--|
+| `~` | The text has ended above |
+| `^M` | A control character, here the one that Windows puts at the end of lines |
+| `<200b>` | A character that can't be seen, with its number in Unicode. Some of these make code look different from what it does |
+
+See also: [Several windows](windows.md)

@@ -1,0 +1,115 @@
+/// Boxes that float over the windows, with the part of their content that fits.
+namespace view
+
+pub struct BoxPicture {
+    /// With the frame, which takes one column or row on each side. Between the frame and the text there is also an
+    /// empty column.
+    pub place: BoxPlace
+    pub title: str
+    /// Their `x` starts at the text, two columns right of the edge.
+    pub rows: Vec<Row>
+    /// Which of the rows stands out.
+    pub selected_row: Option<u64>
+}
+
+@derive(Copy, Eq, Show)
+pub struct BoxPlace { pub column: u64, pub row: u64, pub columns: u64, pub rows: u64 }
+
+/// A frame and an empty column on both sides.
+priv const SIDES: u64 = 4
+/// A frame above and below.
+priv const ENDS: u64 = 2
+
+/// The boxes of the editor. A message that doesn't fit in the last line gets one too. `windows` are already drawn,
+/// so we know where the cursor is.
+priv fn box_pictures(editor: iv.Editor, windows: Vec<WindowPicture>, last: LastLine, column_width: f64, measure: str -> f64)
+    -> Vec<BoxPicture> {
+    let all: Vec<BoxPicture> = []
+    for box in editor.boxes {
+        if box_picture(editor, box, windows, column_width, measure) is .Some(picture) { all.push(move picture) }
+    }
+    let is_cut = editor.vim.mode != .CommandLine && last.text != editor.message
+    if is_cut {
+        let lines = editor.message.lines()
+        let box = iv.FloatingBox { name: "message", lines, anchor: .Bottom, columns: editor.columns }
+        if box_picture(editor, box, windows, column_width, measure) is .Some(picture) { all.push(move picture) }
+    }
+    all
+}
+
+/// Nothing if the screen is too small for a box.
+priv fn box_picture(
+    editor: iv.Editor, box: iv.FloatingBox, windows: Vec<WindowPicture>, column_width: f64, measure: str -> f64,
+) -> Option<BoxPicture> {
+    let screen_rows = std.u64.saturating_sub(editor.rows, 1)
+    let most_columns = std.num.min(box.columns, editor.columns)
+    let most_rows = std.num.min(box.rows, screen_rows)
+    if most_columns <= SIDES || most_rows <= ENDS { return .None }
+    let widest = measure(box.title)
+    for line in box.lines { widest = std.num.max(widest, measure(without_hidden(line))) }
+    let columns = std.num.min((widest / column_width).ceil().to_u64() + SIDES, most_columns)
+    let rows = box_rows(box, (columns - SIDES).to_f64() * column_width, column_width, measure)
+    let count = std.num.min(rows.len(), most_rows - ENDS)
+    let selected: Option<u64> = if box.selected is .Some(line) { .Some(std.num.min(line, rows.len() - 1)) } else { .None }
+    // A list scrolls as little as it has to.
+    let first = std.u64.saturating_sub((selected ?? 0) + 1, count)
+    let place = BoxPlace { column: 0, row: 0, columns, rows: count + ENDS }
+    .Some(BoxPicture {
+        place: placed(place, box.anchor, editor.columns, screen_rows, cursor_cell(windows, column_width))
+        title: start_of(box.title, (columns - SIDES).to_f64() * column_width, measure)
+        rows: rows.slice(first, first + count)
+        selected_row: selected.map { move line => line - first }
+    })
+}
+
+/// The content of a box as rows. Text wraps between words. In a list, each line has one row.
+priv fn box_rows(box: iv.FloatingBox, width: f64, column_width: f64, measure: str -> f64) -> Vec<Row> {
+    let options = iv.Options { wrap: box.selected is .None, linebreak: true, breakindent: true }
+    let ruler = iv.Ruler.new(width, options, measure)
+    let rows: Vec<Row> = []
+    for number in 0..box.lines.len() {
+        let content = box.lines[number].clone()
+        let starts = ruler.row_starts(content, false, measure)
+        for i in 0..starts.len() {
+            let end = if i + 1 < starts.len() { starts[i + 1].at } else { content.len() }
+            let indent = if i == 0 { 0.0 } else { ruler.indent(content, measure) }
+            let row = Row { line: number, start: starts[i].at, spans: [], is_continued: i > 0 }
+            let characters = place_characters(content, starts[i], end, 0.0, Edges { left: indent, right: width }, ruler, measure)
+            add_spans(mut row, content, [], characters, ruler)
+            rows.push(move row)
+        }
+    }
+    if rows.is_empty() { rows.push(Row { line: 0, start: 0, spans: [] }) }
+    rows
+}
+
+/// The column and the row of the main cursor on the screen.
+priv fn cursor_cell(windows: Vec<WindowPicture>, column_width: f64) -> (u64, u64) {
+    for window in windows {
+        for i in 0..window.rows.len() {
+            for cursor in window.rows[i].cursors {
+                if cursor.is_main { return (window.place.column + (cursor.x / column_width).to_u64(), window.place.row + i) }
+            }
+        }
+    }
+    (0, 0)
+}
+
+/// The place of a box on a screen that is large enough for it.
+priv fn placed(box: BoxPlace, anchor: iv.Anchor, columns: u64, rows: u64, cursor: (u64, u64)) -> BoxPlace {
+    let last_column = columns - box.columns
+    let last_row = rows - box.rows
+    match anchor {
+        .Middle => BoxPlace { column: last_column / 2, row: last_row / 2, ..box }
+        .Bottom => BoxPlace { column: 0, row: last_row, ..box }
+        .Cursor => {
+            let (x, y) = cursor
+            let column = std.num.min(x, last_column)
+            let below = rows - std.num.min(y + 1, rows)
+            if box.rows <= below { return BoxPlace { column, row: y + 1, ..box } }
+            if box.rows <= y { return BoxPlace { column, row: y - box.rows, ..box } }
+            // It fits on neither side, so it has to cover the cursor's row.
+            BoxPlace { column, row: last_row, ..box }
+        }
+    }
+}
