@@ -1,0 +1,91 @@
+/// Code actions: repairs and changes that a server offers for a place, such as "Add the missing import".
+namespace lsp
+
+pub struct Action {
+    pub title: str
+    /// Such as `quickfix` or `refactor.extract`. Can be "".
+    pub kind: str
+    /// The server thinks that this is what most people want.
+    pub is_preferred: bool
+    /// Why it can't be used now.
+    pub disabled: Option<str>
+    /// What it changes, as JSON for `read_project_edit`. Nothing if the server has to be asked for it, or if there is only a command.
+    pub edit: Option<str>
+    /// What the server should do after that, as the parameters for `ask_command`.
+    pub command: Option<str>
+    /// As the server has written it, for `ask_action`.
+    pub json: str
+}
+
+/// `problems` are those in the range, as JSON.
+pub fn ask_actions(id: u64, uri: str, range: Range, problems: Vec<str>) -> str {
+    let diagnostics = problems.map { json => Json { text: json.clone() } }
+    let params = AskActions { text_document: TextName { uri: uri.clone() }, range, context: ActionContext { diagnostics } }
+    question(id, "textDocument/codeAction", std.json.encode(params))
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AskActions { text_document: TextName, range: Range, context: ActionContext }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct ActionContext {
+    diagnostics: Vec<Json>
+    /// Somebody has asked for them. The other number would mean that they are only for a sign beside the text.
+    trigger_kind: u64 = 1
+}
+
+/// A command alone is an action too. Then `command` is a text, and not an object.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AnyAction {
+    title: str
+    kind: Option<str>
+    is_preferred: Option<bool>
+    disabled: Option<Disabled>
+    edit: Option<Json>
+    command: Option<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct Disabled { reason: str = "" }
+
+pub fn read_actions(result: str) -> Vec<Action> fails { std.json.Bad } {
+    let all: Vec<Action> = []
+    for Json { text: json } in std.json.decode<Option<Vec<Json>>>(result)? ?? [] {
+        all.push(read_action(json) catch { std.json.Bad { .. } => continue })
+    }
+    all
+}
+
+/// One action, also as the answer to `ask_action`.
+pub fn read_action(json: str) -> Action fails { std.json.Bad } {
+    let found = std.json.decode<AnyAction>(json)?
+    let command: Option<str> = match found.command {
+        .None => .None
+        .Some(.Str { .. }) => .Some(command_call(json)?)
+        .Some(other) => .Some(command_call(other.encode())?)
+    }
+    Action {
+        title: found.title.clone(), kind: found.kind.clone() ?? "", is_preferred: found.is_preferred ?? false, command
+        disabled: if found.disabled is .Some(why) { .Some(why.reason.clone()) } else { .None }
+        edit: if found.edit is .Some(edit) { .Some(edit.text.clone()) } else { .None }
+        json: json.clone()
+    }
+}
+
+/// A command as the server wants it back: without the title, which is for people.
+@derive(std.Json)
+priv struct CommandCall {
+    command: str
+    @std.Json(raw: true) arguments: str = "[]"
+}
+
+priv fn command_call(json: str) -> str fails { std.json.Bad } { std.json.encode(std.json.decode<CommandCall>(json)?) }
+
+/// Asks what an action changes, if the server hasn't said so.
+pub fn ask_action(id: u64, action: Action) -> str { question(id, "codeAction/resolve", action.json) }
+
+/// Runs a command of the server. What it changes comes back as a question, `workspace/applyEdit`.
+pub fn ask_command(id: u64, command: str) -> str { question(id, "workspace/executeCommand", command) }

@@ -1,0 +1,160 @@
+/// The errors and warnings that servers find.
+///
+/// Most servers send them on their own, others want to be asked, and a few do both. The editor doesn't hear of them while somebody
+/// is typing: half of a line always looks wrong, and a screen where things come and go at every letter is hard to read.
+namespace workers
+
+/// What a server has said about one file.
+priv struct KnownProblems {
+    uri: str
+    /// Those that it has sent.
+    sent: Vec<lsp.Problem> = []
+    /// Those that it has answered, and its name for that answer.
+    answered: Vec<lsp.Problem> = []
+    result: Option<str> = .None
+    /// `Server.edits` when we have asked last.
+    asked_at: Option<u64> = .None
+    /// Whether the editor knows them.
+    is_told: bool = true
+}
+
+/// So long after the last edit, somebody has stopped typing.
+priv const QUIET_MS: u64 = 400
+
+priv fn known_problems(mut server: Server, uri: str) -> u64 {
+    if server.problems.find_index({ known => known.uri == uri }) is .Some(place) { return place }
+    server.problems.push(KnownProblems { uri: uri.clone() })
+    server.problems.len() - 1
+}
+
+/// The server has sent the problems of a file.
+priv fn take_sent_problems(mut server: Server, params: str) fails { std.json.Bad } {
+    let lsp.FileProblems { uri, problems, .. } = lsp.read_problems(params)?
+    // There are several ways to write the same address, and some servers have another one than we do.
+    let place = known_problems(mut server, if lsp.path_of(uri) is .Some(path) { lsp.uri_of(path) } else { uri.clone() })
+    server.problems[place].sent = problems.clone()
+    server.problems[place].is_told = false
+}
+
+priv fn take_answered_problems(mut server: Server, uri: str, result: str) fails { std.json.Bad } {
+    let place = known_problems(mut server, uri)
+    if lsp.read_asked_problems(result)? is .Found { problems, result: name } {
+        server.problems[place].answered = problems.clone()
+        server.problems[place].result = name.clone()
+        server.problems[place].is_told = false
+    }
+}
+
+/// Asks servers that want to be asked. An edit can make something wrong in another file, so we ask for all open texts again.
+priv fn ask_for_all_problems(mut servers: Servers) {
+    for s in 0..servers.all.len() {
+        if servers.all[s].stage != .Ready || !servers.all[s].abilities.is_asked_for_problems { continue }
+        // Later, when nobody is typing in any of its texts.
+        if is_typing(servers, servers.all[s]) { continue }
+        for text in servers.texts {
+            if !text.is_known_to(servers.all[s]) { continue }
+            let edits = servers.all[s].edits
+            let place = known_problems(mut servers.all[s], text.uri)
+            if servers.all[s].problems[place].asked_at == .Some(edits) { continue }
+            servers.all[s].problems[place].asked_at = .Some(edits)
+            let id = servers.all[s].next_id
+            let question = lsp.ask_for_problems(id, text.uri, servers.all[s].problems[place].result)
+            ask_question(mut servers.all[s], .Problems { uri: text.uri.clone() }, servers.now_ms, question)
+        }
+    }
+}
+
+priv fn is_typing(servers: Servers, server: Server) -> bool {
+    let edited = servers.texts.find { text => text.is_known_to(server) && servers.now_ms - text.edited_ms < QUIET_MS }
+    edited is .Some(_)
+}
+
+priv fn OpenText.is_known_to(text: OpenText, server: Server) -> bool { server.opened.contains(text.buffer) }
+
+/// Something outside of the texts has changed, and the server thinks that it would answer something else now.
+priv fn ask_again(mut server: Server) { for known in mut server.problems { known.asked_at = .None } }
+
+/// Tells the editor about problems that it doesn't know yet.
+priv fn tell_problems(mut servers: Servers) {
+    for s in 0..servers.all.len() {
+        for p in 0..servers.all[s].problems.len() {
+            if servers.all[s].problems[p].is_told { continue }
+            let uri = servers.all[s].problems[p].uri.clone()
+            let text = text_with(servers, uri)
+            if text is .Some(i) && servers.now_ms - servers.texts[i].edited_ms < QUIET_MS { continue }
+            servers.all[s].problems[p].is_told = true
+            if problems_reply(servers, s, p, text) is .Some(told) { servers.replies.push(told) }
+        }
+    }
+}
+
+/// Nothing if the server talks about something that isn't a file.
+priv fn problems_reply(servers: Servers, server: u64, place: u64, text: Option<u64>) -> Option<iv.Reply> {
+    let known = servers.all[server].problems[place]
+    let name = servers.all[server].setup.name.clone()
+    let all = known.sent.clone()
+    // rust-analyzer sends some and answers others. None of them comes twice.
+    all.append_cloned(known.answered)
+    if text is .Some(i) {
+        let open = servers.texts[i]
+        let counting = servers.all[server].abilities.counting
+        let problems = all.map { problem => problem_in(problem, open.text, counting) }
+        return .Some(.ProblemsFound {
+            server: name, buffer: .Some(open.buffer), path: open.path.clone(), revision: open.revision, problems
+        })
+    }
+    let path = lsp.path_of(known.uri) ?? return .None
+    let problems = all.map { problem => problem_at(problem, 0, 0) }
+    .Some(.ProblemsFound { server: name, buffer: .None, path, revision: 0, problems })
+}
+
+/// The text may be a newer one than the server had. Then the next list will be right again.
+priv fn problem_in(problem: lsp.Problem, text: edit.Text, counting: lsp.Counting) -> iv.Problem {
+    let start = lsp.from_lsp(text, problem.range.start, counting)
+    problem_at(problem, start, std.num.max(start, lsp.from_lsp(text, problem.range.end, counting)))
+}
+
+priv fn problem_at(problem: lsp.Problem, start: u64, end: u64) -> iv.Problem {
+    iv.Problem {
+        start, end, line: problem.range.start.line, column: problem.range.start.character, severity: severity_of(problem.severity)
+        message: problem.message.clone(), source: "${problem.source} ${problem.code}".trim(), is_unused: problem.is_unused
+    }
+}
+
+priv fn severity_of(severity: lsp.Severity) -> iv.Severity {
+    match severity {
+        .Error => .Error
+        .Warning => .Warning
+        .Information => .Information
+        .Hint => .Hint
+    }
+}
+
+/// The problems that touch a part of a text, as the server has written them. It offers repairs for them.
+priv fn problems_in(server: Server, uri: str, range: lsp.Range) -> Vec<str> {
+    let all: Vec<str> = []
+    for known in server.problems {
+        if known.uri != uri { continue }
+        for problem in known.sent { if touches(problem, range) { all.push(problem.json.clone()) } }
+        for problem in known.answered { if touches(problem, range) { all.push(problem.json.clone()) } }
+    }
+    all
+}
+
+priv fn touches(problem: lsp.Problem, range: lsp.Range) -> bool {
+    is_before(problem.range.start, range.end) && is_before(range.start, problem.range.end)
+}
+
+/// Before or at the same place.
+priv fn is_before(a: lsp.Position, b: lsp.Position) -> bool { a.line < b.line || a.line == b.line && a.character <= b.character }
+
+/// The server is gone. A new one will say again what is wrong.
+priv fn forget_problems(mut servers: Servers, server: u64) {
+    for p in 0..servers.all[server].problems.len() {
+        servers.all[server].problems[p].sent = []
+        servers.all[server].problems[p].answered = []
+        let text = text_with(servers, servers.all[server].problems[p].uri)
+        if problems_reply(servers, server, p, text) is .Some(told) { servers.replies.push(told) }
+    }
+    servers.all[server].problems = []
+}

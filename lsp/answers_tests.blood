@@ -1,0 +1,137 @@
+/// Answers as real servers give them, in all the forms that the protocol allows.
+namespace lsp
+
+priv const RANGE: str = "{\"start\":{\"line\":1,\"character\":2},\"end\":{\"line\":1,\"character\":5}}"
+
+priv fn range() -> Range { Range { start: Position { line: 1, character: 2 }, end: Position { line: 1, character: 5 } } }
+
+test "what a server can do" {
+    let can = read_abilities("{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{}},\"hoverProvider\":{},\"definitionProvider\":false,\"positionEncoding\":\"utf-8\",\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"],\"resolveProvider\":true},\"diagnosticProvider\":{\"interFileDependencies\":true}},\"serverInfo\":{}}")?
+    assert can.sync == .Changes && can.hears_of_saving && can.counting == .Bytes && can.is_asked_for_problems
+    assert can.hover && !can.definition && !can.rename
+    assert can.completion && can.resolves_completions && can.completion_starts == [".", ":"]
+    // Pyright gives a number.
+    let old = read_abilities("{\"capabilities\":{\"textDocumentSync\":1}}")?
+    assert old.sync == .WholeText && old.hears_of_saving && old.counting == .Utf16
+    let empty = read_abilities("{\"capabilities\":{}}")?
+    assert empty.sync == .Nothing && !empty.hears_of_saving
+}
+
+test "problems" {
+    let found = read_problems("{\"uri\":\"u\",\"version\":3,\"diagnostics\":[{\"range\":$RANGE,\"severity\":2,\"message\":\"unused\",\"source\":\"compiler\",\"code\":\"UnusedVar\",\"tags\":[1]},{\"range\":$RANGE,\"message\":\"bad\",\"code\":2304},{\"message\":\"no range\"}]}")?
+    assert found.uri == "u" && found.version == .Some(3) && found.problems.len() == 2
+    let first = found.problems[0]
+    assert first.severity == .Warning && first.is_unused && first.source == "compiler" && first.code == "UnusedVar" && first.range == range()
+    // Without a severity, we expect the worst.
+    assert found.problems[1].severity == .Error && found.problems[1].code == "2304" && found.problems[1].source == ""
+    assert found.problems[1].json.contains("2304")
+}
+
+test "problems that we have asked for" {
+    let assert .Same = read_asked_problems("{\"kind\":\"unchanged\",\"resultId\":\"2\"}")?
+    let assert .Found { problems, result } = read_asked_problems("{\"kind\":\"full\",\"resultId\":\"1\",\"items\":[{\"range\":$RANGE,\"message\":\"m\"}]}")?
+    assert problems.len() == 1 && result == .Some("1")
+}
+
+test "explanations come in four forms" {
+    let cases: Vec<(str, str)> = [
+        ("{\"contents\":{\"kind\":\"markdown\",\"value\":\"**a**\\n\"}}", "**a**")
+        ("{\"contents\":\"a\"}", "a")
+        ("{\"contents\":{\"language\":\"go\",\"value\":\"var x\"}}", "```go\nvar x\n```")
+        ("{\"contents\":[{\"language\":\"go\",\"value\":\"var x\"},\"\",\"about x\"]}", "```go\nvar x\n```\n\nabout x")
+        ("null", "")
+    ]
+    for (json, expected) in cases { assert read_hover(json)? == expected }
+}
+
+test "places come alone, in a list, or as links" {
+    let one = Location { uri: "u", range: range() }
+    assert read_places("{\"uri\":\"u\",\"range\":$RANGE}")? == [one.clone()]
+    assert read_places("[{\"uri\":\"u\",\"range\":$RANGE},{\"uri\":\"u\",\"range\":$RANGE}]")? == [one.clone()]
+    assert read_places("[{\"targetUri\":\"u\",\"targetRange\":$RANGE,\"targetSelectionRange\":$RANGE}]")? == [one]
+    assert read_places("null")?.is_empty()
+}
+
+test "symbols are a tree or a list" {
+    let tree = read_symbols("[{\"name\":\"A\",\"kind\":5,\"range\":$RANGE,\"selectionRange\":$RANGE,\"children\":[{\"name\":\"b\",\"kind\":6,\"range\":$RANGE,\"selectionRange\":$RANGE}]}]")?
+    assert tree.map({ symbol => "${symbol.kind} ${symbol.name} in ${symbol.container}" }) == ["class A in ", "method b in A"]
+    let list = read_symbols("[{\"name\":\"c\",\"kind\":99,\"containerName\":\"main\",\"location\":{\"uri\":\"u\",\"range\":$RANGE}}]")?
+    assert list[0].kind == "" && list[0].container == "main" && list[0].uri == .Some("u") && list[0].range == range()
+    assert read_symbols("null")?.is_empty()
+}
+
+test "changes of several files come in two forms" {
+    let edit = "{\"range\":$RANGE,\"newText\":\"x\"}"
+    let old = read_project_edit("{\"changes\":{\"u\":[$edit],\"v\":[]}}")?
+    assert old.files.len() == 2 && old.files[0].uri == "u" && old.files[0].edits == [TextEdit { range: range(), new_text: "x" }]
+    let new = read_project_edit("{\"documentChanges\":[{\"textDocument\":{\"uri\":\"u\",\"version\":null},\"edits\":[$edit]},{\"textDocument\":{\"uri\":\"u\",\"version\":null},\"edits\":[$edit]}]}")?
+    assert new.files.len() == 1 && new.files[0].edits.len() == 2 && !new.touches_files
+    assert read_project_edit("{\"documentChanges\":[{\"kind\":\"rename\",\"oldUri\":\"a\",\"newUri\":\"b\"}]}")?.touches_files
+    assert read_project_edit("null")?.files.is_empty()
+}
+
+priv fn wanted(text: edit.Text, start: u64, end: u64, new_text: str) -> TextEdit {
+    TextEdit { range: range_to_lsp(text, start, end, .Utf16), new_text: new_text.clone() }
+}
+
+test "the changes of a server become one edit" {
+    let text = edit.Text.from_str("ab\ncd")
+    let assert .Some(edit) = edit_from(text, [wanted(text, 3, 4, "X"), wanted(text, 0, 0, "1"), wanted(text, 0, 0, "2\r\n"), wanted(text, 1, 2, "b")], .Utf16)
+    let changed = text.clone()
+    let _ = changed.apply(edit)
+    assert changed.to_str() == "12\nab\nXd" && edit.changes.len() == 3
+    assert edit_from(text, [wanted(text, 0, 2, "x"), wanted(text, 1, 3, "y")], .Utf16) is .None
+}
+
+test "actions" {
+    let all = read_actions("[{\"title\":\"Import\",\"kind\":\"quickfix\",\"isPreferred\":true,\"edit\":{\"changes\":{}}},{\"title\":\"Run\",\"command\":\"go.run\",\"arguments\":[1]},{\"title\":\"Tidy\",\"command\":{\"title\":\"T\",\"command\":\"tidy\"},\"disabled\":{\"reason\":\"no\"}},5]")?
+    assert all.len() == 3
+    assert all[0].is_preferred && all[0].edit == .Some("{\"changes\":{}}") && all[0].command is .None
+    assert all[1].command == .Some("{\"command\":\"go.run\",\"arguments\":[1]}")
+    assert all[2].command == .Some("{\"command\":\"tidy\",\"arguments\":[]}") && all[2].disabled == .Some("no")
+}
+
+test "completions" {
+    let edit = "\"textEdit\":{\"newText\":\"Println\",\"range\":$RANGE}"
+    let list = read_completions("{\"isIncomplete\":true,\"items\":[{\"label\":\"Println\",\"kind\":3,\"detail\":\"func(a ...any)\",\"documentation\":{\"kind\":\"markdown\",\"value\":\"Prints.\"},\"sortText\":\"0\",$edit,\"labelDetails\":{\"detail\":\"(…)\",\"description\":\"fmt\"}},{\"label\":\"x\",\"insertText\":\"x1\",\"tags\":[1]},null]}")?
+    assert list.is_incomplete && list.items.len() == 2
+    let first = list.items[0]
+    assert first.added == "Println" && first.replaced == .Some(range()) && first.kind == "function" && first.detail == "(…)  fmt"
+    assert first.explanation == "```\nfunc(a ...any)\n```\n\nPrints." && first.order == "0" && first.filter == "Println"
+    let second = list.items[1]
+    assert second.added == "x1" && second.replaced is .None && second.is_deprecated && second.kind == "" && second.explanation == ""
+    assert read_completions("[{\"label\":\"a\"}]")?.items.len() == 1
+    assert read_completions("null")?.items.is_empty()
+}
+
+test "what completions have in common" {
+    let list = read_completions("{\"items\":[{\"label\":\"a\"},{\"label\":\"b\",\"data\":1,\"textEditText\":\"bb\"}],\"itemDefaults\":{\"data\":{\"f\":2},\"editRange\":{\"insert\":$RANGE,\"replace\":$RANGE}}}")?
+    assert list.items[0].json == "{\"label\":\"a\",\"data\":{\"f\":2}}" && list.items[0].replaced == .Some(range())
+    assert list.items[1].json.contains("\"data\":1") && list.items[1].added == "bb"
+}
+
+test "the parameter that comes next" {
+    let by_name = read_parameters("{\"signatures\":[{\"label\":\"f(a int, b int)\",\"parameters\":[{\"label\":\"a int\"},{\"label\":\"b int\"}]}],\"activeSignature\":0,\"activeParameter\":1}")?
+    assert by_name == .Some(Parameters { text: "f(a int, b int)", start: 9, end: 14 })
+    let by_place = read_parameters("{\"signatures\":[{\"label\":\"é(a, b)\",\"parameters\":[{\"label\":[2,3]},{\"label\":[5,6]}],\"activeParameter\":0}],\"activeParameter\":1}")?
+    assert by_place == .Some(Parameters { text: "é(a, b)", start: 3, end: 4 })
+    // After the last one.
+    let after = read_parameters("{\"signatures\":[{\"label\":\"f()\",\"parameters\":[]}],\"activeSignature\":null,\"activeParameter\":null}")?
+    assert after == .Some(Parameters { text: "f()", start: 0, end: 0 })
+    assert read_parameters("null")? is .None && read_parameters("{\"signatures\":[]}")? is .None
+}
+
+test "hints have one label or several parts" {
+    let hints = read_hints("[{\"position\":{\"line\":1,\"character\":2},\"label\":\": int\",\"paddingRight\":true},{\"position\":{\"line\":1,\"character\":2},\"label\":[{\"value\":\"a\"},{\"value\":\":\"}],\"paddingLeft\":true}]")?
+    assert hints.map({ hint => hint.text.clone() }) == [": int ", " a:"]
+}
+
+test "what servers ask of us" {
+    let params = "{\"items\":[{\"section\":\"python.analysis\"},{\"section\":\"gopls\"},{}]}"
+    assert settings_answer("1", params, "{\"python\":{\"analysis\":{\"a\":1}}}")? == answer("1", "[{\"a\":1},null,{\"python\":{\"analysis\":{\"a\":1}}}]")
+    assert settings_answer("1", params, "")? == answer("1", "[null,null,{}]")
+    let progress = read_progress("{\"token\":\"t\",\"value\":{\"kind\":\"report\",\"percentage\":45,\"message\":\"m\"}}")?
+    assert progress == Progress { task: "\"t\"", percentage: .Some(45), is_done: false }
+    assert read_progress("{\"token\":1,\"value\":{\"kind\":\"end\"}}")?.is_done
+    assert read_error("{\"type\":1,\"message\":\"broken\"}")? == .Some("broken") && read_error("{\"type\":3,\"message\":\"hello\"}")? is .None
+}

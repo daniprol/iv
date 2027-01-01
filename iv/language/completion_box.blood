@@ -1,0 +1,80 @@
+/// How the list of completions looks.
+namespace iv
+
+/// A longer list takes too much of what people are reading.
+priv const COMPLETION_ROWS: u64 = 8
+priv const COMPLETION_COLUMNS: u64 = 60
+/// A detail may not make the box wider than this. It is cut instead, so that there is often room for the explanation, which says the same.
+priv const COLUMNS_WITH_DETAIL: u64 = 44
+/// How many rows decide how wide the box is. More than are visible, so that it seldom gets wider while somebody goes through them.
+priv const MEASURED_ROWS: u64 = 40
+
+/// Shows the part of the list around the chosen row, or its start.
+priv fn show_completions(mut editor: Editor) {
+    close_completion_boxes(mut editor)
+    if !editor.completion.is_open() { return }
+    scroll_to_chosen(mut editor.completion)
+    let typed = text_to_complete(editor)
+    let list = editor.completion
+    let shown = std.num.min(list.top + COMPLETION_ROWS, list.found.len())
+    let columns = std.num.max(list.columns, widest_row(list))
+    let box = FloatingBox {
+        name: "completion", lines: [], is_list: true, anchor: .Text { position: start_of_completion(editor), side: .Below }
+        least_columns: columns, columns, rows: COMPLETION_ROWS + 2
+        selected: list.chosen.map { move row => row - list.top }
+        part_of: .Some(ListPart { first: list.top, total: list.found.len() })
+    }
+    for row in list.top..shown { add_completion(mut box, list.items[list.found[row]], typed) }
+    editor.completion.columns = columns
+    editor.show_box(box)
+}
+
+priv fn close_completion_boxes(mut editor: Editor) {
+    editor.close_box("completion")
+    editor.close_box("explanation")
+}
+
+/// Scrolls as little as it has to.
+priv fn scroll_to_chosen(mut list: CompletionList) {
+    let .Some(chosen) = list.chosen else { return }
+    list.top = std.num.clamp(list.top, std.u64.saturating_sub(chosen + 1, COMPLETION_ROWS), chosen)
+}
+
+/// How many columns the widest of the next rows takes, with the frame.
+priv fn widest_row(list: CompletionList) -> u64 {
+    let widest = 0.0
+    for row in list.top..std.num.min(list.top + MEASURED_ROWS, list.found.len()) {
+        let item = list.items[list.found[row]]
+        let kind = if item.kind.is_empty() { 0.0 } else { cells(item.kind) + 2.0 }
+        let with_detail = std.num.min(cells(completion_line(item)) + kind, COLUMNS_WITH_DETAIL.to_f64())
+        widest = std.num.max(widest, std.num.max(cells(item.label) + kind, with_detail))
+    }
+    std.num.min(widest.to_u64() + 4, COMPLETION_COLUMNS)
+}
+
+/// The name, and what belongs to it, such as the module that it comes from.
+priv fn completion_line(item: Completion) -> str {
+    if item.detail.is_empty() || item.detail == item.label { item.label.clone() } else { "${item.label}  ${item.detail.trim()}" }
+}
+
+priv fn add_completion(mut box: FloatingBox, item: Completion, typed: str) {
+    let line = box.lines.len()
+    let text = completion_line(item)
+    if item.is_deprecated {
+        box.highlights.push(Highlight { line, start: 0, end: text.len(), tone: .Comment })
+    } else {
+        for part in typed_parts(typed, item.label) {
+            box.highlights.push(Highlight { line, start: part.start, end: part.end, tone: .Matched })
+        }
+        box.highlights.push(Highlight { line, start: item.label.len(), end: text.len(), tone: .Comment })
+    }
+    box.lines.push(text)
+    box.details.push(item.kind.clone())
+}
+
+/// Shows what the server says about the chosen row, next to the list.
+priv fn show_explanation(mut editor: Editor, explanation: str) {
+    if explanation.trim().is_empty() { return }
+    let (lines, highlights) = read_markdown(explanation)
+    editor.show_box(FloatingBox { name: "explanation", lines, highlights, anchor: .Beside, columns: CARD_COLUMNS, rows: CARD_ROWS })
+}

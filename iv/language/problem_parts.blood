@@ -1,0 +1,111 @@
+/// What a window has to know about problems to draw them. `problems.blood` keeps the problems themselves.
+///
+/// This runs for each picture, so it doesn't copy messages, and looks only at the lines that are visible.
+namespace iv
+
+/// The part of a problem that is in one line, in bytes from the start of that line. It is never empty: a problem between
+/// two characters has the second one, and a problem at the end of a line has one byte more than the line.
+@derive(Copy, Eq, Show)
+pub struct ProblemPart {
+    pub start: u64
+    pub end: u64
+    pub severity: Severity
+    pub is_unused: bool
+    /// The problem starts in this line. Only that one is marked. Otherwise a problem with a whole function would paint half
+    /// of the screen. The lines after it only have a part if the code is unused, because that looks pale to its end.
+    pub is_first: bool
+}
+
+/// The tone of everything that belongs to a problem.
+pub fn Severity.tone(severity: Severity) -> Tone {
+    match severity {
+        .Error => .Problem
+        .Warning => .Warning
+        .Information | .Hint => .Hint
+    }
+}
+
+/// What stands left of a line without a line number that could have the colour. Advice isn't worth it.
+pub fn Severity.sign(severity: Severity) -> Option<str> {
+    match severity {
+        .Error => .Some("E")
+        .Warning => .Some("W")
+        .Information | .Hint => .None
+    }
+}
+
+/// The worst problem that starts in a line, from all its parts.
+pub fn worst_problem(parts: Vec<ProblemPart>) -> Option<Severity> {
+    let worst: Option<Severity> = .None
+    for part in parts {
+        let is_worse = if worst is .Some(other) { part.severity.rank() < other.rank() } else { true }
+        if part.is_first && is_worse { worst = .Some(part.severity) }
+    }
+    worst
+}
+
+/// The parts of problems in some lines, for each of them: those from `first` up to `end`. They are in the order of their
+/// starts. Nothing at all if these lines have no problems.
+pub fn Editor.problem_parts(editor: Editor, buffer: u64, first: u64, end: u64) -> Vec<Vec<ProblemPart>> {
+    let .Some(index) = editor.index_of(buffer) else { return [] }
+    let text = editor.buffers[index].text
+    let places = problem_places(editor, buffer, text.line_start(first), text.line_end(std.num.max(end, 1) - 1))
+    if places.is_empty() { return [] }
+    let lines: Vec<LinePlace> = []
+    let parts: Vec<Vec<ProblemPart>> = []
+    for line in first..end {
+        lines.push(LinePlace { start: text.line_start(line), end: text.line_end(line) })
+        parts.push([])
+    }
+    // The places are sorted, so each one goes on with the line where the one before it was.
+    let i: u64 = 0
+    for place in places {
+        while i < lines.len() && lines[i].end < place.start { i += 1 }
+        if i == lines.len() { break }
+        if place.start >= lines[i].start { parts[i].push(first_part(place, lines[i])) }
+        if place.is_unused { add_pale_lines(mut parts, lines, i, place) }
+    }
+    parts
+}
+
+@derive(Copy)
+priv struct LinePlace { start: u64, end: u64 }
+
+priv fn first_part(place: ProblemPlace, line: LinePlace) -> ProblemPart {
+    let start = place.start - line.start
+    // At the end of the line, this is the byte after it.
+    let end = std.num.max(std.num.min(place.end, line.end) - line.start, start + 1)
+    ProblemPart { start, end, severity: place.severity, is_unused: place.is_unused, is_first: true }
+}
+
+/// Adds the rest of unused code, if it has more than one line. `i` is where it starts, or the first visible line.
+priv fn add_pale_lines(mut parts: Vec<Vec<ProblemPart>>, lines: Vec<LinePlace>, i: u64, place: ProblemPlace) {
+    for next in i..lines.len() {
+        if lines[next].start >= place.end { break }
+        if lines[next].start <= place.start { continue }
+        let end = std.num.min(place.end, lines[next].end) - lines[next].start
+        if end == 0 { continue }
+        parts[next].push(ProblemPart { start: 0, end, severity: place.severity, is_unused: true, is_first: false })
+    }
+}
+
+/// Where a problem is in the text.
+@derive(Copy)
+priv struct ProblemPlace { start: u64, end: u64, severity: Severity, is_unused: bool }
+
+/// The places of the problems that can be seen between two positions.
+priv fn problem_places(editor: Editor, buffer: u64, start: u64, end: u64) -> Vec<ProblemPlace> {
+    let places: Vec<ProblemPlace> = []
+    for list in editor.language.problems {
+        if list.buffer != .Some(buffer) { continue }
+        for problem in list.problems {
+            if problem.start > end { break }
+            if problem.start < start && !(problem.is_unused && problem.end > start) { continue }
+            places.push(ProblemPlace {
+                start: problem.start, end: problem.end, severity: problem.severity, is_unused: problem.is_unused
+            })
+        }
+    }
+    places.sort_by { a, b => a.start.cmp(b.start) }
+    places
+}

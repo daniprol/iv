@@ -11,6 +11,19 @@ pub struct Character {
     pub end: u64
     pub width: f64
     pub kind: CharacterKind
+    /// How wide the hints after it are. They belong to the character, so they stay with it when the line wraps.
+    pub hints_width: f64 = 0.0
+}
+
+/// How much room a character takes in its row, with its hints.
+pub fn Character.full_width(character: Character) -> f64 { character.width + character.hints_width }
+
+/// The content of a line as a window shows it: with small texts between the letters that aren't part of it.
+@derive(Eq, Show)
+pub struct ShownLine {
+    pub content: str
+    /// In their order. Positions count from the start of the line.
+    pub hints: Vec<Hint> = []
 }
 
 @derive(Copy, Eq, Show)
@@ -29,6 +42,8 @@ pub struct Ruler {
     /// The room for text, without line numbers.
     pub width: f64
     pub options: Options
+    /// Those of the window, in the order of the text.
+    priv hints: Vec<Hint> = []
     /// The widths of the characters from the space to `~`, which are nearly all in most files.
     priv ascii: Vec<f64>
     /// Whether all of these are equal.
@@ -61,9 +76,30 @@ priv fn is_plain_ascii(line: [u8], start: u64, end: u64) -> bool {
 /// The width of one column, which is that of a space.
 pub fn Ruler.column(ruler: Ruler) -> f64 { ruler.ascii[0] }
 
+/// A line of the text, with its hints.
+pub fn Ruler.line(ruler: Ruler, text: edit.Text, number: u64) -> ShownLine {
+    let content = text.line(number)
+    if ruler.hints.is_empty() { return ShownLine { content } }
+    ShownLine { hints: hints_in_line(ruler.hints, text.line_start(number), text.line_end(number)), content }
+}
+
+/// The same ruler for the text alone.
+pub fn Ruler.without_hints(ruler: Ruler) -> Ruler { Ruler { hints: [], known: .None, ..ruler.clone() } }
+
 /// The character at byte `at` of a line. `line_x` is its distance from the start of the line, as if the line
 /// weren't wrapped. Tabs depend on it.
-pub fn Ruler.character(ruler: Ruler, line: str, at: u64, line_x: f64, measure: str -> f64) -> Character {
+pub fn Ruler.character(ruler: Ruler, line: ShownLine, at: u64, line_x: f64, measure: str -> f64) -> Character {
+    let character = ruler.bare_character(line.content, at, line_x, measure)
+    if line.hints.is_empty() { return character }
+    for i in first_hint_after(line.hints, character.end - 1)..line.hints.len() {
+        if line.hints[i].position != character.end { break }
+        character.hints_width += measure(line.hints[i].text)
+    }
+    character
+}
+
+/// The same without hints.
+priv fn Ruler.bare_character(ruler: Ruler, line: str, at: u64, line_x: f64, measure: str -> f64) -> Character {
     let byte = line.byte(at)
     let is_last = at + 1 == line.len()
     // The fast way. An accent that belongs to this character would start with a byte from 128 on.

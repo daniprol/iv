@@ -1,0 +1,196 @@
+/// The list of what could stand where somebody is typing: when it opens, what it asks, and when it closes.
+///
+/// - `completion_matching.blood` finds what fits to the letters that are there.
+/// - `completion_keys.blood` has the keys that choose from the list, and what choosing does to the text.
+/// - `completion_box.blood` shows it, and `completion_words.blood` finds words without a server.
+///
+/// A server is only asked at the start of a word. With each letter after that, iv searches in the answer that it has, so the
+/// list follows the keys however slow the server is.
+namespace iv
+
+pub struct CompletionList {
+    /// The word that somebody is typing, if iv has looked after it. Without one, nothing else here counts.
+    priv word: Option<TypedWord> = .None
+    /// Somebody has closed the list or taken something from it. So nothing opens it again in this word.
+    priv is_over: bool = false
+    /// The last question to a server about this word, until the answer is there.
+    priv question: Option<u64> = .None
+    /// Everything that could stand here, the best first.
+    priv items: Vec<Completion> = []
+    /// The number of the question that the server has answered with them, and the revision of the text that their positions are for.
+    /// Nothing for words of the text.
+    priv answered: Option<AnsweredList> = .None
+    /// Those that fit to the letters before the cursor, the best first: places in `items`.
+    priv found: Vec<u64> = []
+    /// The one that somebody has chosen: its place in `found`.
+    priv chosen: Option<u64> = .None
+    /// The first one that is visible.
+    priv top: u64 = 0
+    /// How wide the box was for this word. It doesn't get narrower, so that nothing jumps.
+    priv columns: u64 = 0
+}
+
+@derive(Copy)
+priv struct TypedWord {
+    buffer: u64
+    start: u64
+    begun: BegunBy
+    /// The text that we have looked at last, and where the cursor was.
+    revision: u64
+    cursor: u64
+}
+
+/// Why iv looks for completions of a word.
+@derive(Copy, Eq)
+priv enum BegunBy {
+    Letter
+    /// Something like a `.`. Then there is a list even before the first letter.
+    Character
+    /// Somebody has asked for it with a key. The same, and iv also says if there is nothing.
+    Key
+}
+
+/// With more letters, the server would find others if `is_incomplete`.
+@derive(Copy)
+priv struct AnsweredList { question: u64, revision: u64, is_incomplete: bool }
+
+/// Nobody types a longer one. Looking further back would only take time in a file without spaces.
+priv const LONGEST_NAME: u64 = 200
+
+/// Whether there is something to choose from.
+pub fn CompletionList.is_open(list: CompletionList) -> bool { !list.found.is_empty() }
+
+/// Runs after each key and click. `typed` is the character that somebody has typed just now.
+priv fn follow_typed_word(mut editor: Editor, typed: Option<str>) {
+    if editor.completion.word is .Some(word) {
+        if is_unchanged(editor, word) { return }
+        let revision = editor.buffers[editor.current()].revision
+        // A cursor key in the middle of a word means that somebody wants to do something else.
+        if is_still_typing(editor, word) && revision != word.revision {
+            editor.completion.word = .Some(TypedWord { revision, cursor: editor.windows[editor.active].selections.head(), ..word })
+            if editor.completion.is_over { return }
+            find_completions(mut editor)
+            ask_for_name(mut editor)
+            let is_incomplete = if editor.completion.answered is .Some(answered) { answered.is_incomplete } else { false }
+            if is_incomplete { ask_for_completions(mut editor, .None) }
+            return
+        }
+        close_completion(mut editor)
+    }
+    if typed is .Some(character) && editor.options.completion { start_word(mut editor, character) }
+}
+
+/// Whether everything is as we have seen it last. If not, positions in the list mean nothing any more: a file can be loaded again at any
+/// time, and servers and plugins change texts too.
+priv fn is_unchanged(editor: Editor, word: TypedWord) -> bool {
+    let Window { buffer, selections, .. } = editor.windows[editor.active]
+    editor.vim.mode == .Insert && buffer == word.buffer && selections.head() == word.cursor
+        && editor.buffers[editor.current()].revision == word.revision
+}
+
+/// Whether the cursor is still in the word, or at its end.
+priv fn is_still_typing(editor: Editor, word: TypedWord) -> bool {
+    let Window { buffer, selections, .. } = editor.windows[editor.active]
+    if editor.vim.mode != .Insert || buffer != word.buffer { return false }
+    let text = editor.buffers[editor.current()].text
+    let cursor = selections.head()
+    if cursor == word.start { return word.begun != .Letter && start_of_name(text, cursor) == cursor }
+    cursor > word.start && start_of_name(text, cursor) == word.start
+}
+
+/// Where the name before a position starts. This is the position itself if there is none, or if it is too long for a name.
+priv fn start_of_name(text: edit.Text, position: u64) -> u64 {
+    let start = position
+    while start > 0 && position - start <= LONGEST_NAME && is_in_name(text.byte(start - 1)) { start -= 1 }
+    if position - start > LONGEST_NAME { position } else { start }
+}
+
+/// Somebody has typed a character that may be the start of a word.
+priv fn start_word(mut editor: Editor, character: str) {
+    let buffer = editor.buffers[editor.current()].id
+    let help = typing_help(editor, buffer)
+    if !help.completes { return }
+    let text = editor.buffers[editor.current()].text
+    let cursor = editor.windows[editor.active].selections.head()
+    let start = start_of_name(text, cursor)
+    if start < cursor {
+        // `12` isn't a name, and `1e` may become a number.
+        if std.text.is_ascii_digit(text.byte(start)) { return }
+        begin_list(mut editor, start, .Letter)
+        ask_for_completions(mut editor, .None)
+    } else if help.completion_starts.contains(character) {
+        begin_list(mut editor, start, .Character)
+        ask_for_completions(mut editor, .Some(character.clone()))
+    }
+}
+
+/// Forgets the list before, and starts an empty one.
+priv fn begin_list(mut editor: Editor, start: u64, begun: BegunBy) {
+    close_completion(mut editor)
+    editor.completion.word = .Some(word_now(editor, start, begun))
+}
+
+priv fn word_now(editor: Editor, start: u64, begun: BegunBy) -> TypedWord {
+    let buffer = editor.buffers[editor.current()]
+    TypedWord { buffer: buffer.id, start, begun, revision: buffer.revision, cursor: editor.windows[editor.active].selections.head() }
+}
+
+priv fn ask_for_completions(mut editor: Editor, typed: Option<str>) {
+    let position = editor.windows[editor.active].selections.head()
+    editor.completion.question = ask_question(mut editor, .Completions { position, typed: typed.clone() })
+}
+
+/// Many servers hear of a space and have nothing to say about it. If a name has begun after that, this is another question.
+priv fn ask_for_name(mut editor: Editor) {
+    let .Some(word) = editor.completion.word else { return }
+    let is_known = editor.completion.question is .Some(_) || !editor.completion.items.is_empty()
+    if word.begun != .Character || is_known || editor.windows[editor.active].selections.head() == word.start { return }
+    editor.completion.word = .Some(TypedWord { begun: .Letter, ..word })
+    ask_for_completions(mut editor, .None)
+}
+
+/// The list goes away, and doesn't come back in this word.
+priv fn dismiss_completion(mut editor: Editor) {
+    let word = editor.completion.word
+    close_completion(mut editor)
+    editor.completion.word = word
+    editor.completion.is_over = true
+}
+
+priv fn close_completion(mut editor: Editor) {
+    close_completion_boxes(mut editor)
+    editor.completion = CompletionList {}
+}
+
+/// The command for a list that somebody wants to see.
+priv fn complete_command(mut editor: Editor) {
+    if editor.vim.mode != .Insert { return }
+    let buffer = editor.buffers[editor.current()].id
+    let start = start_of_name(editor.buffers[editor.current()].text, editor.windows[editor.active].selections.head())
+    begin_list(mut editor, start, .Key)
+    if typing_help(editor, buffer).completes { ask_for_completions(mut editor, .None) } else { offer_words(mut editor) }
+}
+
+/// The answer of a server. `revision` is that of the text that it is for.
+priv fn take_completions(mut editor: Editor, question: u64, revision: u64, move answer: Answer) {
+    let .Some(word) = editor.completion.word else { return }
+    // The answer is for another word, or a newer one is on its way.
+    if editor.completion.question != .Some(question) { return }
+    editor.completion.question = .None
+    if !is_unchanged(editor, word) {
+        close_completion(mut editor)
+        return
+    }
+    // Somebody is choosing from the answer before this one, and a row shouldn't change just when they take it.
+    if editor.completion.chosen is .Some(_) { return }
+    if move answer is .Completions { completions, is_incomplete } {
+        editor.completion.items = completions
+        editor.completion.answered = .Some(AnsweredList { question, revision, is_incomplete })
+    } else {
+        editor.completion.items = []
+        editor.completion.answered = .None
+    }
+    find_completions(mut editor)
+    ask_for_name(mut editor)
+    if word.begun == .Key && !editor.completion.is_open() { offer_words(mut editor) }
+}

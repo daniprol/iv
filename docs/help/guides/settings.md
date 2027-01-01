@@ -62,4 +62,4 @@ Put a file `.iv.lua` in the folder of the project, and start iv there. It runs a
 
 A script can do everything that you can do, so iv doesn't run such a file before you allow it. Read it with `:e .iv.lua`, and then type `:trust`. When the file changes, iv asks again.
 
-See also: [Writing a Lua plugin](lua-plugin.md)
+See also: [Language servers](language-servers.md), [Writing a Lua plugin](lua-plugin.md)

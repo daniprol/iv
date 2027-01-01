@@ -1,0 +1,202 @@
+/// What the editor asks language servers, and what comes back.
+///
+/// `editor.ask_servers(.Hover { position })` only makes a request. Some time later the answer arrives as a reply, and
+/// `take_answer` does what the question was for.
+namespace iv
+
+/// Positions are those of the buffer that it is about.
+@derive(Eq, Show)
+pub enum Question {
+    /// What the name at this position means.
+    Hover { position: u64 }
+    Places { position: u64, kind: PlaceKind }
+    /// What the file defines.
+    Symbols
+    /// What the whole project defines, and has these letters in its name.
+    ProjectSymbols { query: str }
+    Rename { position: u64, name: str }
+    /// What could be repaired or changed between two positions.
+    Actions { start: u64, end: u64 }
+    /// Does one of the actions in the last answer: its place in the list.
+    RunAction { action: u64 }
+    Format
+    /// `typed` is the character that somebody has just typed, if it is one after which servers have something to say, such as `.`.
+    Completions { position: u64, typed: Option<str> }
+    /// More about one of the completions that somebody has got as the answer to question `list`: its place there. If `at_once` is
+    /// false, the workers wait for a short pause, and forget it if the next one comes before that.
+    ExplainCompletion { list: u64, completion: u64, at_once: bool }
+    /// The parameters of the call around this position.
+    Parameters { position: u64 }
+    /// Small texts between the letters of a part of the text, such as types.
+    Hints { start: u64, end: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PlaceKind { Definition, TypeDefinition, Implementation, References }
+
+pub enum Answer {
+    /// The server has nothing to say about this. That is normal.
+    Nothing
+    /// There is no answer. `problem` is for the user.
+    Failed { problem: str }
+    /// Markdown.
+    Hover { text: str }
+    Places { places: Vec<FoundPlace> }
+    Symbols { symbols: Vec<FoundSymbol> }
+    /// Changes for a rename, an action or a tidy text.
+    Edits { files: Vec<FileChange> }
+    Actions { actions: Vec<FoundAction> }
+    /// An action is done. What it has changed comes as `Reply.EditsWanted`, if it has changed something.
+    Done
+    /// In the order of the server. With more letters, it would find others if `is_incomplete`.
+    Completions { completions: Vec<Completion>, is_incomplete: bool }
+    /// A completion with everything that the server knows about it.
+    Completion { completion: Completion }
+    Parameters { parameters: Parameters }
+    Hints { hints: Vec<Hint> }
+}
+
+/// Lines and columns count from 0. Columns are bytes. `content` is the line.
+@derive(Eq, Show)
+pub struct FoundPlace { pub path: str, pub line: u64, pub column: u64, pub content: str }
+
+@derive(Eq, Show)
+pub struct FoundSymbol {
+    pub name: str
+    /// A word such as `function`.
+    pub kind: str
+    /// What it is inside of, or "".
+    pub container: str
+    pub path: str
+    pub line: u64
+    pub column: u64
+}
+
+/// Changes of one file that belong together.
+@derive(Eq, Show)
+pub struct FileChange {
+    pub path: str
+    /// Nothing if the file isn't open. Then the edit is for the text that is on the disk.
+    pub buffer: Option<u64>
+    /// The text that the positions are for.
+    pub revision: u64
+    pub edit: edit.Edit
+}
+
+@derive(Eq, Show)
+pub struct FoundAction {
+    pub title: str
+    /// The server thinks that this is what most people want.
+    pub is_preferred: bool
+    /// Why it can't be used here.
+    pub disabled: Option<str>
+}
+
+/// Something that could stand where somebody is typing.
+@derive(Eq, Show)
+pub struct Completion {
+    pub label: str
+    /// More in the same line, such as the module that a name comes from. Can be "".
+    pub detail: str
+    /// A word such as `function`.
+    pub kind: str
+    /// What people type to find it.
+    pub filter: str
+    /// Replaces the text from `start` up to the cursor. Nothing means the start of the word before the cursor.
+    pub added: str
+    pub start: Option<u64>
+    /// Changes elsewhere, such as an import.
+    pub more_edits: edit.Edit
+    /// Markdown, or "" if there is none yet.
+    pub explanation: str
+    pub is_deprecated: bool
+}
+
+/// One line such as `split(text, limit)`. The parameter that comes next is from `start` up to `end`. Both are the same if there
+/// is none.
+@derive(Eq, Show)
+pub struct Parameters { pub text: str, pub start: u64, pub end: u64 }
+
+/// A text that stands at a position without being a part of the text.
+@derive(Eq, Show)
+pub struct Hint { pub position: u64, pub text: str }
+
+/// A question that waits for its answer. `position` is where the cursor was.
+priv struct AskedServer { question: u64, buffer: u64, position: u64, what: Question }
+
+/// Asks the servers of the active buffer. Answers false if it has none.
+pub fn Editor.ask_servers(mut editor: Editor, what: Question) -> bool { ask_question(mut editor, what) is .Some(_) }
+
+/// The same, but answers the number of the question, for those who only want the answer to the last one.
+priv fn ask_question(mut editor: Editor, what: Question) -> Option<u64> {
+    let index = editor.current()
+    let buffer = editor.buffers[index].id
+    if !editor.has_server(buffer) { return .None }
+    // The server has to know the text that the positions are for.
+    send_edits(mut editor)
+    .Some(ask_about(mut editor, buffer, editor.windows[editor.active].selections.head(), what))
+}
+
+/// Asks about any buffer. Answers the number of the question.
+priv fn ask_about(mut editor: Editor, buffer: u64, position: u64, what: Question) -> u64 {
+    let question = editor.language.next_question
+    editor.language.next_question += 1
+    editor.language.asked.push(AskedServer { question, buffer, position, what: what.clone() })
+    editor.requests.push(.AskServers { question, buffer, what: what.clone() })
+    question
+}
+
+/// The same, for a command that somebody has typed. Says what is missing if there is no server.
+priv fn ask_or_explain(mut editor: Editor, what: Question) {
+    if !editor.ask_servers(what) { editor.show_problem(why_no_server(editor)) }
+}
+
+/// Says what to do so that there is a server for this text.
+priv fn why_no_server(editor: Editor) -> str {
+    let buffer = editor.buffers[editor.current()].id
+    let .Some(language) = editor.filetype(buffer) else { return "This text has no language. Set one as in :filetype yaml" }
+    "iv has no language server for $language. :help language servers says how to add one."
+}
+
+/// The answer of a server. The question may be forgotten, if its buffer is closed.
+priv fn take_answer(mut editor: Editor, question: u64, revision: u64, move answer: Answer) {
+    let .Some(place) = editor.language.asked.find_index { asked => asked.question == question } else { return }
+    let .Ok(asked) = try editor.language.asked.remove(place) else { return }
+    if answer is .Failed { problem } && asked.what.is_wanted() {
+        editor.show_problem(problem.clone())
+        return
+    }
+    match asked.what {
+        .Hover { .. } => if is_still_there(editor, asked) { show_hover(mut editor, answer) }
+        .Places { kind, .. } => if is_still_there(editor, asked) { show_places(mut editor, kind, answer) }
+        .Symbols => if is_still_there(editor, asked) { show_symbols(mut editor, answer) }
+        .ProjectSymbols { .. } => if is_still_there(editor, asked) { show_symbols(mut editor, answer) }
+        .Actions { .. } => if is_still_there(editor, asked) { show_actions(mut editor, answer) }
+        .Rename { .. } => take_edits(mut editor, answer, "Renamed")
+        .RunAction { .. } => take_edits(mut editor, answer, "Changed")
+        .Format => take_edits(mut editor, answer, "Tidied")
+        .Completions { .. } => take_completions(mut editor, question, revision, answer)
+        .ExplainCompletion { .. } => take_explanation(mut editor, asked, revision, answer)
+        .Parameters { .. } => take_parameters(mut editor, asked, answer)
+        .Hints { .. } => take_hints(mut editor, asked.buffer, question, revision, answer)
+    }
+}
+
+/// Whether somebody has asked for it with a command. iv asks the other questions itself, and then a problem is nobody's business.
+priv fn Question.is_wanted(what: Question) -> bool {
+    !(what is .Completions { .. } | .ExplainCompletion { .. } | .Parameters { .. } | .Hints { .. })
+}
+
+priv fn take_edits(mut editor: Editor, answer: Answer, verb: str) {
+    if answer is .Edits { files } && !files.is_empty() {
+        if change_files(mut editor, files) is .Some(count) { tell_changes(mut editor, verb, count) }
+    } else if answer is .Nothing | .Edits { .. } {
+        editor.message = "There is nothing to change."
+    }
+}
+
+/// Whether the cursor is where it was when somebody asked. A late answer must not throw people out of what they do now.
+priv fn is_still_there(editor: Editor, asked: AskedServer) -> bool {
+    let window = editor.windows[editor.active]
+    window.buffer == asked.buffer && window.selections.head() == asked.position && !editor.picker.is_open
+}

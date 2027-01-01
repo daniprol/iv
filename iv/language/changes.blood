@@ -1,0 +1,82 @@
+/// Changes that a server wants, in one file or in many: a new name, a repair, a tidy text.
+///
+/// iv changes texts and not files, so you can look at everything and undo it before you save. For that, it opens files that aren't
+/// open yet.
+namespace iv
+
+/// A change that waits until the text of its file is there.
+priv struct WaitingChange { buffer: u64, edit: edit.Edit }
+
+/// How much has changed, for the message.
+@derive(Copy, Eq, Show)
+priv struct ChangeCount { places: u64, files: u64 }
+
+/// Makes all changes, or none if a text isn't what the server thought.
+priv fn change_files(mut editor: Editor, files: Vec<FileChange>) -> Option<ChangeCount> {
+    for file in files {
+        if !can_change(editor, file) {
+            editor.show_problem("${short_name(file.path)} has changed in the meantime. Try again.")
+            return .None
+        }
+    }
+    let count = ChangeCount { places: 0, files: files.len() }
+    for file in files {
+        count.places += file.edit.changes.len()
+        let open = buffer_with(editor, file)
+        if open is .Some(index) && !editor.buffers[index].loading {
+            // `can_change` has looked already.
+            let _ = editor.change(editor.buffers[index].id, file.edit.clone())
+            continue
+        }
+        let buffer = if open is .Some(index) { editor.buffers[index].id } else { open_hidden(mut editor, file.path) }
+        editor.language.waiting_changes.push(WaitingChange { buffer, edit: file.edit.clone() })
+    }
+    .Some(count)
+}
+
+/// Where the text of a file is in `editor.buffers`. It can be open although no server knows, if its language has none.
+priv fn buffer_with(editor: Editor, file: FileChange) -> Option<u64> {
+    if file.buffer is .Some(buffer) { return editor.index_of(buffer) }
+    editor.buffers.find_index { buffer => buffer.path == .Some(file.path.clone()) }
+}
+
+priv fn can_change(editor: Editor, file: FileChange) -> bool {
+    let .Some(index) = buffer_with(editor, file) else { return file.buffer is .None }
+    let open = editor.buffers[index]
+    // The server has read the file, so its changes are for a text that is saved.
+    if file.buffer is .None { return open.loading || !open.is_changed() && file.edit.fits(open.text) }
+    !open.loading && open.revision == file.revision && file.edit.fits(open.text)
+}
+
+/// Opens a file without showing it. Its text arrives later.
+priv fn open_hidden(mut editor: Editor, path: str) -> u64 {
+    let buffer = edit.Buffer.new(editor.next_buffer, "")
+    editor.next_buffer += 1
+    buffer.path = .Some(path.clone())
+    buffer.loading = true
+    let id = buffer.id
+    editor.requests.push(.ReadFile { buffer: id, path: path.clone() })
+    editor.buffers.push(move buffer)
+    id
+}
+
+/// The text of a file is there.
+priv fn make_waiting_changes(mut editor: Editor, buffer: u64) {
+    let changes = editor.language.waiting_changes.filter { change => change.buffer == buffer }
+    if changes.is_empty() { return }
+    editor.language.waiting_changes.retain { change => change.buffer != buffer }
+    for change in changes {
+        if editor.change(buffer, change.edit.clone()) { continue }
+        editor.show_problem("A file has changed in the meantime. Undo and try again.")
+        editor.language.change_message = ""
+    }
+    if !editor.language.waiting_changes.is_empty() || editor.language.change_message.is_empty() { return }
+    editor.message = std.mem.take(mut editor.language.change_message)
+}
+
+/// Says what a rename or an action has done, as soon as all of it is done. Nothing is saved yet.
+priv fn tell_changes(mut editor: Editor, verb: str, count: ChangeCount) {
+    let places = if count.places == 1 { "1 place" } else { "${count.places} places" }
+    let message = if count.files <= 1 { "$verb $places." } else { "$verb $places in ${count.files} files. Save them with :wa" }
+    if editor.language.waiting_changes.is_empty() { editor.message = message } else { editor.language.change_message = message }
+}

@@ -69,14 +69,15 @@ programs, and the compiler checks that.
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
 | `parser` | Texts as trees, and what to look for in them. The only package with C code, for Tree-sitter | | nothing |
-| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv`, `parser`, Blood's `walk` and `fuzzy` | files, programs, clock |
+| `lsp` | What iv and a language server say to each other, without starting one | `edit` | nothing |
+| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv`, `lsp`, `parser`, Blood's `walk` and `fuzzy` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
 | `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
 | `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
 
-One more comes later, because it is a wall too: `lsp` (the language server protocol, without any process handling). Everything else is a folder inside one of these. A new package needs
+Everything else is a folder inside one of these. A new package needs
 a reason like "other permissions" or "other C code", not "it's a different subject".
 
 **Two programs.** The desktop frontend links against graphics libraries. `iv` in the terminal must start without loading them,
@@ -283,7 +284,7 @@ Rule: **the main loop never waits.** Not for a file, a program, a lock or a full
 |:--|:--|
 | files | Reading, saving, recovery files, watching for changes by others |
 | syntax | Tree-sitter: keeps its own texts and trees |
-| servers | Language servers: one reader for each |
+| servers | Language servers: one thread for all. It never waits for any of them, so one that hangs costs nothing |
 | search | File lists, matching, grep |
 | changes | Diffs against Git |
 | programs | Filters, formatters, `git`, commands from plugins |

@@ -1,0 +1,165 @@
+/// What we know of one language server.
+namespace workers
+
+priv struct Server {
+    setup: iv.LanguageServer
+    /// Where the project starts, as a whole path.
+    folder: str
+    stage: Stage = Stage.Wanted
+    /// Which of its `commands` we use. Those before it don't work here.
+    command: u64 = 0
+    /// How often it has ended by itself.
+    crashes: u64 = 0
+    /// The last time that it got something or said something.
+    active_ms: u64 = 0
+    abilities: lsp.Abilities = lsp.Abilities {}
+    /// What it has written, and what we still have to send.
+    inbox: lsp.Inbox = lsp.Inbox.new()
+    outbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The end of what it has written to its error output. It may say there why it can't go on.
+    last_words: std.bytes.Bytes = std.bytes.Bytes.new()
+    next_id: u64 = 1
+    /// Questions that it hasn't answered yet.
+    asked: Vec<AskedQuestion> = []
+    /// Buffers that it knows, and those among them whose whole text it has to get again.
+    opened: Vec<u64> = []
+    unsent: Vec<u64> = []
+    /// Goes up with every edit, so that we can see whether an answer is out of date.
+    edits: u64 = 0
+    problems: Vec<KnownProblems> = []
+    /// Files outside of its project that it has sent somebody to, such as the source of a library.
+    visited: Vec<str> = []
+    /// What it has offered last. People choose by the place in these lists.
+    actions: Vec<lsp.Action> = []
+    completions: Vec<OfferedCompletions> = []
+    /// Long work that it does.
+    tasks: Vec<lsp.Progress> = []
+    busy_since_ms: u64 = 0
+    /// What the editor knows.
+    told: Option<iv.ServerState> = .None
+    told_ms: u64 = 0
+}
+
+@derive(Eq, Show)
+priv enum Stage {
+    /// Nothing runs yet.
+    Wanted
+    /// It hasn't answered our first message yet.
+    Starting
+    Ready
+    /// It should end, and then start again.
+    Restarting
+    /// None of its programs is here.
+    Missing
+    /// We don't start it again.
+    Failed { problem: str }
+}
+
+priv fn has_process(server: Server) -> bool { server.stage is .Starting | .Ready | .Restarting }
+
+/// It may still become ready.
+priv fn is_coming(server: Server) -> bool { server.stage is .Wanted | .Starting | .Restarting }
+
+priv fn send_message(mut server: Server, message: str) { server.outbox.push_str(message) }
+
+/// Somebody who works all day doesn't want to hear that a server has crashed four times since the morning, but one that always
+/// crashes has to stop at some time.
+priv const MOST_CRASHES: u64 = 3
+/// Reading a large project for the first time takes long.
+priv const START_LIMIT_MS: u64 = 60_000
+
+/// The program runs. Says hello.
+priv fn greet(mut server: Server, process: u32, now_ms: u64) {
+    server.stage = .Starting
+    server.active_ms = now_ms
+    ask_question(mut server, .Start, now_ms, lsp.initialize(server.next_id, process, server.folder, server.setup.start_options))
+}
+
+/// It has answered, and knows what we can. Now it may hear of texts.
+priv fn take_abilities(mut servers: Servers, server: u64, result: str) fails { std.json.Bad } {
+    servers.all[server].abilities = lsp.read_abilities(result)?
+    servers.all[server].stage = .Ready
+    send_message(mut servers.all[server], lsp.initialized(servers.all[server].setup.settings))
+    for text in servers.texts {
+        if text.servers.contains(server) { open_in(mut servers.all[server], text) }
+    }
+}
+
+/// The program has ended. Decides what comes next.
+priv fn take_end(mut servers: Servers, server: u64) {
+    forget_questions(mut servers, server, "${servers.all[server].setup.name} has stopped.")
+    forget_problems(mut servers, server)
+    let ended = servers.all[server]
+    let problem = last_line(std.text.from_utf8_lossy(ended.last_words))
+    let was_ready = ended.stage == .Ready
+    let (stage, command): (Stage, u64) = if ended.stage == .Restarting {
+        (.Wanted, 0)
+    } else if !was_ready && ended.command + 1 < ended.setup.commands.len() {
+        // Maybe another of its programs works.
+        (.Wanted, ended.command + 1)
+    } else if was_ready && ended.crashes < MOST_CRASHES {
+        (.Wanted, ended.command)
+    } else {
+        (.Failed { problem }, ended.command)
+    }
+    let crashes = if was_ready { ended.crashes + 1 } else { ended.crashes }
+    let Server { setup, folder, told, .. } = ended
+    servers.all[server] = Server { setup: setup.clone(), folder: folder.clone(), stage, command, crashes, told: told.clone() }
+}
+
+/// What a program says last is usually the reason.
+priv fn last_line(text: str) -> str {
+    let last = ""
+    for line in text.lines() { if !line.trim().is_empty() { last = line.trim() } }
+    last
+}
+
+/// Ends the servers of a buffer. When they are gone, they start again. Also helps if somebody has installed one just now.
+priv fn restart(mut servers: Servers, buffer: u64) {
+    let .Some(text) = text_of(servers, buffer) else { return }
+    for server in servers.texts[text].servers.clone() {
+        start_again(mut servers.all[server])
+    }
+}
+
+priv fn start_again(mut server: Server) {
+    server.stage = if has_process(server) { .Restarting } else { .Wanted }
+    server.crashes = 0
+    server.command = 0
+}
+
+/// Tells the editor how each server is.
+priv fn tell_states(mut servers: Servers) {
+    for i in 0..servers.all.len() {
+        let state = state_of_server(servers.all[i], servers.now_ms)
+        if servers.all[i].told == .Some(state.clone()) { continue }
+        // Some count up to 100 within a moment. Nobody can read that, and each time the screen is drawn again.
+        let is_progress = state is .Busy { .. } && servers.all[i].told is .Some(.Busy { .. })
+        if is_progress && servers.now_ms - servers.all[i].told_ms < 200 { continue }
+        servers.all[i].told = .Some(state.clone())
+        servers.all[i].told_ms = servers.now_ms
+        let folder = servers.all[i].folder.clone()
+        let typing = if state.is_running() { typing_help(servers.all[i].abilities) } else { iv.TypingHelp {} }
+        servers.replies.push(.ServerChanged { server: servers.all[i].setup.name.clone(), folder, state, typing })
+    }
+}
+
+priv fn typing_help(can: lsp.Abilities) -> iv.TypingHelp {
+    iv.TypingHelp {
+        completes: can.completion, completion_starts: can.completion_starts.clone()
+        parameter_starts: can.parameter_starts.clone()
+    }
+}
+
+priv fn state_of_server(server: Server, now_ms: u64) -> iv.ServerState {
+    match server.stage {
+        .Wanted | .Starting | .Restarting => .Starting
+        .Missing => .Missing
+        .Failed { problem } => .Failed { problem: problem.clone() }
+        .Ready => {
+            // Short work is nobody's business.
+            if server.tasks.is_empty() || now_ms - server.busy_since_ms < 300 { return .Ready }
+            .Busy { percentage: server.tasks[server.tasks.len() - 1].percentage }
+        }
+    }
+}

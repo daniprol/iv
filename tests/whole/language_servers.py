@@ -1,0 +1,161 @@
+"""Language servers as people meet them: one that works, one that hangs, and one that crashes. The server is a small program of our
+own, so this needs nothing installed. docs/plan.md says how to try real ones."""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from session import Session
+
+TEXT = "one two\nbad\none\n"
+
+
+def serve(way):
+    """Knows one name, `one`, and doesn't like `bad`. `way` is how it behaves after the start."""
+    while line := sys.stdin.buffer.readline():
+        sys.stdin.buffer.readline()
+        message = json.loads(sys.stdin.buffer.read(int(line.split(b":")[1])))
+        method, params = message["method"], message.get("params")
+        if method == "initialize":
+            can = {"textDocumentSync": 1, "hoverProvider": True, "renameProvider": True, "definitionProvider": True}
+            send({"id": message["id"], "result": {"capabilities": can}})
+            if way == "hangs":
+                time.sleep(60)
+        elif method == "textDocument/didOpen":
+            tell_problems(params["textDocument"])
+        elif method == "textDocument/didChange":
+            tell_problems({"uri": params["textDocument"]["uri"], "text": params["contentChanges"][0]["text"]})
+        elif method == "textDocument/hover":
+            if way == "crashes":
+                sys.exit("the server has a fault")
+            send({"id": message["id"], "result": {"contents": "# one\nIt is **the** first number."}})
+        elif method == "textDocument/definition":
+            place = {"uri": Path("other.go").absolute().as_uri(), "range": part(1, 0, 3)}
+            send({"id": message["id"], "result": place})
+        elif method == "textDocument/rename":
+            edits = [{"range": part(0, 0, 3), "newText": params["newName"]}, {"range": part(2, 0, 3), "newText": params["newName"]}]
+            other = [{"range": part(1, 0, 3), "newText": params["newName"]}]
+            changes = {params["textDocument"]["uri"]: edits, Path("other.go").absolute().as_uri(): other}
+            send({"id": message["id"], "result": {"changes": changes}})
+        elif "id" in message:
+            send({"id": message["id"], "result": None})
+
+
+def send(message):
+    data = json.dumps({"jsonrpc": "2.0", **message}).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
+    sys.stdout.buffer.flush()
+
+
+def part(line, start, end):
+    return {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}}
+
+
+def tell_problems(document):
+    problems = [
+        {"range": part(number, 0, 3), "severity": 1, "message": "This is bad.\nReally.", "source": "fake"}
+        for number, line in enumerate(document["text"].split("\n")) if line.startswith("bad")
+    ]
+    send({"method": "textDocument/publishDiagnostics", "params": {"uri": document["uri"], "diagnostics": problems}})
+
+
+def start(iv, folder, way="works"):
+    """Opens a file for which our server is responsible. iv starts the program with this name for a file in Go."""
+    program = folder / "bin" / "gopls"
+    program.parent.mkdir()
+    program.write_text(
+        f"#!{sys.executable}\nimport sys\nsys.path[:0] = {sys.path!r}\nimport language_servers\nlanguage_servers.serve({way!r})\n"
+    )
+    program.chmod(0o755)
+    (folder / "go.mod").write_text("module fake\n")
+    (folder / "main.go").write_text(TEXT)
+    (folder / "other.go").write_text("first\none\n")
+    path = os.environ["PATH"]
+    os.environ["PATH"] = f"{program.parent}:{path}"
+    try:
+        session = Session(iv, ["main.go"], folder)
+    finally:
+        os.environ["PATH"] = path
+    session.wait_for("one two")
+    return session
+
+
+def quit_without_saving(session):
+    session.type(":qa!\r")
+    assert session.exit_code() == 0
+
+
+def test_shows_problems_and_repairs(iv, folder):
+    session = start(iv, folder)
+    session.wait_for("1 error")
+    session.type("]d")
+    session.wait_for("Really.")
+    session.type("\x1b")
+    session.wait_until(lambda screen: "● This is bad." in screen.lines()[1] and "Really" not in screen.text(), "the message in the line")
+    # Nothing is wrong any more.
+    session.type("xxx")
+    session.wait_until(lambda screen: "error" not in screen.text() and "●" not in screen.text(), "no problems")
+    quit_without_saving(session)
+
+
+def test_explains_goes_and_comes_back(iv, folder):
+    session = start(iv, folder)
+    session.wait_for("1 error")
+    session.type("K")
+    session.wait_for("It is the first number.")
+    session.type("gd")
+    session.wait_until(lambda screen: "first" in screen.lines()[0] and "other.go" in screen.text(), "the other file")
+    session.type("\x0f")
+    session.wait_for("one two")
+    quit_without_saving(session)
+
+
+def test_renames_in_two_files(iv, folder):
+    session = start(iv, folder)
+    session.wait_for("1 error")
+    session.type("grn")
+    session.wait_for(":rename one")
+    session.type("s\r")
+    session.wait_for("Renamed 3 places in 2 files.")
+    session.type(":wa\r")
+    session.wait_until(lambda screen: (folder / "other.go").read_text() == "first\nones\n", "the saved file")
+    assert (folder / "main.go").read_text() == "ones two\nbad\nones\n"
+    quit_without_saving(session)
+
+
+def test_nobody_notices_a_server_that_hangs(iv, folder):
+    session = start(iv, folder, "hangs")
+    # More than fits in the pipe to the server, which reads nothing any more.
+    for _ in range(40):
+        session.type("yyP")
+        session.type(f"o{'x' * 2_000}\x1b")
+    session.type("K")
+    session.type("ggO")
+    for number in range(20):
+        session.type("z")
+        session.wait_for("z" * (number + 1), 1)
+    session.type("\x1b")
+    started = time.perf_counter()
+    quit_without_saving(session)
+    assert time.perf_counter() - started < 1
+
+
+def test_starts_a_server_again_after_a_crash(iv, folder):
+    session = start(iv, folder, "crashes")
+    session.wait_for("1 error")
+    session.type("K")
+    session.wait_for("gopls has stopped.")
+    # The new one finds the same.
+    session.wait_for("1 error")
+    for _ in range(3):
+        session.type("K")
+        session.wait_for("gopls has stopped.")
+        session.type("\x1b")
+        session.wait_until(lambda screen: "stopped" not in screen.text(), "no message")
+        time.sleep(0.3)
+    session.type(":servers\r")
+    session.wait_for("has stopped. the server has a fault")
+    session.type("\x1b")
+    quit_without_saving(session)
