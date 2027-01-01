@@ -1,0 +1,255 @@
+/// The tree of files at the left edge: how it opens and closes, and how it stays in step with everything else.
+///
+/// It is a window like any other, with a text that nobody can change. So every motion of Vim works in it, and `/` finds what is visible.
+/// But it isn't a part of the layout: `:split` and `Ctrl-W =` are about your texts, and the tree keeps its width.
+///
+/// - `lines.blood` makes the text from what the workers have read.
+/// - `keys.blood` says what keys and clicks do.
+/// - `naming.blood` lets people type the name of a new file, or another name, right in its line.
+/// - `changes.blood` moves, copies and deletes files, and shows afterwards where they are.
+/// - `marks.blood` knows what is special about a file: changes since the last commit, problems, and whether it is saved.
+///
+/// `view/tree.blood` says how it looks.
+namespace iv
+
+pub struct Tree {
+    /// The `id` of its window. Nothing means that it is closed.
+    pub window: Option<u64> = .None
+    /// How wide somebody has made it. Nothing means that the option says it.
+    priv columns: Option<u64> = .None
+    /// The folder at the top, as a whole path.
+    priv root: str = ""
+    /// Where iv worked when the tree opened. If that is another folder now, the tree goes there too.
+    priv project: str = ""
+    /// The folders that are unfolded, also in closed ones. They stay so after the tree has closed.
+    priv unfolded: Vec<str> = []
+    /// What is in the folders that we have asked for. Empty until the workers have answered.
+    priv entries: Map<str, Vec<FolderEntry>> = Map.new()
+    /// Folders that nobody has read before, and that the workers are reading. Keys wait for them, since their lines will move others.
+    priv reading: Set<str> = Set.new()
+    /// What each line stands for.
+    priv lines: Vec<TreeLine> = []
+    /// Without files that start with a dot, or that Git ignores.
+    priv hides_some: bool = false
+    /// The file that the tree has looked for last. So it only moves when you go to another one.
+    priv followed: str = ""
+    /// The cursor goes to this path as soon as it has a line.
+    priv wanted: Option<str> = .None
+    /// A name that somebody types in a line of the tree.
+    priv naming: Option<Naming> = .None
+    /// What `p` puts into another folder.
+    priv held: Option<Held> = .None
+    priv marks: TreeMarks = TreeMarks {}
+}
+
+/// The text next to the tree always has at least one of so many parts of the screen.
+priv const PARTS_OF_SCREEN: u64 = 2
+
+/// In a narrower tree, nobody can read a name.
+priv const FEWEST_COLUMNS: u64 = 10
+
+priv fn tree_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "tree", short: "tree", run: tree_command
+            description: "Shows the files of this project as a tree at the left, and goes there. In the tree, closes it. With the name of a folder, shows that one."
+        }
+    ]
+}
+
+priv fn tree_command(mut editor: Editor, arguments: Arguments) {
+    if !arguments.text.is_empty() { return open_tree(mut editor, editor.full_path(arguments.text)) }
+    if editor.tree.window is .Some(window) {
+        if editor.windows[editor.active].id == window { return close_tree(mut editor) }
+        editor.go_to_window(window)
+        return
+    }
+    open_tree(mut editor, editor.folder.clone())
+}
+
+/// Whether a buffer has the text of the tree.
+pub fn Editor.is_tree(editor: Editor, buffer: u64) -> bool { tree_index(editor) is .Some(w) && editor.windows[w].buffer == buffer }
+
+/// Whether the keys are for the tree.
+priv fn is_in_tree(editor: Editor) -> bool { editor.windows[editor.active].is_tree }
+
+/// Where the window of the tree is in `editor.windows`.
+priv fn tree_index(editor: Editor) -> Option<u64> { editor.window_index(editor.tree.window?) }
+
+/// The folder that it shows, as people see paths.
+pub fn Editor.tree_name(editor: Editor) -> str { editor.shown_path(editor.tree.root) }
+
+/// How many columns the tree takes on the screen, without the line next to it. 0 if it is closed.
+priv fn tree_columns(editor: Editor) -> u64 {
+    if editor.tree.window is .None { return 0 }
+    std.num.min(editor.tree.columns ?? editor.options.treewidth, editor.columns / PARTS_OF_SCREEN)
+}
+
+priv fn open_tree(mut editor: Editor, root: str) {
+    if editor.vim.is_typing() { press_in_vim(mut editor, vim.Key.new("Escape")) }
+    if editor.tree.window is .None {
+        let id = editor.next_window
+        editor.next_window += 1
+        let buffer = new_empty_buffer(mut editor)
+        if editor.index_of(buffer) is .Some(index) { editor.buffers[index].locked = true }
+        editor.windows.push(Window { is_tree: true, ..Window.new(id, buffer) })
+        editor.tree.window = .Some(id)
+        editor.tree.project = editor.folder.clone()
+        editor.is_untouched = false
+        arrange(mut editor)
+        editor.message = "Enter opens, q closes, ? shows all keys."
+    }
+    show_root(mut editor, root)
+    // Before the tree becomes the active window, since it follows the file in the one that is.
+    follow_current_file(mut editor)
+    if editor.tree.window is .Some(window) { editor.go_to_window(window) }
+}
+
+/// Shows another folder, and reads everything that is visible.
+priv fn show_root(mut editor: Editor, root: str) {
+    stop_watching(mut editor)
+    editor.tree.root = std.path.normalize(root)
+    editor.tree.entries.clear()
+    editor.tree.followed = ""
+    read_tree_folder(mut editor, editor.tree.root.clone())
+    for folder in editor.tree.unfolded.clone() {
+        if is_path_inside(folder, editor.tree.root) { read_tree_folder(mut editor, folder) }
+    }
+    write_tree(mut editor)
+}
+
+/// From now on, we hear of changes in this folder.
+priv fn read_tree_folder(mut editor: Editor, folder: str) {
+    let .Some(w) = tree_index(editor) else { return }
+    if !editor.tree.entries.contains(folder) {
+        editor.tree.entries.insert(folder.clone(), [])
+        let _ = editor.tree.reading.insert(folder.clone())
+        editor.watch(folder)
+    }
+    editor.requests.push(.ReadFolder { buffer: editor.windows[w].buffer, path: folder.clone() })
+}
+
+/// Whether keys have to wait, because the line that they are for may not be there yet.
+priv fn waits_for_tree(editor: Editor) -> bool { is_in_tree(editor) && !editor.tree.reading.is_empty() }
+
+/// The workers can't read a folder, or somebody doesn't want to wait for it.
+priv fn stop_reading_tree(mut editor: Editor) {
+    editor.tree.reading.clear()
+    editor.tree.wanted = .None
+}
+
+priv fn stop_watching(mut editor: Editor) {
+    editor.tree.reading.clear()
+    for folder in editor.tree.entries.keys() { editor.unwatch(folder) }
+}
+
+priv fn close_tree(mut editor: Editor) {
+    let .Some(w) = tree_index(editor) else { return }
+    let id = editor.windows[w].id
+    if is_in_tree(editor) {
+        editor.vim.leave_mode()
+        leave_tree(mut editor)
+    }
+    let active = editor.windows[editor.active].id
+    stop_watching(mut editor)
+    editor.tree.naming = .None
+    editor.tree.entries.clear()
+    editor.tree.lines.clear()
+    editor.tree.window = .None
+    editor.windows.retain { window => window.id != id }
+    editor.active = editor.window_index(active) ?? 0
+    close_unused_buffers(mut editor)
+    arrange(mut editor)
+}
+
+/// For `Ctrl-W >` and a border that somebody drags.
+priv fn set_tree_columns(mut editor: Editor, columns: u64) {
+    editor.tree.columns = .Some(std.num.max(columns, FEWEST_COLUMNS))
+    arrange(mut editor)
+}
+
+/// Files and new windows never open in the tree, but where somebody was before.
+priv fn leave_tree(mut editor: Editor) {
+    if !is_in_tree(editor) { return }
+    let others = editor.layout.windows()
+    let before = editor.previous_window
+    editor.go_to_window(if others.contains(before) { before } else { others[0] })
+}
+
+/// The workers have read a folder, for the first time or because something in it has changed.
+priv fn take_tree_folder(mut editor: Editor, path: str, move entries: Vec<FolderEntry>) {
+    let folder = std.path.normalize(path)
+    let _ = editor.tree.reading.remove(folder)
+    let .Some(old) = editor.tree.entries.lookup(folder) else { return }
+    let is_first = old.is_empty()
+    // A folder with nothing but another folder in it, as in Java, opens that one too.
+    let only: Option<str> = if is_first && folder != editor.tree.root && entries.len() == 1 && entries[0].is_folder {
+        .Some(std.path.join(folder, entries[0].name))
+    } else {
+        .None
+    }
+    let is_same = old == entries
+    editor.tree.entries.insert(folder.clone(), entries)
+    if only is .Some(inner) && !editor.tree.unfolded.contains(inner) { unfold_folder(mut editor, inner) }
+    if !is_same { write_tree(mut editor) }
+    go_to_wanted(mut editor)
+    editor.events.push(.TreeRead { folder: editor.tree.root.clone() })
+}
+
+/// Something has happened in a folder that we watch.
+priv fn follow_tree_folder(mut editor: Editor, path: str) { if editor.tree.entries.contains(path) { read_tree_folder(mut editor, path) } }
+
+priv fn unfold_folder(mut editor: Editor, folder: str) {
+    if editor.tree.unfolded.contains(folder) { return }
+    editor.tree.unfolded.push(folder.clone())
+    read_tree_folder(mut editor, folder)
+}
+
+priv fn fold_folder(mut editor: Editor, folder: str) {
+    editor.tree.unfolded.retain { open => open != folder }
+    let _ = editor.tree.reading.remove(folder)
+    if editor.tree.entries.remove(folder) is .Some(_) { editor.unwatch(folder) }
+}
+
+/// Puts the cursor of the tree on the file of the active window, if that is another one than before. Call it when everything else is
+/// done.
+priv fn follow_current_file(mut editor: Editor) {
+    if editor.tree.window is .None { return }
+    if editor.folder != editor.tree.project { follow_project(mut editor) }
+    if is_in_tree(editor) { return }
+    let .Some(path) = editor.path_of(editor.windows[editor.active].buffer) else { return }
+    if path == editor.tree.followed { return }
+    editor.tree.followed = path.clone()
+    if is_path_inside(path, editor.tree.root) && !editor.is_ignored(path) { reveal(mut editor, path) }
+}
+
+/// Somebody works in another project now.
+priv fn follow_project(mut editor: Editor) {
+    editor.tree.project = editor.folder.clone()
+    show_root(mut editor, editor.folder.clone())
+}
+
+/// Unfolds the folders around a path, and puts the cursor there as soon as all of them are read.
+priv fn reveal(mut editor: Editor, path: str) {
+    let folder = std.path.parent(path) ?? "/"
+    let is_new = false
+    while is_path_inside(folder, editor.tree.root) {
+        if !editor.tree.unfolded.contains(folder) {
+            unfold_folder(mut editor, folder)
+            is_new = true
+        }
+        folder = std.path.parent(folder) ?? "/"
+    }
+    editor.tree.wanted = .Some(path.clone())
+    if is_new { write_tree(mut editor) }
+    go_to_wanted(mut editor)
+}
+
+priv fn go_to_wanted(mut editor: Editor) {
+    // Somebody types in a line.
+    if editor.is_naming() { return }
+    let .Some(path) = editor.tree.wanted.clone() else { return }
+    let .Some(line) = line_of(editor, path) else { return }
+    editor.tree.wanted = .None
+    select_line(mut editor, line)
+}

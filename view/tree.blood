@@ -1,0 +1,135 @@
+/// How the tree of files looks.
+///
+/// ```
+///  iv                       main
+///  ▼ src                          an open folder
+///  │ ▶ lib                     ●  a closed one, with changes inside
+///  │ * main.ts              ✗  ●  not saved yet, has an error, and differs from the last commit
+///  │   server.ts            ▲     has a warning
+///    README.md                 +  new
+/// ```
+///
+/// The signs for changes are those of GitHub, with characters that every font has. Each kind of sign has a column of its own, so that names stay in line, and somebody who looks for errors finds them on the way down.
+namespace view
+
+priv const OPEN_FOLDER: str = "▼"
+priv const CLOSED_FOLDER: str = "▶"
+priv const NOT_SAVED: str = "*"
+/// The line under an open folder.
+priv const GUIDE: str = "│"
+
+/// How many columns the signs at the right take with the space around them: one or two.
+priv const ONE_SIGN: u64 = 3
+priv const TWO_SIGNS: u64 = 5
+
+priv fn change_sign(change: iv.FileState) -> (str, iv.Tone) {
+    match change {
+        .Changed => ("●", .Changed)
+        .New => ("+", .Added)
+        .Renamed => ("→", .Changed)
+        .Deleted => ("−", .Removed)
+        .Conflict => ("!", .Problem)
+    }
+}
+
+priv fn problem_sign(severity: iv.Severity) -> (str, iv.Tone) {
+    match severity {
+        .Error => ("✗", .Problem)
+        .Warning => ("▲", .Warning)
+        .Information | .Hint => ("·", .Hint)
+    }
+}
+
+/// Puts signs and lines around the names, which `rows` have already.
+priv fn finish_tree_rows(mut rows: Vec<Row>, editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) {
+    let lines: Vec<iv.TreeLine> = []
+    for row in rows { if editor.tree_line(row.line) is .Some(line) { lines.push(line) } }
+    let marks = editor.tree_marks(lines)
+    let (first, last) = editor.chosen_in_tree()
+    for i in 0..lines.len() {
+        let is_chosen = first <= rows[i].line && rows[i].line <= last
+        rows[i].is_chosen = is_chosen && is_active(editor, window)
+        rows[i].is_cursor_line = is_chosen && !is_active(editor, window)
+        let taken = if marks[i].problem is .Some(_) { TWO_SIGNS } else if marks[i].change is .Some(_) { ONE_SIGN } else { 1 }
+        let room = std.u64.saturating_sub(window.columns, taken).to_f64() * column_width
+        // The row says it already.
+        if rows[i].is_chosen { rows[i].cursors = [] }
+        // Of a long branch, the end often is what somebody needs: `feature/1234-login`.
+        let note = if lines[i].depth == 0 { shortened(editor.tree_note(), room / 2.0, measure) } else { "" }
+        let note_x = room - measure(note)
+        cut_name(mut rows[i], if note.is_empty() { room } else { note_x - column_width }, measure)
+        if !note.is_empty() { rows[i].spans.push(Span { x: note_x, text: note, tone: .Comment }) }
+        if is_chosen && editor.is_naming() { show_typed_name(mut rows[i], mut lines[i], editor.vim.command_line, room, column_width, measure) }
+        if !lines[i].is_folder && marks[i].change is .Some(change) { colour_name(mut rows[i], change) }
+        add_left_signs(mut rows[i], lines[i], marks[i], editor.options.nerdfont, column_width)
+        add_right_signs(mut rows[i], marks[i], window.columns, column_width)
+        keep_inside(mut rows[i], window.columns.to_f64() * column_width, measure)
+    }
+}
+
+/// In a very narrow window, deep folders have no place for their signs.
+priv fn keep_inside(mut row: Row, width: f64, measure: str -> f64) {
+    let kept: Vec<Span> = []
+    for span in row.spans { if span.x >= 0.0 && span.x + measure(span.text) <= width { kept.push(span.clone()) } }
+    row.spans = move kept
+}
+
+/// Names of changed files have the colour of their sign, so that the eye finds them on both sides. Folders keep theirs.
+priv fn colour_name(mut row: Row, change: iv.FileState) {
+    let (_, tone) = change_sign(change)
+    for span in mut row.spans { if span.tone == .Plain { span.tone = tone } }
+}
+
+/// Only names are cut, and never signs. `room` is where the name has to end.
+priv fn cut_name(mut row: Row, room: f64, measure: str -> f64) {
+    for span in mut row.spans { if span.x + measure(span.text) > room { span.text = start_of(span.text, std.num.max(room - span.x, 0.0), measure) } }
+}
+
+/// What somebody types stands where the name was, with the cursor in it.
+priv fn show_typed_name(mut row: Row, mut line: iv.TreeLine, typed: vim.CommandLine, room: f64, column_width: f64, measure: str -> f64) {
+    let x = line.indent().to_f64() * column_width
+    // One column stays free for the cursor.
+    let before = shortened(typed.text[0..typed.cursor].clone(), room - x - column_width, measure)
+    let after = start_of(typed.text[typed.cursor..typed.text.len()].clone(), room - x - measure(before), measure)
+    row.spans = [Span { x, text: "$before$after", tone: .Bold }]
+    row.cursors = [Cursor { x: x + measure(before), width: column_width, is_main: true }]
+    // So that it gets the sign that it will have.
+    if line.path.is_empty() { line = iv.TreeLine { path: typed.text.clone(), is_folder: typed.text.ends_with("/"), depth: line.depth } }
+}
+
+priv fn add_left_signs(mut row: Row, line: iv.TreeLine, marks: iv.LineMarks, has_icons: bool, column_width: f64) {
+    if line.depth == 0 { return }
+    for depth in 1..line.depth { row.spans.push(Span { x: (2 * depth - 1).to_f64() * column_width, text: GUIDE, tone: .LineNumber }) }
+    let (sign, tone) = if line.is_folder {
+        (if line.is_unfolded { OPEN_FOLDER } else { CLOSED_FOLDER }, iv.Tone.Type)
+    } else if marks.is_unsaved {
+        (NOT_SAVED, iv.Tone.Changed)
+    } else if has_icons {
+        file_icon(iv.short_name(line.path))
+    } else {
+        return
+    }
+    // Some terminals only give an icon the room that it needs if a blank follows it.
+    row.spans.push(Span { x: (line.indent() - 2).to_f64() * column_width, text: "$sign ", tone: if marks.is_ignored { .Comment } else { tone } })
+}
+
+priv fn add_right_signs(mut row: Row, marks: iv.LineMarks, columns: u64, column_width: f64) {
+    if columns < TWO_SIGNS { return }
+    if marks.change is .Some(change) {
+        let (sign, tone) = change_sign(change)
+        row.spans.push(Span { x: (columns - ONE_SIGN + 1).to_f64() * column_width, text: sign.clone(), tone })
+    }
+    if marks.problem is .Some(severity) {
+        let (sign, tone) = problem_sign(severity)
+        row.spans.push(Span { x: (columns - TWO_SIGNS + 1).to_f64() * column_width, text: sign.clone(), tone })
+    }
+}
+
+/// The mode, and the folder at the top. Lines and percentages say nothing here.
+priv fn tree_status(editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) -> StatusLine {
+    let width = window.columns.to_f64() * column_width
+    let line = StatusLine { mode: if is_active(editor, window) { " ${mode_name(editor.vim)} " } else { "" }, parts: [] }
+    let x = measure("${line.mode} ")
+    if x < width { add_file(mut line, shortened(editor.tree_name(), width - x - column_width, measure), "", x, measure) }
+    line
+}

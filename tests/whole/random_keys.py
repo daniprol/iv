@@ -66,6 +66,9 @@ def random_key(choose):
 def problem_after(iv, folder, steps):
     """Takes the steps, and quits. Answers what went wrong, if anything."""
     (folder / "a.txt").write_text(TEXT)
+    # The tree of files can rename and delete what is next to this folder. view/tree_tests.blood presses random keys in it, without a disk.
+    (folder / "iv").mkdir(exist_ok=True)
+    (folder / "iv/init.lua").write_text("iv.keymap.set('n', '<C-n>', 'j')\n")
     (folder / "b.md").write_text("# Title\n\nSome *words* 漢字 and [a link](a.txt).\n\n```\ncode\n```\n\n- [ ] one\n" * 10)
     session = Session(iv, ["a.txt"], folder)
     session.wait_for("fn main")

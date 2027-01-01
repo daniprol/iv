@@ -1,7 +1,8 @@
 /// The one way in which iv changes files outside of a text: renaming, moving, copying, making and deleting them.
 ///
 /// 1. Somebody calls `change_files` with some steps, and the workers look whether they can work.
-/// 2. A box shows what would happen. Until somebody presses `y`, nothing has.
+/// 2. A box shows what would happen. Until somebody presses `y`, nothing has. Only one step that loses nothing, such as another name for
+///    a file, happens without the question: somebody has just typed it, and can take it back.
 /// 3. The workers do all of it, or nothing.
 /// 4. Open files with new names learn where they are now. `take_back_files` does the opposite of the last steps, in the same way.
 namespace iv
@@ -103,9 +104,13 @@ priv fn show_checked_steps(mut editor: Editor, question: u64, details: Vec<str>,
         editor.show_problem(text)
         return
     }
+    if is_harmless(waiting.plan) { return do_plan(mut editor, waiting) }
     editor.file_changes.waiting = .Some(PlannedChange { details: details.clone(), stage: .Asking, ..waiting })
     show_plan(mut editor)
 }
+
+/// One step that leaves everything that was there. No step ever replaces another file.
+priv fn is_harmless(plan: FilePlan) -> bool { plan.steps.len() == 1 && !(plan.steps[0].step is .Delete { .. }) }
 
 /// Nothing happens.
 priv fn stop_changing(mut editor: Editor) {
@@ -174,6 +179,7 @@ priv fn finish_changes(mut editor: Editor, question: u64, trashed: Vec<Moved>, p
         editor.file_changes.done.push(DoneChange { folder: waiting.folder.clone(), steps: waiting.plan.steps.clone(), trashed: trashed.clone() })
     }
     editor.message = summary(waiting.plan, true)
+    follow_changes(mut editor, waiting.plan.steps, moves, waiting.is_undo)
 }
 
 /// Open files whose path is another one now.
@@ -202,7 +208,7 @@ priv fn new_paths(moves: Vec<Moved>) -> NewPaths {
 }
 
 /// Nothing if it is where it was.
-priv fn NewPaths.of(paths: NewPaths, path: str) -> Option<str> {
+pub fn NewPaths.of(paths: NewPaths, path: str) -> Option<str> {
     let folder = path.clone()
     while !folder.is_empty() && folder != "/" {
         if paths.by_old.lookup(folder) is .Some(now) { return .Some("$now${path[folder.len()..path.len()]}") }

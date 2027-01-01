@@ -1,0 +1,136 @@
+namespace view
+
+/// The tree of `/work` next to a text, `columns` wide.
+priv fn with_tree(columns: u64) -> iv.Editor needs { iv.Plugins } {
+    let editor = iv.Editor.new("text")
+    editor.folder = "/work"
+    editor.options.treewidth = columns
+    editor.resize(columns * 2, 12)
+    press_in(mut editor, "<C-n>")
+    read_folder(mut editor, "/work", "src/ 日本語の長い名前.md a-very-long-name.ts new.ts")
+    press_in(mut editor, "gg")
+    editor
+}
+
+priv fn press_in(mut editor: iv.Editor, written: str) needs { iv.Plugins } { for key in vim.keys(written) { editor.handle(.Key { key: key.clone() }) } }
+
+priv fn read_folder(mut editor: iv.Editor, folder: str, entries: str) needs { iv.Plugins } {
+    let all = entries.split(" ").map { name => iv.FolderEntry { name: "${name.trim_matches("/")}", is_folder: name.ends_with("/") } }
+    editor.receive(.FolderRead { buffer: 0, path: folder.clone(), entries: all })
+}
+
+/// The tree as people see it, without blanks at the end of its lines.
+priv fn shown_tree(mut editor: iv.Editor) -> Vec<str> {
+    let lines: Vec<str> = []
+    for window in picture(mut editor, 1.0, 0, vim.cells).windows {
+        if window.place.column > 0 { continue }
+        for row in window.rows {
+            let cells: Vec<str> = []
+            for _ in 0..80u64 { cells.push(" ") }
+            for span in row.spans {
+                let x = span.x.to_u64()
+                let at: u64 = 0
+                while at < span.text.len() {
+                    let end = std.text.next_grapheme(span.text, at)
+                    let character = span.text[at..end]
+                    at = end
+                    cells[x] = character.clone()
+                    for i in 1..vim.cells(character).to_u64() { cells[x + i] = "" }
+                    x += vim.cells(character).to_u64()
+                }
+                assert x <= window.place.columns
+            }
+            lines.push("${std.text.join(cells, "").trim_end()}")
+        }
+    }
+    lines
+}
+
+priv fn add_marks(mut editor: iv.Editor) {
+    editor.set_file_marks(iv.FileMarks {
+        folder: "/work", note: "main"
+        changes: [
+            iv.FileMark { path: "/work/src/main.ts", change: .Changed }, iv.FileMark { path: "/work/new.ts", change: .New }
+            iv.FileMark { path: "/work/日本語の長い名前.md", change: .Renamed }
+        ]
+        ignored: []
+    })
+}
+
+test "names are cut, and signs are always there" {
+    provide { iv.Plugins.Last } {
+        let editor = with_tree(20)
+        add_marks(mut editor)
+        press_in(mut editor, "j<CR>")
+        read_folder(mut editor, "/work/src", "lib/ main.ts")
+        assert std.text.join(shown_tree(mut editor), "\n") == std.text.join([
+            " work          main"
+            " ▼ src"
+            " │ ▶ lib"
+            " │   main.ts      ●"
+            "   日本語の長い…  →"
+            "   a-very-long-nam…"
+            "   new.ts         +"
+        ], "\n")
+    }
+}
+
+test "what somebody types stands in the tree, with the cursor in it" {
+    provide { iv.Plugins.Last } {
+        let editor = with_tree(20)
+        press_in(mut editor, "Gr<Left>日本")
+        let rows = picture(mut editor, 1.0, 0, vim.cells).windows[0].rows
+        assert rows[4].cursors == [Cursor { x: 9.0, width: 1.0, is_main: true }]
+        assert shown_tree(mut editor)[4] == "   ne日本w.ts"
+        assert last_line(editor, 1.0, vim.cells).text.starts_with("Enter renames new.ts")
+        // The end of a long name stays visible while somebody types there.
+        press_in(mut editor, "<End>-and-much-more")
+        assert shown_tree(mut editor)[4].ends_with("much-more")
+    }
+}
+
+test "the tree has a picture in a terminal of any size" {
+    provide { iv.Plugins.Last } {
+        for columns in 1..24 {
+            let editor = with_tree(20)
+            add_marks(mut editor)
+            editor.resize(columns, 1 + columns / 4)
+            let _ = shown_tree(mut editor)
+            press_in(mut editor, "ja日本")
+            let _ = shown_tree(mut editor)
+        }
+    }
+}
+
+/// Does what the workers would do, if any file could have any name.
+priv fn answer_all(mut editor: iv.Editor, mut random: std.rand.Rng) needs { iv.Plugins } {
+    for request in std.mem.take(mut editor.requests) {
+        match request {
+            .ReadFolder { path, .. } => {
+                let names = ["a/ b/ x.ts", "a/", "漢字.md", "b.ts c.ts 漢/ .env"]
+                read_folder(mut editor, path, names[random.below(names.len())])
+            }
+            .CheckSteps { question, steps, .. } => editor.receive(.StepsChecked { question, details: steps.map { _ => "" }, problem: .None })
+            .DoSteps { question, .. } => editor.receive(.StepsDone { question, trashed: [], problem: .None })
+            _ => {}
+        }
+    }
+}
+
+test "whatever somebody does in the tree, the screen can be drawn" (seed: u64) {
+    provide { iv.Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        let keys = "j k l h G gg <CR> o <Tab> a r d x y p u V v <Esc> Y W H - q ? <C-n> <C-n> <C-n> <C-w>l <C-w>h <C-w>o <C-v> y n é 漢 / <BS> <C-u> <Left> ../ :q<CR> 3 <C-d> <C-o> . * i <C-w>> <C-w>c :vsplit<CR> <M-j>".split(" ")
+        for _i in 0..20u64 {
+            let editor = with_tree(20)
+            for _k in 0..100u64 {
+                press_in(mut editor, keys[random.below(keys.len())])
+                if random.below(3) != 0 { answer_all(mut editor, mut random) }
+                if random.below(10) == 0 { editor.resize(random.below(50), random.below(20)) }
+                if random.below(4) == 0 { let _ = picture(mut editor, 1.0, 0, vim.cells) }
+                editor.announce()
+            }
+            assert !picture(mut editor, 1.0, 0, vim.cells).windows.is_empty()
+        }
+    }
+}

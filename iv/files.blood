@@ -68,7 +68,8 @@ priv fn write_all_command(mut editor: Editor, arguments: Arguments) {
 priv fn quit_command(mut editor: Editor, arguments: Arguments) {
     // A preview without its text makes no sense.
     close_preview_with(mut editor, editor.windows[editor.active].id)
-    if editor.windows.len() == 1 {
+    // Nobody wants to stay for the tree alone.
+    if editor.layout.windows().len() == 1 && !is_in_tree(editor) {
         quit_all_command(mut editor, arguments)
     } else {
         editor.close_window(editor.windows[editor.active].id, arguments.force)
@@ -122,6 +123,10 @@ priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
 
 /// Asks the workers to save a buffer: its place in `editor.buffers`. Answers whether there was a name to save it under.
 priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
+    if editor.is_tree(editor.buffers[current].id) {
+        editor.message = "There is nothing to save in the tree of files."
+        return false
+    }
     if editor.image_of(editor.buffers[current].id) is .Some(_) {
         // Its buffer has an empty text, which must never take the place of the image.
         editor.message = if arguments.text.is_empty() { "iv shows images and doesn't change them, so there is nothing to save." } else { "iv can't save images." }
@@ -162,7 +167,11 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .ImageFailed { buffer, version: .None, problem } => open_image(mut editor, buffer, .None, problem)
         .PageMade { version, page } => take_page(mut editor, version, move page)
         .ImageDrawn { order, bytes } => take_pixels(mut editor, order, bytes)
-        .ReadFailed { buffer, problem } => fail_loading(mut editor, buffer, problem)
+        .ReadFailed { buffer, problem } => if editor.is_tree(buffer) {
+            stop_reading_tree(mut editor)
+            editor.show_problem(problem)
+            handle_waiting(mut editor)
+        } else { fail_loading(mut editor, buffer, problem) }
         .FileChanged { buffer } => follow_file(mut editor, buffer)
         .TextWanted { buffer } => {
             if editor.index_of(buffer) is .Some(index) && editor.buffers[index].is_changed() { keep_text(mut editor, index) }
@@ -201,6 +210,7 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .FolderMissing { path } => leave_missing_folder(mut editor, path)
         .WatchedFileChanged { path } => {
             if editor.files_of_look.contains(path) { editor.requests.push(.FindLook) }
+            follow_tree_folder(mut editor, path)
             editor.events.push(.FileChanged { path })
         }
         .LookFound { is_light, files } => follow_look(mut editor, is_light, files)
@@ -210,8 +220,10 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .FoldsFound { question, revision, folds } => take_folds(mut editor, question, revision, folds)
         .IndentsFound { question, revision, lines } => take_indents(mut editor, question, revision, lines)
         .DesktopFailed { problem } => editor.message = move problem
-        // Nobody asks for one yet.
-        .FolderRead { .. } => {}
+        .FolderRead { path, entries, .. } => {
+            take_tree_folder(mut editor, path, entries)
+            handle_waiting(mut editor)
+        }
         .StepsChecked { question, details, problem } => show_checked_steps(mut editor, question, details, problem)
         .StepsDone { question, trashed, problem } => finish_changes(mut editor, question, trashed, problem)
         .JobWrote { job, lines } => editor.job_lines.push(JobLines { job, lines })

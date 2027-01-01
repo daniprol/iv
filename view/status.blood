@@ -30,6 +30,7 @@ pub fn status_line(editor: iv.Editor, window: iv.Window, column_width: f64, meas
     let width = window.columns.to_f64() * column_width
     let file = if buffer.path is .Some(path) { editor.shown_path(path) } else { "[no name]" }
     let name = without_hidden(editor.page_name(buffer.id) ?? file)
+    if window.is_tree { return tree_status(editor, window, column_width, measure) }
     let mark = (if buffer.loading { " [loading]" } else if buffer.is_changed() { " [+]" } else { "" }).clone()
     let is_active = editor.windows[editor.active].id == window.id
     if is_active && editor.vim.recording is .Some(register) { mark.push(" [recording @$register]") }
@@ -165,7 +166,11 @@ priv fn mode_name(state: vim.State) -> str {
         .VisualLine => "V-LINE"
         .VisualBlock => "V-BLOCK"
         .OperatorPending => "PENDING"
-        .CommandLine => if state.command_line.kind == .Command { "COMMAND" } else { "SEARCH" }
+        .CommandLine => match state.command_line.kind {
+            .Command => "COMMAND"
+            .Search | .SearchBack => "SEARCH"
+            .Name => "NAME"
+        }
     }
 }
 
@@ -184,10 +189,18 @@ pub struct LastLine {
 /// is in a box, and not here.
 pub fn last_line(editor: iv.Editor, column_width: f64, measure: str -> f64) -> LastLine {
     let width = editor.columns.to_f64() * column_width
+    if editor.name_hint() is .Some(hint) {
+        return LastLine { text: start_of(hint.text, width, measure), tone: if hint.is_problem { .Problem } else { .Plain } }
+    }
     if editor.vim.mode == .CommandLine {
         let typed = typed_line(editor.vim.command_line, width, column_width, measure)
         add_aside(mut typed, match_count_text(editor.vim.search), width, column_width, measure)
         return typed
+    }
+    if editor.message.is_empty() && !editor.about_tree().is_empty() {
+        let line = LastLine { text: start_of(editor.about_tree(), width, measure) }
+        add_aside(mut line, aside_text(editor), width, column_width, measure)
+        return line
     }
     let fits = editor.message.lines().len() <= 1 && measure(without_hidden(editor.message)) <= width
     let line = LastLine { text: if fits { start_of(editor.message, width, measure) } else { "" } }

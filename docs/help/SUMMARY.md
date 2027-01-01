@@ -11,6 +11,7 @@
 ## Files and text
 
 - [Opening and saving files](guides/files.md)
+- [Files in a tree](guides/file-tree.md)
 - [Searching](guides/search.md)
 - [Replacing text](guides/replace.md)
 - [Changing many lines at once](guides/many-lines.md)

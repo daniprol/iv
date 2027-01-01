@@ -4,7 +4,12 @@
 namespace vim
 
 @derive(Copy, Eq, Show)
-pub enum LineKind { Command, Search, SearchBack }
+pub enum LineKind {
+    Command, Search, SearchBack
+    /// A name that somebody types where it will stand, and not at the bottom of the screen. Vim only knows the keys for it: whoever has
+    /// called `open_name` also takes the name, when Enter comes.
+    Name
+}
 
 /// What stands in front of the line.
 pub fn LineKind.prompt(kind: LineKind) -> str {
@@ -12,8 +17,11 @@ pub fn LineKind.prompt(kind: LineKind) -> str {
         .Command => ":"
         .Search => "/"
         .SearchBack => "?"
+        .Name => ""
     }
 }
+
+priv fn is_pattern(kind: LineKind) -> bool { kind is .Search | .SearchBack }
 
 pub struct CommandLine {
     pub kind: LineKind = LineKind.Command
@@ -51,6 +59,19 @@ pub fn State.mode_of_text(state: State) -> Mode { if state.mode == .CommandLine 
 pub fn State.open_command_line(mut state: State, start: str) {
     state.command_line = CommandLine { text: start.clone(), cursor: start.len() }
     state.mode = .CommandLine
+}
+
+/// Opens the line for a name, with `start` in it already, and the cursor at a byte of it.
+pub fn State.open_name(mut state: State, start: str, cursor: u64) {
+    state.command_line = CommandLine { kind: .Name, text: start.clone(), cursor, mode_before: state.mode }
+    state.mode = .CommandLine
+}
+
+/// Answers the name as it is now, and goes back to the text.
+pub fn State.take_name(mut state: State) -> str {
+    let line = std.mem.replace(mut state.command_line, CommandLine {})
+    state.mode = line.mode_before
+    line.text.clone()
 }
 
 /// A count becomes a range of lines.
@@ -101,7 +122,7 @@ priv fn press_in_command_line(mut state: State, key: Key, mut buffer: edit.Buffe
         }
         "<C-g>" => show_next_match(mut state, buffer, true)
         "<C-t>" => show_next_match(mut state, buffer, false)
-        "<C-l>" if state.command_line.kind != .Command => add_from_match(mut state, buffer)
+        "<C-l>" if is_pattern(state.command_line.kind) => add_from_match(mut state, buffer)
         _ => change_line(mut state, buffer, keys)
     }
     if outcome == .Done { show_first_match(mut state, buffer) }
@@ -129,6 +150,7 @@ priv fn finish_line(mut state: State, mut buffer: edit.Buffer) -> Outcome {
     let line = close_line(mut state, buffer)
     // Only what people type themselves is worth finding again, and not what `:norm` types.
     if state.lines_at_work == 0 { state.history.add(line.kind, line.text) }
+    if line.kind == .Name { return .Done }
     let .Some(waiting) = line.waiting else {
         if !line.text.is_empty() && state.lines_at_work == 0 { state.last_command = .Some(line.text.clone()) }
         return run_commands(mut state, mut buffer, line.text)
