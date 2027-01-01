@@ -1,0 +1,99 @@
+/// What a search remembers while it follows the steps of a pattern.
+///
+/// Where a pattern can go on in several ways, we take the first one and put the others on a pile. When we are stuck, we take
+/// the last one from the pile. So a match can be as long as the text, and no function has to call itself for each character.
+namespace patterns
+
+priv struct Progress {
+    ways: Vec<Way> = []
+    /// Positions that the pattern wrote down: see `group_slot`.
+    slots: Vec<Option<u64>> = []
+    /// How much work it was so far, and when to give up.
+    steps: u64 = 0
+    limit: u64 = PATIENCE
+    gave_up: bool = false
+    /// How many parts like `\@=` we are in.
+    looks: u64 = 0
+    /// Whether anything depended on what comes after the end of the chunk.
+    reached_end: bool = false
+    seen: Seen
+    ruler: Ruler = Ruler {}
+}
+
+/// Another way to go on.
+@derive(Copy)
+priv enum Way {
+    Go { step: u64, at: u64 }
+    /// A `Many` tries again with fewer characters than up to `high`, and at least up to `low`. It took all up to `top`.
+    Fewer { step: u64, low: u64, high: u64, top: u64 }
+    /// A `Many` takes one more character at `at`, if it may have any more.
+    More { step: u64, at: u64, left: u64 }
+    /// No way, but something to put back before we take an earlier one.
+    Slot { slot: u64, old: Option<u64> }
+}
+
+/// Where to go on.
+@derive(Copy)
+priv struct Here { step: u64, at: u64 }
+
+/// How many steps a search may take at one place, about 50 ms. Only patterns like `\(a*\)*\1b` need as many.
+priv const PATIENCE: u64 = 5_000_000
+
+/// How many steps it gets back for each byte that it goes on, so a search can take up to 10 µs for each byte.
+priv const PATIENCE_PER_BYTE: u64 = 1_000
+
+/// How many ways can be on the pile. They are 80 MB then.
+priv const MOST_WAYS: u64 = 2_000_000
+
+pub fn Progress.new(facts: Facts) -> Progress { Progress { slots: Vec.filled(facts.slots, .None), seen: Seen.new(facts) } }
+
+/// Forgets everything that is about one place or one text.
+pub fn Progress.start_over(mut progress: Progress) {
+    progress.undo(0)
+    progress.steps = 0
+    progress.limit = PATIENCE
+    progress.gave_up = false
+    progress.seen.clear()
+    progress.ruler = Ruler {}
+}
+
+/// Counts some work. Answers whether we may go on.
+@inline
+pub fn Progress.may_go_on(mut progress: Progress, work: u64) -> bool {
+    progress.steps += work
+    if progress.steps <= progress.limit && progress.ways.len() <= MOST_WAYS { return true }
+    progress.gave_up = true
+    false
+}
+
+/// Says that the search goes on `bytes` later. That much text may cost some more work.
+pub fn Progress.went_on(mut progress: Progress, bytes: u64, chunk: Chunk) {
+    // `\_.*END` goes through all of a text and back again, so a large chunk needs more.
+    let most = progress.steps + PATIENCE + chunk.text.len() * 4
+    progress.limit = std.num.min(progress.limit + bytes * PATIENCE_PER_BYTE, most)
+}
+
+pub fn Progress.keep(mut progress: Progress, slot: u64, position: Option<u64>) {
+    progress.ways.push(.Slot { slot, old: progress.slots[slot] })
+    progress.slots[slot] = position
+}
+
+/// Takes ways from the pile until there are only `count`, and puts all slots back.
+pub fn Progress.undo(mut progress: Progress, count: u64) {
+    while progress.ways.len() > count {
+        let last = progress.ways.len() - 1
+        if progress.ways[last] is .Slot { slot, old } { progress.slots[slot] = old }
+        progress.ways.truncate(last)
+    }
+}
+
+/// Takes the ways after the first `count` from the pile, but remembers how to put the slots back.
+pub fn Progress.settle(mut progress: Progress, count: u64) {
+    let kept = count
+    for i in count..progress.ways.len() {
+        if !(progress.ways[i] is .Slot { .. }) { continue }
+        progress.ways[kept] = progress.ways[i]
+        kept += 1
+    }
+    progress.ways.truncate(kept)
+}

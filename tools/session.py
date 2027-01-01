@@ -14,12 +14,14 @@ from screen import Screen
 
 class Session:
     """One running editor. `folder` is where it starts, its home folder, and the one with settings, `iv/init.lua`. So no
-    test sees or changes the real ones."""
+    test sees or changes the real ones. `name` is what the terminal calls itself, and `cell` is how many pixels a cell has,
+    its width and its height."""
 
-    def __init__(self, program, arguments, folder, rows=24, columns=80):
+    def __init__(self, program, arguments, folder, rows=24, columns=80, name="", cell=(0, 0)):
         if not os.access(program, os.X_OK):
             raise FileNotFoundError(f"There is no program {program}.")
-        self.screen = Screen(rows, columns)
+        self.screen = Screen(rows, columns, name)
+        self.cell = cell
         # When the program last wrote something. After a `wait_for`, that is when the text was there.
         self.drawn = None
         # What the program used. Known after `exit_code`.
@@ -27,7 +29,7 @@ class Session:
         # The last things that the program wrote, with all codes. If it crashed, this says why.
         self.last_output = b""
         self._exit = None
-        size = struct.pack("HHHH", rows, columns, 0, 0)
+        size = self._size()
         # Only these, so that the program behaves the same on everybody's computer.
         environment = {
             "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TERM": "xterm-256color",
@@ -50,7 +52,11 @@ class Session:
     def resize(self, rows, columns):
         self.screen.resize(rows, columns)
         # The system tells the program about it.
-        fcntl.ioctl(self.terminal, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+        fcntl.ioctl(self.terminal, termios.TIOCSWINSZ, self._size())
+
+    def _size(self):
+        rows, columns = self.screen.rows, self.screen.columns
+        return struct.pack("HHHH", rows, columns, columns * self.cell[0], rows * self.cell[1])
 
     def signal(self, number):
         os.kill(self.process, number)

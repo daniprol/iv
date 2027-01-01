@@ -1,0 +1,170 @@
+/// Reads a pattern, from the large parts to the small ones: what `\|` separates, then `\&`, then one atom after the other.
+/// An atom is the smallest part that `*` can repeat.
+namespace patterns
+
+priv struct Tree { node: Node, ignores_case: bool, ignores_marks: bool }
+
+/// So many brackets inside each other are a mistake, and could take more memory than a function call has.
+priv const MAX_DEPTH: u64 = 50
+
+priv fn read(written: str, options: Options) -> Tree fails { Problem } {
+    let reader = Reader { written: written.clone(), last_replacement: options.last_replacement.clone() }
+    // Which of Vim's two engines to use. We have only one.
+    if reader.takes_text("\\%#=") {
+        if !(reader.byte() is '0' | '1' | '2') { fail problem("After `\\%#=` comes 0, 1 or 2.") }
+        reader.at += 1
+    }
+    let node = reader.choice()?
+    if reader.at < written.len() { fail problem("`${closing(reader)}` closes nothing. To find a bracket, write `${plain_closing(reader)}`.") }
+    let by_options = options.ignorecase && !(options.smartcase && reader.has_upper)
+    Tree { node, ignores_case: reader.ignores_case ?? by_options, ignores_marks: reader.ignores_marks }
+}
+
+/// Parts with `\|` between them.
+pub fn Reader.choice(mut reader: Reader) -> Node fails { Problem } {
+    if reader.depth > MAX_DEPTH { fail problem("There are more than $MAX_DEPTH brackets inside each other.") }
+    let nodes: Vec<Node> = [reader.both()?]
+    while reader.takes('|') { nodes.push(reader.both()?) }
+    if nodes.len() == 1 { nodes.pop() ?? .Sequence { nodes: [] } } else { .Choice { nodes } }
+}
+
+/// Parts with `\&` between them. All have to match at the same place, and the last one is the match.
+pub fn Reader.both(mut reader: Reader) -> Node fails { Problem } {
+    let nodes: Vec<Node> = []
+    while true {
+        let node = reader.sequence()?
+        if !reader.takes('&') {
+            nodes.push(node)
+            break
+        }
+        nodes.push(.LookAhead { node: node, wanted: true })
+    }
+    if nodes.len() == 1 { nodes.pop() ?? .Sequence { nodes: [] } } else { .Sequence { nodes } }
+}
+
+pub fn Reader.sequence(mut reader: Reader) -> Node fails { Problem } {
+    reader.at_start = true
+    let nodes: Vec<Node> = []
+    while true {
+        reader.skip_settings()
+        if reader.takes_any_marks() {
+            ignore_marks_of_last(mut nodes)
+            continue
+        }
+        match reader.token().kind {
+            .End => break
+            .Key { key } if key is '|' | '&' | ')' => break
+            .Key { key } if key is '*' | '+' | '=' | '?' | '{' | '@' => nodes.push(reader.star_at_start()?)
+            .Key { key } if key == '^' => nodes.push(reader.caret()?)
+            .Key { .. } | .Plain { .. } => {
+                let start = reader.at
+                let node = reader.atom()?
+                let is_line = node is .At { place: .Line { .. } }
+                nodes.push(reader.repeat(node)?)
+                // After these, `^` can still be the start of a line.
+                reader.at_start = is_line || reader.written_since(start) == "\\n"
+            }
+        }
+    }
+    .Sequence { nodes }
+}
+
+/// At the start, `*` is a plain star if it's written without a backslash. The others need something to repeat.
+pub fn Reader.star_at_start(mut reader: Reader) -> Node fails { Problem } {
+    let start = reader.at
+    if reader.byte() == '*' && reader.at_start {
+        reader.at += 1
+        reader.at_start = false
+        return reader.repeat(one_character('*'))?
+    }
+    reader.at = reader.token().end
+    fail problem("`${reader.written_since(start)}` has nothing before it that it could repeat.")
+}
+
+/// `^` is the start of a line, or a plain character when something stands before it. After `\v` and `\V`, it's always
+/// the first.
+pub fn Reader.caret(mut reader: Reader) -> Node fails { Problem } {
+    let _ = reader.takes('^')
+    let is_line_start = reader.at_start || reader.magic is .Very | .Least
+    // `^*` finds a star at the start of a line, so the star has to be read as if it was at the start.
+    let before_star = reader.byte() == '*' && reader.token().kind is .Key { .. }
+    reader.at_start = is_line_start && before_star
+    if !is_line_start { return reader.repeat(one_character('^'))? }
+    if before_star { .At { place: .LineStart } } else { reader.repeat(.At { place: .LineStart })? }
+}
+
+/// Puts the `*` that follows an atom around it, if there is one.
+pub fn Reader.repeat(mut reader: Reader, move node: Node) -> Node fails { Problem } {
+    let start = reader.at
+    if !reader.is_at_repeat() { return node }
+    if node is .SetStart | .SetEnd { fail problem("`\\zs` and `\\ze` can't be repeated.") }
+    let repeated = reader.repeated(move node)?
+    if reader.is_at_repeat() {
+        reader.at = reader.token().end
+        fail problem("`${reader.written_since(start)}` repeats something twice. Put the first part in `\\%(` and `\\)`.")
+    }
+    repeated
+}
+
+pub fn Reader.is_at_repeat(reader: Reader) -> bool { reader.token().kind is .Key { key: '*' | '+' | '=' | '?' | '{' | '@' } }
+
+pub fn Reader.repeated(mut reader: Reader, move node: Node) -> Node fails { Problem } {
+    if reader.takes('*') { return .Repeat { node, least: 0, most: .None, greedy: true } }
+    if reader.takes('+') { return .Repeat { node, least: 1, most: .None, greedy: true } }
+    if reader.takes('=') || reader.takes('?') { return .Repeat { node, least: 0, most: .Some(1), greedy: true } }
+    if reader.takes('{') { return reader.counted(move node)? }
+    let _ = reader.takes('@')
+    reader.look(move node)?
+}
+
+/// The rest of `\{2,3}`. With `-` after the bracket, it takes as little as it can.
+pub fn Reader.counted(mut reader: Reader, move node: Node) -> Node fails { Problem } {
+    let greedy = !reader.takes_text("-")
+    let least = reader.number()
+    let has_comma = reader.takes_text(",")
+    let most = if has_comma { reader.number() } else { least }
+    let _ = reader.takes_text("\\")
+    if !reader.takes_text("}") { fail problem("After `\\{` come one or two numbers and a `}`, as in `\\{2}`, `\\{2,}` or `\\{2,5}`.") }
+    let least = least ?? 0
+    if most is .Some(limit) && limit < least { return .Repeat { node, least: limit, most: .Some(least), greedy } }
+    .Repeat { node, least, most, greedy }
+}
+
+/// The rest of `\@=` and its relatives.
+pub fn Reader.look(mut reader: Reader, move node: Node) -> Node fails { Problem } {
+    let bytes = reader.number()
+    if reader.takes_text("=") { return .LookAhead { node, wanted: true } }
+    if reader.takes_text("!") { return .LookAhead { node, wanted: false } }
+    if reader.takes_text(">") { return .Once { node } }
+    // No limit, as if it wasn't there.
+    let bytes: Option<u64> = if bytes == .Some(0) { .None } else { bytes }
+    if reader.takes_text("<=") { return .LookBehind { node, wanted: true, bytes } }
+    if reader.takes_text("<!") { return .LookBehind { node, wanted: false, bytes } }
+    fail problem("After `\\@` comes one of `=`, `!`, `>`, `<=` and `<!`.")
+}
+
+/// `\%C`: the character before it matches with and without accents.
+pub fn Reader.takes_any_marks(mut reader: Reader) -> bool {
+    let before = reader.at
+    if reader.takes('%') && reader.takes_text("C") { return true }
+    reader.at = before
+    false
+}
+
+priv fn ignore_marks_of_last(mut nodes: Vec<Node>) {
+    let .Ok(last) = try nodes.pop() else { return }
+    if last is .One { one: .Character { code, rest, .. } } {
+        nodes.push(.One { one: .Character { code, rest: rest.clone(), ignores_marks: true } })
+    } else {
+        nodes.push(last)
+    }
+}
+
+priv fn problem(message: str) -> Problem { Problem { message: message.clone() } }
+
+/// How the bracket that closes a group is written here, and how one that is only a character.
+priv fn closing(reader: Reader) -> str { if reader.magic == .Very { ")" } else { "\\)" }.clone() }
+
+priv fn plain_closing(reader: Reader) -> str { if reader.magic == .Very { "\\)" } else { ")" }.clone() }
+
+priv fn one_character(code: u32) -> Node { .One { one: .Character { code, rest: [], ignores_marks: false } } }

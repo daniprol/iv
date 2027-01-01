@@ -1,0 +1,164 @@
+/// A text with places to fill in, which a completion has just added: `Tab` goes to the next one.
+///
+/// What stands in such a place already is selected, and a letter takes the place of it. The same name can be in several places. Then
+/// each gets a cursor, so what somebody types appears everywhere.
+namespace iv
+
+/// A place of a stop: from byte `start` up to `end`. `stop` counts from 0, without gaps. People leave the snippet at the last one.
+@derive(Copy, Eq, Show)
+pub struct SnippetPlace { pub stop: u64, pub start: u64, pub end: u64 }
+
+priv struct Snippet {
+    buffer: u64
+    /// The text that the places are for.
+    revision: u64
+    places: Vec<SnippetPlace>
+    /// The stop where somebody is now.
+    stop: u64 = 0
+}
+
+priv fn Snippet.last_stop(snippet: Snippet) -> u64 {
+    let last: u64 = 0
+    for place in snippet.places { last = std.num.max(last, place.stop) }
+    last
+}
+
+/// Puts a completion with places in the text, instead of what is between `start` and the cursor, and goes to the first place.
+priv fn type_snippet(mut editor: Editor, start: u64, item: Completion) {
+    follow_snippet(mut editor)
+    let (added, places) = fitted(editor, start, item)
+    type_instead(mut editor, start, added)
+    let Window { buffer, selections, .. } = editor.windows[editor.active]
+    // The other cursors have the text too, but they may not be able to follow.
+    if selections.all.len() > 1 { return }
+    let first = selections.head() - added.len()
+    for place in mut places {
+        place.start += first
+        place.end += first
+    }
+    let snippet = Snippet { buffer, revision: editor.buffers[editor.current()].revision, places }
+    editor.snippet = .Some(if editor.snippet is .Some(outer) { inside_of(outer, snippet, editor.buffers[editor.current()]) } else { snippet })
+    go_to_stop(mut editor, if editor.snippet is .Some(now) { now.stop } else { 0 })
+    if editor.options.completion && !typing_help(editor, buffer).parameter_starts.is_empty() { ask_for_parameters(mut editor, false) }
+}
+
+/// The text with the indentation of its line, and with spaces if this text has no tabs.
+priv fn fitted(editor: Editor, start: u64, item: Completion) -> (str, Vec<SnippetPlace>) {
+    let Options { vim: vim.Options { expandtab, tabstop, shiftwidth, .. }, .. } = editor.options
+    let text = editor.buffers[editor.current()].text
+    let line_start = text.line_start(text.line_at(start))
+    let blanks = line_start
+    while blanks < start && text.byte(blanks) is ' ' | '\t' { blanks += 1 }
+    let indent = text.slice(line_start, blanks)
+    let tab = if expandtab { " ".repeat(if shiftwidth == 0 { tabstop } else { shiftwidth }) } else { "\t" }
+    let changes: Vec<edit.Change> = []
+    for at in 0..item.added.len() {
+        let byte = item.added.byte(at)
+        if byte == '\t' && expandtab { changes.push(edit.Change { start: at, end: at + 1, added: tab.clone() }) }
+        if byte == '\n' && !indent.is_empty() { changes.push(edit.Change { start: at + 1, end: at + 1, added: indent.clone() }) }
+    }
+    let change = edit.Edit { changes }
+    let fitted = edit.Text.from_str(item.added)
+    let _ = fitted.apply(change)
+    let places = item.places.map { place =>
+        SnippetPlace { stop: place.stop, start: change.move_position(place.start, .After), end: change.move_position(place.end, .After) }
+    }
+    (fitted.to_str(), places)
+}
+
+/// Somebody has filled a place with another snippet. Its stops come first, and then those that are left.
+priv fn inside_of(outer: Snippet, inner: Snippet, buffer: edit.Buffer) -> Snippet {
+    let more = inner.last_stop()
+    let places: Vec<SnippetPlace> = []
+    for place in moved_places(outer, buffer) ?? [] {
+        if place.stop < outer.stop { places.push(place) }
+        if place.stop > outer.stop { places.push(SnippetPlace { stop: place.stop + more, ..place }) }
+    }
+    for place in inner.places { places.push(SnippetPlace { stop: place.stop + outer.stop, ..place }) }
+    Snippet { stop: outer.stop, places, ..inner }
+}
+
+/// Selects what is in the places of a stop, or puts the cursor there if nothing is.
+priv fn go_to_stop(mut editor: Editor, stop: u64) {
+    let .Some(snippet) = editor.snippet.clone() else { return }
+    let all: Vec<edit.Selection> = []
+    for place in snippet.places { if place.stop == stop { all.push(edit.Selection { anchor: place.start, head: place.end }) } }
+    let selections = edit.Selections { all }
+    selections.merge()
+    editor.windows[editor.active].selections = selections
+    editor.snippet = if stop < snippet.last_stop() { .Some(Snippet { stop, ..snippet }) } else { .None }
+}
+
+/// Keys that mean something else in a snippet. Answers false for all others.
+priv fn press_in_snippet(mut editor: Editor, key: vim.Key) -> bool {
+    if editor.vim.mode != .Insert || !editor.vim.pending.is_empty() { return false }
+    let name = key.written()
+    if editor.snippet is .Some(snippet) && is_in_snippet(editor, snippet) {
+        if name == "<Tab>" {
+            go_to_stop(mut editor, snippet.stop + 1)
+            return true
+        }
+        if name == "<S-Tab>" && snippet.stop > 0 {
+            go_to_stop(mut editor, snippet.stop - 1)
+            return true
+        }
+    }
+    if name is "<BS>" | "<Del>" | "<C-h>" | "<C-w>" | "<C-u>" { return clear_selected_place(mut editor) }
+    if key.character() is .Some(_) || name is "<CR>" | "<C-r>" {
+        let _ = clear_selected_place(mut editor)
+    } else {
+        keep_selected_place(mut editor)
+    }
+    false
+}
+
+/// Takes away what is selected, for what comes instead. Answers whether something was.
+priv fn clear_selected_place(mut editor: Editor) -> bool {
+    let selections = editor.windows[editor.active].selections
+    let selected = selections.all[selections.main]
+    if editor.vim.mode != .Insert || selected.is_cursor() { return false }
+    keep_selected_place(mut editor)
+    type_instead(mut editor, selected.start(), "")
+    true
+}
+
+/// The text stays, and isn't selected any more.
+priv fn keep_selected_place(mut editor: Editor) {
+    for selection in mut editor.windows[editor.active].selections.all { selection.anchor = selection.head }
+}
+
+priv fn is_in_snippet(editor: Editor, snippet: Snippet) -> bool {
+    let Window { buffer, selections, .. } = editor.windows[editor.active]
+    if buffer != snippet.buffer { return false }
+    let head = selections.head()
+    let (first, last) = (std.u64.MAX, 0u64)
+    for place in snippet.places {
+        first = std.num.min(first, place.start)
+        last = std.num.max(last, place.end)
+    }
+    first <= head && head <= last
+}
+
+/// Runs after each key and click. The places move along with what somebody types, until they leave the snippet.
+priv fn follow_snippet(mut editor: Editor) {
+    let .Some(snippet) = editor.snippet.clone() else { return }
+    editor.snippet = .None
+    let buffer = editor.buffers[editor.current()]
+    if editor.vim.mode != .Insert || buffer.id != snippet.buffer { return }
+    let .Some(places) = moved_places(snippet, buffer) else { return }
+    let now = Snippet { revision: buffer.revision, places, ..snippet }
+    if is_in_snippet(editor, now) { editor.snippet = .Some(now) }
+}
+
+/// Where the places are in the text of now. What somebody types at the border of two belongs to the one where they are.
+priv fn moved_places(snippet: Snippet, buffer: edit.Buffer) -> Option<Vec<SnippetPlace>> {
+    let all: Vec<SnippetPlace> = []
+    for place in snippet.places {
+        let side: edit.Side = if place.stop > snippet.stop { .After } else { .Before }
+        let end_side: edit.Side = if place.stop >= snippet.stop { .After } else { .Before }
+        let .Some(start) = buffer.position_now(place.start, snippet.revision, side) else { return .None }
+        let .Some(end) = buffer.position_now(place.end, snippet.revision, end_side) else { return .None }
+        all.push(SnippetPlace { stop: place.stop, start, end })
+    }
+    .Some(all)
+}
