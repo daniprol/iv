@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="art/banner.webp" alt="iv: an old computer with the letters iv on its screen, a bat asleep on top, and a drip that feeds it" width="100%">
+</p>
+
 # iv
 
 A modal text editor for the terminal and the desktop, inspired by Neovim. It is written in
