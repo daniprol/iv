@@ -9,7 +9,6 @@ What people from Vim and Neovim look for, and what to use instead. The plan for 
 |---|---|
 | Tab pages | Use [windows](windows.md), or [find an open file](picker.md) with `:pick buffers`. |
 | Terminal in iv | Press `Ctrl-Z` to go to your shell, and type `fg` to come back. |
-| Replacing with :s | Search with `/`, change the match with `cgn`, and press `.` for each one after it. See [Searching](search.md). |
 | Sessions | `:pick recent` goes back to a [project or a file](projects.md) that you had open. |
 | Spell checking | Nothing yet. |
 | Plugins of Neovim | They need the functions of `vim`, which iv doesn't have. See how to [write one for iv](lua-plugin.md). |

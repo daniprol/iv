@@ -1,0 +1,191 @@
+/// The commands for whole lines: `:d`, `:y`, `:pu`, `:m`, `:t`, `:j`, `:>`, marks, and undo.
+namespace vim
+
+priv fn delete_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let (register, lines) = register_and_count(typed, buffer)?
+    let area = area_of_lines(buffer.text, lines)
+    store_deleted(mut state.registers, register, content_of(buffer.text, area, state.options.tabstop), false)
+    delete_lines(mut state, mut buffer, area)
+    move_to_first_character(mut state, buffer, lines.first - 1)
+    .Done
+}
+
+priv fn yank_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let (register, lines) = register_and_count(typed, buffer)?
+    let area = area_of_lines(buffer.text, lines)
+    store_copied(mut state.registers, register, content_of(buffer.text, area, state.options.tabstop))
+    mark_range(mut buffer, area.start, area.end, false)
+    .Done
+}
+
+priv fn put_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let name = typed.text.trim().clone()
+    if !name.is_empty() && !is_one_character(name) { fail unexpected(name) }
+    let content = read_register(state.registers, if name.is_empty() { "\"" } else { name }) ?? { fail CommandProblem { message: "There is nothing in that register." } }
+    let line = if typed.force { std.num.max(typed.lines.last, 1) - 1 } else { typed.lines.last }
+    insert_lines(mut state, mut buffer, line, content.text)
+    let added = std.text.count(content.text, "\n") + 1
+    move_cursor(mut state, buffer, first_not_blank(buffer.text, line + added - 1))
+    .Done
+}
+
+/// Deletes the lines in one place and adds them in the other, both in one edit. So everything between stays where it is.
+priv fn move_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let LineRange { first, last } = typed.lines
+    let target = read_target(mut state, buffer, typed.text)?
+    if target >= first && target < last { fail CommandProblem { message: "Lines can't move into themselves." } }
+    let size = last - first + 1
+    let new_first = if target < first { target + 1 } else { target + 1 - size }
+    if new_first != first {
+        let text = buffer.text
+        let start = text.line_start(first - 1)
+        let content = text.slice(start, text.line_end(last - 1))
+        let marks = buffer.marks.list("").filter({ mark => is_one_character(mark.0) && mark.1 >= start && mark.1 <= start + content.len() }).map { mark => mark.clone() }
+        let changes: Vec<edit.Change> = if target < first {
+            [edit.Change { start: text.line_start(target), end: text.line_start(target), added: "$content\n" }
+             edit.Change { start: start - 1, end: text.line_end(last - 1), added: "" }]
+        } else {
+            [edit.Change { start, end: text.line_start(last), added: "" }, added_below(text, target, content)]
+        }
+        apply(mut state, mut buffer, edit.Edit { changes })
+        let new_start = buffer.text.line_start(new_first - 1)
+        for (name, place) in marks { buffer.marks.set(name, new_start + place - start) }
+        touch(mut state, new_start, new_start + content.len() + 1)
+    }
+    move_to_first_character(mut state, buffer, new_first + size - 2)
+    .Done
+}
+
+priv fn copy_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let LineRange { first, last } = typed.lines
+    let target = read_target(mut state, buffer, typed.text)?
+    let content = buffer.text.slice(buffer.text.line_start(first - 1), buffer.text.line_end(last - 1))
+    apply(mut state, mut buffer, edit.Edit { changes: [added_below(buffer.text, target, content)] })
+    let start = buffer.text.line_start(target)
+    touch(mut state, start, start + content.len() + 1)
+    move_to_first_character(mut state, buffer, target + last - first)
+    .Done
+}
+
+/// The line that `:m` and `:t` put lines below. It can be 0.
+priv fn read_target(mut state: State, buffer: edit.Buffer, text: str) -> u64 fails { CommandProblem } {
+    let here = buffer.text.line_at(cursor(state)).to_i64() + 1
+    let reader = AddressReader { line: text.clone(), at: 0, here }
+    let target = read_address(mut reader, mut state, buffer)? ?? { fail CommandProblem { message: "Say below which line, such as 3 or $." } }
+    if !text[reader.at..text.len()].trim().is_empty() { fail unexpected(text[reader.at..text.len()]) }
+    let last = shown_lines(buffer.text)
+    if target < 0 || target > last.to_i64() { fail CommandProblem { message: "The text has only $last lines." } }
+    target.to_u64()
+}
+
+/// Adds lines below line `target`, or at the start of the text for 0.
+priv fn added_below(text: edit.Text, target: u64, content: str) -> edit.Change {
+    if target == 0 { return edit.Change { start: 0, end: 0, added: "$content\n" } }
+    let end = text.line_end(target - 1)
+    edit.Change { start: end, end, added: "\n$content" }
+}
+
+priv fn join_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let lines = with_count(typed.lines, typed.text, buffer)?
+    let last_line = shown_lines(buffer.text)
+    // One line alone means itself and the next one.
+    if lines.first == lines.last && typed.given < 2 { lines.last = std.num.min(lines.first + 1, last_line) }
+    if lines.first == lines.last { return if typed.given == 2 { .Done } else { .Failed } }
+    join_lines(mut state, mut buffer, lines.first - 1, lines.last - 1, !typed.force)
+    move_to_first_character(mut state, buffer, lines.first - 1)
+    .Done
+}
+
+priv fn shift_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let lines = with_count(typed.lines, typed.text, buffer)?
+    let times = typed.name.len()
+    shift_lines(mut state, mut buffer, lines.first - 1, lines.last - 1, times, typed.name.starts_with(">"))
+    move_to_first_character(mut state, buffer, lines.last - 1)
+    .Done
+}
+
+priv fn mark_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let name = typed.text.trim().clone()
+    if name.is_empty() || !is_one_character(name) { fail CommandProblem { message: "Say which mark, such as :mark a" } }
+    set_mark_at(mut state, mut buffer, name, buffer.text.line_start(typed.lines.last - 1))
+}
+
+priv fn delete_marks_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let names = typed.text.trim().clone()
+    if typed.force { names = "a-z" }
+    if names.is_empty() { fail CommandProblem { message: "Say which marks, such as :delmarks a-d" } }
+    let at: u64 = 0
+    while at < names.len() {
+        let name = character_at(names, at)
+        at += name.len()
+        // All marks have a name of one byte.
+        if name == " " || name.len() > 1 { continue }
+        let last = name.byte(0)
+        if byte_at(names, at) == '-' && at + 1 < names.len() {
+            last = names.byte(at + 1)
+            at += 2
+        }
+        for byte in name.byte(0)..=last {
+            let single = std.text.from_scalar(byte.to_u32())
+            if !is_file_mark(single) || state.file_marks.get_cloned(single) == .Some(buffer.id) { buffer.marks.remove(mark_name(single)) }
+        }
+    }
+    .Done
+}
+
+priv fn undo_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    stop_before_undo(mut state, buffer)
+    if typed.text.trim().is_empty() && typed.given == 0 { return go_over_steps(mut state, mut buffer, 1) { mut buffer => buffer.undo() } }
+    let step = if typed.given > 0 { typed.lines.last } else { read_count(typed.text)? }
+    if step > buffer.last_step() { fail CommandProblem { message: "There are only ${buffer.last_step()} changes." } }
+    // It is there already, and that is no mistake.
+    if step == buffer.step() { return .Done }
+    go_over_steps(mut state, mut buffer, 1) { mut buffer => buffer.go_to_step(step) }
+}
+
+priv fn redo_command(mut state: State, mut buffer: edit.Buffer) -> Outcome {
+    stop_before_undo(mut state, buffer)
+    go_over_steps(mut state, mut buffer, 1) { mut buffer => buffer.redo() }
+}
+
+/// A key such as Cmd-Z can come while something is selected, or in the middle of `2d`. Nothing of that makes sense in another text.
+priv fn stop_before_undo(mut state: State, buffer: edit.Buffer) {
+    state.pending.clear()
+    if state.mode == .OperatorPending { state.mode = .Normal }
+    if state.mode.is_visual() { leave_visual(mut state, buffer) }
+}
+
+/// Reads what can follow `:d` and `:y`: a register, a count, or both.
+priv fn register_and_count(typed: TypedCommand, buffer: edit.Buffer) -> (Option<str>, LineRange) fails { CommandProblem } {
+    let text = typed.text.trim().clone()
+    if text.is_empty() || std.text.is_ascii_digit(text.byte(0)) { return (.None, with_count(typed.lines, text, buffer)?) }
+    let name = character_at(text, 0)
+    let rest = text[name.len()..text.len()].clone()
+    // `:deletes` is not `:d` with the register `e`.
+    if !rest.is_empty() && !(rest.byte(0) == ' ' || std.text.is_ascii_digit(rest.byte(0))) { fail unexpected(text) }
+    (.Some(name), with_count(typed.lines, rest, buffer)?)
+}
+
+/// With a count, a command works on that many lines, from the last one of its range on.
+priv fn with_count(lines: LineRange, text: str, buffer: edit.Buffer) -> LineRange fails { CommandProblem } {
+    if text.trim().is_empty() { return lines }
+    let count = read_count(text)?
+    if count == 0 { fail CommandProblem { message: "The count has to be 1 or more." } }
+    LineRange { first: lines.last, last: std.num.min(lines.last + count - 1, shown_lines(buffer.text)) }
+}
+
+priv fn read_count(text: str) -> u64 fails { CommandProblem } {
+    let digits = text.trim().clone()
+    if digits.is_empty() || std.text.skip_bytes(digits, 0, { byte => std.text.is_ascii_digit(byte) }) < digits.len() { fail unexpected(text) }
+    std.num.min(std.num.parse_u64(digits) ?? LARGEST_COUNT, LARGEST_COUNT)
+}
+
+priv fn unexpected(text: str) -> CommandProblem { CommandProblem { message: "This doesn't belong here: ${text.trim()}" } }
+
+priv fn area_of_lines(text: edit.Text, lines: LineRange) -> Area {
+    whole_lines(text, text.line_start(lines.first - 1), text.line_start(lines.last - 1))
+}
+
+priv fn move_to_first_character(mut state: State, buffer: edit.Buffer, line: u64) {
+    move_cursor(mut state, buffer, first_not_blank(buffer.text, std.num.min(line, shown_lines(buffer.text) - 1)))
+}

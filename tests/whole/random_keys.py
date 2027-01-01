@@ -30,6 +30,10 @@ CTRL = "abdefghjklnoprtuvwxy"
 NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1bOP"]
 SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
 # No `:` among the letters: a random command could write files or start programs.
+LINE_COMMANDS = [
+    ":%s/e/\\r/g\r", ":%s/\\w\\+/<&>/gc\r", ":.,+3d\r", ":g/l/t.\r", ":v/x/m0\r", ":%norm A;\r", ":%sort u\r", ":2;+2j\r", ":%>\r",
+    ":g/^$/d\r", ":%s/\\n//\r", ":pu\r", ":u\r", ":$\r", "&", "g&", ":.,$retab! 3\r", ":e a.txt | 3d\r",
+]
 COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r"]
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]
 
@@ -53,6 +57,8 @@ def random_key(choose):
         return chr(ord(choose.choice(CTRL)) - ord("a") + 1)
     if kind < 0.97:
         return ESCAPE + choose.choice(SEARCHES)
+    if kind < 0.98:
+        return ESCAPE + choose.choice(LINE_COMMANDS)
     return ESCAPE + choose.choice(COMMANDS)
 
 

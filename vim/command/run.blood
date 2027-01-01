@@ -1,0 +1,137 @@
+/// Runs what people type after `:`, such as `2,4d | s/a/b/`: reads one command after the other, and does it.
+namespace vim
+
+/// Does what the line says, as if somebody had typed it after `:`. The outcome `Run` has the rest of a line that starts
+/// with a command that Vim doesn't know.
+pub fn State.run_line(mut state: State, line: str, mut buffer: edit.Buffer, mut selections: edit.Selections) -> Outcome {
+    std.mem.swap(mut state.cursors, mut selections)
+    let outcome = run_commands(mut state, mut buffer, line)
+    finish_press(mut state, mut buffer)
+    if !state.is_typing() { buffer.end_step() }
+    std.mem.swap(mut state.cursors, mut selections)
+    outcome
+}
+
+/// The same, while a key is at work.
+priv fn run_commands(mut state: State, mut buffer: edit.Buffer, line: str) -> Outcome {
+    if state.lines_at_work >= MAX_LINES_AT_WORK {
+        tell_problem(mut state, "This command runs itself again and again.")
+        return .Failed
+    }
+    state.current = state.cursors.main
+    // Undo puts the cursor where it is now.
+    if state.lines_at_work == 0 && !state.is_typing() { buffer.begin_step(state.cursors) }
+    state.lines_at_work += 1
+    let waiting_before = state.waiting_lines.len()
+    let outcome = run_each(mut state, mut buffer, line) catch {
+        CommandProblem { message } => {
+            tell_problem(mut state, message)
+            Outcome.Failed
+        }
+    }
+    // After a problem, `:g` leaves the lines that it hasn't visited.
+    state.waiting_lines.truncate(waiting_before)
+    state.lines_at_work -= 1
+    outcome
+}
+
+/// `:norm` and `:g` run lines inside of lines. One that plays a macro with itself would never end.
+priv const MAX_LINES_AT_WORK: u64 = 50
+
+priv fn run_each(mut state: State, mut buffer: edit.Buffer, line: str) -> Outcome fails { CommandProblem } {
+    let rest = line.clone()
+    let outcome = Outcome.Done
+    while !rest.trim().is_empty() {
+        let range = read_range(mut state, buffer, rest)?
+        rest = rest[range.end..rest.len()].clone()
+        let name = name_at_start(rest)
+        if name.is_empty() {
+            if !(byte_at(rest, 0) is 0 | '|' | '"') { fail CommandProblem { message: "There is no command $rest" } }
+            if range.given > 0 { go_to_line(mut state, mut buffer, range.lines.last) }
+            rest = after_bar(rest, end_at_bar(rest))
+            continue
+        }
+        let command = line_command(name) ?? { return .Run { command: move rest, lines: if range.given > 0 { .Some(range.lines) } else { .None } } }
+        if problem_with_lines(range.lines, buffer.text) is .Some(message) { fail CommandProblem { message } }
+        let after_name = rest[name.len()..rest.len()].clone()
+        let force = after_name.starts_with("!")
+        if force { after_name = after_name[1..after_name.len()].clone() }
+        let end = match command.text_ends {
+            .AtBar => end_at_bar(after_name)
+            .AfterPattern => end_after_pattern(after_name)
+            .AfterReplacement => end_of_substitute(after_name)
+            .AtLineEnd => after_name.len()
+        }
+        let typed = TypedCommand { name, lines: lines_for(command, range, buffer), given: range.given, force, text: after_name[0..end].trim_start().clone() }
+        rest = after_bar(after_name, end)
+        // Somebody is typing another command, and a key such as Cmd-Z runs this one.
+        if state.mode == .CommandLine { return .Failed }
+        // All of a command happens at one cursor.
+        state.registers.cursor = 0
+        state.registers.cursors = 1
+        state.registers.command += 1
+        outcome = run_one(mut state, mut buffer, command, typed)?
+        // The next command belongs to what has just failed, or to another text.
+        if !(outcome is .Done | .Say { .. }) { return if rest.is_empty() { outcome } else { .Failed } }
+    }
+    outcome
+}
+
+/// The name that `line` starts with. Some names are signs, and after `k`, the name of a mark needs no blank.
+priv fn name_at_start(line: str) -> str {
+    let first = byte_at(line, 0)
+    let end = std.text.skip_bytes(line, 0) { byte => if first is '>' | '<' { byte == first } else { std.text.is_ascii_alpha(byte) } }
+    if first is '=' | '&' | '~' { return std.text.from_scalar(first.to_u32()) }
+    if end == 2 && first == 'k' { return "k" }
+    // `:sg` is `:s g`. Without a blank, only these flags are possible.
+    if first == 's' && end == std.text.skip_bytes(line, 1, { byte => byte is 'c' | 'g' | 'i' | 'I' | 'n' | 'r' }) { return "s" }
+    line[0..end].clone()
+}
+
+priv fn lines_for(command: LineCommand, range: TypedRange, buffer: edit.Buffer) -> LineRange {
+    if range.given == 0 && command.usual_lines == .All { return LineRange { first: 1, last: shown_lines(buffer.text) } }
+    if command.knows_line_0 { return range.lines }
+    LineRange { first: std.num.max(range.lines.first, 1), last: std.num.max(range.lines.last, 1) }
+}
+
+/// The text of a command that Vim doesn't know, and what comes after its `|`. To have a `|` in the text, write `\|`.
+pub fn split_at_bar(text: str) -> (str, str) {
+    let at: u64 = 0
+    while at < text.len() && text.byte(at) != '|' { at += if text.byte(at) == '\\' { 2 } else { 1 } }
+    let end = std.num.min(at, text.len())
+    (text[0..end].clone().replace("\\|", "|"), after_bar(text, end))
+}
+
+/// Where the text of most commands ends: at a `|` for the next command, or at a `"`, which starts a comment.
+priv fn end_at_bar(text: str) -> u64 {
+    let at: u64 = 0
+    while at < text.len() {
+        match text.byte(at) {
+            '|' | '"' => return at
+            // After these, the next character is an ordinary one.
+            '\\' | '\x16' => at += 2
+            _ => at += 1
+        }
+    }
+    text.len()
+}
+
+/// The same for `:sort n /a|b/`.
+priv fn end_after_pattern(text: str) -> u64 {
+    let start = std.text.skip_bytes(text, 0) { byte => byte is ' ' | '\t' || std.text.is_ascii_alpha(byte) }
+    if start == text.len() || text.byte(start) is '|' | '"' { return start }
+    let end = std.num.min(pattern_end(text, start + 1, text.byte(start)) + 1, text.len())
+    end + end_at_bar(text[end..text.len()])
+}
+
+/// What comes after the `|` at `end`. After a comment, nothing does.
+priv fn after_bar(line: str, end: u64) -> str {
+    if byte_at(line, end) == '|' { line[end + 1..line.len()].clone() } else { "" }
+}
+
+/// `:3`, and then Enter. It stays in the column.
+priv fn go_to_line(mut state: State, mut buffer: edit.Buffer, line: u64) {
+    let _ = add_jump_here(mut state, mut buffer)
+    let column = column_of(state, buffer.text)
+    move_to_line(mut state, buffer, std.num.max(line, 1) - 1, column)
+}

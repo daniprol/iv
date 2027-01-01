@@ -1,0 +1,117 @@
+/// Goes from line to line for `:g`, while its command changes the text.
+namespace vim
+
+/// Lines that a command still has to visit. `apply` takes them along with every change.
+priv struct WaitingLines {
+    /// Where the lines started when somebody last looked at all of them. The first `done` of them don't wait any more.
+    starts: Vec<Option<u64>>
+    done: u64 = 0
+    /// How far all of them have moved since then. Most changes are above the lines that wait, and then it is enough to
+    /// change this number.
+    added: u64 = 0
+    deleted: u64 = 0
+}
+
+/// Begins to visit lines: `while visit_next(mut state, buffer, visit) { .. }` has the cursor at the start of each one. `starts`
+/// is where they start. One that is gone by its turn is left out, and the others are found again wherever they are.
+priv fn visit_lines(mut state: State, starts: Vec<u64>) -> u64 {
+    state.waiting_lines.push(WaitingLines { starts: starts.map { start => .Some(start) } })
+    state.waiting_lines.len() - 1
+}
+
+/// Goes to the next line of a visit. Answers `false` if none is left.
+priv fn visit_next(mut state: State, buffer: edit.Buffer, visit: u64) -> bool {
+    let start = state.waiting_lines[visit].next() ?? buffer.text.len() + 1
+    // Undo can make the text shorter than it ever was.
+    if start > buffer.text.len() {
+        state.waiting_lines.truncate(visit)
+        return false
+    }
+    place_cursor(mut state, buffer.text.line_start(buffer.text.line_at(start)))
+    true
+}
+
+priv fn starts_of_lines(text: edit.Text, lines: LineRange) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for line in lines.first - 1..lines.last { all.push(text.line_start(line)) }
+    all
+}
+
+/// The start of the next line that is still there.
+priv fn WaitingLines.next(mut waiting: WaitingLines) -> Option<u64> {
+    while waiting.done < waiting.starts.len() {
+        waiting.done += 1
+        if waiting.starts[waiting.done - 1] is .Some(start) { return .Some(start + waiting.added - waiting.deleted) }
+    }
+    .None
+}
+
+/// Leaves out the lines that start between two places, both included. Joined lines are a part of another one from now on.
+/// For `follow`, an empty line that is joined looks the same as one that is deleted.
+priv fn forget_lines(mut waiting: WaitingLines, first: u64, last: u64) {
+    for index in waiting.done..waiting.starts.len() {
+        let start = (waiting.starts[index] ?? { continue }) + waiting.added - waiting.deleted
+        if start > last { break }
+        if start >= first { waiting.starts[index] = .None }
+    }
+}
+
+/// Takes the lines along with an edit. `text` is the text before it.
+priv fn follow(mut waiting: WaitingLines, text: edit.Text, change: edit.Edit) {
+    let first = waiting.first_start() ?? { return }
+    let last = waiting.last_start() ?? { return }
+    let is_between = change.changes.any { next => next.end >= first && next.start <= last }
+    if !is_between {
+        for next in change.changes {
+            if next.start > last { break }
+            waiting.added += next.added.len()
+            waiting.deleted += next.end - next.start
+        }
+        return
+    }
+    for index in waiting.done..waiting.starts.len() {
+        let start = waiting.starts[index] ?? { continue }
+        waiting.starts[index] = line_start_after(text, change, start + waiting.added - waiting.deleted)
+    }
+    waiting.added = 0
+    waiting.deleted = 0
+}
+
+priv fn WaitingLines.first_start(waiting: WaitingLines) -> Option<u64> {
+    for index in waiting.done..waiting.starts.len() {
+        if waiting.starts[index] is .Some(start) { return .Some(start + waiting.added - waiting.deleted) }
+    }
+    .None
+}
+
+priv fn WaitingLines.last_start(waiting: WaitingLines) -> Option<u64> {
+    let index = waiting.starts.len()
+    while index > waiting.done {
+        index -= 1
+        if waiting.starts[index] is .Some(start) { return .Some(start + waiting.added - waiting.deleted) }
+    }
+    .None
+}
+
+/// Where the line that starts at `start` starts after an edit. Nothing if it is gone, or if it is a part of the line before it now.
+priv fn line_start_after(text: edit.Text, whole: edit.Edit, start: u64) -> Option<u64> {
+    let added: u64 = 0
+    let deleted: u64 = 0
+    for change in whole.changes {
+        if change.start > start { break }
+        let ends_line = change.added.ends_with("\n")
+        if change.start == start {
+            let is_deleted = change.added.is_empty() && change.end > text.line_end(text.line_at(start))
+            if is_deleted { return .None }
+            // Text that was added in the line leaves it where it is, and new lines move it down.
+            if change.end > start || !ends_line { break }
+        }
+        if change.start < start && change.end >= start {
+            let was_whole_lines = change.added.is_empty() && is_line_start(text, change.start)
+            if change.end > start || !(ends_line || was_whole_lines) { return .None }
+        }
+        added += change.added.len()
+        deleted += change.end - change.start
+    }
+    .Some(start + added - deleted)
+}

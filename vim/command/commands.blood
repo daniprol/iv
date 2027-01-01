@@ -1,0 +1,121 @@
+/// The commands that people type after `:` and that work on the text, such as `:2,4delete` and `:sort`.
+///
+/// Commands about files, windows and the like belong to whoever runs Vim: `run_line` gives those back.
+namespace vim
+
+/// A command that changes the text, or moves in it.
+pub struct LineCommand {
+    pub name: str
+    /// The shortest way to write it. Everything between that and the whole name works too: `:d`, `:del`, `:delete`.
+    pub short: str
+    /// For the help.
+    pub description: str
+    /// The lines it works on if somebody names none.
+    priv usual_lines: UsualLines = UsualLines.Cursor
+    /// The line 0 is the place above the first one. For all others, it is the same as the first line.
+    priv knows_line_0: bool = false
+    priv text_ends: TextEnds = TextEnds.AtBar
+    /// Blood can't keep a function that can fail in a field, so `run_one` has the function for each of these.
+    priv does: LineAction
+}
+
+/// Where the text after the name ends, and the next command may begin.
+@derive(Copy, Eq, Show)
+priv enum TextEnds {
+    AtBar
+    /// A `|` inside `/pattern/` is a part of that.
+    AfterPattern
+    /// The same for both parts of `:s/pattern/replacement/`.
+    AfterReplacement
+    /// Everything belongs to the command, also a `|`.
+    AtLineEnd
+}
+
+@derive(Copy, Eq, Show)
+priv enum LineAction {
+    Substitute, Global, Delete, Yank, Put, Move, Copy, Join, Shift, Normal, Sort, Retab, Mark, DeleteMarks, Undo, Redo, LineNumber
+}
+
+@derive(Copy, Eq, Show)
+priv enum UsualLines { Cursor, All }
+
+/// A command with everything that somebody has typed around its name.
+priv struct TypedCommand {
+    /// As it was typed, such as `>>`.
+    name: str
+    lines: LineRange
+    /// How many lines stood in front of the name: 0, 1 or 2.
+    given: u64
+    /// There was a `!` after the name.
+    force: bool
+    text: str
+}
+
+/// All of them, in the order of the help.
+pub fn line_commands() -> Vec<LineCommand> {
+    [
+        LineCommand { name: "substitute", short: "s", does: .Substitute, text_ends: .AfterReplacement, description: "Replaces what a pattern finds. `:%s/old/new/g` does it in the whole text, and with `c` at its end, iv asks each time." }
+        LineCommand { name: "&", short: "&", does: .Substitute, description: "Does the last `:s` again, without its flags. `:&&` keeps them." }
+        LineCommand { name: "~", short: "~", does: .Substitute, description: "Replaces what was searched for last, with the last replacement." }
+        LineCommand { name: "global", short: "g", does: .Global, usual_lines: .All, text_ends: .AtLineEnd, description: "Runs a command on each line with a match: `:g/TODO/d` deletes them. With `!`, on all other lines." }
+        LineCommand { name: "vglobal", short: "v", does: .Global, usual_lines: .All, text_ends: .AtLineEnd, description: "Runs a command on each line without a match: `:v/TODO/d` keeps only the others." }
+        LineCommand { name: "delete", short: "d", does: .Delete, description: "Deletes the lines. `:d a` keeps them in the register `a`, and `:d 3` deletes three." }
+        LineCommand { name: "yank", short: "y", does: .Yank, description: "Copies the lines. `:y a` copies them to the register `a`." }
+        LineCommand { name: "put", short: "pu", does: .Put, knows_line_0: true, description: "Puts a register in new lines below the line, or with `!` above it." }
+        LineCommand { name: "move", short: "m", does: .Move, description: "Moves the lines below another one. `:m0` moves them to the start, and `:m$` to the end." }
+        LineCommand { name: "copy", short: "co", does: .Copy, description: "Copies the lines below another one. `:t` is the same." }
+        LineCommand { name: "t", short: "t", does: .Copy, description: "Copies the lines below another one. `:t.` doubles a line." }
+        LineCommand { name: "join", short: "j", does: .Join, description: "Makes one line out of the lines. With `!`, no spaces come between them." }
+        LineCommand { name: ">", short: ">", does: .Shift, description: "Moves the lines to the right. `:>>` moves them twice as far." }
+        LineCommand { name: "<", short: "<", does: .Shift, description: "Moves the lines to the left. `:<<` moves them twice as far." }
+        LineCommand { name: "normal", short: "norm", does: .Normal, text_ends: .AtLineEnd, description: "Presses the keys behind it, in each of the lines. `:%norm A;` puts a `;` at the end of every line." }
+        LineCommand { name: "sort", short: "sor", does: .Sort, usual_lines: .All, text_ends: .AfterPattern, description: "Sorts the lines. `n` sorts by numbers, `i` ignores large and small, `u` leaves out doubles, and `!` turns it around." }
+        LineCommand { name: "retab", short: "ret", does: .Retab, usual_lines: .All, description: "Writes blanks anew, with tabs or spaces as the options want them. `:retab 4` also sets `tabstop` to 4." }
+        LineCommand { name: "mark", short: "ma", does: .Mark, description: "Sets a mark at the line. `:ma a` is for the mark `a`, and so is `:ka`." }
+        LineCommand { name: "k", short: "k", does: .Mark, description: "Sets a mark at the line, such as `:ka` for the mark `a`." }
+        LineCommand { name: "delmarks", short: "delm", does: .DeleteMarks, description: "Deletes marks. `:delm a-d` deletes four, and `:delm!` all from `a` to `z`." }
+        LineCommand { name: "undo", short: "u", does: .Undo, description: "Takes back the last change, as `u` does. `:undo 3` goes to the text after the third change." }
+        LineCommand { name: "redo", short: "red", does: .Redo, description: "Makes a change again that you have taken back, as Ctrl-R does." }
+        LineCommand { name: "=", short: "=", does: .LineNumber, usual_lines: .All, description: "Says how many lines there are, and `:.=` the number of the line." }
+    ]
+}
+
+/// Whether `:` and this name is one of these commands.
+pub fn knows_command(name: str) -> bool { line_command(name) is .Some(_) }
+
+/// The command with this name, or with a short form of it.
+priv fn line_command(name: str) -> Option<LineCommand> {
+    let first = name[0..std.num.min(1, name.len())].clone()
+    // `:>>>` is `:>` three times.
+    let is_shift = first is ">" | "<" && name == first.repeat(name.len())
+    let wanted = if is_shift { first } else { name.clone() }
+    line_commands().find { command => is_short_for(wanted, command.short, command.name) }
+}
+
+/// Whether somebody who types `typed` means the command `name`. If the short form is no start of the name, such as `x` for
+/// `exit`, there is nothing in between.
+pub fn is_short_for(typed: str, short: str, name: str) -> bool {
+    typed == short || typed == name || name.starts_with(short) && typed.len() > short.len() && name.starts_with(typed)
+}
+
+priv fn run_one(mut state: State, mut buffer: edit.Buffer, command: LineCommand, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    match command.does {
+        .Substitute => substitute_command(mut state, mut buffer, typed)?
+        .Global => global_command(mut state, mut buffer, typed)?
+        .Delete => delete_command(mut state, mut buffer, typed)?
+        .Yank => yank_command(mut state, mut buffer, typed)?
+        .Put => put_command(mut state, mut buffer, typed)?
+        .Move => move_command(mut state, mut buffer, typed)?
+        .Copy => copy_command(mut state, mut buffer, typed)?
+        .Join => join_command(mut state, mut buffer, typed)?
+        .Shift => shift_command(mut state, mut buffer, typed)?
+        .Normal => normal_command(mut state, mut buffer, typed)?
+        .Sort => sort_command(mut state, mut buffer, typed)?
+        .Retab => retab_command(mut state, mut buffer, typed)?
+        .Mark => mark_command(mut state, mut buffer, typed)?
+        .DeleteMarks => delete_marks_command(mut state, mut buffer, typed)?
+        .Undo => undo_command(mut state, mut buffer, typed)?
+        .Redo => redo_command(mut state, mut buffer)
+        .LineNumber => .Say { message: "${typed.lines.last}" }
+    }
+}
