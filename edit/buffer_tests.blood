@@ -1,0 +1,81 @@
+namespace edit
+
+/// Types one letter after the other, as in insert mode.
+priv fn type_letters(mut buffer: Buffer, mut selections: Selections, letters: str) {
+    for i in 0..letters.len() {
+        let changes: Vec<Change> = []
+        for selection in selections.all {
+            changes.push(Change { start: selection.head, end: selection.head, added: letters[i..i + 1].clone() })
+        }
+        buffer.apply(Edit { changes: move changes }, mut selections)
+    }
+}
+
+test "everything until the end of a step is undone at once, for all cursors" {
+    let buffer = Buffer.new(1, "a b")
+    let selections = Selections { all: [Selection.cursor(1), Selection.cursor(3)] }
+    type_letters(mut buffer, mut selections, "xyz")
+    buffer.end_step()
+    assert buffer.text.to_str() == "axyz bxyz"
+    let edits = buffer.new_edits.len()
+    let before = Selections { all: [Selection.cursor(1), Selection.cursor(3)] }
+    assert buffer.undo() == .Some(Restored { selections: before.clone(), changed: [1, 3] })
+    assert buffer.text.to_str() == "a b"
+    assert buffer.new_edits.len() == edits + 1
+    let restored = Selections { all: [Selection.cursor(1), Selection.cursor(6)] }
+    assert buffer.redo() == .Some(Restored { selections: move restored, changed: [1, 6] })
+    assert buffer.text.to_str() == "axyz bxyz"
+    assert buffer.redo() is .None
+}
+
+test "without changes there is nothing to undo" {
+    let buffer = Buffer.new(1, "a")
+    buffer.end_step()
+    assert buffer.undo() is .None
+    assert buffer.redo() is .None
+    assert buffer.go_to_step(1) is .None
+    buffer.apply(Edit { changes: [] }, mut Selections.one(0))
+    assert buffer.last_step() == 0
+}
+
+test "typing after undo starts a branch, and the old one is still there" {
+    let buffer = Buffer.new(1, "")
+    let selections = Selections.one(0)
+    for word in ["a", "b"] {
+        type_letters(mut buffer, mut selections, word)
+        buffer.end_step()
+    }
+    let _ = buffer.undo()
+    type_letters(mut buffer, mut Selections.one(1), "c")
+    assert buffer.text.to_str() == "ac"
+    assert buffer.go_to_step(2) is .Some(_)
+    assert buffer.text.to_str() == "ab"
+    // Redo follows the branch that was left last.
+    let _ = buffer.undo()
+    let _ = buffer.redo()
+    assert buffer.text.to_str() == "ab"
+}
+
+test "undoing back to the saved text leaves nothing to save" {
+    let buffer = Buffer.new(1, "a")
+    type_letters(mut buffer, mut Selections.one(0), "x")
+    buffer.end_step()
+    buffer.saved_revision = buffer.text_revision()
+    type_letters(mut buffer, mut Selections.one(0), "y")
+    assert buffer.is_changed()
+    let _ = buffer.undo()
+    assert !buffer.is_changed()
+    let _ = buffer.undo()
+    assert buffer.is_changed()
+}
+
+test "a position from long ago has no answer" {
+    let buffer = Buffer.new(1, "")
+    let selections = Selections.one(0)
+    for _i in 0..2_500u64 { type_letters(mut buffer, mut selections, "x") }
+    assert buffer.position_now(0, 2_400, .After) == .Some(0)
+    assert buffer.position_now(2_400, 2_400, .After) == .Some(2_500)
+    assert buffer.position_now(1_500, 1_500, .After) == .Some(2_500)
+    assert buffer.position_now(0, 400, .After) is .None
+    assert buffer.position_now(0, 2_501, .After) is .None
+}

@@ -112,13 +112,15 @@ Tree-sitter and language servers want to hear about edits anyway. Nothing is cop
   undoes it, which contains the deleted text.
 - A **selection** goes from an anchor to a head. A cursor is a selection with both in one place. A window has one or more, always.
 - A **mark** is a position that moves along with the text. Diagnostics, folds, signs, and jumps are marks with something attached.
-  The buffer moves them with each edit, so they are never out of date. Each has a side: whether text that is typed exactly
+  The buffer moves them with each edit, so they are never out of date, and forgets them when their line is deleted. Each has a
+  name, and the feature that it belongs to keeps the rest. Each has a side: whether text that is typed exactly
   there goes before or after it.
 - A **revision** counts the edits of a buffer. A worker's reply says which revision it saw. If the buffer has moved on, its
-  positions are moved through the edits since then, or the reply is dropped. The buffer keeps only as many old edits as a
-  running job can need.
+  positions are moved through the edits since then (`buffer.position_now`), or the reply is dropped. The buffer remembers
+  what the last 1,000 edits did to positions, without their text.
 
-**Undo** is a tree of edits, with the selections before and after each. It is saved next to the recovery file, so undo still
+**Undo** is a tree of steps, each with one edit and the selections from before it. All that is typed until Escape is joined into
+one step. It is saved next to the recovery file, so undo still
 works after you close a file.
 
 **Files as they are.** The text in memory is always valid UTF-8 with `\n`. We remember what the file had: encoding, byte order
