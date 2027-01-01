@@ -36,6 +36,10 @@ LINE_COMMANDS = [
     ":%!cat /nowhere\r", ":r a.txt\r", ":2w! b.txt\r", ":w !wc\r", ":%s/e/é", ":g/f/", "\x03", ":e a.txt | 3d\r",
 ]
 COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf", ":e b.md\r", ":preview\r"]
+TYPED_BEFORE = ["q:", "q/", "q:k\r", ":s/e/x\x06", "/le\x06\r", ":\t", ":\t\t\x19", ":e \t", ":e \t\t/", ":set \t\r", ":set ts=3 nu\r", ":setl sw=3\r", ":!ls \t"]
+PLACES = [
+    ":grep -F let\r", ":cope\r", ":cope\rj\r", "]q", "[q", "]Q", ":cdo s/l/é/\r", ":cfdo 2d\r", ":cdo norm Ax\r", ":colder\r", ":cnewer\r", ":ccl\r",
+]
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]
 
 
@@ -58,7 +62,11 @@ def random_key(choose):
         return chr(ord(choose.choice(CTRL)) - ord("a") + 1)
     if kind < 0.97:
         return ESCAPE + choose.choice(SEARCHES)
+    if kind < 0.975:
+        return ESCAPE + choose.choice(TYPED_BEFORE)
     if kind < 0.98:
+        return ESCAPE + choose.choice(PLACES)
+    if kind < 0.985:
         return ESCAPE + choose.choice(LINE_COMMANDS)
     return ESCAPE + choose.choice(COMMANDS)
 

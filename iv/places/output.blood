@@ -1,0 +1,64 @@
+/// Finds the places in what compilers and searches write, such as `src/main.c:12:5: error: no such name`.
+namespace iv
+
+priv fn places_in_output(output: str) -> Vec<ListedPlace> {
+    let all: Vec<ListedPlace> = []
+    let line_before = ""
+    for line in without_colours(output).lines() {
+        if place_in_line(line) is .Some(place) {
+            // Rust says what is wrong in one line, and where in the next one.
+            let has_message = !place.text.is_empty() || line_before.is_empty()
+            all.push(if has_message { place } else { ListedPlace { text: line_before.clone(), ..place } })
+            line_before = ""
+        } else {
+            line_before = line.trim()
+        }
+    }
+    all
+}
+
+priv fn place_in_line(line: str) -> Option<ListedPlace> {
+    let text = line.trim()
+    let start: u64 = 0
+    // Rust and Blood have an arrow in front of it, and Python writes `File "main.py", line 3`.
+    if text.starts_with("--> ") { start = 4 }
+    if text.starts_with("File \"") { return place_of_python(text) }
+    for at in start..text.len() {
+        if !(text.byte(at) is ':' | '(') || at == start { continue }
+        let (line_number, after_line) = number_at(text, at + 1) ?? { continue }
+        let path = text[start..at].clone()
+        // `12:30:05` is a time, and `http://localhost:80` no file.
+        if path.contains("://") || std.text.skip_bytes(path, 0, { byte => std.text.is_ascii_digit(byte) }) == path.len() || line_number == 0 { return .None }
+        let is_in_parentheses = text.byte(at) == '('
+        let end = after_line
+        let column: u64 = 1
+        if end < text.len() && text.byte(end) is ':' | ',' && number_at(text, end + 1) is .Some((number, after)) {
+            column = number
+            end = after
+        }
+        if is_in_parentheses {
+            if end >= text.len() || text.byte(end) != ')' { continue }
+            end += 1
+        } else if end < text.len() && text.byte(end) != ':' && start == 0 {
+            continue
+        }
+        if end < text.len() && text.byte(end) == ':' { end += 1 }
+        return .Some(ListedPlace { path, line: .Some(line_number - 1), column: std.u64.saturating_sub(column, 1), text: text[end..text.len()].trim() })
+    }
+    .None
+}
+
+priv fn place_of_python(text: str) -> Option<ListedPlace> {
+    let parts = text.split("\"")
+    if parts.len() < 3 || !parts[2].starts_with(", line ") { return .None }
+    let (line, _) = number_at(parts[2], 7)?
+    .Some(ListedPlace { path: parts[1].clone(), line: .Some(std.u64.saturating_sub(line, 1)) })
+}
+
+/// The number that starts at `at`, and where it ends.
+priv fn number_at(text: str, at: u64) -> Option<(u64, u64)> {
+    let end = std.text.skip_bytes(text, at) { byte => std.text.is_ascii_digit(byte) }
+    if end == at { return .None }
+    let number = std.num.parse_u64(text[at..end]) catch { _ => return .None }
+    .Some((number, end))
+}
