@@ -1,0 +1,37 @@
+/// Tells Ctrl-H from Backspace.
+///
+/// For a terminal without a newer way to say it, a key with Ctrl is a byte below 32, and Ctrl-H is 8. Most terminals
+/// send 127 for Backspace, but a few old ones send 8 for that too. The system knows which one it is: it has to delete
+/// a letter for Backspace when somebody types a password. `tui` doesn't ask, and takes both for Backspace.
+namespace term
+
+priv const CTRL_H: u8 = 8
+
+/// Whether Backspace is the byte 8 in this terminal. `stty -a` shows it as `erase`.
+priv fn is_backspace_ctrl_h() -> bool needs { std.os.Libc } {
+    // The question for the settings of a terminal, and where the answer has the byte for Backspace.
+    let (question, place): (u64, u64) = if std.os.target() is .MacOs { (0x40487413, 35) } else { (0x5401, 19) }
+    let settings = std.os.SockValue { bytes: [0; 128] }
+    try {
+        let _ = std.os.Libc.ioctl(0, question, mut settings)?
+        settings.bytes[place] == CTRL_H
+    } catch {
+        std.os.Errno { .. } => false
+    }
+}
+
+/// Cuts what somebody has typed after each byte 8. So if the last event of a part is Backspace, it was that byte.
+priv fn parts_until_ctrl_h(typed: [u8]) -> Vec<Vec<u8>> {
+    let parts: Vec<Vec<u8>> = [[]]
+    for byte in typed {
+        parts[parts.len() - 1].push(byte)
+        if byte == CTRL_H { parts.push([]) }
+    }
+    parts
+}
+
+/// Ctrl-H instead of a Backspace that was the byte 8. With Alt it is Ctrl-Alt-H.
+priv fn as_ctrl_h(event: terminal.Event) -> terminal.Event {
+    let .Key { code, mods, kind, .. } = event else { return event }
+    if code == terminal.KEY_BACKSPACE { .Key { code: 'h', mods: mods | terminal.MOD_CTRL, kind } } else { event }
+}
