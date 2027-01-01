@@ -1,0 +1,98 @@
+/// What scripts add to the editor, and what the editor asks of them.
+///
+/// The package `script` runs them. This package doesn't know that they are written in Lua, and knows their
+/// functions only by a number.
+namespace iv
+
+/// Something that the package `script` has to do for the editor.
+@derive(Eq, Show)
+pub enum ScriptCall {
+    /// Calls a function, for a keymap or a command. `argument` is what stood after the command.
+    Function { function: u64, argument: str }
+    /// Runs a script that somebody has open. `name` is for messages.
+    Run { source: str, name: str }
+    RunFile { path: str }
+    /// Forgets all scripts, and runs the settings again.
+    Reload
+    /// Allows the settings of the project in this folder, and runs them.
+    Trust
+}
+
+/// A command that a script has added.
+@derive(Eq, Show)
+pub struct ScriptCommand {
+    pub name: str
+    pub description: str
+    pub function: u64
+    pub set_at: Option<ScriptLine> = .None
+}
+
+/// The line of a script that has set an option, a keymap or a command.
+@derive(Eq, Show)
+pub struct ScriptLine { pub file: str, pub line: u64 }
+
+/// A function that scripts can call, for the help. `arguments` is written as in `(position, text)`.
+@derive(Eq, Show)
+pub struct ScriptFunction { pub name: str, pub arguments: str, pub description: str }
+
+/// Something that has happened to a buffer, for `iv.on` in Lua. `name` is the one that scripts use.
+@derive(Eq, Show)
+pub struct ScriptEvent { pub name: str, pub buffer: u64 }
+
+/// Scripts hear of fewer events than plugins do.
+priv fn event_for_scripts(event: Event) -> Option<ScriptEvent> {
+    match event {
+        .Opened { buffer } => .Some(ScriptEvent { name: "open", buffer })
+        .Edited { buffer } => .Some(ScriptEvent { name: "edit", buffer })
+        .Saved { buffer } => .Some(ScriptEvent { name: "save", buffer })
+        _ => .None
+    }
+}
+
+priv fn script_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "source", short: "so", run: source_command
+            description: "Runs the text of this window as a Lua script. With a name, runs that file."
+        }
+        Command {
+            name: "reload", short: "reload", run: { mut editor, _ => editor.script_calls.push(.Reload) }
+            description: "Runs your settings again. Everything that scripts have set before is forgotten."
+        }
+        Command {
+            name: "trust", short: "trust", run: { mut editor, _ => editor.script_calls.push(.Trust) }
+            description: "Allows the settings in .iv.lua of this folder, and runs them. iv asks again when they change."
+        }
+    ]
+}
+
+priv fn source_command(mut editor: Editor, arguments: Arguments) {
+    if !arguments.text.is_empty() {
+        editor.script_calls.push(.RunFile { path: arguments.text.clone() })
+        return
+    }
+    let current = editor.current()
+    let name = editor.buffers[current].path.clone() ?? "this text"
+    editor.script_calls.push(.Run { source: editor.buffers[current].text.to_str(), name })
+}
+
+/// Sets an option for a script, and remembers where that was. Answers what went wrong, if something did.
+pub fn Editor.set_option(mut editor: Editor, name: str, value: Value, set_at: Option<ScriptLine>) -> Option<str> {
+    let problem = editor.options.set(name, value)
+    if problem is .None && set_at is .Some(line) { editor.option_lines.insert(name.clone(), line.clone()) }
+    problem
+}
+
+/// Removes everything that scripts have added or set, so that they can run again from the start.
+pub fn Editor.forget_scripts(mut editor: Editor) {
+    editor.options = Options {}
+    editor.option_lines.clear()
+    editor.script_commands.clear()
+    editor.script_calls.clear()
+    editor.keymaps.all.retain { keymap => keymap.set_at is .None }
+    // A keymap of the settings may have taken the place of one of these.
+    let first = first_keymaps()
+    for keymap in move first.all { editor.keymaps.set_default(keymap) }
+    editor.keymaps.pending.clear()
+    editor.key_wanted = false
+}

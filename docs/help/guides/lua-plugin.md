@@ -1,0 +1,83 @@
+<!-- search: vim.api, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark -->
+# Writing a Lua plugin
+
+Teach iv something new, in a file of Lua.
+
+```lua
+-- ~/.config/iv/lua/sort.lua
+iv.keymap.set("v", "<leader>s", function()
+  local buffer, range = iv.api.buffer(), iv.motion()[1]
+  local first, last = buffer:line_at(range[1]), buffer:line_at(range[2] - 1)
+  local lines = buffer:lines(first, last)
+  table.sort(lines)
+  buffer:replace(buffer:line_start(first), buffer:line_end(last), table.concat(lines, "\n"))
+end, { desc = "Sort the selected lines" })
+```
+
+Write `require("sort")` in your `init.lua`, and `<Space>s` sorts what you have selected. One `u` undoes it.
+
+Three plugins to read and to use: [comment](../../lua/plugins/comment.lua), [surround](../../lua/plugins/surround.lua) and [autopairs](../../lua/plugins/autopairs.lua).
+
+## The text
+
+`iv.api.buffer()` is the text in the active window, and `iv.api.window()` is the window.
+
+```lua
+local buffer, window = iv.api.buffer(), iv.api.window()
+buffer:replace(0, 0, "first line\n")
+print(buffer:line(1), buffer:line_count(), buffer:path())
+window:set_cursor(buffer:line_start(2))
+```
+
+- **A position** is the number of bytes before it. So the start of the text is 0, and `buffer:text(from, to)` is what stands between two positions.
+- **Lines** count from 1, as on the screen.
+- **To change several places,** use `buffer:change({ { from, to, text }, .. })`. All positions are those before the change, so you don't have to count what has moved.
+- **A position that should move along** when something before it changes is a mark: `buffer:set_mark("a", position)`.
+
+## Waiting
+
+Some functions take time. Your script waits for them, and iv doesn't: you can go on typing. There are no callbacks.
+
+```lua
+iv.command("branch", function()
+  local result, problem = iv.run({ "git", "branch", "--show-current" })
+  print(result and result.output or problem)
+end, { desc = "Shows the branch of git." })
+```
+
+| Function | Waits for |
+|:--|:--|
+| `iv.run({ program, argument, .. })` | The end of a program. Its result has `code`, `output` and `error_output` |
+| `iv.fs.read(path)`, `iv.fs.write(path, text)` | A file |
+| `iv.key()` | The next key |
+| `iv.motion()` | A motion such as `w` or `ip`, as `d` does |
+
+When something goes wrong, `iv.run` and `iv.fs` answer `nil` and the reason.
+
+The text may have changed while you waited. Ask for positions after that, and not before.
+
+## A key that takes a motion
+
+`iv.motion()` answers a table with the start and the end for each cursor. In visual mode it answers at once what is selected, so one function does for both:
+
+```lua
+local function shout()
+  local changes = {}
+  for _, range in ipairs(iv.motion() or {}) do
+    changes[#changes + 1] = { range[1], range[2], iv.api.buffer():text(range[1], range[2]):upper() }
+  end
+  iv.api.buffer():change(changes)
+end
+iv.keymap.set({ "n", "v" }, "<leader>u", shout, { desc = "Upper case" })
+```
+
+After Escape it answers `nil`.
+
+## What you can count on
+
+- **One function is one step of undo.**
+- **An endless loop ends.** iv stops a script that runs for too long, and says where it was.
+- **A mistake** stops only the function where it is. iv shows the file and the line, and `:messages` shows it again.
+- It is Lua 5.1. `iv.run` and `iv.fs` take the place of `os` and `io`, because those would make you wait.
+
+See also: [Your settings](settings.md)

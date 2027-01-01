@@ -1,22 +1,36 @@
-/// Finds `init.lua` and runs it.
+/// Runs the settings before the first picture, so that colours and line numbers don't jump.
 namespace main_loop
 
-priv fn run_settings(mut engine: script.Engine, mut editor: iv.Editor) needs { std.sys.Fs, std.sys.Env } {
-    let .Some(path) = settings_path() else { return }
-    // Nobody has to have settings. If the next line can't tell, reading them says why.
-    if !(std.sys.Fs.exists(path) ?? true) { return }
-    try {
-        let source = std.sys.Fs.read_text(path)?
-        if engine.run(mut editor, source, path) is .Some(problem) { editor.message = problem.clone() }
-    } catch {
-        std.sys.IoError { kind, .. } => editor.message = "Can't read $path: ${kind.message()}."
-        std.Malformed { .. } => editor.message = "Can't read $path: it isn't UTF-8 text."
+/// How long the first picture waits for settings that wait for something themselves, such as the files of plugins.
+/// Then iv draws, and goes on with them afterwards.
+priv const SETTINGS_MS: u64 = 20
+
+/// The workers read the settings, and the file that is open, at the same time.
+priv fn run_settings(
+    mut engine: script.Engine, mut editor: iv.Editor,
+    to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+) needs { std.sys.Clock, iv.Plugins } {
+    let timer = std.time.Timer.start()
+    while engine.is_starting() {
+        workers.submit(mut editor.requests, to_workers)
+        let left = std.u64.saturating_sub(SETTINGS_MS, timer.elapsed_ms())
+        let .Some(reply) = workers.next_reply_within(from_workers, left) else { return }
+        editor.receive(reply)
+        engine.run_calls(mut editor)
     }
 }
 
-/// `~/.config/iv/init.lua`, or the same in `$XDG_CONFIG_HOME`, where other programs have their settings too.
-priv fn settings_path() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(folder) { return .Some("$folder/iv/init.lua") }
-    if std.sys.Env.var("HOME") is .Some(home) { return .Some("$home/.config/iv/init.lua") }
-    .None
+priv fn find_folders() -> script.Folders needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.home_dir()
+    script.Folders {
+        settings: settings_folder(home), home
+        state: std.sys.state_dir().map { move folder => "$folder/iv" }
+        project: std.sys.Fs.resolve(".") ?? ""
+    }
+}
+
+/// `~/.config/iv`, or the same in `$XDG_CONFIG_HOME`, where other programs have their settings too.
+priv fn settings_folder(home: Option<str>) -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(folder) { return "$folder/iv" }
+    "${home.clone() ?? ""}/.config/iv"
 }
