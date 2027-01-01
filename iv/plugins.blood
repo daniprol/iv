@@ -1,24 +1,78 @@
-/// What a plugin written in Blood can react to.
+/// What a plugin written in Blood can do: react to keys and events, and add commands.
 ///
 /// A plugin is a `layer`. It does its own work and then calls the same function of `Plugins`, which is the
 /// next plugin. If it doesn't, the plugins after it never hear of the event.
 namespace iv
 
 pub service Plugins {
-    /// After the settings have run, and before anything is on the screen.
-    fn on_start(mut editor: Editor) -> ()
     /// Before keymaps and Vim see the key. Answers whether the plugin has handled it.
     fn on_key(mut editor: Editor, key: vim.Key) -> bool
-    /// The text of a buffer has changed.
-    fn on_edit(mut editor: Editor, buffer: u64) -> ()
-    /// A buffer has been saved.
-    fn on_save(mut editor: Editor, buffer: u64) -> ()
+    fn on_event(mut editor: Editor, event: Event) -> ()
+}
+
+/// Something that has happened. A plugin looks at those that it cares about, with `_ => {}` for all others. So it
+/// still compiles when iv has new ones.
+pub enum Event {
+    /// The settings have run, and nothing is on the screen yet. The time to add commands and keymaps.
+    Started
+    /// A buffer has the text of its file now. Also after the file was loaded again, and for a file that doesn't
+    /// exist yet.
+    Opened { buffer: u64 }
+    /// Somebody has changed the text of a buffer. What plugins change while they hear of events isn't told.
+    Edited { buffer: u64 }
+    /// A buffer is saved. Its path may be new.
+    Saved { buffer: u64 }
+    /// A buffer is gone.
+    Closed { buffer: u64 }
+    /// Somebody has run a command. Every plugin hears of it, so look whether the name is one of yours.
+    Command { name: str, arguments: Arguments }
+    /// See `Editor.start_job`. Every plugin hears of every job, so compare the number.
+    JobEnded { job: u64, result: JobResult }
 }
 
 /// Stands behind the last plugin, and does nothing.
 pub layer Plugins.Last: Plugins {
-    fn on_start(mut _editor: Editor) -> () {}
     fn on_key(mut _editor: Editor, _key: vim.Key) -> bool { false }
-    fn on_edit(mut _editor: Editor, _buffer: u64) -> () {}
-    fn on_save(mut _editor: Editor, _buffer: u64) -> () {}
+    fn on_event(mut _editor: Editor, _event: Event) -> () {}
+}
+
+/// A command that a plugin has added. When somebody runs it, plugins hear of `Event.Command`.
+@derive(Eq, Show)
+pub struct PluginCommand {
+    /// Only letters. Start it with the name of the plugin, such as `gitstage`.
+    pub name: str
+    /// For `:describe`. The first sentence is enough on its own.
+    pub description: str
+}
+
+/// Adds a command for `:`, keymaps and Lua.
+pub fn Editor.add_command(mut editor: Editor, name: str, description: str) {
+    editor.plugin_commands.retain { old => old.name != name }
+    editor.plugin_commands.push(PluginCommand { name: name.clone(), description: description.clone() })
+}
+
+/// Tells workers and plugins what has happened. Call it after everything that can change something.
+pub fn Editor.announce(mut editor: Editor) needs { Plugins } {
+    end_steps(mut editor)
+    send_edits(mut editor)
+    for buffer in std.mem.take(mut editor.edited) { editor.events.push(.Edited { buffer }) }
+    for ended in move std.mem.take(mut editor.ended_jobs) {
+        let EndedJob { job, result } = move ended
+        editor.events.push(.JobEnded { job, result })
+    }
+    tell_plugins(mut editor)
+    // Plugins may have changed a text too. They aren't asked again, since that might never end.
+    send_edits(mut editor)
+    editor.edited.clear()
+}
+
+/// Two plugins that answer each other for ever must not hold up iv. The rest has to wait for the next key.
+priv const MOST_ROUNDS: u64 = 100
+
+/// Passes events on. What plugins do then can cause new events, such as a command that runs another one.
+priv fn tell_plugins(mut editor: Editor) needs { Plugins } {
+    for _ in 0..MOST_ROUNDS {
+        if editor.events.is_empty() { return }
+        for event in move std.mem.take(mut editor.events) { Plugins.on_event(mut editor, event) }
+    }
 }

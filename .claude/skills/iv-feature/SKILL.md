@@ -37,7 +37,7 @@ Lua, the command line and keymaps find commands by name, so there is nothing to 
 
 ## An event for plugins
 
-1. A function in `service iv.Plugins`, and the empty one in `iv.Plugins.Last`.
+1. A case in `iv.Event`, with a comment, and `editor.events.push(..)` where it happens.
 2. The same event for `iv.on` in Lua.
 3. Who needs it? Name two plugins, or wait.
 
