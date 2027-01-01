@@ -287,3 +287,47 @@ test "a click on the text behind it closes the picker" {
         }
     }
 }
+
+test "everything that matches goes to the list of places, also what the picker doesn't show" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.run("pick text")
+        type_keys(mut editor, "x")
+        let many: Vec<PickerItem> = []
+        for i in 0..MOST_RESULTS { many.push(found_line("a.txt", i)) }
+        editor.receive(.SearchFound { search: editor.picker.search, items: many.clone(), matching: many.len(), total: 1, is_done: true })
+        editor.requests.clear()
+        type_keys(mut editor, "<C-q>")
+        // It looks for all of them, and keys wait for that.
+        assert editor.picker.is_open && editor.requests.any { request => request is .Search { query: "x", most: 100_000, .. } }
+        many.push(found_line("b.txt", 7))
+        editor.receive(.SearchFound { search: editor.picker.search, items: many.clone(), matching: many.len(), total: 2, is_done: true })
+        assert !editor.picker.is_open && paths_in_list(editor).len() == MOST_RESULTS + 1
+    }
+}
+
+test "only the marked items go to the list of places, if there are any" {
+    provide { Plugins.Last } {
+        for keys in ["<C-q>", "<C-l>"] {
+            let editor = Editor.new()
+            type_keys(mut editor, "<C-p>o")
+            answer_search(mut editor, ["one", "two", "four"], true)
+            type_keys(mut editor, "<Tab><Down><Tab>$keys")
+            assert paths_in_list(editor) == ["one", "four"]
+        }
+        // A command is no place. The picker stays open.
+        let editor = Editor.new()
+        editor.run("pick commands")
+        type_keys(mut editor, "<C-q>")
+        assert editor.picker.is_open && editor.message.starts_with("Only files")
+    }
+}
+
+priv fn paths_in_list(editor: Editor) -> Vec<str> {
+    let .Some(list) = place_list(editor) else { return [] }
+    list.places.map { place => place.path.clone() }
+}
+
+priv fn found_line(path: str, line: u64) -> PickerItem {
+    PickerItem { text: "x", detail: "$path:${line + 1}", choice: .GoTo { path: path.clone(), line, column: 0 } }
+}

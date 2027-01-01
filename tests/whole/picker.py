@@ -88,3 +88,15 @@ def test_finds_a_pattern_in_text_that_is_not_saved(iv, folder):
     session.wait_for("3:1")
     session.type(":q!\r")
     assert session.exit_code() == 0
+
+
+def test_sends_everything_to_the_list(iv, folder):
+    """More than the picker shows, and then a command changes all of it."""
+    (folder / "many.txt").write_text("old word\n" * 700)
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type(":pick text\rold\x11")
+    session.wait_for("700")
+    session.type(":cdo s/old/new/\r:wa\r:qa\r")
+    assert session.exit_code() == 0
+    assert (folder / "many.txt").read_text() == "new word\n" * 700
