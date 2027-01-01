@@ -19,7 +19,7 @@ def main() -> None:
     _, command, line, tests, better_command, better_test = re.findall(r"```blood\n(.*?)```", GUIDE.read_text(), re.DOTALL)
     with tempfile.TemporaryDirectory() as folder:
         copy = pathlib.Path(folder) / "iv"
-        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns("target", ".git", "node_modules", "docs"))
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns("target", ".git", "node_modules"))
         new = copy / "iv" / "word_count"
         new.mkdir()
         (new / "word_count.blood").write_text(command)

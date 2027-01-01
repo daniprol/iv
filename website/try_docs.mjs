@@ -19,7 +19,8 @@ for (const browserType of [chromium, firefox, webkit]) {
     const complain = (text) => problems.push(`${name}, page "${path}": ${text}`)
     page.on("pageerror", (error) => complain(error.message))
     page.on("requestfailed", (request) => complain(`no answer for ${request.url()}`))
-    page.on("response", (response) => response.ok() || complain(`${response.status()} for ${response.url()}`))
+    // 304 only means that the browser has the file already.
+    page.on("response", (response) => response.status() < 400 || complain(`${response.status()} for ${response.url()}`))
     for (path of pages) {
       await page.goto(address + path, { waitUntil: "networkidle" })
       const seen = await page.evaluate(async () => {
