@@ -1,0 +1,174 @@
+/// Changes that only make sense on a selection.
+namespace vim
+
+/// The whole lines that an area touches.
+priv fn lines_of(text: edit.Text, area: Area) -> Area {
+    if area.shape == .Lines { return area }
+    let last = if area.shape == .Characters { last_position(text, area) } else { std.num.max(area.start, area.end) }
+    Area { cursor: area.cursor, ..whole_lines(text, std.num.min(area.start, area.end), last) }
+}
+
+priv fn last_position(text: edit.Text, area: Area) -> u64 { if area.end > area.start { text.previous(area.end) } else { area.end } }
+
+priv fn block_to_end_or_lines(text: edit.Text, area: Area) -> Area {
+    if area.shape == .Block { Area { to_line_end: true, ..area } } else { lines_of(text, area) }
+}
+
+/// `r`: newlines stay where they are.
+priv fn replace_area(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    remember_typed(mut state.registers, command.character)
+    let tabstop = state.options.tabstop
+    let rows = rows_of_any(buffer.text, area, tabstop)
+    let changes: Vec<edit.Change> = []
+    for row in rows {
+        if row.is_short { continue }
+        let old = buffer.text.slice(row.start, row.end)
+        let added = if area.shape == .Block {
+            // Tabs count as many characters as they are wide.
+            let (first, _) = cells_at(buffer.text, row.start, tabstop)
+            let (after, _) = cells_at(buffer.text, row.end, tabstop)
+            let width = after - first - row.before - row.after
+            "${" ".repeat(row.before)}${command.character.repeat(width)}${" ".repeat(row.after)}"
+        } else {
+            std.text.join(old.split("\n").map { part => command.character.repeat(std.text.grapheme_count(part)) }, "\n")
+        }
+        changes.push(edit.Change { start: row.start, end: row.end, added })
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+    move_cursor(mut state, buffer, rows[0].start + rows[0].before)
+    .Done
+}
+
+/// The rows of a block, or one for everything else.
+priv fn rows_of_any(text: edit.Text, area: Area, tabstop: u64) -> Vec<Row> {
+    if area.shape == .Block { rows_of(text, area, tabstop) } else { [Row { start: area.start, end: area.end }] }
+}
+
+priv fn join_area(mut state: State, mut buffer: edit.Buffer, area: Area, with_space: bool) -> Outcome {
+    let lines = lines_of(buffer.text, area)
+    let first = buffer.text.line_at(lines.start)
+    let last = std.num.min(std.num.max(buffer.text.line_at(last_position(buffer.text, lines)), first + 1), shown_lines(buffer.text) - 1)
+    if first == last { return .Failed }
+    join_lines(mut state, mut buffer, first, last, with_space)
+    .Done
+}
+
+/// `p` and `P` in Visual mode. `keeps_old` puts the text that was there into a register.
+priv fn put_over(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command, keeps_old: bool) -> Outcome {
+    // Without a text, it only deletes.
+    let (text, shape) = read_register(state.registers, command.register ?? "\"") ?? ("", Shape.Characters)
+    if keeps_old { keep_deleted(mut state, buffer.text, area, Command { register: .None, ..command.clone() }) }
+    let count = command.count ?? 1
+    let tabstop = state.options.tabstop
+    match area.shape {
+        .Characters => {
+            apply(mut state, mut buffer, edit.Edit.delete(area.start, area.end))
+            place_cursor(mut state, area.start)
+            if shape == .Lines {
+                let lines = std.text.join(Vec.filled(count, text), "\n")
+                apply(mut state, mut buffer, edit.Edit.insert(area.start, "\n$lines\n"))
+                move_cursor(mut state, buffer, first_not_blank(buffer.text, buffer.text.line_at(area.start) + 1))
+            } else if shape == .Block {
+                put_block(mut state, mut buffer, text, count, .Before, false)
+            } else {
+                put_characters(mut state, mut buffer, text.repeat(count), .Before, false)
+            }
+        }
+        .Lines => {
+            let first = buffer.text.line_at(area.start)
+            let lines = std.text.join(Vec.filled(count, text), "\n")
+            let ends_with_newline = area.end > area.start && buffer.text.byte(area.end - 1) == '\n'
+            let added = if ends_with_newline { "$lines\n" } else { lines }
+            apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: area.start, end: area.end, added }] })
+            move_cursor(mut state, buffer, if shape == .Lines { first_not_blank(buffer.text, first) } else { area.start })
+        }
+        .Block => {
+            let rows = rows_of(buffer.text, area, tabstop)
+            let first = buffer.text.line_at(rows[0].start)
+            let last = first + rows.len() - 1
+            replace_rows(mut state, mut buffer, rows) { row => " ".repeat(row.before + row.after) }
+            place_cursor(mut state, rows[0].start + rows[0].before)
+            match shape {
+                .Lines => {
+                    place_cursor(mut state, buffer.text.line_start(last))
+                    put_lines(mut state, mut buffer, text, .After, false)
+                }
+                .Block => put_block(mut state, mut buffer, text, count, .Before, false)
+                // One text goes into each line of the block.
+                .Characters => put_block(mut state, mut buffer, std.text.join(Vec.filled(rows.len(), text), "\n"), count, .Before, false)
+            }
+        }
+    }
+    .Done
+}
+
+/// `I`
+priv fn insert_before_area(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    match area.shape {
+        .Characters => insert_at(mut state, area.start, command)
+        .Lines => insert_at(mut state, area.start, command)
+        .Block => {
+            split_tabs_at(mut state, mut buffer, area)
+            let (left, _) = block_edges(buffer.text, area, state.options.tabstop)
+            insert_in_rows(mut state, mut buffer, area, left, false, command)
+        }
+    }
+}
+
+/// `A`
+priv fn insert_after_area(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    match area.shape {
+        .Characters => insert_at(mut state, area.end, command)
+        .Lines => insert_at(mut state, buffer.text.line_end(buffer.text.line_at(last_position(buffer.text, area))), command)
+        .Block => {
+            let (_, right) = block_edges(buffer.text, area, state.options.tabstop)
+            insert_in_rows(mut state, mut buffer, area, right, true, command)
+        }
+    }
+}
+
+/// The first cell of a block, and the cell after the last one.
+priv fn block_edges(text: edit.Text, area: Area, tabstop: u64) -> (u64, u64) {
+    let (start_left, start_right) = cells_at(text, area.start, tabstop)
+    let (end_left, end_right) = cells_at(text, area.end, tabstop)
+    (std.num.min(start_left, end_left), std.num.max(start_right, end_right))
+}
+
+/// Tabs that the left edge of a block cuts through become spaces.
+priv fn split_tabs_at(mut state: State, mut buffer: edit.Buffer, area: Area) {
+    let changes: Vec<edit.Change> = []
+    for row in rows_of(buffer.text, area, state.options.tabstop) {
+        if row.is_short || row.before == 0 { continue }
+        let (first, after) = cells_at(buffer.text, row.start, state.options.tabstop)
+        changes.push(edit.Change { start: row.start, end: buffer.text.next(row.start), added: " ".repeat(after - first) })
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+}
+
+/// Puts a cursor into each row of a block, at one column, and starts Insert mode. Short rows only get one with
+/// `fills`, after as many spaces as they need.
+priv fn insert_in_rows(mut state: State, mut buffer: edit.Buffer, area: Area, column: u64, fills: bool, command: Command) -> Outcome {
+    let tabstop = state.options.tabstop
+    let first = buffer.text.line_at(std.num.min(area.start, area.end))
+    let last = buffer.text.line_at(std.num.max(area.start, area.end))
+    let places: Vec<u64> = []
+    for line in first..=last {
+        let content = buffer.text.line(line)
+        let width = cells(content, tabstop)
+        if fills && area.to_line_end {
+            places.push(buffer.text.line_end(line))
+            continue
+        }
+        if width < column || width == column && !fills {
+            if !fills { continue }
+            apply(mut state, mut buffer, edit.Edit.insert(buffer.text.line_end(line), " ".repeat(column - width)))
+        }
+        places.push(buffer.text.line_start(line) + byte_at_cell(buffer.text.line(line), column, tabstop))
+    }
+    if places.is_empty() { return insert_at(mut state, cursor(state), command) }
+    place_cursor(mut state, places[0])
+    start_insert(mut state)
+    for place in places { add_cursor(mut state, place) }
+    state.insert.count = command.count ?? 1
+    .Done
+}

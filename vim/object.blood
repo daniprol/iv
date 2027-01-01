@@ -1,13 +1,48 @@
-/// Text objects: `iw`, `a(` and so on. They pick a part of the text around the cursor.
+/// Text objects: `iw`, `a(` and so on. They pick a part of the text around the cursor, for an operator or to
+/// select it. The ones with `a` take a little more than those with `i`: the brackets, or the blanks after a word.
 namespace vim
 
 @derive(Copy)
-priv struct Object { select: fn(edit.Text, edit.Selection, Ask) -> Option<Area> }
+priv struct Object {
+    /// Gets what is selected, or only a cursor. Answers nothing if there is no such thing here.
+    select: fn(edit.Text, edit.Selection, Ask) -> Option<Area>
+    /// For the operator. In a block of lines between brackets, `.Exclusive` makes it work on whole lines.
+    reach: Reach = Reach.Exact
+}
 
-priv fn object_words() -> Vec<Word> { [] }
+priv fn object(keys: str, about: str, select: fn(edit.Text, edit.Selection, Ask) -> Option<Area>) -> Word {
+    Word { keys: keys.clone(), about: about.clone(), means: .Object(Object { select }) }
+}
+
+priv fn object_words() -> Vec<Word> {
+    let all = word_objects()
+    all.append_move(line_objects())
+    all.append_move(block_objects())
+    all
+}
 
 priv fn run_object(mut state: State, mut buffer: edit.Buffer, object: Object, command: Command) -> Outcome {
     let select = object.select
-    let .Some(area) = select(buffer.text, state.cursors.all[state.current], ask(state, buffer, command)) else { return .Failed }
+    let selection = state.cursors.all[state.current]
+    let .Some(area) = select(buffer.text, selection, ask(state, buffer, command)) else { return .Failed }
+    if state.mode.is_visual() { return select_area(mut state, buffer.text, area, selection) }
+    if area.shape == .Characters { area = area_of_motion(buffer.text, area.start, area.end, object.reach, command) }
     operate(mut state, mut buffer, area, command)
 }
+
+/// Selects an area. The cursor stays at the side where it was.
+priv fn select_area(mut state: State, text: edit.Text, area: Area, old: edit.Selection) -> Outcome {
+    if area.start == area.end { return .Failed }
+    let last = text.previous(area.end)
+    let (anchor, head) = if area.shape == .Lines { (area.start, text.line_start(text.line_at(last))) } else { (area.start, last) }
+    state.mode = if area.shape == .Lines { .VisualLine } else { .Visual }
+    state.cursors.all[state.current] = if old.head < old.anchor {
+        edit.Selection { anchor: head, head: anchor }
+    } else {
+        edit.Selection { anchor, head }
+    }
+    .Done
+}
+
+/// Whether the object starts from scratch. Otherwise, something is selected already, and the object adds to it.
+priv fn is_fresh(selection: edit.Selection, ask: Ask) -> bool { !ask.in_visual || selection.is_cursor() }

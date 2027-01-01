@@ -19,14 +19,20 @@ priv fn press_in_normal(mut state: State, key: Key, mut buffer: edit.Buffer) -> 
             if state.mode == .OperatorPending { state.mode = .Normal }
             // Escape in the middle of a command forgets it, and alone it ends Visual mode.
             if !is_escape(key) { return .Unknown }
-            if was_visual && typed.len() == 1 { leave_visual(mut state, buffer) }
+            if was_visual && typed.len() == 1 {
+                let selected = selected_now(state, buffer.text)
+                leave_visual(mut state)
+                remember_visual(mut state, mut buffer, selected)
+            }
             return .Done
         }
     }
     let typed = std.mem.take(mut state.pending)
     if state.mode == .OperatorPending { state.mode = .Normal }
     remember_command(mut state, command, typed, was_visual)
+    let selected: Option<Selected> = if was_visual { .Some(selected_now(state, buffer.text)) } else { .None }
     let outcome = run_command(mut state, mut buffer, command)
+    if selected is .Some(before) && !state.mode.is_visual() { remember_visual(mut state, mut buffer, before.clone()) }
     if state.mode.is_visual() && !was_visual { state.repeat.visual = move typed }
     for next in command.rest { let _ = press_key(mut state, next, mut buffer) }
     outcome
@@ -102,10 +108,12 @@ priv fn operate(mut state: State, mut buffer: edit.Buffer, area: Area, command: 
 /// Everything that a motion may want to know.
 priv fn ask(state: State, buffer: edit.Buffer, command: Command) -> Ask {
     Ask {
+        word: command.word.keys.clone()
         count: command.count
         times: command.count ?? 1
         character: command.character.clone()
-        for_operator: command.operator is .Some(_) || state.mode.is_visual()
+        for_operator: command.operator is .Some(_)
+        in_visual: state.mode.is_visual()
         for_change: command.operator is .Some(operator) && operator.keys == "c"
         repeats_find: command.repeats_find
         column: column_of(state, buffer.text)
@@ -119,7 +127,7 @@ priv fn ask(state: State, buffer: edit.Buffer, command: Command) -> Ask {
 priv fn move_to_line(mut state: State, buffer: edit.Buffer, wanted: u64, column: Column) {
     let line = std.num.min(wanted, shown_lines(buffer.text) - 1)
     if state.options.startofline { return move_cursor(mut state, buffer, first_not_blank(buffer.text, line)) }
-    move_cursor(mut state, buffer, place_in_column(buffer.text, line, column, state.options))
+    move_cursor(mut state, buffer, place_in_column(buffer.text, line, column, state.options, false))
     keep_column(mut state, column)
 }
 

@@ -120,12 +120,13 @@ priv fn change_block(mut state: State, mut buffer: edit.Buffer, area: Area, comm
     let rows = rows_of(buffer.text, area, state.options.tabstop)
     replace_rows(mut state, mut buffer, rows) { row => " ".repeat(row.before + row.after) }
     let (left, _) = cells_at(buffer.text, rows[0].start + rows[0].before, state.options.tabstop)
+    place_cursor(mut state, rows[0].start + rows[0].before)
+    start_insert(mut state)
     for i in 0..rows.len() {
         if rows[i].is_short { continue }
         let line = buffer.text.line_start(first + i)
         add_cursor(mut state, line + byte_at_cell(buffer.text.line(first + i), left, state.options.tabstop))
     }
-    start_insert(mut state)
     .Done
 }
 
@@ -184,6 +185,7 @@ priv fn rot13(text: str) -> str {
 
 /// `>` and `<`. In Visual mode, the count says how often, and otherwise it has picked the lines.
 priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command, right: bool) -> Outcome {
+    if area.shape == .Block { return shift_block(mut state, mut buffer, area, command.count ?? 1, right) }
     let first = buffer.text.line_at(area.start)
     let last = buffer.text.line_at(if area.end > area.start && area.shape != .Block { buffer.text.previous(area.end) } else { area.end })
     let times = if command.operator is .None { command.count ?? 1 } else { 1 }
@@ -199,6 +201,27 @@ priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Co
     }
     if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
     move_after_lines(mut state, buffer, area, first, column)
+    .Done
+}
+
+/// In a block, only what is to the right of its left edge moves.
+priv fn shift_block(mut state: State, mut buffer: edit.Buffer, area: Area, times: u64, right: bool) -> Outcome {
+    let tabstop = state.options.tabstop
+    let distance = times * shift_step(state.options)
+    let rows = rows_of(buffer.text, area, tabstop)
+    let changes: Vec<edit.Change> = []
+    for row in rows {
+        if row.is_short { continue }
+        let content = buffer.text.slice(row.start, buffer.text.line_end(buffer.text.line_at(row.start)))
+        let end = row.start + indent_length(content)
+        let (first, _) = cells_at(buffer.text, row.start, tabstop)
+        let (after, _) = cells_at(buffer.text, end, tabstop)
+        let edge = first + row.before
+        let wanted = if right { after + distance } else { std.num.max(std.u64.saturating_sub(after, distance), edge) }
+        changes.push(edit.Change { start: row.start, end, added: blanks_between(first, std.num.max(wanted, first), state.options) })
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+    move_cursor(mut state, buffer, rows[0].start + rows[0].before)
     .Done
 }
 
