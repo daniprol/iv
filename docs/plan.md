@@ -152,6 +152,16 @@ limits hold for it all the same.
 
 After a change in `vim` or `iv`, `python3 tests/whole/random_keys.py target/iv` looks for a minute for keys that stop iv.
 
+When several pull requests are ready at the same time, join them, because each would wait for the same Macs. One thread does it:
+
+1. Ask the others for the commit that is ready, and to stop pushing until the joined one is in.
+2. Merge them one after the other into one branch from `main`: `git merge --no-ff -m "Merge pull request #12: TITLE" COMMIT`. Run
+   `blood check --all-errors` after each. Keep both sides of a conflict, unless they do the same. Don't merge `iv/help/pages` by hand:
+   `tools/help/make_pages.py` makes it again.
+3. Run `tools/check.sh` and the random keys. New features that have never met are where the crashes are.
+4. Leave out what breaks the others. It goes on the next round.
+5. When CI is green, `tools/merge.sh NUMBER --joined`. GitHub then shows all of them as merged.
+
 Tests of the whole program through a pseudo-terminal. The speed limits of the RFC in CI, with room for noisy machines: compare with `main` on the same
 machine, several runs. The comparison with Neovim, Helix and Zed.
 
