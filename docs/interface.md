@@ -44,6 +44,9 @@ A box has a frame with round corners, one empty column left and right inside, an
 of what people are reading. Close to the cursor it goes below it, or above it if there isn't enough room. In a window too small for it, it takes
 what is there, and cuts texts with `…`. Every box goes away with Escape.
 
+Boxes at a place in the text, such as completions, never cover the status line. In the window they are a little lower than their rows (`is_low`), since the rows of
+their frame are empty there.
+
 Two boxes that belong together share the line between them: `shares` in `BoxPicture`. In a list of files, folders are `.Comment`, so that the names stand out.
 An empty list says why it is empty: `Nothing matches.`
 
@@ -111,7 +114,7 @@ Problems wait until somebody stops typing. A red line under a word that isn't fi
 
 - **Hover** is a box at the cursor without a title, since the text says what it is. First the code with its colours, a blank line, then the explanation. At most
   60 columns and 15 rows, with the rows that are left at the lower line: `─ 12 more ─`.
-- **Parameters** while typing a call are one row in a box above the line, so the list of completions has its place below. The parameter that comes next is bold, the others
+- **Parameters** while typing a call are one row in a box above the line, so the list of completions has its place below. The parameter that comes next is a `.Heading`, the others
   are plain.
 - **Inlay hints**, such as the type of a variable, stand in `.Comment` within the line, without a background. They move the text, so they are off until somebody wants them,
   with `iv.opt.inlayhints = true`. A hint belongs to the character before it: they wrap together, and a click on it goes there.

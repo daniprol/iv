@@ -115,7 +115,6 @@ A server that crashes starts again by itself, a few times. One that hangs doesn'
 
 - It doesn't tell servers about files that change outside iv. `:restartservers` helps.
 - A rename can't rename, create or delete files.
-- Suggestions with places to fill in are inserted as plain text.
 - If several servers could answer, the first one does. Problems come from all.
 
 See also: [Completing names](completion.md), [Your settings](settings.md)
