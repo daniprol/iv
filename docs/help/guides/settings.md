@@ -17,7 +17,7 @@ If there is a mistake in it, iv starts all the same, and tells you the file and 
 
 `iv.opt.name = value` sets an option. Names are those of Neovim. A wrong name or value is a mistake, and iv says what would fit.
 
-Most people choose how iv indents:
+iv indents each file [as it already is](indentation.md). For new files, you can choose:
 
 ```lua
 iv.opt.expandtab = true    -- with spaces, and not with tabs

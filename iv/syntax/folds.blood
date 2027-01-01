@@ -1,0 +1,175 @@
+/// Folding: functions, lists and comments over several lines become one line.
+///
+/// A worker finds what can be folded, and only when somebody asks for it. What is closed belongs to a window, and moves along
+/// with the text. `vim.Folds` has the lines that are hidden because of that.
+namespace iv
+
+/// Something over several lines. The first one stays visible.
+@derive(Copy, Eq, Show)
+pub struct Fold { pub start: u64, pub end: u64 }
+
+pub struct ClosedFolds {
+    /// From the start to the end of the text, and an outer one before those inside it.
+    priv all: Vec<Fold> = []
+    /// Always fits to the text as it is now.
+    pub hidden: vim.Folds = vim.Folds {}
+}
+
+/// What somebody wants to close.
+@derive(Copy, Eq, Show)
+priv enum Folding {
+    /// The smallest one around the cursor that is open.
+    One
+    /// All around the cursor.
+    Around
+    /// All in the text.
+    Everything
+}
+
+priv fn fold_keys() -> Vec<WindowKey> {
+    [
+        WindowKey { keys: "za", description: "Closes the fold at the cursor, or opens it.", run: { mut editor, _ =>
+            if is_on_fold(editor) { open_one_fold(mut editor) } else { fold(mut editor, .One) }
+        } }
+        WindowKey { keys: "zc", description: "Closes the fold at the cursor: a function, a list, a comment. Again, and it closes the one around it.", run: { mut editor, _ => fold(mut editor, .One) } }
+        WindowKey { keys: "zo", description: "Opens the fold at the cursor. Folds inside it stay closed.", run: { mut editor, _ => open_one_fold(mut editor) } }
+        WindowKey { keys: "zA", description: "Closes all folds around the cursor, or opens the one at the cursor with all inside it.", run: { mut editor, _ =>
+            if is_on_fold(editor) { open_whole_fold(mut editor) } else { fold(mut editor, .Around) }
+        } }
+        WindowKey { keys: "zC", description: "Closes all folds around the cursor.", run: { mut editor, _ => fold(mut editor, .Around) } }
+        WindowKey { keys: "zO", description: "Opens the fold at the cursor, and all inside it.", run: { mut editor, _ => open_whole_fold(mut editor) } }
+        WindowKey { keys: "zM", description: "Closes all folds.", run: { mut editor, _ => fold(mut editor, .Everything) } }
+        WindowKey { keys: "zR", description: "Opens all folds.", run: { mut editor, _ => open_folds(mut editor) { _, _ => true } } }
+        WindowKey { keys: "zv", description: "Opens as many folds as it takes to see the cursor.", run: { mut editor, _ => show_cursor(mut editor) } }
+    ]
+}
+
+priv fn fold(mut editor: Editor, wanted: Folding) {
+    if !ask_for_folds(mut editor, wanted) {
+        editor.message = "iv folds code, and doesn't know the language of this text. Set one as in :filetype yaml"
+    }
+}
+
+/// The worker has found these folds: all of them, or those around the cursor.
+priv fn close_folds(mut editor: Editor, wanted: Folding, position: u64, revision: u64, found: Vec<Fold>) {
+    let b = editor.current()
+    let w = editor.active
+    let new: Vec<Fold> = []
+    for fold in found {
+        let .Some(start) = editor.buffers[b].position_now(fold.start, revision, .After) else { continue }
+        let .Some(end) = editor.buffers[b].position_now(fold.end, revision, .Before) else { continue }
+        let fold = Fold { start, end }
+        if start < end && !editor.windows[w].folds.all.contains(fold) { new.push(fold) }
+    }
+    if new.is_empty() {
+        editor.message = "There is nothing to fold here."
+        return
+    }
+    if wanted == .One {
+        new.sort_by { a, b => (a.end - a.start).cmp(b.end - b.start) }
+        new.truncate(1)
+    }
+    editor.windows[w].folds.all.append_move(move new)
+    editor.windows[w].folds.all.sort_by { a, b => if a.start == b.start { b.end.cmp(a.end) } else { a.start.cmp(b.start) } }
+    find_hidden_lines(mut editor.windows[w], editor.buffers[b])
+    // The cursor goes to the line that is still visible.
+    let text = editor.buffers[b].text
+    let line = text.line_at(position)
+    let shown = editor.windows[w].folds.hidden.shown(line)
+    if shown != line {
+        let start = text.line_start(shown)
+        let content = text.line(shown)
+        editor.windows[w].move_cursor(text, start + content.len() - content.trim_start().len(), editor.vim.mode)
+    }
+}
+
+/// Opens the folds for which `is_wanted` says so. It gets their first and their last line.
+priv fn open_folds(mut editor: Editor, is_wanted: (u64, u64) -> bool) {
+    let b = editor.current()
+    let w = editor.active
+    if editor.windows[w].folds.all.is_empty() { return }
+    let text = editor.buffers[b].text
+    let closed: Vec<Fold> = []
+    for fold in editor.windows[w].folds.all {
+        if !is_wanted(text.line_at(fold.start), text.line_at(fold.end)) { closed.push(fold) }
+    }
+    editor.windows[w].folds.all = move closed
+    find_hidden_lines(mut editor.windows[w], editor.buffers[b])
+}
+
+priv fn cursor_line(editor: Editor) -> u64 {
+    editor.buffers[editor.current()].text.line_at(editor.windows[editor.active].selections.head())
+}
+
+/// Whether the line of the cursor stands for a closed fold.
+priv fn is_on_fold(editor: Editor) -> bool {
+    let line = cursor_line(editor)
+    editor.windows[editor.active].folds.hidden.last(line) != line
+}
+
+priv fn open_one_fold(mut editor: Editor) {
+    let line = cursor_line(editor)
+    let text = editor.buffers[editor.current()].text
+    let largest: u64 = 0
+    for fold in editor.windows[editor.active].folds.all {
+        if text.line_at(fold.start) == line { largest = std.num.max(largest, text.line_at(fold.end)) }
+    }
+    open_folds(mut editor) { first, last => first == line && last == largest }
+}
+
+priv fn open_whole_fold(mut editor: Editor) {
+    let line = cursor_line(editor)
+    let end = editor.windows[editor.active].folds.hidden.last(line)
+    open_folds(mut editor) { first, last => first <= end && last >= line }
+}
+
+/// The cursor is never in a hidden line for long: a search or an undo that ends in a fold opens it.
+pub fn show_cursor(mut editor: Editor) {
+    if editor.windows[editor.active].folds.all.is_empty() { return }
+    let line = cursor_line(editor)
+    if editor.windows[editor.active].folds.hidden.shown(line) == line { return }
+    open_folds(mut editor) { first, last => first < line && line <= last }
+}
+
+/// Moves the folds along with an edit. After the last edit, `find_hidden_lines` has to follow.
+priv fn move_folds(mut window: Window, edit: edit.Edit) {
+    if window.folds.all.is_empty() { return }
+    let moves = edit.moves()
+    for fold in mut window.folds.all {
+        fold.start = moves.position(fold.start, .After)
+        fold.end = moves.position(fold.end, .Before)
+    }
+}
+
+/// Every key does this while something is folded. So folds inside another closed one only cost a comparison: they hide
+/// nothing more.
+priv fn find_hidden_lines(mut window: Window, buffer: edit.Buffer) {
+    window.folds.hidden = vim.Folds { revision: buffer.revision }
+    if window.folds.all.is_empty() { return }
+    let text = buffer.text
+    let kept: Vec<Fold> = []
+    let hidden: Vec<vim.Hidden> = []
+    let outer_end: u64 = 0
+    for fold in window.folds.all {
+        if fold.start >= fold.end { continue }
+        if fold.end <= outer_end {
+            kept.push(fold)
+            continue
+        }
+        let first = text.line_at(fold.start) + 1
+        let last = text.line_at(fold.end)
+        // Of this one, only one line is left.
+        if first > last { continue }
+        kept.push(fold)
+        outer_end = fold.end
+        let count = hidden.len()
+        // It can begin where another one ends.
+        if count > 0 && first <= hidden[count - 1].last + 1 {
+            hidden[count - 1].last = last
+        } else {
+            hidden.push(vim.Hidden { first, last })
+        }
+    }
+    window.folds.all = move kept
+    window.folds.hidden.all = move hidden
+}

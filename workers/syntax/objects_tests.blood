@@ -1,0 +1,68 @@
+namespace workers
+
+/// What `code` has of this kind around the `|`, from the smallest to the largest. Each with what is inside, after a `=>`.
+priv fn around(language: str, code: str, kind: vim.CodeKind) -> Vec<str> needs { parser.TreeSitter } {
+    let position = code.find("|") ?? 0
+    let text = code.replace("|", "")
+    let reader = CodeReader {}
+    reader.all.push(Code { buffer: 1, language: language.clone(), revision: 0, text: edit.Text.from_str(text) })
+    let objects = find_objects(mut reader, 1, [position])
+    close_reader(move reader)
+    let all: Vec<str> = []
+    for object in objects {
+        if object.kind != kind { continue }
+        let inside = if object.inner is .Some((start, end)) { text[start..end].clone() } else { "nothing" }
+        all.push("${text[object.start..object.end]} => $inside")
+    }
+    all
+}
+
+test "functions, with what belongs to them" {
+    provide { parser.TreeSitter } {
+        assert around("python", "x = 1\n|@cache\ndef one():\n    return 1\n", .Function) == ["@cache\ndef one():\n    return 1 => return 1"]
+        // From the indentation, and with the larger one after the smaller one.
+        let nested = "def one():\n  |  def two():\n        return 1\n    return two\n"
+        assert around("python", nested, .Function) == [
+            "def two():\n        return 1 => return 1"
+            "def one():\n    def two():\n        return 1\n    return two => def two():\n        return 1\n    return two"
+        ]
+        assert around("rust", "/// Why.\n#[test]\nfn o|ne() {\n    1\n}\n\nfn two() {}\n", .Function)
+            == ["/// Why.\n#[test]\nfn one() {\n    1\n} => 1"]
+        assert around("javascript", "const one = (a) => { retur|n a }", .Function) == ["const one = (a) => { return a } => return a"]
+        assert around("lua", "local function one()\n  ret|urn 1\nend", .Function) == ["local function one()\n  return 1\nend => return 1"]
+        // Nothing is there, but one can type between the brackets.
+        assert around("c", "void one() {|}", .Function) == ["void one() {} => "]
+        assert around("python", "def one(): pass\n|x = 1\n", .Function) == []
+    }
+}
+
+test "classes, blocks, calls and comments" {
+    provide { parser.TreeSitter } {
+        assert around("c", "struct one {| int a; };", .Class) == ["struct one { int a; }; => int a;"]
+        assert around("typescript", "export class One { a|: 1 }", .Class) == ["export class One { a: 1 } => a: 1"]
+        assert around("javascript", "if (a) { b() } else { c|() }", .Block) == ["if (a) { b() } else { c() } => c()"]
+        // At the condition, the first one counts.
+        assert around("javascript", "i|f (a) { b() } else { c() }", .Block) == ["if (a) { b() } else { c() } => b()"]
+        assert around("python", "one(two(1), th|ree)", .Call) == ["one(two(1), three) => two(1), three"]
+        assert around("go", "a := 1 // w|hy", .Comment) == ["// why => nothing"]
+    }
+}
+
+test "arguments and their commas" {
+    provide { parser.TreeSitter } {
+        assert around("python", "one(|a, b, c)", .Argument) == ["a,  => a"]
+        assert around("python", "one(a, |b, c)", .Argument) == ["b,  => b"]
+        assert around("python", "one(a, b, |c)", .Argument) == [", c => c"]
+        assert around("python", "one(|a)", .Argument) == ["a => a"]
+        assert around("python", "one(\n    a|,\n    b,\n)", .Argument) == []
+        assert around("python", "one(\n    |a,\n    b,\n)", .Argument) == ["a,\n     => a"]
+        assert around("typescript", "function one(a: nu|mber, b?: string) {}", .Argument) == ["a: number,  => a: number"]
+    }
+}
+
+test "objects of a language inside another one" {
+    provide { parser.TreeSitter } {
+        assert around("html", "<p>\n<script>function one() { |a }</script>", .Function) == ["function one() { a } => a"]
+        assert around("nothing", "function one() { |a }", .Function) == []
+    }
+}
