@@ -25,6 +25,8 @@ iv.opt.shiftwidth = 4      -- four of them for each step
 iv.opt.softtabstop = 4     -- also for the Tab key
 ```
 
+To try an option without writing it down, type `:set number` or `:set ts=4`. See [Typing commands](command-line.md#change-an-option-for-now).
+
 ## Keymaps
 
 This saves the file when you press the space bar and then `w`:

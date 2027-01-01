@@ -11,6 +11,7 @@
 ## Files and text
 
 - [Opening and saving files](guides/files.md)
+- [Typing commands](guides/command-line.md)
 - [Searching](guides/search.md)
 - [Replacing text](guides/replace.md)
 - [Changing many lines at once](guides/many-lines.md)
@@ -18,6 +19,7 @@
 - [Images](guides/images.md)
 - [Previewing Markdown](guides/markdown.md)
 - [Finding files and text](guides/picker.md)
+- [Going through a list of places](guides/places.md)
 - [Projects and recent files](guides/projects.md)
 - [Going back to a place](guides/going-back.md)
 - [Recording keys](guides/macros.md)
