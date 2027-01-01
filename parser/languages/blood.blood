@@ -1,0 +1,68 @@
+/// Blood, the language that iv is written in.
+///
+/// The grammar doesn't know everything that Blood 0.0.30 has, such as `pub` and closures. So the colours come from
+/// Blood's own package `syntax`, which is up to date, and the grammar only says what is a function.
+///
+/// Where it stumbles, it goes on a few lines later. It finds about nine of ten functions of iv. Of the others, it often
+/// thinks that they end too early, for example after `let .Some(x) = .. else { return }`.
+namespace parser
+
+priv fn blood() -> Language needs { TreeSitter } {
+    Language { name: "blood", grammar: TreeSitter.blood(), folds: BLOOD_FOLDS, objects: BLOOD_OBJECTS }
+}
+
+priv const BLOOD_FOLDS: str = r##"
+; The body and not the whole function, because what is before its name is sometimes wrong
+[
+  (block) (match_block) (layer_body) (service_body) (field_declaration_list)
+  (parameters) (arguments) (list_expression) (tuple_expression) (field_initializer_list)
+] @fold
+; A `}` that the grammar has only made up is empty, and then the end is wrong
+((enum_variant_list "}" @_end) @fold (#eq? @_end "}"))
+"##
+
+/// For the grammar, a `pub` before a function is a statement that consists of a variable called `pub`. A `///` above
+/// belongs to the function in most places, but not below `namespace`, so it's never a part here.
+priv const BLOOD_OBJECTS: str = r##"
+; From `fn` and not from the start, because an enum above it is sometimes taken for a part of the function
+(
+  (expression_statement (identifier) @_pub)? @function.outer .
+  (function_declaration
+    (visibility_modifier)? @function.outer . "fn" @function.outer body: (block) @function.outer @function.inner)
+  (#any-of? @_pub "pub" "priv")
+)
+(function_signature) @function.outer
+(test_declaration body: (block) @function.inner) @function.outer
+
+; After `@derive`, the `pub` is in an error. Types with a wrong end are left out, as above
+(
+  [(expression_statement (identifier) @_pub) (ERROR . (attribute) (identifier) @_pub .)]? @class.outer .
+  [
+    (struct_declaration body: (_ "}" @_end) @class.inner)
+    (enum_declaration body: (_ "}" @_end) @class.inner)
+    (service_declaration body: (_ "}" @_end) @class.inner)
+    (layer_declaration body: (_ "}" @_end) @class.inner)
+  ] @class.outer
+  (#any-of? @_pub "pub" "priv")
+  (#eq? @_end "}")
+)
+
+(parameters (parameter) @parameter.inner @parameter.outer)
+(arguments (_) @parameter.inner @parameter.outer)
+(type_arguments (_) @parameter.inner @parameter.outer)
+(list_expression (_) @parameter.inner @parameter.outer)
+(tuple_expression (_) @parameter.inner @parameter.outer)
+(field_initializer value: (_) @parameter.inner) @parameter.outer
+
+(call_expression arguments: (arguments) @call.inner) @call.outer
+
+(if_expression consequence: (block) @conditional.inner) @conditional.outer
+(else_clause (block) @conditional.inner)
+(match_expression body: (match_block) @conditional.inner) @conditional.outer
+
+(for_expression body: (block) @loop.inner) @loop.outer
+(while_expression body: (block) @loop.inner) @loop.outer
+(loop_expression body: (block) @loop.inner) @loop.outer
+
+[(comment) (doc_comment)] @comment.outer
+"##

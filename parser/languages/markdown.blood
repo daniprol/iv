@@ -1,0 +1,102 @@
+/// Markdown. It has two grammars: one for the blocks of a page, and one for what is inside a paragraph.
+namespace parser
+
+priv fn markdown() -> Language needs { TreeSitter } {
+    Language {
+        name: "markdown", grammar: TreeSitter.markdown()
+        colours: MARKDOWN_COLOURS, folds: MARKDOWN_FOLDS, inside: MARKDOWN_INSIDE, objects: MARKDOWN_OBJECTS
+    }
+}
+
+priv fn markdown_inline() -> Language needs { TreeSitter } {
+    Language { name: "markdown_inline", grammar: TreeSitter.markdown_inline(), colours: INLINE_COLOURS, objects: INLINE_OBJECTS }
+}
+
+priv const MARKDOWN_COLOURS: str = r##"
+[(atx_heading) (setext_heading)] @markup.heading
+(pipe_table_header (pipe_table_cell) @markup.heading)
+
+(block_quote (paragraph) @markup.quote)
+
+(indented_code_block) @markup.raw
+; A block that says its language gets the colours of that language
+(fenced_code_block !info_string (code_fence_content) @markup.raw)
+(info_string) @attribute
+(info_string (language) @label)
+
+(link_reference_definition ":" @punctuation)
+[(link_label) (link_destination)] @markup.link
+(link_title) @string
+[(backslash_escape) (entity_reference) (numeric_character_reference)] @string.escape
+
+; A `block_continuation` is the `>` or the spaces before the next line of a quote or a list
+[
+  (list_marker_minus) (list_marker_plus) (list_marker_star) (list_marker_dot) (list_marker_parenthesis)
+  (block_quote_marker) (block_continuation) (thematic_break) (fenced_code_block_delimiter)
+  (pipe_table_delimiter_row)
+] @punctuation
+(pipe_table_header "|" @punctuation)
+(pipe_table_row "|" @punctuation)
+[(task_list_marker_checked) (task_list_marker_unchecked)] @constant
+"##
+
+priv const MARKDOWN_FOLDS: str = r##"
+; A section goes from its heading to the next one of the same level. The text before the first heading is none
+(section (atx_heading)) @fold
+
+[
+  (fenced_code_block) (list) (list_item) (block_quote) (pipe_table) (html_block) (minus_metadata) (plus_metadata)
+] @fold
+"##
+
+priv const MARKDOWN_INSIDE: str = r##"
+([(inline) (pipe_table_cell)] @injection.content (#set! injection.language "markdown_inline"))
+
+(fenced_code_block (info_string (language) @injection.language) (code_fence_content) @injection.content)
+
+((html_block) @injection.content (#set! injection.language "html"))
+
+((minus_metadata) @injection.content (#set! injection.language "yaml"))
+((plus_metadata) @injection.content (#set! injection.language "toml"))
+"##
+
+/// Markdown has no functions and classes, but the keys for them are useful: a class is a section with its heading, and
+/// a function is a block of code between ``` and ```.
+priv const MARKDOWN_OBJECTS: str = r##"
+(section (atx_heading)) @class.outer
+; From the first thing below the heading to the last one
+(section (atx_heading) . (_) @class.inner .)
+(section (atx_heading) . (_) @class.inner (_) @class.inner .)
+
+(fenced_code_block) @function.outer
+(fenced_code_block (code_fence_content) @function.inner)
+
+((html_block) @comment.outer (#match? @comment.outer "^ *<!--"))
+"##
+
+/// What is inside a paragraph, a heading or a cell of a table.
+///
+/// `~~this~~` has no name of its own. `$this$` may be mathematics, but it may also be about money.
+priv const INLINE_COLOURS: str = r##"
+(emphasis) @markup.italic
+(strong_emphasis) @markup.bold
+(code_span) @markup.raw
+[(emphasis_delimiter) (code_span_delimiter)] @punctuation
+
+[(link_text) (image_description) (link_label) (link_destination) (uri_autolink) (email_autolink)] @markup.link
+(link_title) @string
+(inline_link ["[" "]" "(" ")"] @punctuation)
+(image ["!" "[" "]" "(" ")"] @punctuation)
+(full_reference_link ["[" "]"] @punctuation)
+(collapsed_reference_link ["[" "]"] @punctuation)
+(shortcut_link ["[" "]"] @punctuation)
+
+[(backslash_escape) (entity_reference) (numeric_character_reference) (hard_line_break)] @string.escape
+
+(html_tag) @tag
+((html_tag) @comment (#match? @comment "^<!--"))
+"##
+
+priv const INLINE_OBJECTS: str = r##"
+((html_tag) @comment.outer (#match? @comment.outer "^<!--"))
+"##

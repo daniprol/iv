@@ -1,0 +1,74 @@
+/// The plugins in `docs/lua/plugins`, as somebody uses them: with keys.
+namespace script
+
+/// In `text` and `result`, a `|` shows where the cursor is.
+priv struct Case { text: str, keys: str, result: str }
+
+priv fn check_plugin(name: str, file: str, cases: Vec<Case>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let plugin = std.sys.Fs.read_text("docs/lua/plugins/$name.lua")?
+    for case in cases {
+        let at = case.text.find("|") ?? 0
+        let session = open(case.text.replace("|", ""), [
+            (INIT, "require('$name')"), ("/home/ada/.config/iv/lua/$name.lua", plugin.clone())
+        ])
+        session.editor.buffers[0].path = .Some(file.clone())
+        session.editor.windows[0].selections = edit.Selections.one(at)
+        type_keys(mut session, case.keys)
+        assert (case.keys.clone(), session.editor.message.clone()) == (case.keys.clone(), "")
+        let cursor = session.editor.windows[0].selections.head()
+        let text = text_of(session)
+        assert (case.keys.clone(), "${text[0..cursor]}|${text[cursor..text.len()]}") == (case.keys.clone(), case.result.clone())
+    }
+}
+
+test "the plugin comment" {
+    provide { std.sys.Host } {
+        check_plugin("comment", "a.py", [
+            Case { text: "|one\ntwo", keys: "gcc", result: "# |one\ntwo" }
+            Case { text: "|# one\ntwo", keys: "gcc", result: "|one\ntwo" }
+            Case { text: "|  one\n\n    two\nend", keys: "gc2j", result: "|  # one\n\n  #   two\nend" }
+            Case { text: "|  # one\n\n  #   two", keys: "gcG", result: "|  one\n\n    two" }
+            Case { text: "|one\n# two", keys: "Vjgc", result: "# |one\n# # two" }
+            Case { text: "|one", keys: "gc<Esc>", result: "|one" }
+        ])?
+        check_plugin("comment", "a.html", [
+            Case { text: "|<p>", keys: "gcc", result: "<!-- |<p> -->" }
+            Case { text: "|<!-- <p> -->", keys: "gcc", result: "|<p>" }
+        ])?
+    }
+}
+
+test "the plugin surround" {
+    provide { std.sys.Host } {
+        check_plugin("surround", "a.txt", [
+            Case { text: "|one two", keys: "ysw)", result: "(|one) two" }
+            Case { text: "one t|wo", keys: "ysiw)", result: "one (|two)" }
+            Case { text: "|one two", keys: "yse[", result: "[ |one ] two" }
+            Case { text: "  |one two", keys: "yss\"", result: "  \"|one two\"" }
+            Case { text: "|one two", keys: "veS}", result: "{|one} two" }
+            Case { text: "a (b (c) |d) e", keys: "ds)", result: "a b (c) |d e" }
+            Case { text: "a |(b) e", keys: "ds(", result: "a |b e" }
+            Case { text: "'a' \"b |c\" d", keys: "cs\"'", result: "'a' 'b |c' d" }
+            Case { text: "f(|x)", keys: "cs)]", result: "f[|x]" }
+            Case { text: "no |brackets", keys: "ds)", result: "no |brackets" }
+            Case { text: "'a' |b 'c'", keys: "ds'", result: "'a' |b 'c'" }
+            Case { text: "|one", keys: "ysw<Esc>", result: "|one" }
+        ])?
+    }
+}
+
+test "the plugin autopairs" {
+    provide { std.sys.Host } {
+        check_plugin("autopairs", "a.js", [
+            Case { text: "|", keys: "if(a)", result: "f(a)|" }
+            Case { text: "|", keys: "i([", result: "([|])" }
+            Case { text: "|word", keys: "i(", result: "(|word" }
+            Case { text: "|", keys: "idon't \"x\"", result: "don't \"x\"|" }
+            Case { text: "|", keys: "i(<BS>", result: "|" }
+            Case { text: "|", keys: "ia<BS>", result: "|" }
+            Case { text: "|", keys: "i{<CR>x", result: "{\n    x|\n}" }
+            Case { text: "|\nend", keys: "ia<CR>b", result: "a\nb|\nend" }
+            Case { text: "|", keys: "i(a<Esc>u", result: "|" }
+        ])?
+    }
+}

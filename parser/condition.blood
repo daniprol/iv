@@ -1,0 +1,96 @@
+/// Conditions in queries, such as `(#eq? @name "self")`. Tree-sitter reads them, but leaves it to us to check them.
+namespace parser
+
+priv struct Condition {
+    /// The number of the capture that it is about.
+    capture: u32
+    rule: Rule
+    /// True for `#not-eq?` and the like.
+    is_not: bool
+}
+
+priv enum Rule {
+    /// The text of the capture is one of these.
+    OneOf { texts: Vec<str> }
+    /// It is the same as that of another capture.
+    SameAs { capture: u32 }
+    /// A regular expression fits somewhere in it.
+    Fits { expression: regex.Matcher }
+}
+
+/// A word in a condition.
+priv enum Word { Capture { number: u32 }, Text { text: str } }
+
+/// Reads what is written in a pattern after `#`.
+priv fn read_pattern(raw: CQuery, number: u32) -> Pattern needs { TreeSitter } fails { BadQuery } {
+    let steps = Vec.filled(MAX_STEPS, CStep { kind: 0, number: 0 })
+    let count = TreeSitter.conditions(raw, number, mut steps).to_u64()
+    if count > MAX_STEPS { fail BadQuery { at: 0, problem: "it has too many conditions" } }
+    let pattern = Pattern {}
+    let words: Vec<Word> = []
+    for step in steps.slice(0, count) {
+        match step.kind {
+            0 => add_condition(mut pattern, std.mem.take(mut words))?
+            1 => words.push(.Capture { number: step.number })
+            _ => words.push(.Text { text: query_text(raw, step.number) })
+        }
+    }
+    pattern
+}
+
+priv const MAX_STEPS: u64 = 1024
+
+priv fn add_condition(mut pattern: Pattern, move words: Vec<Word>) fails { BadQuery } {
+    let .Text { text: name } = words[0] else { return }
+    let texts: Vec<str> = []
+    for i in 1..words.len() { if words[i] is .Text { text } { texts.push(text.clone()) } }
+    if name == "set!" {
+        if !texts.is_empty() {
+            pattern.properties.push((texts[0].clone(), if texts.len() > 1 { texts[1].clone() } else { "" }))
+        }
+        return
+    }
+    let is_not = name.starts_with("not-")
+    let plain_name = name.replace("not-", "").replace("any-of?", "one-of?").replace("any-", "")
+    if words.len() < 2 { fail BadQuery { at: 0, problem: "#$name needs a capture" } }
+    let .Capture { number: capture } = words[1] else { fail BadQuery { at: 0, problem: "#$name needs a capture" } }
+    let rule: Rule = match plain_name {
+        "eq?" | "one-of?" => {
+            if words.len() == 3 && words[2] is .Capture { number } { .SameAs { capture: number } } else { .OneOf { texts } }
+        }
+        "match?" => {
+            if texts.is_empty() { fail BadQuery { at: 0, problem: "#$name needs a regular expression" } }
+            .Fits { expression: regex.Matcher.compile(texts[0], regex.CompileOptions {}) catch {
+                regex.Refused { .. } => fail BadQuery { at: 0, problem: "the regular expression ${texts[0]} doesn't work" }
+            } }
+        }
+        // Editors have added their own. One that we don't know makes no difference.
+        _ => return
+    }
+    pattern.conditions.push(Condition { capture, rule: move rule, is_not })
+}
+
+/// Whether all conditions are true for what was found together.
+priv fn all_fit(pattern: Pattern, captures: Vec<Capture>, text: str) -> bool {
+    for condition in pattern.conditions {
+        for capture in captures {
+            if capture.name != condition.capture { continue }
+            if condition.rule.fits(capture, captures, text) == condition.is_not { return false }
+        }
+    }
+    true
+}
+
+priv fn Rule.fits(rule: Rule, capture: Capture, captures: Vec<Capture>, text: str) -> bool {
+    let found = capture.text(text)
+    match rule {
+        .OneOf { texts } => texts.contains(found)
+        .SameAs { capture: other } => {
+            captures.find({ capture => capture.name == other }) is .Some(same) && same.text(text) == found
+        }
+        .Fits { expression } => expression.is_match_bytes_at(found, 0)
+    }
+}
+
+/// What the text has there. Nodes never start or end inside a character.
+pub fn Capture.text(capture: Capture, text: str) -> str { text[capture.start.to_u64()..capture.end.to_u64()].clone() }

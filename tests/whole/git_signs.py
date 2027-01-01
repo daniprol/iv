@@ -106,6 +106,8 @@ def test_stages_and_restores(iv, folder):
 def test_notices_what_others_do_with_git(iv, folder):
     session, _ = open_committed(iv, folder)
     session.type("x:w\r")
+    # The sign is there before the file is saved.
+    session.wait_for("Saved ")
     wait_for_signs(session, "┇ ")
     git(folder, "commit", "-qam", "Change a line")
     wait_for_signs(session, "  ")

@@ -1,0 +1,86 @@
+/// Functions that take time. The script pauses, and the editor goes on. See `machine.blood`.
+namespace script
+
+priv fn add_waiting_functions(mut vm: luna.Vm<World>) {
+    add(
+        mut vm, "iv.fs.read", "(path)"
+        "Reads a file, and answers its text. If that fails, it answers nil and the reason."
+    ) { mut vm => try {
+        let path: str = vm.arg(1)?
+        wait_for_job(mut vm, .ReadText { path: vm.world.folders.whole_path(path) })?
+    } }
+
+    add(
+        mut vm, "iv.fs.write", "(path, text)"
+        "Writes a text in a file, and answers true. It makes folders that are missing. If that fails, it answers nil and the reason."
+    ) { mut vm => try {
+        let (path, text): (str, str) = (vm.arg(1)?, vm.arg(2)?)
+        wait_for_job(mut vm, .WriteText { path: vm.world.folders.whole_path(path), text })?
+    } }
+
+    add(
+        mut vm, "iv.run", "({ program, argument, .. }, { input = text, folder = path, time_limit = ms })"
+        "Runs a program, and answers a table with code, output and error_output. If it can't run, it answers nil and the reason."
+    ) { mut vm => try {
+        let arguments: Vec<str> = vm.arg(1)?
+        let options: Option<RunOptions> = vm.arg(2)?
+        if arguments.is_empty() { fail vm.bad_argument(1, "the name of a program expected") }
+        let program = iv.Program { name: arguments[0].clone(), arguments: arguments.slice(1, arguments.len()) }
+        if options is .Some(given) {
+            program.input = given.input.clone() ?? ""
+            program.folder = given.folder.clone()
+            program.time_limit_ms = given.time_limit ?? program.time_limit_ms
+        }
+        wait_for_job(mut vm, .Run { program })?
+    } }
+
+    add(
+        mut vm, "iv.key", "()"
+        "Waits for the next key, and answers it as people write it in keymaps: \"a\" or \"<Esc>\"."
+    ) { mut vm => try {
+        check_can_wait(mut vm)?
+        vm.world.editor.key_wanted = true
+        vm.world.wait = .Some(.Key)
+        vm.yields()
+    } }
+
+    add(
+        mut vm, "iv.motion", "(keys)"
+        "Waits for a motion or a text object, as d does, and answers a table with { start, end } for each cursor. In visual mode, it answers at once what is selected. The second answer is \"characters\", \"lines\" or \"block\". After Escape, it answers nil. If somebody has typed the first keys of the motion already, pass them."
+    ) { mut vm => try {
+        check_can_wait(mut vm)?
+        let typed: Option<str> = vm.arg(1)?
+        // Somebody may have typed g@ without a script.
+        vm.world.editor.vim.picked.clear()
+        vm.world.editor.press_keys("g@${typed ?? ""}")
+        vm.world.wait = .Some(.Motion)
+        vm.yields()
+    } }
+
+    // For `require`: the files that can have a module.
+    vm.register("iv.module_files") { mut vm => try {
+        let name: str = vm.arg(1)?
+        let file = "${vm.world.folders.short_path(vm.world.folders.settings)}/lua/${name.replace(".", "/")}"
+        let files: Vec<str> = ["$file.lua", "$file/init.lua"]
+        vm.give(files)?
+    } }
+}
+
+@derive(luna.FromLua)
+priv struct RunOptions { input: Option<str>, folder: Option<str>, time_limit: Option<u64> }
+
+priv fn wait_for_job(mut vm: luna.Vm<World>, move work: iv.Job) fails { luna.Error } {
+    check_can_wait(mut vm)?
+    let job = vm.world.editor.start_job(work)
+    vm.world.wait = .Some(.Job { job })
+    vm.yields()
+}
+
+priv fn check_can_wait(mut vm: luna.Vm<World>) fails { luna.Error } {
+    let name = vm.called()
+    if !vm.state.can_yield() { fail vm.fault("$name can't wait here, inside a function such as table.sort or string.gsub") }
+    // The pause would go to whoever resumed that coroutine, and not to us.
+    if vm.state.heap.coroutines.items[vm.state.current.index].depth > 1 {
+        fail vm.fault("$name can't wait inside a coroutine that the script has made itself")
+    }
+}

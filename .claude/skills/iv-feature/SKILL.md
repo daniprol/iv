@@ -31,14 +31,15 @@ Lua, the command line and keymaps find commands by name, so there is nothing to 
 
 ## A function for Lua
 
-1. An ordinary Blood function in `script/`, with ordinary types. Types of luna stay in the few files that talk to it.
-2. If it takes time, it pauses the script. It never blocks.
-3. Its name, arguments and description, where it is registered, and a test that is a Lua script.
+1. An ordinary Blood function in `script/api/`, with ordinary types. Only `script/lua/` knows luna.
+2. If it takes time, it pauses the script. It never blocks. `script/lua/waiting_functions.blood` shows how.
+3. `add` in `script/lua/` registers it with its name, arguments and description, and a Lua script in `script/tests/` tests it. A test fails
+   if one of these is missing.
 
 ## An event for plugins
 
 1. A case in `iv.Event`, with a comment, and `editor.events.push(..)` where it happens.
-2. The same event for `iv.on` in Lua.
+2. The same event for `iv.on` in Lua: `event_for_scripts` in `iv/scripts.blood`.
 3. Who needs it? Name two plugins, or wait.
 
 ## A whole feature

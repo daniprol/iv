@@ -1,0 +1,45 @@
+namespace parser
+
+test "C++ has the colours of C, and its own" {
+    provide { TreeSitter } {
+        let cases = [
+            ("int x = e->size;", "type:int operator:= punctuation:-> property:size punctuation:;")
+            ("auto x = nullptr;", "type:auto operator:= constant:nullptr punctuation:;")
+            ("void Shape::draw() {}", "type:void type:Shape punctuation::: function:draw punctuation:() punctuation:{}")
+            ("int n = std::max<int>(1);", "type:int operator:= module:std punctuation::: function:max punctuation:< type:int punctuation:>( number:1 punctuation:);")
+            ("void f(const T &a);", "type:void function:f punctuation:( keyword:const type:T operator:& variable.parameter:a punctuation:);")
+            // The brackets and the word in front aren't punctuation.
+            ("auto s = R\"x(a)x\";", "type:auto operator:= string:R\"x(a)x\" punctuation:;")
+            ("auto t = 10ms;", "type:auto operator:= number:10ms punctuation:;")
+        ]
+        for case in cases { assert painted("cpp", case.0) == case.1 }
+    }
+}
+
+test "a C++ template belongs to its function or class" {
+    provide { TreeSitter } {
+        let function = "template <class T> T one() { return 1; }"
+        assert objects("cpp", function, "function.outer") == [function.clone(), "T one() { return 1; }"]
+        assert objects("cpp", function, "parameter.inner") == ["class T"]
+        let class = "template <class T> struct A { T a; };"
+        assert objects("cpp", class, "class.outer") == [class.clone(), "struct A { T a; }", ";"]
+    }
+}
+
+test "C++ has folds and objects" {
+    provide { TreeSitter } {
+        let text = "namespace a {\nvoid f() {\n  for (int x : all) {\n    g([&](int y) { return y; });\n  }\n}\n}"
+        assert folds("cpp", text)[0..3].to_vec() == ["namespace a {", "{", "void f() {"]
+        assert objects("cpp", text, "loop.inner") == ["{\n    g([&](int y) { return y; });\n  }"]
+        assert objects("cpp", text, "function.outer")[1] == "[&](int y) { return y; }"
+    }
+}
+
+test "a C++ raw string says which language it is" {
+    provide { TreeSitter } {
+        let .Some(language) = language("cpp") else { assert false }
+        let text = "auto a = R\"json([1])json\";"
+        assert found(language.grammar, language.inside, text, "injection.language") == ["json"]
+        assert found(language.grammar, language.inside, text, "injection.content") == ["[1]"]
+    }
+}

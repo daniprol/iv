@@ -1,0 +1,41 @@
+namespace parser
+
+test "YAML has colours" {
+    provide { TreeSitter } {
+        let cases = [
+            ("a: b", "property:a punctuation:: string:b")
+            ("a: [1, 2.5, 1.2.3]", "property:a punctuation:: punctuation:[ number:1 punctuation:, number:2.5 punctuation:, string:1.2.3 punctuation:]")
+            ("a: {b: null, 'c': ~}", "property:a punctuation:: punctuation:{ property:b punctuation:: constant:null punctuation:, property:'c' punctuation:: constant:~ punctuation:}")
+            // What looks like a value is still a key, and `no` is false for many programs.
+            ("on: no", "property:on punctuation:: constant:no")
+            ("80: true", "property:80 punctuation:: constant:true")
+            ("a: 2024-05-01", "property:a punctuation:: number:2024-05-01")
+            ("a: 2024-05-01T10:00:00Z", "property:a punctuation:: number:2024-05-01T10:00:00Z")
+            ("a: 2024-05-01-beta", "property:a punctuation:: string:2024-05-01-beta")
+            ("a: &b !c 1", "property:a punctuation:: label:&b type:!c number:1")
+            ("<<: *b # d", "operator:<< punctuation:: label:*b comment:# d")
+            ("- |\n  a", "punctuation:- punctuation:| string:\n  a")
+        ]
+        for (text, expected) in cases { assert painted("yaml", text) == expected }
+    }
+}
+
+test "YAML has folds and objects" {
+    provide { TreeSitter } {
+        let text = "a:\n  - b: 1\n    c: 2"
+        assert folds("yaml", text) == ["a:", "- b: 1", "b: 1", "c: 2"]
+        assert objects("yaml", text, "class.inner") == ["- b: 1\n    c: 2"]
+        assert objects("yaml", text, "parameter.inner") == ["- b: 1\n    c: 2", "b: 1\n    c: 2", "1", "2"]
+        // Without `---` the first key and the document would start on the same line.
+        assert folds("yaml", "a: 1\n") == ["a: 1"]
+        assert folds("yaml", "---\na: 1\n") == ["---", "a: 1"]
+    }
+}
+
+test "commands in YAML are Bash" {
+    provide { TreeSitter } {
+        let .Some(yaml) = language("yaml") else { assert false }
+        let text = "run: make\nname: make\nscript:\n  - ls\n  - |\n    pwd"
+        assert found(yaml.grammar, yaml.inside, text, "injection.content") == ["make", "ls", "|\n    pwd"]
+    }
+}

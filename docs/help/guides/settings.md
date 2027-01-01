@@ -1,0 +1,65 @@
+<!-- search: init.lua, vimrc, config, configuration, set, options, map, noremap, nnoremap, vim.opt, vim.keymap.set, vim.api, mapleader, leader, exrc, source, autocmd -->
+# Your settings
+
+Make iv yours with a Lua file, `~/.config/iv/init.lua`.
+
+```lua
+iv.opt.number = true
+iv.opt.tabstop = 4
+iv.keymap.set("n", "<C-s>", ":write<CR>", { desc = "Save" })
+```
+
+iv runs this file each time it starts, before you see anything. `:reload` runs it again, and forgets what the old one has set.
+
+If there is a mistake in it, iv starts all the same, and tells you the file and the line. What stands before that line counts.
+
+## Options
+
+`iv.opt.name = value` sets an option. Names are those of Neovim. A wrong name or value is a mistake, and iv says what would fit.
+
+## Keymaps
+
+`iv.keymap.set` takes a mode, the keys, and what they do:
+
+```lua
+iv.keymap.set("i", "jk", "<Esc>")
+iv.keymap.set({ "n", "v" }, "<leader>h", "^", { desc = "Go to the first letter of the line" })
+iv.keymap.set("n", "<leader>m", function() print("You are in mode " .. iv.api.mode()) end)
+```
+
+- **Modes:** `n` normal, `i` insert, `v` all three visual modes, `o` after a key such as `d`, `c` the command line.
+- **Keys** are written as in Vim: `<Esc>`, `<CR>`, `<C-s>`, `<S-Tab>`, `<Space>`.
+- **`<leader>`** is the space bar. `iv.keymap.set_leader(",")` chooses another key, for the keymaps after it.
+- Keys in a keymap do what they do in Vim, and start no other keymap. So there is no `noremap`.
+
+## Commands and events
+
+```lua
+iv.command("trim", function()
+  local buffer = iv.api.buffer()
+  for number = buffer:line_count(), 1, -1 do
+    local line, start = buffer:line(number), buffer:line_start(number)
+    buffer:replace(start + #line:match("^(.-)%s*$"), start + #line, "")
+  end
+end, { desc = "Removes the blanks at the end of each line." })
+
+iv.on("save", function(event)
+  print("Saved " .. event.buffer:path())
+end)
+```
+
+Now `:trim` works like every other command. Events are `open`, `edit` and `save`.
+
+## More than one file
+
+`require("keys")` runs `~/.config/iv/lua/keys.lua`, once. The same folder is the place for [plugins](lua-plugin.md).
+
+To try something, write it in an empty window and type `:source`. iv runs the text, and you see what `print` shows. `:source file.lua` runs a file.
+
+## Settings for one project
+
+Put a file `.iv.lua` in the folder of the project, and start iv there. It runs after your own settings.
+
+A script can do everything that you can do, so iv doesn't run such a file before you allow it. Read it with `:e .iv.lua`, and then type `:trust`. When the file changes, iv asks again.
+
+See also: [Writing a Lua plugin](lua-plugin.md)
