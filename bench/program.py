@@ -20,6 +20,10 @@ import measure
 
 ATTEMPTS = 3
 
+# GitHub's Linux machines give the same number twice, give or take 0.03 ms. Those with macOS differ by up to 0.6 ms from
+# one moment to the next. So macOS only shows the limits, and allows twice the difference.
+IS_PRECISE = sys.platform == "linux"
+
 
 @dataclass
 class Row:
@@ -33,7 +37,7 @@ class Row:
     summary: Callable
     # More than this is always too slow.
     limit: float
-    # How much more than the other iv is allowed.
+    # How much more than the other iv is allowed, on a precise machine.
     may_grow: float
     # False while iv has never been within the limit. Then only getting slower counts.
     was_reached: bool = True
@@ -50,12 +54,12 @@ def middle_key(plays):
 
 
 ROWS = [
-    Row("Start to first picture, small file, with settings", "ms", measure.start, 100, statistics.median, 10, 1),
-    Row("Memory, small file", "MB", measure.memory, 5, statistics.median, 30, 2),
-    Row("Start to first picture, file of 100 MB", "ms", measure.start_large, 20, statistics.median, 10, 2),
-    Row("Start until a letter can be typed, file of 100 MB", "ms", measure.start_typing_large, 10, statistics.median, 100, 20, was_reached=False),
-    Row("Key to picture, file of 1 MB", "ms", measure.keys, 3, middle_key, 2, 0.2),
-    Row("Key to picture, file of 1 MB, slowest key", "ms", measure.keys, 3, worst_key, 2, 1),
+    Row("Start to first picture, small file, with settings", "ms", measure.start, 100, statistics.median, 10, 0.5),
+    Row("Memory, small file", "MB", measure.memory, 5, statistics.median, 30, 1),
+    Row("Start to first picture, file of 100 MB", "ms", measure.start_large, 20, statistics.median, 10, 1),
+    Row("Start until a letter can be typed, file of 100 MB", "ms", measure.start_typing_large, 10, statistics.median, 100, 10, was_reached=False),
+    Row("Key to picture, file of 1 MB", "ms", measure.keys, 3, middle_key, 2, 0.1),
+    Row("Key to picture, file of 1 MB, slowest key", "ms", measure.keys, 3, worst_key, 2, 0.5),
 ]
 
 
@@ -75,9 +79,10 @@ def problem_with(row, numbers, may_be_slower):
     this, other = numbers[0], numbers[-1]
     # If the other one is over the limit too, this one isn't to blame.
     was_within = len(numbers) == 1 or other <= row.limit
-    if row.was_reached and this > row.limit and was_within:
+    if IS_PRECISE and row.was_reached and this > row.limit and was_within:
         return f"more than {row.limit} {row.unit}"
-    if this - other > row.may_grow and not may_be_slower:
+    may_grow = row.may_grow if IS_PRECISE else 2 * row.may_grow
+    if this - other > may_grow and not may_be_slower:
         return f"{this - other:.2f} {row.unit} more than the other"
     return None
 
