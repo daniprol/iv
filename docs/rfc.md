@@ -82,20 +82,28 @@ a reason like "other permissions" or "other C code", not "it's a different subje
 **Two programs.** The desktop frontend links against graphics libraries. `iv` in the terminal must start without loading them,
 so `iv-window` is a program of its own, and `iv --window` starts it.
 
+**How iv starts.** One command, and the terminal is the normal case, since that is where people type it:
+
+| You type | You get |
+|:--|:--|
+| `iv notes.txt` | iv in the terminal |
+| `iv --window notes.txt` | iv in a window. The menu of the desktop and the file manager start the same |
+| `iv --headless` (later) | iv without a screen: first for scripts and tests, later as the server for editing over SSH |
+
 **The name `iv` is the public API.** A Blood plugin writes `iv.Editor` and `iv.Plugins`, and a Lua plugin writes `iv.opt`.
 Blood has no imports, so a package name is part of every call. Names stay short, and no package has the name of an obvious
 variable: a parameter called `editor` would hide a package called `editor` **(tried, it is an error)**.
 
 ## Text
 
-**A text is a list of pieces of at most 16 KB.** Typing changes one piece. To find a line, we walk over the list and add up
-sizes. **(tried)**
+**A text is a list of pieces of at most 16 KB.** Typing changes one piece. Each piece knows in which line it
+starts, so finding a line takes a few steps, however long the text is. **(tried)**
 
-| File | Load | Type one letter | Find a line | Copy everything |
+| File | Load | Type one letter, with undo and 1,000 marks | Find a line | Copy everything |
 |:--|--:|--:|--:|--:|
-| 1 MB | 0.3 ms | 0.6 µs | 3 µs | 0.5 ms |
-| 10 MB | 3 ms | 3 µs | 3 µs | 3 ms |
-| 100 MB | 32 ms | 9 µs | 8 µs | 42 ms |
+| 1 MB | 0.5 ms | 3 µs | 0.2 µs | 0.4 ms |
+| 10 MB | 4 ms | 3 µs | 0.4 µs | 2 ms |
+| 100 MB | 41 ms | 12 µs | 2 µs | 53 ms |
 
 Version 0.3 wanted a tree that shares its nodes between copies, as Zed has, because copies for workers then cost nothing. We
 tried that as well. Edits are about as fast. But Blood makes you release shared values by hand, and that spreads: the buffer,

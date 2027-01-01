@@ -35,3 +35,12 @@ def test_says_which_theme_is_missing(iv, folder):
     session.wait_for("There is no theme nrod.")
     session.type(":q\r")
     assert session.exit_code() == 0
+
+
+def test_uses_shades_of_the_terminals_background(iv, folder):
+    """Without a theme. Our test terminal says that it is black, and has 256 colours. Number 236 is a dark grey."""
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.wait_until(lambda _: b"48;5;236" in session.last_output, "a dark grey status line")
+    session.type(":q\r")
+    assert session.exit_code() == 0

@@ -1,0 +1,120 @@
+# How iv looks
+
+For everybody who adds something that people see. The code is in `view/` (what is where), `term/styles.blood` and `window/drawing.blood`
+(colours). This page says what it should look like, also for parts that don't exist yet.
+
+## The idea
+
+**The text is the brightest thing on the screen.** Everything around it is quieter, and gets louder only when somebody needs it.
+
+1. **At home in every terminal.** Without a theme, surfaces are shades of the terminal's own background, and letters have its own 16 colours.
+2. **Only symbols that every font has:** lines `│ ─ ╭ ╮ ╰ ╯`, blocks `┃ ┇ ▔ ▁ ▐`, and `● … ·`. No Nerd Font, no icons, no emoji. A word says
+   more than an icon: `function`, not `ƒ`.
+3. **A colour never stands alone.** Next to it there is a word, a symbol, or a line under the text. People who can't tell red from green read the same.
+4. **Nothing jumps.** Make room before something arrives, and keep the width of numbers that change.
+5. **Say it in words, and say what to do next.** `There is no theme nrod.` and not `E185`.
+6. **One way to do a thing.** Use the box, the list and the row that are there before you draw a new one.
+
+## Surfaces
+
+| Surface | With a theme | Without | In 16 colours, or if the background is unknown |
+|:--|:--|:--|:--|
+| Line of the cursor | `cursor_line` | 5 % towards white, or black if the background is light | only its number stands out |
+| Inside of a box | `box_background()` | 4 % | nothing, so a box always has a frame |
+| Status line | `bar`, `active_bar` | 9 %, active 17 % | underlined |
+| Mode | `mode`, `mode_text` | the terminal's blue, reversed | the same |
+| Selection, selected row | `selection` | 32 % towards blue | reversed |
+| Frames | `frame` | 30 % | the colour of line numbers |
+
+Selected text keeps the colours of its letters. Only the active window shows a mode, a line of the cursor and a bright line number, so one look is
+enough to know where you are.
+
+In the theme Pulse, solid red says "you are here": cursor, active status line, mode. Don't use it for anything else, and not for errors.
+
+## Left of the text
+
+The first column of the line numbers belongs to signs, such as those of Git. Line numbers have their place even before the first sign
+comes, so the text never jumps.
+
+Git has the signs. **Problems from a language server colour the line number** instead, so that both can be seen in the same line.
+
+## Boxes
+
+A box has a frame with round corners, one empty column left and right inside, and its title in bold in the upper line. It covers as little as possible
+of what people are reading. Close to the cursor it goes below it, or above it if there isn't enough room. In a window too small for it, it takes
+what is there, and cuts texts with `…`. Every box goes away with Escape.
+
+## Messages
+
+- A message is one sentence in the last line. It goes away with the next one.
+- An error has the tone `.Problem`. Everything else is plain.
+- If it doesn't fit in one line, it opens in a box above the status line, and the last line stays empty.
+- Something that happened as asked needs no message, except when people can't see it, such as `:w`.
+
+## Completion
+
+Not built yet, see workstream J in the [plan](plan.md).
+
+```
+  const answer = resp▏
+               ╭─────────────────────────────╮╭──────────────────────────────╮
+               │ response            variable ││ (response: ServerResponse)   │
+               │ responseType        property ▐│                              │
+               │ ResponseInit            type ││ What goes back to the        │
+               ╰─────────────────────────────╯│ browser.                     │
+                                              ╰──────────────────────────────╯
+```
+
+- The names start in the same column as the word that somebody types. If there is no room on the right, the box moves to the left.
+- Three parts: the name, with the typed letters in `.Matched`; at the right edge, its kind as a word in `.Comment`. What is deprecated is `.Comment`
+  altogether.
+- At most 8 rows, and at most 60 columns. If there are more, a `▐` in the right line of the frame shows which part of the list this is.
+- The explanation of the selected row stands on the right, if there are 40 columns for it. It comes after a short pause, so that it doesn't flicker while
+  somebody goes through the list. Otherwise it stays away.
+- The list only opens when there is something in it, and keeps its width until the word changes. Never "Loading" in a box: that would cover text to say nothing.
+- The first row is not selected on its own. Enter starts a new line until somebody has chosen a row, so iv never types something that nobody asked for.
+
+## Problems in the code
+
+```
+  11
+  12 const port: number = "3000"   ● A text doesn't fit a number.
+     ~~~~
+```
+
+- **The line number** has the colour of the worst problem in the line.
+- **Under the text** there is a wavy line, or a straight one where a terminal has no wavy ones. Letters keep their colours.
+- **After the end of the line**, two columns away, `●` and the first line of the message: only for the line with the cursor, and not while typing. It never wraps, and ends with
+  `…` if it is too long. Messages next to every line turn a file with ten errors into a wall.
+- **The whole message** is in a box, with the name of the tool that says so, such as `gopls`, at the end in `.Comment`.
+- **The status line** counts: `2 errors  1 warning`, left of the position. In a narrow window `2E 1W`, and then nothing.
+- Without line numbers, signs take over: `E` and `W`.
+
+| Kind | Tone | Without a theme |
+|:--|:--|:--|
+| Error | `.Problem` | red |
+| Warning | `.Warning`, new | yellow |
+| Hint, information | `.Hint`, new | the colour of comments |
+
+Problems wait until somebody stops typing. A red line under a word that isn't finished is noise.
+
+## What a name means, and parameters
+
+- **Hover** is a box at the cursor without a title, since the text says what it is. First the code with its colours, a blank line, then the explanation. At most
+  60 columns and 15 rows, with the rows that are left at the lower line: `─ 12 more ─`.
+- **Parameters** while typing a call are one row in a box above the line, so the list of completions has its place below. The parameter that comes next is bold, the others
+  are plain.
+- **Inlay hints**, such as the type of a variable, stand in `.Comment` within the line, without a background. They move the text, so they are off until somebody wants them.
+- **References, symbols and code actions** are lists in the picker, with a preview.
+- **Renaming** asks in the last line: `New name: response`. All the places change at once, and a message says how many: `Renamed 12 places in 3 files.`
+- **A server that is busy** says so at the right of the last line in `.Comment`: `rust-analyzer 45%`. No spinner, because each picture costs battery. If a server
+  stops, that is a message, once.
+
+## Before you say it is done
+
+Look at it, and don't only read the code. In the terminal and in the desktop window:
+
+- with a dark and with a light background, with the theme Pulse, and with 16 colours (`TERM=xterm`)
+- with 80 columns, with 30, and with three windows next to each other
+- with nothing in it, with one thing, and with far too much
+- with a path, a name and a message that are too long, and with letters such as `é` and `日本`
