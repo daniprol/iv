@@ -1,0 +1,51 @@
+namespace changed
+
+/// What we wait for, by number. Every plugin hears of all pickers and programs.
+@derive(Copy)
+priv struct State { picker: u64 = 0, list: u64 = 0, listing: u64 = 0 }
+
+pub layer Plugin: iv.Plugins needs { iv.Plugins } {
+    let state: std.sync.Mutex<State> = std.sync.Mutex.new(State {})
+
+    fn on_key(mut editor: iv.Editor, key: vim.Key) -> bool { iv.Plugins.on_key(mut editor, key) }
+
+    fn on_event(mut editor: iv.Editor, event: iv.Event) -> () {
+        state.with { mut state => hear(mut state, mut editor, event) }
+        iv.Plugins.on_event(mut editor, event)
+    }
+}
+
+priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
+    match event {
+        .Started => editor.add_command("changed", "Lists the files that Git sees as changed.")
+        .Command { name, .. } if name == "changed" => {
+            let keys: Vec<iv.PickerKey> = [iv.PickerKey { keys: "<C-a>", description: "Stage" }]
+            state.picker = editor.open_own_picker("Changed files", .Brought { has_preview: true }, keys)
+        }
+        // iv asks for the items, so we start Git.
+        .PickerUsed { picker, how: .ItemsWanted { list, .. } } if picker == state.picker => {
+            state.list = list
+            state.listing = editor.start_job(git(["status", "--short", "--no-renames", "--untracked-files=all"]))
+        }
+        .JobWrote { job, lines } if job == state.listing => {
+            let _ = editor.add_items(state.list, lines.map { line => item_of(line) })
+        }
+        .JobEnded { job, .. } if job == state.listing => editor.finish_items(state.list)
+        // Enter opens the file, because that is the choice of our items. Our own key is for us.
+        .PickerUsed { picker, how: .Chosen { items, keys: "<C-a>", .. } } if picker == state.picker => {
+            for item in items { let _ = editor.start_job(git(["add", "--", item.text.clone()])) }
+        }
+        _ => {}
+    }
+}
+
+priv fn git(arguments: Vec<str>) -> iv.Job {
+    .Run { program: iv.Program { name: "git", arguments: arguments.clone(), tells_lines: true } }
+}
+
+/// Git writes ` M src/main.py`: what has happened to the file, in two letters, and its path. A path with spaces is in quotes.
+priv fn item_of(line: str) -> iv.PickerItem {
+    let parts = line.trim().splitn(" ", 2)
+    let path = parts[parts.len() - 1].trim().replace("\"", "")
+    iv.PickerItem { text: path.clone(), detail: parts[0].clone(), choice: .Open { path } }
+}

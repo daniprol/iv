@@ -1,6 +1,7 @@
 """Settings and plugins in Lua, in the running program."""
 
 import shutil
+import subprocess
 from pathlib import Path
 
 from session import Session
@@ -141,3 +142,25 @@ def test_chooses_from_the_list_of_a_script(iv, folder):
     session.wait_for("You took nothing")
     session.type(":q\r")
     assert session.exit_code() == 0
+
+
+def test_lists_commits_with_a_picker_of_a_plugin(iv, folder):
+    """The example of the help: with a preview from a program, and a key of its own."""
+    git = ["git", "-C", str(folder), "-c", "user.name=Ada", "-c", "user.email=ada@example.com"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    for title in ["Plant a tree", "Water the tree"]:
+        (folder / "garden.txt").write_text(title)
+        subprocess.run([*git, "add", "garden.txt"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", title], check=True)
+    write_settings(folder, (PLUGINS / "commits.lua").read_text())
+    session = Session(iv, ["garden.txt"], folder, rows=30, columns=120)
+    session.wait_for("NORMAL")
+    session.type(":commits\rplant")
+    session.wait_for("+Plant a tree")
+    session.wait_for("Check out")
+    session.type("\x0f")
+    session.wait_for("NORMAL")
+    session.type(":q!\r")
+    assert session.exit_code() == 0
+    subject = subprocess.run([*git, "log", "-1", "--format=%s"], check=True, capture_output=True, text=True).stdout
+    assert subject == "Plant a tree\n"

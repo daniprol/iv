@@ -4,12 +4,69 @@ namespace script
 /// `kind` is a word that the command `:pick` knows. "" stands for the folder that iv works in.
 priv fn open_picker(mut editor: iv.Editor, kind: str, folder: str) { editor.run("pick $kind $folder") }
 
-/// Opens a list for a script. What somebody chooses is in `editor.chosen` when the picker is closed.
-priv fn open_list(mut editor: iv.Editor, title: str, texts: Vec<str>) fails { Mistake } {
-    // Otherwise the script that has opened the other list would wait for an answer that never comes.
-    if editor.picker.is_open { fail Mistake { text: "another list is open already" } }
+/// An item as a script gives it. Lines and columns count from 1, as in what compilers print.
+priv struct GivenItem {
+    /// Without it, the path stands in the list.
+    text: Option<str> = .None
+    detail: str = ""
+    path: Option<str> = .None
+    line: Option<u64> = .None
+    column: Option<u64> = .None
+    preview: Option<str> = .None
+}
+
+/// How iv treats the items of a picker.
+@derive(Copy)
+priv struct ItemRules {
+    /// The script does something itself with a chosen item. Otherwise, iv opens its file.
+    chooses: bool
+    /// The script has a function for the preview.
+    previews: bool
+}
+
+/// Opens a list that the script fills. `keys` has pairs of a key and its description. Answers the number of the picker.
+priv fn open_list(
+    mut editor: iv.Editor, title: str, move source: iv.PickerSource, query: str, keys: Vec<(str, str)>,
+) -> u64 fails { Mistake } {
+    let own_keys: Vec<iv.PickerKey> = []
+    for (written, description) in keys {
+        if !iv.can_be_picker_key(written) {
+            fail Mistake { text: "a picker can't have the key $written for itself. Take one such as <C-x> that iv doesn't use there" }
+        }
+        own_keys.push(iv.PickerKey { keys: written.clone(), description: description.clone() })
+    }
+    editor.open_own_picker(title, source, own_keys, query, true)
+}
+
+/// Gives iv items for a list. The first one has the number `first`. Answers false if iv needs no more.
+priv fn add_items(mut editor: iv.Editor, list: u64, first: u64, given: Vec<GivenItem>, rules: ItemRules) -> bool fails { Mistake } {
     let items: Vec<iv.PickerItem> = []
-    for number in 0..texts.len() { items.push(iv.PickerItem { text: texts[number].clone(), choice: .Answer { number } }) }
-    editor.chosen = .None
-    editor.open_picker(title, .List { items })
+    for i in 0..given.len() { items.push(item_of(given[i], first + i, rules)?) }
+    editor.add_items(list, items)
+}
+
+priv fn item_of(given: GivenItem, number: u64, rules: ItemRules) -> iv.PickerItem fails { Mistake } {
+    if given.line == .Some(0) || given.column == .Some(0) { fail Mistake { text: "the item $number has a line or a column 0, but they count from 1" } }
+    let line = given.line.map { move line => line - 1 }
+    let choice: iv.Choice = if given.path is .Some(path) && !rules.chooses {
+        if line is .Some(place) { .GoTo { path: path.clone(), line: place, column: (given.column ?? 1) - 1 } } else { .Open { path: path.clone() } }
+    } else {
+        .Tell
+    }
+    let preview: iv.PreviewSource = if rules.previews { .Asked } else if given.preview is .Some(text) { .Text { text: text.clone() } } else if given.path is .Some(path) {
+        .File { path: path.clone(), line }
+    } else {
+        .OfChoice
+    }
+    if given.text is .None && given.path is .None { fail Mistake { text: "the item $number needs a text or a path" } }
+    let text = given.text ?? (given.path ?? "")
+    // Each item has one row.
+    iv.PickerItem { text: text.replace("\n", " "), detail: given.detail.replace("\n", " "), choice, preview, number }
+}
+
+/// Shows a text in the preview, if the item with this number is still selected.
+priv fn show_preview(mut editor: iv.Editor, picker: u64, number: u64, text: str) {
+    if (editor.picker.results.find { item => item.number == number }) is .Some(item) {
+        editor.show_in_preview(picker, item, iv.preview_of_text(text))
+    }
 }
