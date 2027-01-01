@@ -112,6 +112,8 @@ All of these are from Blood 0.0.30.
 | Move a value in and out with `std.mem.swap` while it holds stored functions | `type_argument … a closure` | Keep the functions out of it. That's why `iv.commands()` is a function and not a field of `Editor` |
 | Use a `linear struct` of ours in a `fork` | `worker_violation` | Give the `fork` the channels themselves |
 | Compare with constants in a `match` | `unsupported_pattern`, if the constant comes from another one | A list and a loop, or `if` |
+| Take a pair apart in a closure, `{ (a, b) => .. }` | `syntax_error` | `{ pair => pair.0 }` |
+| Use `.map` on an `Option` | `convention_mismatch` | `{ move value => .. }`, since it gives the value away |
 | Search in an `if`: `if list.find { x => .. } is .Some(y)` | `syntax_error` | Parentheses: `list.find({ x => .. })` |
 | Save a file that may not exist yet | `std.sys.Fs.write` makes it readable only for its owner | `write_durable` for a new file, `write` for an old one |
 

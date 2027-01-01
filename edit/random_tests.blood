@@ -1,0 +1,128 @@
+/// Random edits against versions that are slow and so simple that you can see that they are right.
+namespace edit
+
+/// What a user does between two looks at the text: edits with up to 100 cursors, undo, and redo.
+test "random edits match a plain string, and undo and redo give back every byte" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let plain = ""
+    for i in 0..1500u64 { plain.push("line $i é\n") }
+    let buffer = Buffer.new(1, plain)
+    // The text after each step. The number of a step is its place in here.
+    let after: Vec<str> = [plain.clone()]
+    for _step in 0..60u64 {
+        // First somewhere else in the tree, so that it gets branches.
+        if random.below(3) == 0 {
+            let step = random.below(after.len())
+            let _ = buffer.go_to_step(step)
+            plain = after[step].clone()
+            assert buffer.text.to_str() == plain
+        }
+        let selections = Selections.one(0)
+        for _edit in 0..1 + random.below(4) {
+            let edit = random_edit(mut random, plain, 1 + random.below(100), 0, LINES)
+            assert edit.fits(buffer.text)
+            plain = replace_backwards(plain, edit)
+            buffer.apply(move edit, mut selections)
+        }
+        buffer.end_step()
+        assert buffer.text.to_str() == plain
+        assert buffer.step() == after.len()
+        after.push(plain.clone())
+    }
+    while buffer.undo() is .Some(_) { assert buffer.text.to_str() == after[buffer.step()] }
+    assert buffer.step() == 0 && !buffer.is_changed()
+    while buffer.redo() is .Some(_) { assert buffer.text.to_str() == after[buffer.step()] }
+    assert buffer.step() > 0
+}
+
+test "two edits joined do the same as one after the other" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    for _round in 0..300u64 {
+        // Short, so that the edits often touch.
+        let plain = "abcdefghijklmnopqrst"
+        let first = random_edit(mut random, plain, 1 + random.below(4), 0, LINES)
+        let between = replace_backwards(plain, first)
+        let second = random_edit(mut random, between, 1 + random.below(4), 0, LINES)
+        let end = replace_backwards(between, second)
+        let joined = first.clone().then(second.clone())
+        assert joined.fits(Text.from_str(plain))
+        assert (first.clone(), second.clone(), replace_backwards(plain, joined)) == (first.clone(), second.clone(), end.clone())
+    }
+}
+
+test "marks end up where a slow version puts them, also from older revisions" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    for _round in 0..50u64 {
+        let plain = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+        let buffer = Buffer.new(1, plain)
+        // One mark before and one after every letter.
+        let expected: Vec<(str, Side, u64)> = []
+        for i in 0..=plain.len() {
+            buffer.marks.set("before/$i", i, .Before)
+            buffer.marks.set("after/$i", i, .After)
+            expected.push(("before/$i", .Before, i))
+            expected.push(("after/$i", .After, i))
+        }
+        let start = expected.clone()
+        let selections = Selections.one(0)
+        for _edit in 0..5u64 {
+            let edit = random_edit(mut random, plain, 1 + random.below(5), 1, WORDS)
+            for entry in mut expected { entry.2 = move_backwards(edit, entry.2, entry.1) }
+            plain = replace_backwards(plain, edit)
+            buffer.apply(move edit, mut selections)
+        }
+        for i in 0..expected.len() {
+            let (name, side, position) = expected[i].clone()
+            assert (name.clone(), buffer.marks.get(name)) == (name.clone(), .Some(position))
+            assert buffer.position_now(start[i].2, 0, side) == .Some(position)
+        }
+    }
+}
+
+/// What gets typed. Marks go away with their line, so in the test for marks there is only one.
+priv const LINES: [str; 4] = ["", "x", "é\n", "three words here"]
+priv const WORDS: [str; 4] = ["", "x", "é", "three words here"]
+
+/// Up to `count` changes, with at least `gap` bytes between them. Each adds one of `words`.
+priv fn random_edit(mut random: std.rand.Rng, text: str, count: u64, gap: u64, words: [str]) -> Edit {
+    let changes: Vec<Change> = []
+    let earliest: u64 = 0
+    for _i in 0..count {
+        let start = boundary(text, earliest + random.below(2 * text.len() / count + 1))
+        if start < earliest { continue }
+        // Mostly some letters, and now and then a longer part.
+        let most = if random.below(50) == 0 { 2_000u64 } else { 4 }
+        let end = std.num.max(start, boundary(text, start + random.below(most)))
+        let added = words[random.below(words.len())]
+        if start == end && added.is_empty() { continue }
+        changes.push(Change { start, end, added: added.clone() })
+        earliest = end + gap
+    }
+    Edit { changes: move changes }
+}
+
+priv fn boundary(text: str, position: u64) -> u64 { text.floor_char_boundary(std.num.min(position, text.len())) }
+
+/// From the last change to the first, so that no change moves the ones that are still to come.
+priv fn replace_backwards(text: str, edit: Edit) -> str {
+    let result = text.clone()
+    for i in 0..edit.changes.len() {
+        let Change { start, end, added } = edit.changes[edit.changes.len() - 1 - i].clone()
+        result = "${result[0..start]}$added${result[end..result.len()]}"
+    }
+    result
+}
+
+/// The same for a position. Only for changes that don't touch each other.
+priv fn move_backwards(edit: Edit, position: u64, side: Side) -> u64 {
+    let now = position
+    for i in 0..edit.changes.len() {
+        let Change { start, end, added } = edit.changes[edit.changes.len() - 1 - i].clone()
+        if now >= start && now < end || now == start && start == end {
+            now = if side == .Before { start } else { start + added.len() }
+        } else if now >= end {
+            now = now - (end - start) + added.len()
+        }
+    }
+    now
+}

@@ -49,7 +49,7 @@ Other workstreams build on these, so they come first. They are in the code now, 
 
 | Package | Types |
 |:--|:--|
-| `edit` | `Text`, `Side`, `Change { start, end, added }`, `Edit { changes }`, `Selection { anchor, head }`, `Selections { all, main }`, `Buffer` |
+| `edit` | `Text`, `Side`, `Change { start, end, added }`, `Edit { changes }`, `Selection { anchor, head }`, `Selections { all, main }`, `Marks`, `Restored`, `Buffer` with `apply`, `end_step`, `undo` and `redo` |
 | `vim` | `Mode`, `Key`, `keys("dw<Esc>")`, `State`, `Outcome`, and `State.press(key, mut buffer, mut selections) -> Outcome` |
 | `iv` | `Editor`, `Window`, `Input`, `Request`, `Reply`, `Keymap`, `ScriptCall`, `service Plugins`, and the lists of commands and options |
 | `view` | `Tone`, `Span`, `Cursor`, `Row`, and `rows(editor, window, width, height, measure) -> Vec<Row>` |

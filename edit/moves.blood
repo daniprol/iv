@@ -1,0 +1,57 @@
+/// Where positions go when a text changes: cursors, marks, and what a worker found in an older text.
+namespace edit
+
+/// What to do with a position when text is typed exactly there: stay before it, or go after it.
+@derive(Copy, Eq, Show)
+pub enum Side { Before, After }
+
+/// What an edit does to positions. It knows how long the changes are, and not their text, so it is small.
+pub struct Moves { priv all: Vec<Move> }
+
+/// The range of one change, before and after the edit.
+@derive(Copy)
+priv struct Move { start: u64, end: u64, new_start: u64, new_end: u64 }
+
+pub fn Edit.moves(edit: Edit) -> Moves {
+    let all: Vec<Move> = []
+    let added: u64 = 0
+    let deleted: u64 = 0
+    for change in edit.changes {
+        let new_start = change.start + added - deleted
+        let new_end = new_start + change.added.len()
+        all.push(Move { start: change.start, end: change.end, new_start, new_end })
+        added += change.added.len()
+        deleted += change.end - change.start
+    }
+    Moves { all: move all }
+}
+
+/// Where a position from before the edit is afterwards. If its text was deleted, that is where the
+/// deleted text was.
+pub fn Moves.position(moves: Moves, position: u64, side: Side) -> u64 {
+    let next = moves.first_not_before(position)
+    if next < moves.all.len() && moves.all[next].start <= position {
+        return match side { .Before => moves.all[next].new_start, .After => moves.all[next].new_end }
+    }
+    if next == 0 { return position }
+    let last = moves.all[next - 1]
+    last.new_end + (position - last.end)
+}
+
+/// The same for a single position.
+pub fn Edit.move_position(edit: Edit, position: u64, side: Side) -> u64 { edit.moves().position(position, side) }
+
+/// The first change that isn't completely before `position`. Halves the list until one is left, because
+/// there can be thousands of cursors, and each of them asks.
+priv fn Moves.first_not_before(moves: Moves, position: u64) -> u64 {
+    let low: u64 = 0
+    let high = moves.all.len()
+    while low < high {
+        let middle = (low + high) / 2
+        let Move { start, end, .. } = moves.all[middle]
+        // Typing exactly at `position` moves it. Deleting what is before it doesn't.
+        let is_before = end < position || end == position && start < end
+        if is_before { low = middle + 1 } else { high = middle }
+    }
+    low
+}
