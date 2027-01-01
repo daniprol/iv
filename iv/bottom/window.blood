@@ -1,0 +1,101 @@
+/// Windows along the bottom of the screen with a text that iv itself has written: the list of places, and the lines that somebody
+/// has typed before.
+///
+/// Files don't open in such a window, nobody has to save its text, and it keeps its height when other windows come and go.
+namespace iv
+
+/// The text of such a window. It is gone when its last window closes.
+priv struct BottomText { buffer: u64, kind: BottomKind, title: str }
+
+@derive(Copy, Eq, Show)
+priv enum BottomKind {
+    Places
+    /// Enter runs a line again, in the window `from`.
+    TypedLines { kind: vim.LineKind, from: u64 }
+}
+
+/// Opens a window along the bottom, with the cursor in it. Without room, the others get most of it. Answers the buffer.
+priv fn open_at_bottom(mut editor: Editor, kind: BottomKind, title: str, text: str, rows: u64) -> u64 {
+    if editor.vim.mode != .Normal { editor.vim.leave_mode() }
+    leave_help(mut editor)
+    let buffer = edit.Buffer.new(editor.next_buffer, text)
+    editor.next_buffer += 1
+    buffer.locked = kind == .Places
+    let id = buffer.id
+    let window = editor.next_window
+    editor.next_window += 1
+    editor.buffers.push(move buffer)
+    editor.bottom_texts.push(BottomText { buffer: id, kind, title: title.clone() })
+    editor.windows.push(Window.new(window, id))
+    let old = editor.windows[editor.active].id
+    share_equally(mut editor, editor.layout.split(old, window, .Down, false).with_edge_window(window, .Down, false))
+    editor.go_to_window(window)
+    set_size(mut editor, .Down, std.num.min(rows, std.num.max(editor.rows / 2, 1)))
+    id
+}
+
+priv fn bottom_text(editor: Editor, buffer: u64) -> Option<BottomText> { editor.bottom_texts.find { text => text.buffer == buffer } }
+
+priv fn is_bottom_window(editor: Editor, window: Window) -> bool { bottom_text(editor, window.buffer) is .Some(_) }
+
+/// Closes all windows with this text, and goes back to where somebody was before.
+priv fn close_bottom(mut editor: Editor, buffer: u64) {
+    let windows = editor.windows.filter { window => window.buffer == buffer }.map { window => window.id }
+    for window in windows {
+        if editor.windows.len() == 1 { return editor.open_empty() }
+        editor.close_window(window, true)
+    }
+}
+
+/// Files open in the window where somebody was before, or in a new one above if there is no other.
+priv fn leave_bottom(mut editor: Editor) {
+    if !is_bottom_window(editor, editor.windows[editor.active]) { return }
+    if window_for_files(editor) is .Some(id) { return editor.go_to_window(id) }
+    let old = editor.windows[editor.active].id
+    let new = edit.Buffer.new(editor.next_buffer, "")
+    let window = Window.new(editor.next_window, new.id)
+    editor.next_buffer += 1
+    editor.next_window += 1
+    editor.buffers.push(move new)
+    share_equally(mut editor, editor.layout.split(old, window.id, .Down, true))
+    let id = window.id
+    editor.windows.push(move window)
+    arrange(mut editor)
+    editor.go_to_window(id)
+}
+
+priv fn window_for_files(editor: Editor) -> Option<u64> {
+    let all: Vec<u64> = [editor.previous_window]
+    all.append_move(editor.layout.windows())
+    for id in all {
+        let index = editor.window_index(id) ?? { continue }
+        let window = editor.windows[index]
+        if !is_bottom_window(editor, window) && !editor.is_page(window.buffer) { return .Some(id) }
+    }
+    .None
+}
+
+/// Whether all other windows only belong to what this one shows. Then `:q` ends iv.
+priv fn is_last_text(editor: Editor) -> bool {
+    let active = editor.windows[editor.active]
+    !is_bottom_window(editor, active) && editor.windows.all { window => window.id == active.id || is_bottom_window(editor, window) }
+}
+
+/// Takes a new layout. All windows next to each other get the same size, except for those along the bottom.
+priv fn share_equally(mut editor: Editor, move layout: Layout) {
+    editor.layout = layout.with_equal_shares()
+    let left = editor.layout.windows()
+    let rows = std.u64.saturating_sub(editor.rows, 1)
+    for window in editor.windows {
+        if !left.contains(window.id) || !is_bottom_window(editor, window) { continue }
+        // The status line is one more row.
+        editor.layout = editor.layout.with_size(window.id, .Down, window.rows + 1, editor.columns, rows)
+    }
+}
+
+/// Typing in such a text is nothing that somebody would want to save.
+priv fn settle_bottom_texts(mut editor: Editor) {
+    for text in editor.bottom_texts.clone() {
+        if editor.index_of(text.buffer) is .Some(index) { editor.buffers[index].saved_revision = editor.buffers[index].text_revision() }
+    }
+}

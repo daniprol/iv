@@ -10,13 +10,19 @@ pub enum Completes {
     /// Everything that has a page in the help.
     HelpNames
     Languages
+    Options
     /// One of a few words, with a blank between them.
     Words { words: str }
 }
 
 /// Something that could stand in the line, and one sentence about it.
 @derive(Eq, Show)
-priv struct LineWord { text: str, about: str = "" }
+priv struct LineWord {
+    text: str
+    about: str = ""
+    /// The short name of Vim, if somebody types that.
+    short: str = ""
+}
 
 /// The part of the line that a list is for.
 @derive(Eq, Show)
@@ -52,6 +58,8 @@ priv fn word_to_complete(editor: Editor) -> Option<WordToComplete> {
     let after_name = start + name.len() + if arguments.force { 1 } else { 0 }
     let text = std.text.skip_bytes(line, after_name) { byte => byte == ' ' }
     if text == after_name && !arguments.force { return .None }
+    // After `:set nu ts`, only `ts` counts.
+    if command.completes == .Options { text = std.num.max(text, start_of_last_word(line)) }
     .Some(WordToComplete { start: text, typed: line[text..line.len()].clone().replace("\\|", "|"), kind: .Argument { completes: command.completes } })
 }
 
@@ -63,6 +71,7 @@ priv fn words_that_fit(editor: Editor, word: WordToComplete) -> Vec<LineWord> {
             .Themes => theme_items(editor).map { item => LineWord { text: item.text.clone(), about: item.detail.clone() } }
             .HelpNames => help_entries(editor).filter({ entry => entry.kind != .Guide }).map { entry => LineWord { text: entry.name.clone(), about: entry.about.clone() } }
             .Languages => filetypes().map { filetype => LineWord { text: filetype.name.clone() } }
+            .Options => option_words(editor)
             .Words { words } => words.split(" ").map { one => LineWord { text: one.clone() } }
             .Nothing | .Files => []
         }
@@ -79,10 +88,23 @@ priv fn fitting(move all: Vec<LineWord>, typed: str) -> Vec<LineWord> {
     for word in move all {
         let text = std.text.lower(word.text)
         // Most people leave out the `:` of `:write` in the help.
-        if text.starts_with(wanted) || text.starts_with(":$wanted") { starting.push(word) } else if text.contains(wanted) { others.push(word) }
+        if text.starts_with(wanted) || !word.short.is_empty() && word.short == wanted || text.starts_with(":$wanted") { starting.push(word) } else if text.contains(wanted) { others.push(word) }
     }
     starting.append_move(others)
     starting
+}
+
+/// A switch also has `no` in front of it, but only if it is on now.
+priv fn option_words(editor: Editor) -> Vec<LineWord> {
+    let options = options_here(editor)
+    option_list().map { info =>
+        let name = match options.get(info.name) {
+            .Some(.Switch { on }) => if on { "no${info.name}" } else { info.name.clone() }
+            .Some(value) => "${info.name}=${written_value(value).replace(" ", "\\ ")}"
+            .None => info.name.clone()
+        }
+        LineWord { text: name, about: info.description.clone(), short: short_option_name(info.name) }
+    }
 }
 
 priv fn command_words(editor: Editor) -> Vec<LineWord> {
@@ -113,6 +135,11 @@ priv fn file_words(typed: str, entries: Vec<FolderEntry>) -> Vec<LineWord> {
         all.push(LineWord { text: if entry.is_folder { "${entry.name}/" } else { entry.name.clone() } })
     }
     fitting(all, name).map { word => LineWord { text: "$folder${word.text}" } }
+}
+
+priv fn start_of_last_word(line: str) -> u64 {
+    let words = line.split(" ")
+    line.len() - words[words.len() - 1].len()
 }
 
 /// Where the last word of a line for a shell starts.
