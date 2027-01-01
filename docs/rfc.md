@@ -195,7 +195,7 @@ local text = iv.fs.read("notes.txt")   -- looks like waiting, but the editor goe
   moves it out again, also after a mistake. The text isn't copied. So a Lua function changes the editor directly, and nobody else has to
   know that there is a Lua machine. What a script causes, such as events for plugins, happens after it is done.
 - **Nothing in Lua blocks.** Functions that take time pause the script, which is a coroutine, and make a request. The reply resumes
-  it. Every call has a step limit, and a script that hits it stops with a message and a line number.
+  it. Every call has a time limit of one second, and a script that hits it stops with a message and a line number.
 - **Settings run before the first picture,** so that colours and line numbers don't jump. In a program with the text, a Lua script,
   a plugin and a worker, the first text was on the screen after 3 ms, script included **(tried)**. If `init.lua` takes longer than
   its budget, iv draws first and goes on afterwards.

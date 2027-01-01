@@ -191,7 +191,7 @@ that before each release, and a release is a merged pull request that changes on
 |:--|:--|:--|:--|
 | M | **Plugins.** `iv.pack` with lock file and loading on first use. `iv build` for Blood plugins. A template for each kind | `iv/pack/`, `workers/pack/`, `tools/build/` | 50 waiting plugins cost 1 ms, and somebody who knows no Blood can build the template plugin |
 | Q | **Learning iv.** The website with mdBook, "your first ten minutes", "coming from Neovim", "learn Blood with iv", pages from plugins in the search | `docs/help/`, `.github/` for the website | The website has the same pages as iv, and somebody who uses Neovim has moved their settings with the guide alone |
-| O | **Desktop, all of it.** Everything that the terminal can do, fonts, menus, files dropped on the window, then Windows | `window/` | Step 2 works in the window, and the limit for its start holds |
+| O | **Desktop, all of it.** Seven parts, O1 to O7, with their folders and limits in [desktop-design.md](desktop-design.md#the-parts). O1, O3, O5 and the images of O4 can start at once, and don't wait for step 3 | `window/`, `app_window/`, `desktop/`, `iv/projects/`, `iv/viewing/` | Each part is done, step 2 works in the window, and the limits for its speed hold |
 | P | **Files as text, and a terminal.** Directories that you edit. A terminal in a window, with Blood's `vt` and `pty` | `iv/directory/`, `iv/terminal/` | A hundred files renamed with `:s` and `:w`, after a preview; `htop` looks right |
 
 **Step 3 is done when** version 0.1 is out, with downloads, and people that we don't know have written plugins.
@@ -203,7 +203,6 @@ that before each release, and a release is a merged pull request that changes on
 - **`iv --headless`:** iv without a screen. It runs keys, commands and Lua on files, for scripts and for tests. It is small, needs nothing else from this step, and can come earlier
   if somebody wants it. Nobody owns it yet. Later it is the server for the next point.
 - **Remote** over SSH, with several clients on one session. Then the browser.
-- **Accessibility:** screen readers on the desktop.
 
 We plan these in detail when step 3 is close. Each gets a page in `docs/` first.
 

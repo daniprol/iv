@@ -17,9 +17,9 @@ Press `Ctrl-P`, type some letters of the file, and press `Enter`.
 To have a key for each of them, put this in your `init.lua`:
 
 ```lua
-iv.keymap.set("n", "<Space>/", function() iv.cmd("pick text") end, { desc = "Find text in files" })
-iv.keymap.set("n", "<Space>b", function() iv.cmd("pick buffers") end, { desc = "Go back to a file" })
-iv.keymap.set("n", "<Space>:", function() iv.cmd("pick commands") end, { desc = "Find a command" })
+iv.keymap.set("n", "<Space>/", iv.picker.text, { desc = "Find text in files" })
+iv.keymap.set("n", "<Space>b", iv.picker.buffers, { desc = "Go back to a file" })
+iv.keymap.set("n", "<Space>:", iv.picker.commands, { desc = "Find a command" })
 ```
 
 ## While the list is open
@@ -58,4 +58,19 @@ Type one word or several, in any order. All of them have to match.
 - For text: files that aren't text, and files over 50 MB. iv looks in files as they are saved, so it doesn't find what you haven't saved yet.
 - iv shows the 500 best files, and stops after 500 lines of text. Type another word to see fewer.
 
-See also: [Opening and saving files](files.md), [Several windows](windows.md)
+## A list of your own
+
+In Lua, `iv.picker.choose` shows any texts in such a list, and answers the place of the chosen one:
+
+```lua
+iv.command("branches", function()
+  local names = {}
+  for name in iv.run({ "git", "branch", "--format=%(refname:short)" }).output:gmatch("[^\n]+") do names[#names + 1] = name end
+  local place = iv.picker.choose("Branches", names)
+  if place then iv.run({ "git", "switch", names[place] }) end
+end, { desc = "Goes to another branch of git." })
+```
+
+After Escape, it answers `nil`.
+
+See also: [Writing a Lua plugin](lua-plugin.md), [Opening and saving files](files.md), [Several windows](windows.md)

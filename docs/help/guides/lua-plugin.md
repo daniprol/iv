@@ -50,6 +50,7 @@ end, { desc = "Shows the branch of git." })
 | `iv.run({ program, argument, .. })` | The end of a program. Its result has `code`, `output` and `error_output` |
 | `iv.fs.read(path)`, `iv.fs.write(path, text)` | A file |
 | `iv.key()` | The next key |
+| `iv.picker.choose(title, texts)` | What somebody chooses from a [list](picker.md) |
 | `iv.motion()` | A motion such as `w` or `ip`, as `d` does |
 
 When something goes wrong, `iv.run` and `iv.fs` answer `nil` and the reason.
