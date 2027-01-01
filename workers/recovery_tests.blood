@@ -1,0 +1,137 @@
+namespace workers
+
+priv fn start() -> Recovery { new_recovery(.Some("/state/iv/recovery")) }
+
+/// Somebody has the text `one` of this file, and types ` two` after it, and then ` three`.
+priv fn type_something(mut recovery: Recovery, path: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    keep_edit(mut recovery, 1, edit.Edit.insert(3, " two"))
+    assert wanted_texts(mut recovery) == [1]
+    keep_text(mut recovery, 1, path, "one two")?
+    keep_edit(mut recovery, 1, edit.Edit.insert(7, " three\n"))
+    write_edits(mut recovery)?
+}
+
+/// An iv that has crashed while somebody was typing. Answers its recovery file.
+///
+/// On the disk, a crash is the same as an end with something unsaved: the lock is gone and the file is there.
+priv fn crashed_iv(path: Option<str>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let recovery = start()
+    defer close_recovery(move recovery)
+    type_something(mut recovery, path)?
+    recovery.buffers[0].file.clone() ?? ""
+}
+
+priv fn lost_text(mut recovery: Recovery, path: Option<str>, now: str) -> str needs { std.sys.Fs } {
+    let lost = find_lost_text(mut recovery, 1, path, edit.Text.from_str(now))
+    if lost is .Some(text) { text.to_str() } else { "nothing" }
+}
+
+priv fn files_in_place() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.list("/state/iv/recovery")?.len()
+}
+
+test "after a crash, the text comes back until somebody has dealt with it" {
+    provide { std.sys.MemFs } {
+        for path in [Option.Some("/a.txt"), .None] {
+            let _ = crashed_iv(path)?
+            for _ in 0..2 {
+                let next = start()
+                defer close_recovery(move next)
+                assert lost_text(mut next, .Some("/other.txt"), "one") == "nothing"
+                assert lost_text(mut next, path, "one") == "one two three\n"
+            }
+            let last = start()
+            defer close_recovery(move last)
+            assert lost_text(mut last, path, "one") == "one two three\n"
+            delete_lost_text(mut last, 1)
+            assert lost_text(mut last, path, "one") == "nothing" && files_in_place()? == 0
+        }
+    }
+}
+
+test "a line that the crash has cut off is left out" {
+    provide { std.sys.MemFs } {
+        let file = crashed_iv(.Some("/a.txt"))?
+        let bytes = std.sys.Fs.read(file)?
+        let texts: Vec<str> = []
+        for length in 0..bytes.len() {
+            std.sys.Fs.write(file, bytes[0..length].to_vec())?
+            let text = read_recovery_file(file)? ?? "nothing"
+            if !texts.contains(text) { texts.push(text) }
+        }
+        // A missing newline at the very end does no harm.
+        assert texts == ["nothing", "one two", "one two three\n"]
+    }
+}
+
+test "the text of an iv that still runs is not lost" {
+    provide { std.sys.MemFs } {
+        let running = start()
+        defer close_recovery(move running)
+        type_something(mut running, .Some("/a.txt"))?
+        assert lost_text(mut running, .Some("/a.txt"), "one") == "nothing"
+        let second = start()
+        defer close_recovery(move second)
+        assert lost_text(mut second, .Some("/a.txt"), "one") == "nothing"
+        type_something(mut second, .Some("/a.txt"))?
+        assert files_in_place()? == 2
+    }
+}
+
+test "nobody hears of a lost text that is the same as the file" {
+    provide { std.sys.MemFs } {
+        let _ = crashed_iv(.Some("/a.txt"))?
+        let next = start()
+        defer close_recovery(move next)
+        assert lost_text(mut next, .Some("/a.txt"), "one two three\n") == "nothing"
+        assert files_in_place()? == 0
+    }
+}
+
+test "saving and closing leave nothing behind" {
+    provide { std.sys.MemFs } {
+        {
+            let recovery = start()
+            defer close_recovery(move recovery)
+            type_something(mut recovery, .None)?
+            forget_edits(mut recovery, 1)
+        }
+        assert files_in_place()? == 0
+    }
+}
+
+test "an iv that only looks at a file writes nothing" {
+    provide { std.sys.MemFs } {
+        {
+            let recovery = start()
+            defer close_recovery(move recovery)
+            write_edits(mut recovery)?
+            assert lost_text(mut recovery, .Some("/a.txt"), "one") == "nothing"
+        }
+        assert !std.sys.Fs.exists("/state")?
+    }
+}
+
+test "without a place for recovery files there are none, and nothing else changes" {
+    provide { std.sys.MemFs } {
+        let recovery = new_recovery(.None)
+        defer close_recovery(move recovery)
+        keep_edit(mut recovery, 1, edit.Edit.insert(0, "x"))
+        assert wanted_texts(mut recovery).is_empty()
+        assert lost_text(mut recovery, .Some("/a.txt"), "one") == "nothing"
+    }
+}
+
+test "a problem with recovery files is told once, until they work again" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/state", "a file where the folder should be")?
+        let recovery = start()
+        defer close_recovery(move recovery)
+        let first = problem_of(mut recovery, try keep_text(mut recovery, 1, .None, "x")) ?? ""
+        assert first.starts_with("What you type now would not survive a crash")
+        assert problem_of(mut recovery, try keep_text(mut recovery, 1, .None, "x")) is .None
+        std.sys.Fs.remove("/state")?
+        assert problem_of(mut recovery, try keep_text(mut recovery, 1, .None, "x")) is .None
+        assert !recovery.has_failed && recovery.buffers.len() == 1
+    }
+}
