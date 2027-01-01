@@ -65,6 +65,8 @@ pub struct Editor {
     priv file_changes: FileChanges = FileChanges {}
     /// How wide the letters of prose are. Only the desktop has such letters.
     pub letters: Letters = Letters {}
+    /// The programs that run in windows.
+    priv terminals: Terminals = Terminals {}
     priv sign_lists: Vec<SignList> = []
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
@@ -192,7 +194,7 @@ priv fn change_buffer(mut editor: Editor, buffer: u64) {
     remember_cursor(mut editor, editor.active)
     let Window { id, columns, rows, buffer: old, .. } = editor.windows[editor.active]
     editor.is_untouched = false
-    editor.windows[editor.active] = Window { columns, rows, previous_buffer: .Some(old), ..Window.new(id, buffer) }
+    editor.windows[editor.active] = Window { columns, rows, previous_buffer: .Some(old), is_terminal: editor.is_terminal(buffer), ..Window.new(id, buffer) }
     if editor.buffers[editor.current()].marks.get(LAST_PLACE) is .Some(place) {
         editor.windows[editor.active].selections = edit.Selections.one(place)
     }
@@ -240,11 +242,12 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     forget_code(mut editor, buffer)
     forget_image(mut editor, buffer)
     forget_served_text(mut editor, buffer)
+    forget_terminal(mut editor, buffer)
     editor.buffers.retain { open => open.id != buffer }
 }
 
 priv fn is_needed(editor: Editor, buffer: edit.Buffer, shown: Vec<u64>) -> bool {
-    shown.contains(buffer.id) || editor.is_page(buffer.id) || buffer.path is .Some(_) || buffer.is_changed() || buffer.saving_revision is .Some(_)
+    shown.contains(buffer.id) || editor.is_page(buffer.id) || is_running(editor, buffer.id) || buffer.path is .Some(_) || buffer.is_changed() || buffer.saving_revision is .Some(_)
 }
 
 /// Where a buffer is in `editor.buffers`, if it is still open.
@@ -281,6 +284,14 @@ pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> b
     if editor.buffers[index].loading || editor.buffers[index].locked || editor.image_of(buffer) is .Some(_) { return false }
     if !edit.fits(editor.buffers[index].text) { return false }
     let cursors = cursors_in(editor, buffer)
+    move_windows(mut editor, buffer, edit)
+    editor.buffers[index].apply(move edit, mut cursors)
+    settle_windows(mut editor, index)
+    true
+}
+
+/// Moves cursors and folds along with an edit that is about to change a buffer.
+priv fn move_windows(mut editor: Editor, buffer: u64, edit: edit.Edit) {
     for window in mut editor.windows {
         if window.buffer != buffer { continue }
         window.selections.follow(edit)
@@ -288,13 +299,15 @@ pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> b
         move_folds(mut window, edit)
     }
     if editor.windows[editor.active].buffer == buffer { editor.vim.follow(edit) }
-    editor.buffers[index].apply(move edit, mut cursors)
+}
+
+/// The same after the edit, when the new text is there.
+priv fn settle_windows(mut editor: Editor, index: u64) {
     for window in mut editor.windows {
-        if window.buffer != buffer { continue }
+        if window.buffer != editor.buffers[index].id { continue }
         window.keep_cursors_in_text(editor.buffers[index].text)
         find_hidden_lines(mut window, editor.buffers[index])
     }
-    true
 }
 
 /// The cursors that undo brings back: those of the active window, if it shows the buffer.

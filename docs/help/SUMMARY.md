@@ -22,6 +22,7 @@
 - [Counting up, and breaking long lines](guides/small-changes.md)
 - [Copying and pasting](guides/clipboard.md)
 - [Mouse and the shell](guides/mouse.md)
+- [Programs in a window](guides/terminal.md)
 
 ## Code
 

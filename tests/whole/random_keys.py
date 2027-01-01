@@ -30,7 +30,9 @@ CTRL = "abdefghjklnoprtuvwxy"
 NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1bOP", "\x1e"]
 SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
 # No `:` among the letters: a random command could write files or start programs.
-COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf", ":e b.md\r", ":preview\r"]
+COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf", ":e b.md\r", ":preview\r", ":terminal cat\r"]
+# What goes from a program back to iv.
+LEAVE_TERMINAL = "\x1c\x0e"
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]
 
 
@@ -51,6 +53,8 @@ def random_key(choose):
         return choose.choice(NAMED)
     if kind < 0.95:
         return chr(ord(choose.choice(CTRL)) - ord("a") + 1)
+    if kind < 0.96:
+        return LEAVE_TERMINAL
     if kind < 0.97:
         return ESCAPE + choose.choice(SEARCHES)
     return ESCAPE + choose.choice(COMMANDS)
@@ -73,7 +77,7 @@ def problem_after(iv, folder, steps):
                 session.read_what_is_there()
         session.resize(24, 80)
         # Ctrl-C ends a macro that calls itself. Some keys wait for two more, and each of those can be an Escape.
-        session.type("\x03" + ESCAPE * 4 + ":qa!\r")
+        session.type("\x03" + LEAVE_TERMINAL + ESCAPE * 4 + ":qa!\r")
     except OSError:
         pass  # iv has closed the terminal. The exit code says why.
     try:

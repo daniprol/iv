@@ -49,6 +49,8 @@ priv struct Look {
     top: f64 = 0.0
     font: Font
     mode: vim.Mode
+    /// For the mode `Terminal`, in which the program decides.
+    program_cursor: iv.ProgramCursorShape = iv.ProgramCursorShape.Block
     /// The picker has the main cursor.
     is_picking: bool = false
     scroll: Scroll = Scroll {}
@@ -151,6 +153,11 @@ priv fn add_row(
     for span in row.spans {
         let letters = look.theme.colour_of(span.tone)
         let behind: Option<u32> = .None
+        if span.look is .Some(wanted) {
+            let (wanted_letters, wanted_behind) = look.theme.program_colours(wanted)
+            letters = wanted_letters
+            behind = wanted_behind
+        }
         if span.found != .No {
             let (found_letters, found_behind) = look.theme.match_colours(span.found == .Current)
             letters = found_letters
@@ -169,6 +176,7 @@ priv fn add_row(
         if span.underline is .Some(tone) {
             add_wave(mut layer, x + span.x, y, span.width(measure), height, look.theme.colour_of(tone))
         }
+        if span.look is .Some(wanted) { add_look_lines(mut layer, wanted, x + span.x, y, span.width(measure), height, letters) }
         add_span(mut layer, span, x + span.x, y, letters, look.font, measure)
     }
 }
@@ -212,10 +220,14 @@ priv const NEARLY: f64 = 0.5
 /// The same shapes as in the terminal: a block, or a thin line before or below the character. `block` is the place of
 /// that character. Answers the box that it has drawn.
 priv fn add_cursor(mut layer: Layer, look: Look, mode: vim.Mode, covered: Option<view.Span>, block: Box, measure: str -> f64) -> Box {
-    let box = match mode {
+    // What a program wants looks like one of iv's own cursors.
+    let shown_mode = if mode != .Terminal { mode } else {
+        match look.program_cursor { .Block => vim.Mode.Normal, .Underline => vim.Mode.Replace, .Bar => vim.Mode.Insert }
+    }
+    let box = match shown_mode {
         .Insert | .CommandLine => Box { width: 2.0, ..block }
         .Replace | .OperatorPending => Box { y: block.y + block.height - 2.0, height: 2.0, ..block }
-        .Normal | .Visual | .VisualLine | .VisualBlock => {
+        .Normal | .Visual | .VisualLine | .VisualBlock | .Terminal => {
             if covered is .Some(letter) { add_span(mut layer, letter, block.x, block.y, look.theme.background, look.font, measure) }
             block
         }
