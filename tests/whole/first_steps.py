@@ -96,16 +96,19 @@ def works_in_a_terminal_of_any_size(iv, folder):
     session = Session(iv, [str(file)], folder)
     session.wait_for("some words")
     session.type("\x17v\x17s")
-    for rows, columns in [(1, 1), (2, 3), (3, 200), (50, 2), (5, 20), (24, 80)]:
+    sizes = [(1, 1), (2, 3), (3, 200), (50, 2), (5, 20), (24, 80)]
+    for i, (rows, columns) in enumerate(sizes):
         fcntl.ioctl(session.terminal, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
-        # The wheel, a click, and keys that scroll.
-        session.type("\x04\x1b[<65;1;1M\x1b[<0;1;1M\x1b[<0;1;1mjl\x15")
-    # So many clicks in the same place have selected whole lines.
-    session.wait_for("V-LINE")
+        # Keys that scroll, the wheel, and a click. Two clicks in the same place would select a word.
+        column = 1 + i % 2
+        session.type(f"\x04\x1b[<65;1;1M\x1b[<0;{column};1M\x1b[<0;{column};1mjl\x15")
+    session.type("ihello")
+    session.wait_for("INSERT")
     session.type("\x1b")
     session.wait_for("NORMAL")
-    session.type(":qa\r")
+    session.type(":w\r:qa\r")
     assert session.exit_code() == 0
+    assert "hello" in file.read_text()
 
 
 def needs_a_terminal(iv, _folder):
