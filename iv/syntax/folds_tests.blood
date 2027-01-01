@@ -1,0 +1,85 @@
+namespace iv
+
+/// The lines `0` to `9`. A worker would find three folds in them: 1 to 8, and inside it 2 to 4 and 6 to 7.
+priv const LINES: str = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+
+/// Types keys, and answers like a worker. Then lists the visible lines, with a `|` after that of the cursor.
+priv fn visible(keys: str) -> str needs { Plugins } {
+    let editor = Editor.new(LINES)
+    editor.run("filetype python")
+    for key in vim.keys(keys) {
+        editor.handle(.Key { key: key.clone() })
+        for request in std.mem.take(mut editor.requests) {
+            if request is .FindFolds { question, position, .. } {
+                let folds: Vec<Fold> = []
+                for fold in [Fold { start: 2, end: 17 }, Fold { start: 4, end: 9 }, Fold { start: 12, end: 15 }] {
+                    let line = position ?? fold.start
+                    if fold.start <= line && line <= fold.end { folds.push(fold) }
+                }
+                editor.receive(.FoldsFound { question, revision: editor.buffers[0].revision, folds })
+            }
+        }
+    }
+    let text = editor.buffers[0].text
+    let cursor = text.line_at(editor.windows[0].selections.head())
+    let all = ""
+    let line: u64 = 0
+    while line < vim.shown_lines(text) {
+        all.push(text.line(line))
+        if line == cursor { all.push("|") }
+        line = editor.windows[0].folds.hidden.below(line)
+    }
+    all
+}
+
+test "keys for folds" {
+    provide { Plugins.Last } {
+        let cases: Vec<(str, str)> = [
+            ("zc", "0|123456789")
+            // The one around the cursor, and then the next one around that.
+            ("3jzc", "012|56789")
+            ("3jzczc", "01|9")
+            ("3jzczczo", "01|256789")
+            ("3jzczczO", "01|23456789")
+            ("3jzC", "01|9")
+            ("3jzA", "01|9")
+            ("3jzAzA", "01|23456789")
+            ("3jzaza", "012|3456789")
+            ("zM", "0|19")
+            ("zMjzo", "01|25689")
+            ("zMjzojjj", "01256|89")
+            ("zMzR", "0|123456789")
+            // Nothing is hidden where the cursor goes.
+            ("zM5G", "01234|5689")
+            ("zMjzo4jk", "01256|89")
+        ]
+        for (written, result) in cases { assert (written.clone(), visible(written)) == (written.clone(), result.clone()) }
+    }
+}
+
+test "folds move along with the text" {
+    provide { Plugins.Last } {
+        let cases: Vec<(str, str)> = [
+            ("3jzcggOx<Esc>", "x|01256789")
+            ("3jzcdd", "015|6789")
+            ("3jzcddu", "012|3456789")
+            ("3jzcjdd", "0126|789")
+            // A new line after the visible one is inside the fold, so that opens.
+            ("3jzcox<Esc>", "012x|3456789")
+        ]
+        for (written, result) in cases { assert (written.clone(), visible(written)) == (written.clone(), result.clone()) }
+    }
+}
+
+test "going to a problem opens the fold around it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new(LINES)
+        editor.windows[0].folds.all = [Fold { start: 2, end: 17 }]
+        find_hidden_lines(mut editor.windows[0], editor.buffers[0])
+        let problem = Problem { start: 10, end: 11, line: 5, column: 0, severity: .Error, message: "", source: "" }
+        editor.receive(.ProblemsFound { server: "", buffer: .Some(editor.buffers[0].id), path: "", revision: 0, problems: [problem] })
+        editor.run("nextproblem")
+        assert editor.windows[0].selections.head() == 10
+        assert editor.windows[0].folds.hidden.all.is_empty()
+    }
+}

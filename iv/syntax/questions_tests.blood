@@ -1,0 +1,71 @@
+namespace iv
+
+priv const TWO: str = "def one():\n    pass\n\nx = 1\n"
+
+/// An editor with some Python, and these keys typed.
+priv fn with_keys(keys: str) -> Editor needs { Plugins } {
+    let editor = Editor.new(TWO)
+    editor.run("filetype python")
+    for key in vim.keys(keys) { editor.handle(.Key { key: key.clone() }) }
+    editor
+}
+
+/// What the worker would say about `TWO`.
+priv fn answer(mut editor: Editor, question: u64) needs { Plugins } {
+    editor.receive(.ObjectsFound {
+        question, revision: editor.buffers[0].revision, objects: [vim.CodeObject { kind: .Function, start: 0, end: 19, inner: .Some((15, 19)) }]
+    })
+}
+
+test "keys wait for the worker, and then do their work in order" {
+    provide { Plugins.Last } {
+        let editor = with_keys("dafxix<Esc>")
+        assert editor.buffers[0].text.to_str() == TWO
+        assert editor.requests.any { request => request is .FindObjects { question: 1, .. } }
+        answer(mut editor, 1)
+        assert editor.buffers[0].text.to_str() == "x\nx = 1\n"
+        // Without waiting for anything, keys work at once.
+        editor.handle(.Key { key: vim.Key.new("x") })
+        assert editor.buffers[0].text.to_str() == "\nx = 1\n"
+    }
+}
+
+test "Ctrl-C forgets the command that waits, and what was typed after it" {
+    provide { Plugins.Last } {
+        let editor = with_keys("dafxx<C-c>")
+        answer(mut editor, 1)
+        assert editor.buffers[0].text.to_str() == TWO
+        // An answer that comes too late isn't for the next question.
+        for key in vim.keys("dif") { editor.handle(.Key { key: key.clone() }) }
+        answer(mut editor, 1)
+        assert editor.buffers[0].text.to_str() == TWO
+        answer(mut editor, 2)
+        assert editor.buffers[0].text.to_str() == "def one():\n\nx = 1\n"
+    }
+}
+
+test "without a language, there are no functions" {
+    provide { Plugins.Last } {
+        let editor = Editor.new(TWO)
+        for key in vim.keys("dafx") { editor.handle(.Key { key: key.clone() }) }
+        assert editor.buffers[0].text.to_str() == "ef one():\n    pass\n\nx = 1\n"
+    }
+}
+
+test "a keymap and a macro wait too, and what somebody types comes after them" {
+    provide { Plugins.Last } {
+        let editor = Editor.new(TWO)
+        editor.run("filetype python")
+        editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys("Q"), target: .Keys { keys: vim.keys("dafjx") } })
+        type_and_play(mut editor, "qqQq", 0)
+        answer(mut editor, 1)
+        assert editor.buffers[0].text.to_str() == "\n = 1\n"
+        type_and_play(mut editor, "uu", 0)
+        assert editor.buffers[0].text.to_str() == TWO
+        type_and_play(mut editor, "gg@qx", 10)
+        assert editor.buffers[0].text.to_str() == TWO
+        answer(mut editor, 2)
+        type_and_play(mut editor, "", 10)
+        assert editor.buffers[0].text.to_str() == "\n= 1\n"
+    }
+}

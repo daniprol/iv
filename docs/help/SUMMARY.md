@@ -23,6 +23,9 @@
 
 - [Language servers](guides/language-servers.md)
 - [Completing names](guides/completion.md)
+- [Working with functions and arguments](guides/code-objects.md)
+- [Folding code](guides/folds.md)
+- [Tabs, spaces and indentation](guides/indentation.md)
 - [Colours for code](guides/colours.md)
 - [Git signs](guides/git.md)
 

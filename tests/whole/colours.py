@@ -1,4 +1,4 @@
-"""Colours of code, which come from a worker while somebody types."""
+"""Colours and text objects of code. Both come from a worker, while somebody types."""
 
 from session import Session
 
@@ -27,3 +27,39 @@ def test_types_in_the_middle_of_code(iv, folder):
     session.wait_for("typescript")
     session.type(":q!\r")
     assert session.exit_code() == 0
+
+
+def test_deletes_a_function(iv, folder):
+    """Several commands at once. Each one needs to know what the one before it has left."""
+    file = folder / "shop.py"
+    file.write_text("@cache\ndef one(a, b):\n    return a\n\ndef two(a, b):\n    return b\n")
+    session = Session(iv, [str(file)], folder)
+    session.type("jdaf" "jfadaa" "jcifpass\x1b" ":wq\r")
+    assert session.exit_code() == 0
+    assert file.read_text() == "\ndef two(b):\n    pass\n"
+
+
+def test_folds(iv, folder):
+    """All keys at once: closes a function, deletes it as one line, and closes everything that is left."""
+    file = folder / "shop.py"
+    file.write_text("def one(a):\n    b()\n    return a\n\n\ndef two(a):\n    b()\n    return a\n")
+    session = Session(iv, [str(file)], folder)
+    session.type("jzcdd" "zM")
+    session.wait_for("def two(a): ⋯ 2 lines")
+    session.type("zR")
+    session.wait_until(lambda screen: "⋯" not in screen.text() and "return a" in screen.text(), "an open function")
+    session.type(":wq\r")
+    assert session.exit_code() == 0
+    assert file.read_text() == "\n\ndef two(a):\n    b()\n    return a\n"
+
+
+def test_indents_code(iv, folder):
+    """Enter and `else` find the depth of a line, with the four spaces that the file has already."""
+    file = folder / "settings.lua"
+    file.write_text("if a then\n    b()\nend\n")
+    session = Session(iv, [str(file)], folder)
+    session.type("jA\rif c then\rd()\relse\re()\rend\x1b:wq\r")
+    assert session.exit_code() == 0
+    assert file.read_text() == (
+        "if a then\n    b()\n    if c then\n        d()\n    else\n        e()\n    end\nend\n"
+    )

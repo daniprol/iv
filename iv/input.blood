@@ -51,9 +51,9 @@ pub fn Editor.has_keys_to_play(editor: Editor) -> bool {
     (editor.vim.is_playing() || !editor.waiting.is_empty()) && !editor.has_to_wait()
 }
 
-/// Keys are for a text that is still loading, or for what the picker is about to open.
+/// Keys are for a text that is still loading, for what the picker is about to open, or for what `daf` will leave.
 priv fn Editor.has_to_wait(editor: Editor) -> bool {
-    editor.buffers[editor.current()].loading || editor.picker.choosing is .Some(_)
+    editor.buffers[editor.current()].loading || editor.picker.choosing is .Some(_) || editor.question is .Some(_)
 }
 
 priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
@@ -62,8 +62,12 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
         handle_in_picker(mut editor, input)
         return
     }
+    // Not Escape, because that is a part of `cifnew text<Esc>`, and somebody can type faster than the worker answers.
+    if input is .Key { key } && editor.question is .Some(_) && key.written() == "<C-c>" {
+        stop_question(mut editor)
+    }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
-    if editor.buffers[editor.current()].loading {
+    if editor.buffers[editor.current()].loading || editor.question is .Some(_) {
         if !(input is .Mouse { .. } | .OpenHelp { .. }) { editor.waiting.push(move input) }
         return
     }
@@ -128,14 +132,23 @@ pub fn Editor.press_keys(mut editor: Editor, written: str) {
 }
 
 priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
+    if wait_for_answer(mut editor, key) { return }
+    if editor.vim.wants_code(key) && ask_for_objects(mut editor, key) { return }
+    press_in_vim_now(mut editor, key)
+}
+
+priv fn press_in_vim_now(mut editor: Editor, key: vim.Key) {
     let current = editor.current()
     if editor.buffers[current].locked { return press_in_locked(mut editor, key) }
     let edits_before = editor.buffers[current].new_edits.len()
     let Window { id, top_line, rows, left, .. } = editor.windows[editor.active]
     editor.vim.view = vim.View { window: id, top_line, height: rows, width: active_ruler(editor).width.to_u64(), left }
+    editor.vim.folds = editor.windows[editor.active].folds.hidden.clone()
     editor.vim.options = editor.options.vim
+    choose_indentation(mut editor)
     let outcome = editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
-    move_other_windows(mut editor, edits_before)
+    follow_new_edits(mut editor, edits_before)
+    show_cursor(mut editor)
     match outcome {
         .Run { command } => editor.run(command)
         .Window { keys, count } => run_window_key(mut editor, keys, count)
