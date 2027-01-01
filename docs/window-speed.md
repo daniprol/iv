@@ -18,7 +18,7 @@ memory yet.
 | Linux, Wayland, no graphics card | 180 | 170 to 300 |
 | Linux, X11, no graphics card | 199 | 560 |
 
-The workflow "window" measures it again whenever the window changes, next to an empty window, so that only what iv adds counts. To do it yourself, which takes half a minute:
+The workflow "window" measures it again whenever the window changes, next to an empty window, so that only what iv adds counts. The time in which the system opens the window is left out, because it changes by 10 ms from one start to the next. To do it yourself, which takes half a minute:
 
 ```sh
 blood build app_window.main --release -o target/iv-window

@@ -41,6 +41,13 @@ def start(program, arguments, environment):
     return read_steps(result.stderr)
 
 
+def added_by_iv(empty, iv):
+    """How many milliseconds iv needs more than an empty window, without the time in which the system opens it."""
+    def without_opening(steps):
+        return steps["first picture is handed over"] - steps["window is open"] + steps["main runs"]
+    return without_opening(iv) - without_opening(empty)
+
+
 def processor_time(process):
     """How many milliseconds of the processor a program has used so far."""
     if platform.system() == "Linux":
@@ -84,8 +91,9 @@ def main():
         for step in runs[0][1]:
             times = [statistics.median(run[i][step] for run in runs) for i in (0, 1)]
             print(f"{step:32}{times[0]:14.1f}{times[1]:8.1f}{first[iv][step]:16.1f}")
-        handed_over = "first picture is handed over"
-        added = statistics.median(run[1][handed_over] - run[0][handed_over] for run in runs)
+        # Both open the window with the same function, and how long that takes changes by 10 ms from one time to the next. So we
+        # only compare what comes before and after it.
+        added = statistics.median(added_by_iv(*run) for run in runs)
         print(f"iv adds {added:.1f} ms. The limit is {MOST_ADDED} ms.\n")
         if added > MOST_ADDED:
             problems.append("The window opens too slowly.")

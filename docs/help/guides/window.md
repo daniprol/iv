@@ -71,6 +71,8 @@ On Linux, this works with GNOME, KDE and others that tell programs what you have
 Your language servers and other programs work there too, also those from Homebrew or `~/.local/bin`. iv asks your shell where programs are, when it needs one for the first time. So what you have set as
 `PATH` in the settings of your shell counts. This works with zsh, bash, fish, and others that understand `-l -i -c`.
 
+iv works in your home folder then, so lists of files start there.
+
 If your shell needs more than 5 seconds to start, iv goes on without it, and finds only the programs of the system.
 
 ## Japanese, Chinese, Korean and others
