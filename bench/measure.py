@@ -78,6 +78,8 @@ def start_typing_large(editor, folder):
     session.type("i@")
     session.wait_for("@let some_name", seconds=60)
     milliseconds = (session.drawn - session.started) * 1000
+    # The letter can arrive before the rest of the picture, and quitting looks at the mode.
+    session.wait_for(editor.insert_mode)
     quit_without_saving(editor, session)
     return milliseconds
 

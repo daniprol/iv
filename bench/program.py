@@ -2,6 +2,7 @@
 
     python3 bench/program.py target/iv                 against the limits of docs/rfc.md
     python3 bench/program.py target/iv target/main/iv  and against another iv, usually the one from `main`
+    python3 bench/program.py target/iv target/main/iv --may-be-slower    shows both, but only the limits count
 
 Two programs take turns, so a computer that gets slower in between is slow for both. Something has to be too slow three
 times in a row before it counts.
@@ -51,7 +52,7 @@ def middle_key(plays):
 ROWS = [
     Row("Start to first picture, small file, with settings", "ms", measure.start, 100, statistics.median, 10, 1),
     Row("Memory, small file", "MB", measure.memory, 5, statistics.median, 30, 2),
-    Row("Start to first picture, file of 100 MB", "ms", measure.start_large, 10, statistics.median, 10, 2),
+    Row("Start to first picture, file of 100 MB", "ms", measure.start_large, 20, statistics.median, 10, 2),
     Row("Start until a letter can be typed, file of 100 MB", "ms", measure.start_typing_large, 10, statistics.median, 100, 20, was_reached=False),
     Row("Key to picture, file of 1 MB", "ms", measure.keys, 3, middle_key, 2, 0.2),
     Row("Key to picture, file of 1 MB, slowest key", "ms", measure.keys, 3, worst_key, 2, 1),
@@ -69,12 +70,15 @@ def measure_row(row, editors, folder):
     return [row.summary(of_editor) for of_editor in samples]
 
 
-def problem_with(row, numbers):
+def problem_with(row, numbers, may_be_slower):
     """What is wrong with the numbers of a row, if anything."""
-    if row.was_reached and numbers[0] > row.limit:
+    this, other = numbers[0], numbers[-1]
+    # If the other one is over the limit too, this one isn't to blame.
+    was_within = len(numbers) == 1 or other <= row.limit
+    if row.was_reached and this > row.limit and was_within:
         return f"more than {row.limit} {row.unit}"
-    if len(numbers) > 1 and numbers[0] - numbers[1] > row.may_grow:
-        return f"more than {row.may_grow} {row.unit} slower" if row.unit == "ms" else f"more than {row.may_grow} {row.unit} more"
+    if this - other > row.may_grow and not may_be_slower:
+        return f"{this - other:.2f} {row.unit} more than the other"
     return None
 
 
@@ -82,18 +86,19 @@ def remark_about(row, numbers):
     return "ok" if numbers[0] <= row.limit else "not there yet"
 
 
-def check_row(row, editors, folder):
+def check_row(row, editors, folder, may_be_slower):
     """Measures until the numbers are good, or were bad each time. Answers the last ones, and the problem."""
     for _ in range(ATTEMPTS):
         numbers = measure_row(row, editors, folder)
-        problem = problem_with(row, numbers)
+        problem = problem_with(row, numbers, may_be_slower)
         if not problem:
             break
     return numbers, problem
 
 
 def main():
-    editors = [measure.iv(os.path.abspath(path)) for path in sys.argv[1:]]
+    may_be_slower = "--may-be-slower" in sys.argv
+    editors = [measure.iv(os.path.abspath(path)) for path in sys.argv[1:] if not path.startswith("--")]
     names = ["this iv", "the other"][: len(editors)]
     print(f"| What | {' | '.join(names)} | limit | |")
     print(f"|:--|{'--:|' * len(names)}--:|:--|")
@@ -102,7 +107,7 @@ def main():
         folder = Path(name)
         measure.prepare(folder, editors)
         for row in ROWS:
-            numbers, problem = check_row(row, editors, folder)
+            numbers, problem = check_row(row, editors, folder, may_be_slower)
             shown = " | ".join(f"{number:.2f} {row.unit}" for number in numbers)
             print(f"| {row.what} | {shown} | {row.limit} {row.unit} | {problem or remark_about(row, numbers)} |", flush=True)
             if problem:

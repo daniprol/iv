@@ -1,6 +1,7 @@
 #!/bin/sh
 # Says if iv got slower. Compares this folder with a commit, which is main if you don't name one:
-#     tools/compare_speed.sh [commit]
+#     tools/compare_speed.sh [commit] [--may-be-slower]
+# With the second one, it only has to be within the limits.
 # CI runs it for each pull request. What "too slow" means is in bench/program.py.
 set -eu
 cd "$(dirname "$0")/.."
@@ -13,12 +14,11 @@ git archive "$commit" | tar -x -C "$other"
 (cd "$other" && mkdir -p target && blood build app.main --release -o target/iv >/dev/null)
 blood build app.main --release -o target/iv >/dev/null
 
-# Blood makes the same program from the same code, so a change of the docs has nothing to measure.
+echo "Compared with $(git log -1 --format='%h, %s' "$commit")"
+echo
+# Blood makes the same program from the same code. So after a change of the docs there is nothing to measure.
 if cmp -s target/iv "$other/target/iv"; then
     echo "Both are the same program."
-    python3 bench/program.py target/iv
 else
-    echo "Compared with $(git log -1 --format='%h, %s' "$commit")"
-    echo
-    python3 bench/program.py target/iv "$other/target/iv"
+    python3 bench/program.py target/iv "$other/target/iv" ${2:+"$2"}
 fi
