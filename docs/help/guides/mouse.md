@@ -1,5 +1,5 @@
-<!-- search: mouse, click, select, drag, wheel, copy, paste, clipboard, suspend, ctrl-z, background, fg, system, pbcopy, shell, terminal -->
-# Mouse, pasting and the shell
+<!-- search: mouse, click, select, drag, wheel, suspend, ctrl-z, background, fg, shell, terminal -->
+# Mouse and the shell
 
 Click, select and scroll with the mouse, and go back to the shell for a moment.
 
@@ -16,9 +16,7 @@ To let the terminal select text, hold `Shift` while you drag. In some terminals 
 iv.opt.mouse = false
 ```
 
-## Pasting
-
-Paste as in every program of your terminal, often with `Ctrl-Shift-V` or `Cmd-V`. iv takes the text as it is: no key in it is a command.
+To copy and paste between iv and other programs, see [Copying and pasting](clipboard.md).
 
 ## Back to the shell
 
@@ -28,4 +26,4 @@ Paste as in every program of your terminal, often with `Ctrl-Shift-V` or `Cmd-V`
 
 Messages are in the last line until the next key. One that is too long for it gets a box. `:messages` shows the last ones again.
 
-See also: [Several windows](windows.md)
+See also: [Copying and pasting](clipboard.md), [Several windows](windows.md)
