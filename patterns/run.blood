@@ -1,0 +1,199 @@
+/// Follows the steps of a pattern from one place of the text.
+namespace patterns
+
+/// Starts with step `first` at `start`, and answers where it was `Done`, or nothing if no way leads there. With `target`,
+/// it has to end at that place. What it wrote into the slots stays there, and the ways that it didn't need are on the pile.
+///
+/// Only the parts of `\@=` and its relatives call this again. So calls are as deep as the brackets of the pattern.
+priv fn run(pattern: Pattern, places: Places, chunk: Chunk, mut progress: Progress, first: u64, start: u64, target: Option<u64>) -> Option<u64> {
+    let bottom = progress.ways.len()
+    let here = Here { step: first, at: start }
+    while progress.may_go_on(1) {
+        if pattern.steps[here.step].does is .Done && (target.is_none() || target == .Some(here.at)) { return .Some(here.at) }
+        let next = take_step(pattern, places, chunk, mut progress, here, target)
+        while next.is_none() {
+            if progress.ways.len() == bottom { return .None }
+            next = take_way(pattern, chunk, mut progress)
+        }
+        here = next ?? here
+    }
+    .None
+}
+
+/// Does one step, and answers where to go on. Nothing if it doesn't match.
+priv fn take_step(pattern: Pattern, places: Places, chunk: Chunk, mut progress: Progress, here: Here, target: Option<u64>) -> Option<Here> {
+    let Here { step, at } = here
+    let after = Here { step: step + 1, at }
+    match pattern.steps[step].does {
+        .One { set } => chunk.after(set, at, mut progress).map { move end => Here { step: step + 1, at: end } }
+        .Many { set, least, most, greedy, fork } => {
+            let .Some(low) = after_least(set, chunk, mut progress, at, least) else { return .None }
+            let left = (most ?? MOST) - least
+            if target is .Some(place) && low > place || most.is_none() && progress.fails_after(fork, low) { return .None }
+            if !greedy {
+                progress.ways.push(.More { step, at: low, left })
+                return .Some(Here { step: step + 1, at: low })
+            }
+            let end = chunk.end_of_row(set, low, if most.is_none() { .None } else { .Some(left) }, mut progress)
+            let top = std.num.min(end, target ?? end)
+            // Without a limit, it goes through many characters at once.
+            let _ = progress.may_go_on((top - low) / if most.is_none() { 32 } else { 8 })
+            fewer(pattern, chunk, mut progress, step, low, top, top)
+        }
+        .At { check } => if check.holds(places, chunk, at, mut progress) { .Some(after) } else { .None }
+        .Fork { other_first, fork } => {
+            if progress.was_here(fork, at) { return .None }
+            let other = Here { step: pattern.steps[step].to, at }
+            let (now, later) = if other_first { (other, after) } else { (after, other) }
+            progress.ways.push(.Go { step: later.step, at })
+            .Some(now)
+        }
+        .Jump => .Some(Here { step: pattern.steps[step].to, at })
+        .Keep { slot } => {
+            progress.keep(slot, .Some(at))
+            .Some(after)
+        }
+        .KeepStart => {
+            progress.keep(START_SLOT, .Some(at))
+            progress.keep(END_SLOT, .None)
+            .Some(after)
+        }
+        .LeaveIfEmpty { slot } => .Some(if progress.slots[slot] == .Some(at) { Here { step: pattern.steps[step].to, at } } else { after })
+        .Again { number } => again(pattern, chunk, mut progress, number, at).map { move end => Here { step: step + 1, at: end } }
+        .LookAhead { .. } | .LookBehind { .. } | .Once => look(pattern, places, chunk, mut progress, here)
+        .Done => .None
+    }
+}
+
+/// Where exactly `count` characters of the set end.
+priv fn after_least(set: Set, chunk: Chunk, mut progress: Progress, start: u64, count: u64) -> Option<u64> {
+    let at = start
+    for _i in 0..count {
+        let .Some(next) = chunk.after(set, at, mut progress) else {
+            let _ = progress.may_go_on((at - start) / 8)
+            return .None
+        }
+        at = next
+    }
+    let _ = progress.may_go_on((at - start) / 8)
+    .Some(at)
+}
+
+/// Takes the last way from the pile. Nothing if that one is a dead end too.
+priv fn take_way(pattern: Pattern, chunk: Chunk, mut progress: Progress) -> Option<Here> {
+    let last = progress.ways.len() - 1
+    let way = progress.ways[last]
+    progress.ways.truncate(last)
+    match way {
+        .Go { step, at } => .Some(Here { step, at })
+        .Fewer { step, low, high, top } => {
+            if high == low {
+                progress.row_failed(pattern, step, low, top)
+                return .None
+            }
+            fewer(pattern, chunk, mut progress, step, low, std.num.max(chunk.before(high), low), top)
+        }
+        .More { step, at, left } => one_more(pattern, chunk, mut progress, step, at, left)
+        .Slot { slot, old } => {
+            progress.slots[slot] = old
+            .None
+        }
+    }
+}
+
+/// Goes on after a greedy `Many` with as many characters as possible: up to `high`, and at least up to `low`.
+priv fn fewer(pattern: Pattern, chunk: Chunk, mut progress: Progress, step: u64, low: u64, high: u64, top: u64) -> Option<Here> {
+    let at = high
+    // Only places with the byte that has to follow. In 100 MB, `.*foo` takes 0.1 s with this instead of 1.4 s.
+    if pattern.steps[step].then is .Some(byte) {
+        let text: [u8] = chunk.text
+        let found = std.bytes.rfind_byte(text[low..std.num.min(high + 1, text.len())], byte)
+        let .Some(place) = found else {
+            progress.row_failed(pattern, step, low, top)
+            return .None
+        }
+        at = low + place
+    }
+    progress.ways.push(.Fewer { step, low, high: at, top })
+    .Some(Here { step: step + 1, at })
+}
+
+/// Goes on after a `Many` that isn't greedy, with one character more than before.
+priv fn one_more(pattern: Pattern, chunk: Chunk, mut progress: Progress, step: u64, at: u64, left: u64) -> Option<Here> {
+    if left == 0 { return .None }
+    let .Many { set, most, fork, .. } = pattern.steps[step].does else { return .None }
+    let .Some(end) = chunk.after(set, at, mut progress) else { return .None }
+    if most.is_none() && progress.was_here(fork, end) { return .None }
+    progress.ways.push(.More { step, at: end, left: left - 1 })
+    .Some(Here { step: step + 1, at: end })
+}
+
+/// Where the text of a group ends if it comes again at `at`. A group that matched nothing so far is empty.
+priv fn again(pattern: Pattern, chunk: Chunk, mut progress: Progress, number: u64, at: u64) -> Option<u64> {
+    let slot = group_slot(number)
+    let .Some(start) = progress.slots[slot] else { return .Some(at) }
+    let .Some(end) = progress.slots[slot + 1] else { return .Some(at) }
+    let text = chunk.text
+    let _ = progress.may_go_on((end - start) / 16)
+    let old = start
+    let new = at
+    while old < end {
+        if new >= text.len() {
+            progress.reached_end = true
+            return .None
+        }
+        let a = std.text.decode_char(text, old)
+        let b = std.text.decode_char(text, new)
+        if a.c != b.c && !(pattern.facts.ignores_case && fold(a.c) == fold(b.c)) { return .None }
+        old += a.len
+        new += b.len
+    }
+    // An accent that only the second one has makes it another character.
+    if chunk.is_character_start(new) { .Some(new) } else { .None }
+}
+
+/// `\@=`, `\@<=` and `\@>`, and the same without a match.
+priv fn look(pattern: Pattern, places: Places, chunk: Chunk, mut progress: Progress, here: Here) -> Option<Here> {
+    let bottom = progress.ways.len()
+    let after = Here { step: pattern.steps[here.step].to, at: here.at }
+    progress.looks += 1
+    defer progress.looks -= 1
+    match pattern.steps[here.step].does {
+        .LookAhead { wanted } => {
+            let end = run(pattern, places, chunk, mut progress, here.step + 1, here.at, .None)
+            if progress.found_as_wanted(bottom, end.is_some(), wanted) { .Some(after) } else { .None }
+        }
+        .LookBehind { wanted, behind } => {
+            let found = matches_behind(pattern, places, chunk, mut progress, behind, here)
+            if progress.found_as_wanted(bottom, found, wanted) { .Some(after) } else { .None }
+        }
+        .Once => {
+            let end = run(pattern, places, chunk, mut progress, here.step + 1, here.at, .None)
+            progress.settle(bottom)
+            end.map { move at => Here { step: after.step, at } }
+        }
+        .One { .. } | .Many { .. } | .At { .. } | .Fork { .. } | .Jump | .Keep { .. } | .KeepStart | .LeaveIfEmpty { .. } | .Again { .. }
+        | .Done => .None
+    }
+}
+
+/// Cleans up after looking. Groups inside `\@=` keep what they matched, and those inside `\@!` don't.
+pub fn Progress.found_as_wanted(mut progress: Progress, bottom: u64, found: bool, wanted: bool) -> bool {
+    if found && wanted { progress.settle(bottom) } else { progress.undo(bottom) }
+    found == wanted && !progress.gave_up
+}
+
+/// Whether we have been at a fork and a place before. Inside `\@=` and the like, that wouldn't mean that it has failed.
+pub fn Progress.was_here(mut progress: Progress, fork: u64, at: u64) -> bool {
+    progress.looks == 0 && progress.seen.was_here(fork, at, progress.steps)
+}
+
+/// The same for a `Many`.
+pub fn Progress.fails_after(mut progress: Progress, fork: u64, at: u64) -> bool {
+    progress.looks == 0 && progress.seen.row_with(fork, at).is_some() || progress.was_here(fork, at)
+}
+
+/// A `*` has tried all places from `low` to `top`.
+pub fn Progress.row_failed(mut progress: Progress, pattern: Pattern, step: u64, low: u64, top: u64) {
+    if progress.looks == 0 && pattern.steps[step].does is .Many { most: .None, fork, .. } { progress.seen.add_row(fork, low, top) }
+}

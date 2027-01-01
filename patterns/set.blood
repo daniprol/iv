@@ -1,0 +1,165 @@
+/// Which characters can be at one place of a match, in a form that is quick to ask.
+namespace patterns
+
+/// A newline is a character here, but only what asks for it has it.
+priv struct Set {
+    /// The ASCII characters. Blood's `ByteSet` looks at 32 bytes at once to find one of them, or the first other one.
+    ascii: std.bytes.ByteSet
+    /// The others, and also ASCII characters with an accent: `e` and then U+0301 are one character for us.
+    others: Others
+}
+
+priv enum Others {
+    Nothing
+    Everything
+    /// One character. `code` is folded already if `folds`.
+    Character { code: u32, rest: Vec<u32>, folds: bool, ignores_marks: bool }
+    /// Any character that has these marks.
+    Marked { marks: Vec<u32> }
+    Class { class: Class }
+    Collection { items: Vec<Item>, negated: bool, folds: bool }
+}
+
+/// How a pattern wants its letters to be read.
+@derive(Copy)
+priv struct Reading { ignores_case: bool, ignores_marks: bool }
+
+pub fn One.set(one: One, reading: Reading) -> Set {
+    match one {
+        .Character { code, rest, ignores_marks } => character_set(code, rest, reading.ignores_case, ignores_marks || reading.ignores_marks)
+        .Any { newline } => Set { ascii: with_newline(opposite(bytes("")), newline), others: .Everything }
+        .Class { class, newline } => Set { ascii: with_newline(class.ascii(), newline), others: .Class { class } }
+        .Collection { items, negated, newline } => {
+            let listed = listed_ascii(items, reading.ignores_case)
+            let ascii = if negated { opposite(listed) } else { listed }
+            let others: Others = .Collection { items: items.clone(), negated, folds: reading.ignores_case }
+            Set { ascii: with_newline(ascii, newline), others }
+        }
+    }
+}
+
+priv fn character_set(code: u32, rest: Vec<u32>, folds: bool, ignores_marks: bool) -> Set {
+    if is_mark(code) {
+        let marks: Vec<u32> = [code]
+        marks.append_copy(rest)
+        return Set { ascii: bytes(""), others: .Marked { marks } }
+    }
+    let wanted = if folds { fold(code) } else { code }
+    let others: Others = .Character { code: wanted, rest: rest.clone(), folds, ignores_marks }
+    if wanted >= 128 || !rest.is_empty() && !ignores_marks { return Set { ascii: bytes(""), others } }
+    let byte = wanted.to_u8()
+    if folds { return Set { ascii: both_cases(byte, byte), others } }
+    Set { ascii: range(byte, byte), others }
+}
+
+/// A single byte that the set is made of: then others can look for it quickly.
+pub fn Set.only_byte(set: Set) -> Option<u8> {
+    let .Character { code, rest, folds: false, ignores_marks: false } = set.others else { return .None }
+    if code < 128 && rest.is_empty() { .Some(code.to_u8()) } else { .None }
+}
+
+/// Whether it has a character that isn't a single ASCII one.
+pub fn Set.has_other(set: Set, character: str) -> bool {
+    let code = first_code(character)
+    match set.others {
+        .Nothing => false
+        .Everything => code != '\n'
+        .Character { code: wanted, rest, folds, ignores_marks } => {
+            (if folds { fold(code) } else { code }) == wanted && (ignores_marks || has_rest(character, rest))
+        }
+        .Marked { marks } => has_marks(character, marks)
+        .Class { class } => if code < 128 { set.ascii.contains(code.to_u8()) } else { class.has_other(code) }
+        .Collection { items, negated, folds } => {
+            if code < 128 { set.ascii.contains(code.to_u8()) } else { is_listed(items, code, folds) != negated }
+        }
+    }
+}
+
+/// Whether a character has parts after its first one, and all of `rest` are among them. `e` alone never matches an `e`
+/// with an accent, but `e` with one accent matches an `e` that has two.
+priv fn has_rest(character: str, rest: Vec<u32>) -> bool {
+    if rest.is_empty() { return std.text.scalar_len(character.byte(0)) == character.len() }
+    has_marks(character, rest)
+}
+
+priv fn has_marks(character: str, marks: Vec<u32>) -> bool {
+    let codes = codes_of(character)
+    marks.all({ mark => codes.contains(mark) })
+}
+
+priv fn is_listed(items: Vec<Item>, code: u32, folds: bool) -> bool {
+    if items.any({ item => item.has(code) }) { return true }
+    if !folds { return false }
+    let letter = character(code)
+    let others: Vec<u32> = [std.text.fold_char(letter), std.text.lower_char(letter), std.text.upper_char(letter)]
+    items.any({ item => item is .Range { first, last } && others.any({ other => other >= first && other <= last }) })
+}
+
+pub fn Item.has(item: Item, code: u32) -> bool {
+    match item {
+        .Range { first, last } => code >= first && code <= last
+        .Class { class } => class.has_other(code)
+        .Similar { code: letter } => without_accents(code) == without_accents(letter)
+    }
+}
+
+/// The ASCII characters of a collection.
+priv fn listed_ascii(items: Vec<Item>, folds: bool) -> std.bytes.ByteSet {
+    let all = bytes("")
+    for item in items {
+        let more = match item {
+            .Range { first, last } => {
+                if first >= 128 { continue }
+                let end = std.num.min(last, 127).to_u8()
+                if folds { both_cases(first.to_u8(), end) } else { range(first.to_u8(), end) }
+            }
+            .Class { class } => class.ascii()
+            .Similar { code } => {
+                let letter = without_accents(code)
+                if letter >= 128 { continue }
+                range(letter.to_u8(), letter.to_u8())
+            }
+        }
+        all = all.union(more)
+    }
+    all
+}
+
+priv fn both_cases(first: u8, last: u8) -> std.bytes.ByteSet {
+    let all: Vec<u8> = []
+    for byte in first..=last {
+        all.push(std.text.ascii_lower(byte))
+        all.push(std.text.ascii_upper(byte))
+    }
+    std.bytes.ByteSet.of(all)
+}
+
+priv fn with_newline(set: std.bytes.ByteSet, newline: bool) -> std.bytes.ByteSet {
+    if newline { set.union(bytes("\n")) } else { set }
+}
+
+/// Small and large letters become the same.
+priv fn fold(code: u32) -> u32 { std.text.fold_char(character(code)) }
+
+/// An accent or another sign that is drawn together with the character before.
+priv fn is_mark(code: u32) -> bool { code >= 0x300 && std.text.mark_kind(character(code)).is_some() }
+
+/// The letter that is left when all accents are gone.
+priv fn without_accents(code: u32) -> u32 {
+    let letter = code
+    while std.text.decompose(character(letter)) is .Some(parts) {
+        letter = match parts { .Single(first) | .Pair(first, _) => first }
+    }
+    letter
+}
+
+priv fn first_code(character: str) -> u32 { std.text.decode_char(character, 0).c }
+
+priv fn codes_of(text: str) -> Vec<u32> {
+    let codes: Vec<u32> = []
+    for letter in text.chars() {
+        let code: u32 = letter
+        codes.push(code)
+    }
+    codes
+}
