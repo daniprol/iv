@@ -31,6 +31,22 @@ NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x
 SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
 # No `:` among the letters: a random command could write files or start programs.
 COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf", ":e b.md\r", ":preview\r"]
+# Scripts that change the text while somebody types, and keymaps that start like others.
+SETTINGS = """
+iv.opt.timeoutlen = 1
+for _, keys in ipairs({ "g", "gg", "d", "dw", "j", "jj", "ji", "x", "xp" }) do
+  iv.keymap.set({ "n", "v" }, keys, function() iv.cmd("w") iv.api.insert(keys) end)
+end
+iv.keymap.set("n", "y", function() iv.motion() iv.key() end)
+iv.keymap.set("i", "jk", "<Esc>")
+iv.keymap.set("i", "ab", ":w<CR>")
+iv.keymap.set("o", "iw", "$")
+iv.on("before_save", function(event)
+  event.buffer:replace(0, math.min(1, event.buffer:length()), "")
+  iv.run({ "true" })
+end)
+iv.on("edit", function() iv.cmd("w") end)
+"""
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]
 
 
@@ -56,8 +72,10 @@ def random_key(choose):
     return ESCAPE + choose.choice(COMMANDS)
 
 
-def problem_after(iv, folder, steps):
+def problem_after(iv, folder, steps, settings=""):
     """Takes the steps, and quits. Answers what went wrong, if anything."""
+    (folder / "iv").mkdir()
+    (folder / "iv/init.lua").write_text(settings)
     (folder / "a.txt").write_text(TEXT)
     (folder / "b.md").write_text("# Title\n\nSome *words* 漢字 and [a link](a.txt).\n\n```\ncode\n```\n\n- [ ] one\n" * 10)
     session = Session(iv, ["a.txt"], folder)
@@ -86,9 +104,9 @@ def problem_after(iv, folder, steps):
     return f"iv stopped with the exit code {code}. {reason[0] if reason else ''}"
 
 
-def press_random_keys(iv, folder, number):
+def press_random_keys(iv, folder, number, settings=""):
     steps = list(random_steps(number))
-    problem = problem_after(iv, folder, steps)
+    problem = problem_after(iv, folder, steps, settings)
     assert problem is None, f"{problem}\nAfter these keys and sizes: {steps}"
 
 
@@ -108,26 +126,30 @@ def test_random_keys_4(iv, folder):
     press_random_keys(iv, folder, 4)
 
 
+def test_random_keys_with_scripts(iv, folder):
+    press_random_keys(iv, folder, 5, SETTINGS)
+
+
 # Looking for more
 
 
-def problem_in_new_folder(iv, steps):
+def problem_in_new_folder(iv, steps, settings):
     with tempfile.TemporaryDirectory() as folder:
-        return problem_after(iv, Path(folder), steps)
+        return problem_after(iv, Path(folder), steps, settings)
 
 
 def first_line(problem):
     return problem.splitlines()[0] if problem else ""
 
 
-def shortened(iv, steps, problem):
+def shortened(iv, steps, settings, problem):
     """Leaves out as many steps as possible, first many at once and then one by one, as long as the problem stays."""
     size = len(steps) // 2
     while size > 0:
         start = 0
         while start < len(steps):
             fewer = steps[:start] + steps[start + size:]
-            if first_line(problem_in_new_folder(iv, fewer)) == first_line(problem):
+            if first_line(problem_in_new_folder(iv, fewer, settings)) == first_line(problem):
                 steps = fewer
             else:
                 start += size
@@ -142,11 +164,13 @@ def search(iv):
     while time.monotonic() < end:
         number += 1
         steps = list(random_steps(number))
-        problem = problem_in_new_folder(iv, steps)
+        settings = SETTINGS if number % 2 else ""
+        problem = problem_in_new_folder(iv, steps, settings)
         # The same problem comes up again and again. Once is enough.
         if problem and first_line(problem) not in found:
             found.add(first_line(problem))
-            print(f"{problem}\n    after {shortened(iv, steps, problem)}\n", flush=True)
+            with_scripts = " with the scripts in SETTINGS" if settings else ""
+            print(f"{problem}\n    after {shortened(iv, steps, settings, problem)}{with_scripts}\n", flush=True)
     print(f"Found {len(found)} problems in {SECONDS_TO_SEARCH} seconds.")
     return 1 if found else 0
 
