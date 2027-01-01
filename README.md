@@ -7,7 +7,9 @@
 A modal text editor for the terminal and the desktop, inspired by Neovim. It is written in
 [Blood](https://github.com/anomalyco/blood) and set up in Lua.
 
-iv is at its very beginning. Today it opens a file in the terminal, moves with `h j k l`, inserts with `i`, splits windows with `:split` and `:vsplit`, finds files with `Ctrl-P`, and knows `:e`, `:w`, `:q` and `:wq`.
+**[See what iv looks like](https://daniprol.github.io/iv/)**
+
+iv is an early preview. It has most keys of Vim, language servers, colours for 32 languages, Git signs, a search that shows all matches, a list that finds files and text, and help with `F1`. Replacing with `:s`, tab pages and a terminal inside are still missing: [what iv can't do yet](docs/help/guides/not-in-iv.md).
 
 ## Install
 
