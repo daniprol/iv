@@ -237,7 +237,15 @@ pub layer Plugin(settings: Settings): iv.Plugins needs { iv.Plugins } {
         editor.insert(settings.reply)
         true
     }
-    // on_start, on_edit and on_save pass the call on in the same way.
+
+    fn on_event(mut editor: iv.Editor, event: iv.Event) -> () {
+        match event {
+            .Started => editor.add_command("words", "Shows how often words has typed something.")
+            .Command { name: "words", .. } => editor.message = "${uses.with { count => count }} times"
+            _ => {}
+        }
+        iv.Plugins.on_event(mut editor, event)
+    }
 }
 ```
 
@@ -247,7 +255,9 @@ pub layer Plugin(settings: Settings): iv.Plugins needs { iv.Plugins } {
 - **`iv build`** reads the list in `~/.config/iv/plugins.toml`, writes a `main.blood` with one `provide` line, and builds your own
   iv. That needs Blood and Clang on your computer, and takes seconds, not milliseconds.
 - **We build Git signs and the file picker on this API.** If they need something that plugins don't have, the API is not good enough.
-- Each event costs every plugin a function that passes the call on. If that gets tedious, a `@derive` can write it.
+- **Two functions, `on_key` and `on_event`.** `Event` is an enum, and a plugin looks at the cases that it cares about. So a new event
+  costs plugins nothing, and doesn't break them.
+- **Commands of a plugin** are a name and a description. Running one is an event, so that the code for it can use the state of the plugin.
 
 ## Slow work
 
@@ -371,5 +381,5 @@ value and the line of Lua that set it.
 1. How fast does a `ui` window open, on each system? If it can't feel instant, does a window that stays ready in the background help?
 2. How many languages can we put inside iv before the program is too large to start fast?
 3. Should the lines of the default keymaps be Lua, which everyone can copy, or Blood data, which starts faster? We measure it.
-4. Does every event need its own function in `iv.Plugins`, or one `on_event` with an enum? The second is less to write and slower to
-   extend. The first two plugins decide it.
+4. ~~Does every event need its own function in `iv.Plugins`, or one `on_event` with an enum?~~ One `on_event`. With a function for each,
+   every new event would break every plugin.

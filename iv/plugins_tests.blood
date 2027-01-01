@@ -1,0 +1,70 @@
+namespace iv
+
+/// A small plugin: types a word when you press `!`, and writes down what it hears of.
+priv layer Listener: Plugins needs { Plugins } {
+    let heard: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+
+    fn on_key(mut editor: Editor, key: vim.Key) -> bool {
+        if key != vim.Key.new("!") { return Plugins.on_key(mut editor, key) }
+        editor.insert("wow")
+        true
+    }
+
+    fn on_event(mut editor: Editor, event: Event) -> () {
+        match event {
+            .Started => editor.add_command("heard", "Shows what the plugin has heard of.")
+            .Command { name: "heard", .. } => editor.message = heard.with { heard => std.text.join(heard, ", ") }
+            .Opened { .. } => heard.with { mut heard => heard.push("opened") }
+            .Edited { .. } => heard.with { mut heard => heard.push("edited") }
+            .JobEnded { job, .. } => heard.with { mut heard => heard.push("job $job") }
+            _ => {}
+        }
+        Plugins.on_event(mut editor, event)
+    }
+}
+
+/// Two of these would call each other for ever.
+priv layer Echo: Plugins needs { Plugins } {
+    fn on_key(mut editor: Editor, key: vim.Key) -> bool { Plugins.on_key(mut editor, key) }
+    fn on_event(mut editor: Editor, event: Event) -> () {
+        if event is .Command { .. } { editor.run("echo") }
+        Plugins.on_event(mut editor, event)
+    }
+}
+
+test "a plugin hears of events, and its command runs before the next key" {
+    provide { Listener, Plugins.Last } {
+        let editor = Editor.new()
+        Plugins.on_event(mut editor, .Started)
+        editor.open("a.txt")
+        editor.receive(.FileMissing { buffer: 2 })
+        editor.handle(.Key { key: vim.Key.new("!") })
+        editor.receive(.JobEnded { job: 7, result: .Written })
+        editor.announce()
+        assert editor.buffers[0].text.to_str() == "wow"
+        editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys("x"), target: .Command { line: "heard" } })
+        editor.handle(.Key { key: vim.Key.new("x") })
+        assert editor.message == "opened, edited, job 7"
+        assert editor.ended_jobs.is_empty()
+    }
+}
+
+test "a command that calls itself doesn't hold up iv" {
+    provide { Echo, Plugins.Last } {
+        let editor = Editor.new()
+        editor.add_command("echo", "Runs itself.")
+        editor.run("echo")
+        editor.announce()
+        // The next one waits for the next key.
+        assert editor.events.len() == 1
+    }
+}
+
+test "a suggested keymap doesn't replace one of the user" {
+    let editor = Editor.new()
+    for line in ["quit", "write"] {
+        editor.keymaps.set_default(Keymap { mode: .Normal, keys: vim.keys("x"), target: .Command { line: line.clone() } })
+    }
+    assert editor.keymaps.all.len() == 1
+    assert editor.keymaps.all[0].target == .Command { line: "quit" }
+}
