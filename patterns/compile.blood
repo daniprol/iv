@@ -1,0 +1,204 @@
+/// Turns the tree of a pattern into steps.
+namespace patterns
+
+/// Groups that repeat are written out as often as they have to match. This limits what `\(a\)\{99999}` can cost: 20 000 steps are 4 MB.
+priv const MAX_STEPS: u64 = 20_000
+
+/// What we have so far.
+priv struct Writer {
+    steps: Vec<Step> = []
+    reading: Reading
+    spans: Vec<Place> = []
+    slots: u64 = FREE_SLOT
+    forks: u64 = 0
+    /// Whether we are in a part where `\zs` and `\ze` don't count, such as `\@=`. Neovim ignores them there too.
+    is_inside: bool = false
+    has_again: bool = false
+    looks_back: bool = false
+    crosses_lines: bool = false
+}
+
+priv fn compile(node: Node, reading: Reading) -> Pattern fails { Problem } {
+    let writer = Writer { reading }
+    writer.node(node)?
+    writer.steps.push(Step { does: .Done })
+    add_what_follows(mut writer.steps)
+    let start = start_of(writer.steps)
+    Pattern {
+        facts: Facts {
+            start, first_row: first_row(writer.steps), spans: writer.spans, slots: writer.slots, forks: writer.forks, has_again: writer.has_again
+            looks_back: writer.looks_back, crosses_lines: writer.crosses_lines, ignores_case: reading.ignores_case
+        }
+        steps: writer.steps
+    }
+}
+
+pub fn Writer.add(mut writer: Writer, move does: Action) fails { Problem } {
+    if writer.steps.len() >= MAX_STEPS {
+        fail problem("The pattern is too large. A large number in `\\{}` after a group can be the reason.")
+    }
+    writer.steps.push(Step { does })
+}
+
+pub fn Writer.node(mut writer: Writer, node: Node) fails { Problem } {
+    match node {
+        .One { one } => {
+            let set = one.set(writer.reading)
+            writer.note_newline(set)
+            writer.add(.One { set })?
+        }
+        .At { place } => writer.place(place)?
+        .Sequence { nodes } => for part in nodes { writer.node(part)? }
+        .Choice { nodes } => writer.choice(nodes)?
+        .Group { number, node: inner } => {
+            writer.add(.Keep { slot: group_slot(number) })?
+            writer.node(inner)?
+            writer.add(.Keep { slot: group_slot(number) + 1 })?
+        }
+        .Repeat { node: inner, least, most, greedy } => writer.repeat(inner, least, most, greedy)?
+        .Prefix { nodes } => writer.prefix(nodes)?
+        .LookAhead { node: inner, wanted } => {
+            let start = writer.start_inside(.LookAhead { wanted })?
+            writer.end_inside(inner, start)?
+        }
+        .LookBehind { node: inner, wanted, bytes } => {
+            writer.looks_back = true
+            let (shortest, longest) = width(inner)
+            let behind = Behind { shortest, longest, bytes, has_groups: wanted && has_groups(inner) }
+            let start = writer.start_inside(.LookBehind { wanted, behind })?
+            writer.end_inside(inner, start)?
+        }
+        .Once { node: inner } => {
+            let start = writer.start_inside(.Once)?
+            writer.end_inside(inner, start)?
+        }
+        .Again { number } => {
+            writer.has_again = true
+            writer.add(.Again { number })?
+        }
+        .SetStart => if !writer.is_inside { writer.add(.KeepStart)? }
+        .SetEnd => if !writer.is_inside { writer.add(.Keep { slot: END_SLOT })? }
+    }
+}
+
+pub fn Writer.note_newline(mut writer: Writer, set: Set) {
+    if set.ascii.contains('\n') { writer.crosses_lines = true }
+}
+
+/// Adds a step that knows later where its part ends. Answers its place in the list.
+pub fn Writer.start_inside(mut writer: Writer, move does: Action) -> u64 fails { Problem } {
+    writer.add(does)?
+    writer.steps.len() - 1
+}
+
+/// Writes the part of step `start`, and tells it the end.
+pub fn Writer.end_inside(mut writer: Writer, node: Node, start: u64) fails { Problem } {
+    let was_inside = writer.is_inside
+    writer.is_inside = true
+    writer.node(node)?
+    writer.is_inside = was_inside
+    writer.add(.Done)?
+    writer.point_to_here(start)
+}
+
+/// Makes the step `from` go to the one that comes next.
+pub fn Writer.point_to_here(mut writer: Writer, from: u64) { writer.steps[from].to = writer.steps.len() }
+
+/// Adds a fork whose other way isn't known yet. Answers its place in the list.
+pub fn Writer.fork(mut writer: Writer, other_first: bool) -> u64 fails { Problem } {
+    writer.add(.Fork { other_first, fork: writer.forks })?
+    writer.forks += 1
+    writer.steps.len() - 1
+}
+
+pub fn Writer.choice(mut writer: Writer, nodes: Vec<Node>) fails { Problem } {
+    let jumps: Vec<u64> = []
+    for i in 0..nodes.len() {
+        if i + 1 == nodes.len() {
+            writer.node(nodes[i])?
+            break
+        }
+        let fork = writer.fork(false)?
+        writer.node(nodes[i])?
+        writer.add(.Jump)?
+        jumps.push(writer.steps.len() - 1)
+        writer.point_to_here(fork)
+    }
+    for jump in jumps { writer.point_to_here(jump) }
+}
+
+/// `\%[abc]` is `\%(a\%(b\%(c\)\=\)\=\)\=`.
+pub fn Writer.prefix(mut writer: Writer, nodes: Vec<Node>) fails { Problem } {
+    let forks: Vec<u64> = []
+    for node in nodes {
+        forks.push(writer.fork(false)?)
+        writer.node(node)?
+    }
+    for fork in forks { writer.point_to_here(fork) }
+}
+
+pub fn Writer.repeat(mut writer: Writer, node: Node, least: u64, most: Option<u64>, greedy: bool) fails { Problem } {
+    if most == .Some(0) { return }
+    // One step for all of them, and much faster than one for each.
+    if node is .One { one } {
+        let set = one.set(writer.reading)
+        writer.note_newline(set)
+        writer.add(.Many { set, least, most, greedy, fork: writer.forks })?
+        writer.forks += 1
+        return
+    }
+    let .Some(limit) = most else { return writer.repeat_for_ever(node, least, greedy)? }
+    writer.copies(node, least)?
+    let forks: Vec<u64> = []
+    for _i in least..limit {
+        forks.push(writer.fork(!greedy)?)
+        writer.node(node)?
+    }
+    for fork in forks { writer.point_to_here(fork) }
+}
+
+/// Writes a part `count` times.
+pub fn Writer.copies(mut writer: Writer, node: Node, count: u64) fails { Problem } {
+    for _i in 0..count {
+        let before = writer.steps.len()
+        writer.node(node)?
+        // Else `\%(\)\{99999999999}` would keep us here for hours, as it never gets too large.
+        if writer.steps.len() == before { return }
+    }
+}
+
+pub fn Writer.repeat_for_ever(mut writer: Writer, node: Node, least: u64, greedy: bool) fails { Problem } {
+    writer.copies(node, std.u64.saturating_sub(least, 1))?
+    let first: Option<u64> = if least == 0 { .Some(writer.fork(!greedy)?) } else { .None }
+    let slot = writer.slots
+    writer.slots += 1
+    let start = writer.steps.len()
+    writer.add(.Keep { slot })?
+    writer.node(node)?
+    writer.add(.LeaveIfEmpty { slot })?
+    let leave = writer.steps.len() - 1
+    let again = writer.fork(!greedy)?
+    writer.add(.Jump)?
+    writer.steps[again + 1].to = start
+    writer.point_to_here(leave)
+    writer.point_to_here(again)
+    if first is .Some(fork) { writer.point_to_here(fork) }
+}
+
+pub fn Writer.place(mut writer: Writer, place: Place) fails { Problem } {
+    let check: Check = match place {
+        .LineStart => .LineStart
+        .LineEnd => .LineEnd
+        .WordStart => .WordStart
+        .WordEnd => .WordEnd
+        .Selected => .Selected
+        .Column { compare, number } => .Column { compare, number }
+        .Cell { compare, number } => .Cell { compare, number }
+        .TextStart | .TextEnd | .Cursor | .Mark { .. } | .Line { .. } => {
+            writer.spans.push(place.clone())
+            .InSpan { index: writer.spans.len() - 1 }
+        }
+    }
+    if check is .Column { .. } | .Cell { .. } { writer.looks_back = true }
+    writer.add(.At { check })?
+}

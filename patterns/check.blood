@@ -1,0 +1,121 @@
+/// Places between two characters: starts and ends of lines and words, columns, marks, and what is selected.
+namespace patterns
+
+/// What doesn't change during a search.
+priv struct Places {
+    /// For each of `Facts.spans`, from where to where it is.
+    spans: Vec<Selected>
+    selected: Vec<Selected>
+    tabstop: u64
+    /// Where the cursor is in its line, both from 1.
+    cursor_column: u64 = 1
+    cursor_cell: u64 = 1
+}
+
+priv fn find_places(pattern: Pattern, text: edit.Text, around: Around) -> Places {
+    let places = Places {
+        spans: pattern.facts.spans.map({ place => span(place, text, around) })
+        selected: around.selected.clone()
+        tabstop: std.num.max(around.tabstop, 1)
+    }
+    if !pattern.facts.looks_back { return places }
+    let cursor = text.boundary_before(std.num.min(around.cursor, text.len()))
+    let line = text.slice(text.line_start(text.line_at(cursor)), cursor)
+    places.cursor_column = line.len() + 1
+    let ruler = Ruler {}
+    let cell = ruler.cell(line, line.len(), places.tabstop)
+    // On a tab or a wide character, Vim counts its last cell.
+    places.cursor_cell = cell + std.num.max(cell_width(text.slice(cursor, text.next(cursor)), cell, places.tabstop), 1)
+    places
+}
+
+/// The positions where something like `\%23l` holds.
+priv fn span(place: Place, text: edit.Text, around: Around) -> Selected {
+    match place {
+        .TextStart => around_position(.Equal, 0)
+        .TextEnd => around_position(.Equal, last_place(text))
+        .Cursor => around_position(.Equal, around.cursor)
+        .Mark { compare, name } => {
+            let found = around.marks.find({ mark => mark.0 == name })
+            if found is .Some(mark) { around_position(compare, mark.1) } else { NOWHERE }
+        }
+        .Line { compare, number } => line_span(compare, number ?? line_of_cursor(text, around) + 1, text)
+        .LineStart | .LineEnd | .WordStart | .WordEnd | .Selected | .Column { .. } | .Cell { .. } => NOWHERE
+    }
+}
+
+priv fn line_of_cursor(text: edit.Text, around: Around) -> u64 {
+    text.line_at(text.boundary_before(std.num.min(around.cursor, text.len())))
+}
+
+priv const NOWHERE: Selected = Selected { start: 0, end: 0 }
+
+priv fn around_position(compare: Compare, position: u64) -> Selected {
+    match compare {
+        .Equal => Selected { start: position, end: position + 1 }
+        .Before => Selected { start: 0, end: position }
+        .After => Selected { start: position + 1, end: std.u64.MAX }
+    }
+}
+
+/// `number` counts from 1.
+priv fn line_span(compare: Compare, number: u64, text: edit.Text) -> Selected {
+    let start = if number == 0 { 0 } else { start_of_line(text, number - 1) }
+    let end = if number == 0 { 0 } else { start_of_line(text, number) }
+    match compare {
+        .Equal => Selected { start, end }
+        .Before => Selected { start: 0, end: start }
+        .After => Selected { start: end, end: std.u64.MAX }
+    }
+}
+
+/// Lines after the last one are behind everything.
+priv fn start_of_line(text: edit.Text, line: u64) -> u64 {
+    if line < text.line_count() { text.line_start(line) } else { std.u64.MAX }
+}
+
+/// The end of the last line, as Vim counts: the newline at the end of a text belongs to the line before it.
+priv fn last_place(text: edit.Text) -> u64 { if text.ends_with_newline() { text.len() - 1 } else { text.len() } }
+
+pub fn Check.holds(check: Check, places: Places, chunk: Chunk, at: u64, mut progress: Progress) -> bool {
+    let text: [u8] = chunk.text
+    match check {
+        .LineStart => if at == 0 { chunk.starts_line } else { text[at - 1] == '\n' }
+        .LineEnd => {
+            if at == text.len() { progress.reached_end = true }
+            at == text.len() || text[at] == '\n'
+        }
+        .WordStart => is_word(chunk.kind_at(at, mut progress)) && chunk.kind_before(at) != chunk.kind_at(at, mut progress)
+        .WordEnd => is_word(chunk.kind_before(at)) && chunk.kind_before(at) != chunk.kind_at(at, mut progress)
+        .Selected => {
+            let position = chunk.start + at
+            let i = places.selected.view_of().partition_point { part => part.end <= position }
+            i < places.selected.len() && places.selected[i].start <= position
+        }
+        .InSpan { index } => {
+            let position = chunk.start + at
+            places.spans[index].start <= position && position < places.spans[index].end
+        }
+        .Column { compare, number } => {
+            progress.measure(chunk, at)
+            compare.holds(at - progress.ruler.line_start + 1, number ?? places.cursor_column)
+        }
+        .Cell { compare, number } => {
+            progress.measure(chunk, at)
+            compare.holds(progress.ruler.cell(chunk.text, at, places.tabstop) + 1, number ?? places.cursor_cell)
+        }
+    }
+}
+
+priv fn is_word(kind: WordKind) -> bool { kind is .Letter | .Script { .. } }
+
+/// What kind of character starts at `at`. At the end of the text it's a newline.
+pub fn Chunk.kind_at(chunk: Chunk, at: u64, mut progress: Progress) -> WordKind {
+    if at < chunk.text.len() { return word_kind(std.text.decode_char(chunk.text, at).c) }
+    progress.reached_end = true
+    .Newline
+}
+
+pub fn Chunk.kind_before(chunk: Chunk, at: u64) -> WordKind {
+    if at == 0 { .Newline } else { word_kind(std.text.decode_char(chunk.text, chunk.before(at)).c) }
+}

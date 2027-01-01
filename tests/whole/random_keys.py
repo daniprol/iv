@@ -25,9 +25,10 @@ TEXT = "fn main() {\n\tlet x = 1\n}\n\nhéllo 漢字 👍\n" * 30
 # the start of a message from the terminal.
 ESCAPE = "\x1b[27u"
 # No `Z`: `ZZ` and `ZQ` quit.
-LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXY0123456789 \"'`.,;<>()[]{}$^%#*@~&|+-=_\\é漢👍"
+LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXY0123456789 \"'`.,;<>()[]{}$^%#*@~&|+-=_/?\\é漢👍"
 CTRL = "abdefghjklnoprtuvwxy"
 NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1bOP"]
+SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
 # No `:` among the letters: a random command could write files or start programs.
 COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.md\r", ":preview\r"]
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]
@@ -50,6 +51,8 @@ def random_key(choose):
         return choose.choice(NAMED)
     if kind < 0.95:
         return chr(ord(choose.choice(CTRL)) - ord("a") + 1)
+    if kind < 0.97:
+        return ESCAPE + choose.choice(SEARCHES)
     return ESCAPE + choose.choice(COMMANDS)
 
 

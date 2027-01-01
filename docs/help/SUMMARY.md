@@ -11,6 +11,7 @@
 ## Files and text
 
 - [Opening and saving files](guides/files.md)
+- [Searching](guides/search.md)
 - [Images](guides/images.md)
 - [Previewing Markdown](guides/markdown.md)
 - [Finding files and text](guides/picker.md)
