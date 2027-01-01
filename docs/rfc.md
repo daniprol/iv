@@ -68,14 +68,14 @@ programs, and the compiler checks that.
 | `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim` | nothing |
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
-| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv` | files, programs, clock |
+| `parser` | Texts as trees, and what to look for in them. The only package with C code, for Tree-sitter | | nothing |
+| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv`, `parser` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
 | `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
 
-Two more come later, because they are walls too: `parser` (the only package with C code, for Tree-sitter) and `lsp` (the
-language server protocol, without any process handling). Everything else is a folder inside one of these. A new package needs
+One more comes later, because it is a wall too: `lsp` (the language server protocol, without any process handling). Everything else is a folder inside one of these. A new package needs
 a reason like "other permissions" or "other C code", not "it's a different subject".
 
 **Two programs.** The desktop frontend links against graphics libraries. `iv` in the terminal must start without loading them,
@@ -289,8 +289,15 @@ themselves if you have no edits, and ask if you do.
 2. **A moment later:** Tree-sitter, for exact colours, folds, indentation and text objects such as "this function".
 
 We bind the C library of Tree-sitter in the package `parser`. Blood's own `tree_sitter` has no full error recovery and only one of the
-external scanners, and code that you are typing is always full of errors. We ship common languages inside iv. Others are downloaded
+external scanners, and code that you are typing is always full of errors. We ship 20 common languages inside iv. Others are downloaded
 as libraries that are already compiled, and opened while iv runs. Blood's version can replace the C one later.
+
+Each language is one file in `parser/languages`, with queries that say what gets which colour, what folds, and what a function is.
+The C code of the grammars, 96 MB of tables that a program has written, is in `parser/vendor`. It makes the program about 15 MB
+larger.
+
+The grammar for Blood doesn't know all of Blood 0.0.30. So Blood gets its colours from `syntax`, and only folds and text objects from
+the tree.
 
 ## Built in, or a plugin
 
