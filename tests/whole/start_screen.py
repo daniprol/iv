@@ -35,3 +35,23 @@ def test_shows_no_logo_with_a_file(iv, folder):
         assert "█" not in session.screen.text(), session.picture()
         session.type(":q!\r")
         assert session.exit_code() == 0
+
+
+def test_goes_back_to_a_project(iv, folder):
+    """One iv opens a file. The next one, in another folder, goes to another file of the same project."""
+    project = folder / "garden"
+    (project / ".git").mkdir(parents=True)
+    (project / "roses.txt").write_text("red\n")
+    (project / "tulips.txt").write_text("yellow\n")
+    first = Session(iv, ["garden/roses.txt"], folder)
+    first.wait_for("red")
+    first.type(":q\r")
+    assert first.exit_code() == 0
+    assert (folder / "state/iv/recent").stat().st_mode & 0o777 == 0o600
+    second = Session(iv, [], folder)
+    second.wait_for("garden/")
+    second.type("\rg\rt\r")
+    second.wait_for("yellow")
+    second.wait_for("NORMAL  tulips.txt")
+    second.type(":q\r")
+    assert second.exit_code() == 0
