@@ -30,5 +30,5 @@ if [ "$(uname)" = Darwin ]; then blood build app_window.main --release -o target
 
 echo "== the whole program"
 blood build app.main --release -o target/iv
-python3 tests/whole/first_steps.py target/iv
-python3 tests/whole/files.py target/iv
+python3 tests/tools/screen_tests.py
+python3 tests/whole/run.py target/iv

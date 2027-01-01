@@ -1,0 +1,91 @@
+/// Indentation while somebody types: Tab, `Ctrl-T` and `Ctrl-D`.
+namespace vim
+
+/// The indentation that a new line gets after line `line`.
+priv fn indent_for(state: State, text: edit.Text, line: u64) -> str {
+    if !state.options.autoindent { return "" }
+    let content = text.line(line)
+    content[0..indent_length(content)].clone()
+}
+
+priv fn type_tab(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
+    let options = state.options
+    let head = cursor(state)
+    // In the indentation, a tab goes as far as `>` does.
+    let step = if is_in_indent(buffer.text, head) { shift_step(options) } else { options.softtabstop }
+    if step == 0 { step = options.tabstop }
+    let (cell, _) = cells_at(buffer.text, head, options.tabstop)
+    let wanted = (cell / step + 1) * step
+    if options.expandtab || state.mode == .Replace || step == options.tabstop {
+        type_at_cursor(mut state, mut buffer, if options.expandtab { " ".repeat(wanted - cell) } else { "\t" })
+        return .Done
+    }
+    // Spaces before the cursor become tabs, if they are enough for that now.
+    let line_start = buffer.text.line_start(buffer.text.line_at(head))
+    let before = buffer.text.slice(line_start, head)
+    let length = before.len()
+    while length > 0 && (before.byte(length - 1) is ' ' | '\t') { length -= 1 }
+    let added = blanks_between(cells(before[0..length], options.tabstop), wanted, options)
+    forget_text(mut state, before.len() - length)
+    remember_text(mut state, added)
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start: line_start + length, end: head, added }] })
+    .Done
+}
+
+/// Blanks that go from one cell to another, with tabs if the options allow it.
+priv fn blanks_between(start: u64, end: u64, options: Options) -> str {
+    if options.expandtab { return " ".repeat(end - start) }
+    let all = ""
+    let cell = start
+    while (cell / options.tabstop + 1) * options.tabstop <= end {
+        all.push("\t")
+        cell = (cell / options.tabstop + 1) * options.tabstop
+    }
+    all.push(" ".repeat(end - cell))
+    all
+}
+
+priv fn indent_while_typing(mut state: State, mut buffer: edit.Buffer, right: bool) -> Outcome {
+    let line = buffer.text.line_at(cursor(state))
+    let start = buffer.text.line_start(line)
+    let content = buffer.text.line(line)
+    let length = indent_length(content)
+    if !right && (state.insert.text.ends_with("0") || state.insert.text.ends_with("^")) {
+        return remove_indent(mut state, mut buffer, start, content[0..length].clone())
+    }
+    let options = Options { shiftround: true, ..state.options }
+    let old_width = cells(content[0..length], options.tabstop)
+    let width = shifted(old_width, 1, right, options)
+    let added = indentation(width, options)
+    let behind = cursor(state) - start
+    let after = if behind >= length { behind - length + added.len() } else {
+        byte_at_cell(added, std.u64.saturating_sub(cells(content[0..behind], options.tabstop) + width, old_width), options.tabstop)
+    }
+    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end: start + length, added }] })
+    place_cursor(mut state, start + after)
+    .Done
+}
+
+/// `0 Ctrl-D` removes all indentation. After `^ Ctrl-D`, the next line gets it back.
+priv fn remove_indent(mut state: State, mut buffer: edit.Buffer, line_start: u64, indent: str) -> Outcome {
+    let head = cursor(state)
+    if state.insert.text.ends_with("^") { state.insert.saved_indent = .Some(indent.clone()) }
+    forget_text(mut state, 1)
+    apply(mut state, mut buffer, edit.Edit.delete(head - 1, head))
+    if !indent.is_empty() { apply(mut state, mut buffer, edit.Edit.delete(line_start, line_start + indent.len())) }
+    .Done
+}
+
+/// `text`, which is whole lines, moved so that its first line has the indentation of line `line`.
+priv fn with_indent_of(buffer_text: edit.Text, line: u64, text: str, options: Options) -> str {
+    let content = buffer_text.line(line)
+    let wanted = cells(content[0..indent_length(content)], options.tabstop)
+    let lines = text.split("\n")
+    let first = cells(lines[0][0..indent_length(lines[0])], options.tabstop)
+    std.text.join(lines.map { line =>
+        let length = indent_length(line)
+        if length == line.len() { return "" }
+        let width = std.u64.saturating_sub(cells(line[0..length], options.tabstop) + wanted, first)
+        "${indentation(width, options)}${line[length..line.len()]}"
+    }, "\n")
+}

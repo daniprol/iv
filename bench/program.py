@@ -4,6 +4,7 @@ import os
 import statistics
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "tools"))
@@ -32,21 +33,24 @@ def key_to_picture(iv, folder):
     """Milliseconds from a key until the letter is drawn, in a file of 1 MB."""
     file = folder / "large.txt"
     file.write_text("let some_name = another_name + 12345\n" * 27_000)
-    # Wide, so that the status line has room for the path and the position. Temporary folders have long names on macOS.
-    session = Session(iv, [str(file)], folder, columns=250)
+    session = Session(iv, [str(file)], folder, rows=40)
     session.wait_for("some_name")
     session.type("i")
     session.wait_for("INSERT")
     times = []
+    typed = ""
     for i in range(KEYS):
         # Start a new line now and then, so that the letter stays on the screen.
         if i % 50 == 49:
+            row = session.screen.row + 1
             session.type("\r")
-            # The terminal only gets what has changed, so this is the line in the position and not all of it.
-            session.wait_for(f"{i // 50 + 2}")
-        letter = "@#%&"[i % 4]
-        session.type(letter)
-        times.append(session.wait_for(letter) * 1000)
+            session.wait_until(lambda screen: screen.row == row, "a new line")
+            typed = ""
+        typed += "@#%&"[i % 4]
+        start = time.perf_counter()
+        session.type(typed[-1])
+        session.wait_until(lambda screen: f" {typed}let some_name" in screen.lines()[screen.row], typed)
+        times.append((session.drawn - start) * 1000)
     session.type("\x1b")
     session.wait_for("NORMAL")
     session.type(":q!\r")

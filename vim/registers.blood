@@ -1,0 +1,114 @@
+/// Registers: where deleted and copied text goes, and what `p` and `@` read.
+namespace vim
+
+/// Whether a text is a part of some lines, whole lines, or a rectangle.
+@derive(Copy, Eq, Show)
+pub enum Shape { Characters, Lines, Block }
+
+@derive(Eq, Show)
+pub struct Register {
+    /// One text for each cursor that wrote to it. Lines and the rows of a block are separated by `\n`.
+    pub texts: Vec<str>
+    pub shape: Shape
+}
+
+pub struct Registers {
+    priv named: Map<str, Register> = Map.new()
+    /// The one that `p` reads without a name.
+    priv last_used: str = "\""
+    /// For `"+`, until whoever runs Vim has given it to the system.
+    pub copied: Option<str> = .None
+    /// What the clipboard of the system has, filled in by whoever runs Vim.
+    pub clipboard: str = ""
+    /// Which cursor reads and writes now, and of how many.
+    priv cursor: u64 = 0
+    priv cursors: u64 = 1
+}
+
+/// The register with this name, such as `a`, `0` or `"`.
+pub fn Registers.get(registers: Registers, name: str) -> Option<Register> {
+    if name == "+" || name == "*" { return clipboard_register(registers.clipboard) }
+    registers.named.get_cloned(if name == "\"" { registers.last_used.clone() } else { std.text.ascii_lower_str(name) })
+}
+
+/// What the cursor at work gets from a register. If as many cursors wrote to it as there are now, each gets its own.
+priv fn read_register(registers: Registers, name: str) -> Option<(str, Shape)> {
+    let .Some(register) = registers.get(name) else { return .None }
+    if register.texts.len() == registers.cursors { return .Some((register.texts[registers.cursor].clone(), register.shape)) }
+    .Some((std.text.join(register.texts, "\n"), register.shape))
+}
+
+priv fn clipboard_register(text: str) -> Option<Register> {
+    if text.is_empty() { return .None }
+    if text.ends_with("\n") {
+        return .Some(Register { texts: [text[0..text.len() - 1].clone()], shape: .Lines })
+    }
+    .Some(Register { texts: [text.clone()], shape: .Characters })
+}
+
+/// For `y`. Without a name, the text goes to `0`.
+priv fn store_copied(mut registers: Registers, name: Option<str>, text: str, shape: Shape) {
+    store(mut registers, name ?? "0", text, shape)
+}
+
+/// For `d`, `c` and the like. Large texts move the registers 1 to 9 on by one. Small ones, inside one line, go to `-`.
+priv fn store_deleted(mut registers: Registers, name: Option<str>, text: str, shape: Shape, is_large: bool) {
+    if name == .Some("_") { return }
+    if is_large || shape == .Lines || text.contains("\n") {
+        if registers.cursor == 0 { move_numbered(mut registers) }
+        store(mut registers, "1", text, shape)
+    }
+    if name is .None && shape == .Characters && !text.contains("\n") { store(mut registers, "-", text, shape) }
+    if name is .Some(own) { store(mut registers, own, text, shape) }
+}
+
+priv fn move_numbered(mut registers: Registers) {
+    let number: u64 = 9
+    while number > 1 {
+        if registers.named.remove("${number - 1}") is .Some(older) { registers.named.insert("$number", older.clone()) }
+        number -= 1
+    }
+}
+
+/// Puts a text in a register, for the cursor at work. An upper case name adds to what is there.
+priv fn store(mut registers: Registers, name: str, text: str, shape: Shape) {
+    if name == "_" { return }
+    if name == "+" || name == "*" {
+        copy_to_clipboard(mut registers, text, shape)
+        return
+    }
+    let lower = std.text.ascii_lower_str(name)
+    let adds = lower != name
+    let register = Register { texts: [], shape }
+    if registers.named.remove(lower) is .Some(old) {
+        if adds || registers.cursor > 0 { register = old.clone() }
+    }
+    if adds && registers.cursor < register.texts.len() {
+        let index = registers.cursor
+        register.texts[index] = joined(register.texts[index], register.shape, text, shape)
+        if shape == .Lines { register.shape = .Lines }
+    } else {
+        register.texts.push(text.clone())
+    }
+    // Names that only Vim itself writes to, such as `.`, are not what `p` should read.
+    if name != "." && name != ":" && name != "/" { registers.last_used = lower.clone() }
+    registers.named.insert(move lower, move register)
+}
+
+/// What a register contains after something is added to it. Whole lines stay whole lines.
+priv fn joined(old: str, old_shape: Shape, new: str, shape: Shape) -> str {
+    if old_shape == .Lines || shape == .Lines { "$old\n$new" } else { "$old$new" }
+}
+
+priv fn copy_to_clipboard(mut registers: Registers, text: str, shape: Shape) {
+    let all = if registers.cursor > 0 { "${registers.clipboard}\n" } else { "" }
+    all.push(text)
+    if shape == .Lines { all.push("\n") }
+    registers.clipboard = all.clone()
+    registers.copied = .Some(move all)
+}
+
+/// What was typed last in Insert mode is in the register `.`.
+priv fn remember_typed(mut registers: Registers, text: str) {
+    registers.named.insert(".", Register { texts: [text.clone()], shape: .Characters })
+}
