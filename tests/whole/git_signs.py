@@ -158,6 +158,11 @@ def test_needs_no_repository(iv, folder):
     session.type("]c:gitstage\r")
     session.wait_for("Git doesn't know this file.")
     assert session.screen.lines()[0] == "one"
+    # A new repository counts from the next time that the file is saved.
+    git(folder, "init", "-q")
+    git(folder, "add", "a.txt")
+    session.type("x:w\r")
+    wait_for_signs(session, "┇")
     quit_without_saving(session)
 
 
