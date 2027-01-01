@@ -1,0 +1,54 @@
+/// `iv uninstall`: deletes the program, and leaves what belongs to the user.
+namespace app
+
+/// Answers the exit code.
+priv fn uninstall(options: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if !are_known(options) { return explain("`iv uninstall` only knows `--yes`, which deletes without a question.") }
+    let files = installed_files()
+    if files.is_empty() { return explain("This iv didn't come from the installer. $ANOTHER_WAY") }
+    print("This deletes:\n${as_list(files)}\n")
+    let kept = folders_of_the_user()
+    if !kept.is_empty() { print("These stay, with your settings and texts that you haven't saved:\n${as_list(kept)}\n") }
+    if options.is_empty() && !says_yes("Delete iv? [y/N] ") {
+        print("Nothing was deleted.\n")
+        return 1
+    }
+    try {
+        for file in files {
+            // One that is gone already is fine.
+            if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+        }
+        // Last, so that you can try again if something went wrong before.
+        if list_of_installed_files() is .Some(list) { std.sys.Fs.remove(list)? }
+        print("iv is gone.\n")
+    } catch {
+        std.sys.IoError { path, kind, .. } => explain("Can't delete $path: ${kind.message()}.")
+    }
+}
+
+priv fn folders_of_the_user() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let folders: Vec<str> = []
+    for folder in [std.sys.config_dir(), std.sys.state_dir()] {
+        let .Some(parent) = folder else { continue }
+        if std.sys.Fs.exists("$parent/iv") ?? false { folders.push("$parent/iv") }
+    }
+    folders
+}
+
+priv fn as_list(paths: [str]) -> str {
+    let list = ""
+    for path in paths { list.push("    $path\n") }
+    list
+}
+
+/// Only a clear yes counts. Enter alone, or nobody there to answer, means no.
+priv fn says_yes(question: str) -> bool needs { std.sys.Stdio } {
+    print(question)
+    let answer = std.bytes.Bytes.new()
+    try {
+        // The terminal gives us the whole line at once.
+        let _ = std.sys.Stdio.read_in(mut answer)?
+    } catch { std.sys.IoError { .. } => return false }
+    let word = std.text.from_utf8_lossy(answer).trim().lower()
+    word == "y" || word == "yes"
+}

@@ -1,4 +1,4 @@
-<!-- search: gui, gvim, neovide, desktop, graphical, app, mouse, font, ime, input method, japanese, chinese, korean, emoji -->
+<!-- search: gui, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, ime, input method, japanese, chinese, korean, emoji -->
 # In a window
 
 iv can run in a window of its own instead of the terminal.
@@ -24,6 +24,21 @@ terminal, or it will compose your commands too.
 
 On Linux, input methods don't work in the window yet, and characters that the font DejaVu Sans doesn't have are shown as empty boxes. Use iv in the terminal for these
 languages until then.
+
+## With an icon
+
+**On a Mac**, turn the program into an app, and put it with your other apps. Then it has iv's icon, and Spotlight finds it:
+
+```sh
+tools/make_app.sh target/iv-window ~/Applications
+```
+
+**On Linux**, two files tell the desktop about iv:
+
+```sh
+install -Dm644 app_window/iv.desktop ~/.local/share/applications/iv.desktop
+install -Dm644 art/icon.svg ~/.local/share/icons/hicolor/scalable/apps/iv.svg
+```
 
 ## Linux
 

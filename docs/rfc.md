@@ -65,11 +65,11 @@ programs, and the compiler checks that.
 |:--|:--|:--|:--|
 | `edit` | Text, changes, selections, marks, undo | | nothing |
 | `vim` | Modes, motions, operators, registers, `:` commands | `edit` | nothing |
-| `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim` | nothing |
+| `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim`, Blood's `fuzzy` | nothing |
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
 | `parser` | Texts as trees, and what to look for in them. The only package with C code, for Tree-sitter | | nothing |
-| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv`, `parser` | files, programs, clock |
+| `workers` | Files, programs, search, diffs, parsing | `edit`, `iv`, `parser`, Blood's `walk` and `fuzzy` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, Blood's `ui` | the screen |
 | `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |

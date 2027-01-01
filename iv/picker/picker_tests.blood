@@ -1,0 +1,147 @@
+namespace iv
+
+/// What a worker would answer to the newest search.
+priv fn answer_search(mut editor: Editor, paths: Vec<str>, is_done: bool) needs { Plugins } {
+    let items = paths.map { path => PickerItem { text: path.clone(), choice: .Open { path: path.clone() } } }
+    editor.receive(.SearchFound { search: editor.picker.search, items, matching: items.len(), total: 9, is_done })
+}
+
+priv fn shown(editor: Editor) -> Vec<str> { editor.picker.results.map { item => item.text.clone() } }
+
+priv fn path_of_window(editor: Editor) -> str { editor.buffers[editor.current()].path.clone() ?? "" }
+
+test "each letter starts a new search, and late results of an old one are dropped" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<C-p>ab")
+        let searches: Vec<str> = []
+        for request in editor.requests {
+            if request is .Search { kind: .Files, query, .. } { searches.push(query.clone()) }
+        }
+        assert searches == ["", "a", "ab"]
+        let old = editor.picker.search - 1
+        editor.receive(.SearchFound { search: old, items: [], matching: 7, total: 7, is_done: true })
+        assert editor.picker.progress == .Waiting
+        answer_search(mut editor, ["ab.txt"], true)
+        assert shown(editor) == ["ab.txt"] && editor.picker.progress == .Done
+    }
+}
+
+test "Enter opens the selected file, also in a new window" {
+    let cases = [("<CR>", 1u64, "one"), ("<Down><CR>", 1, "two"), ("<C-n><C-n><C-n><C-p><CR>", 1, "two"), ("<C-v>", 2, "one"), ("<C-s>", 2, "one")]
+    provide { Plugins.Last } {
+        for (written, windows, path) in cases {
+            let editor = Editor.new()
+            type_keys(mut editor, "<C-p>")
+            answer_search(mut editor, ["one", "two", "three"], true)
+            type_keys(mut editor, written)
+            assert !editor.picker.is_open
+            assert (written.clone(), editor.windows.len(), path_of_window(editor)) == (written.clone(), windows, path.clone())
+        }
+    }
+}
+
+test "somebody can type faster than we search" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<C-p>a<CR>ix<Esc>")
+        assert editor.picker.is_open && editor.picker.query == "a"
+        answer_search(mut editor, ["a.txt"], true)
+        assert !editor.picker.is_open && path_of_window(editor) == "a.txt"
+        editor.receive(.FileRead { buffer: editor.windows[0].buffer, text: edit.Text.from_str("text") })
+        assert text_of(editor) == "xtext"
+    }
+}
+
+test "Escape closes the picker, and what comes after it is for the text again" {
+    provide { Plugins.Last } {
+        for written in ["<C-p>ab<Esc>ix", "<C-p>ab<C-c>ix", "<C-p>ab<CR><Esc>ix", "<C-p>ab<M-i>x"] {
+            let editor = Editor.new()
+            type_keys(mut editor, written)
+            assert (written.clone(), editor.picker.is_open, text_of(editor)) == (written.clone(), false, "x")
+        }
+    }
+}
+
+test "the query can be corrected" {
+    let cases = [("one two<BS>", "one tw"), ("one two<C-w>", "one "), ("one two  <C-w><C-w>", ""), ("one<C-u>x", "x"), ("é<BS><BS>", "")]
+    provide { Plugins.Last } {
+        for (written, expected) in cases {
+            let editor = Editor.new()
+            type_keys(mut editor, "<C-p>$written")
+            assert (written.clone(), editor.picker.query) == (written.clone(), expected.clone())
+        }
+    }
+}
+
+test "somebody who has gone down the list stays at the same file when more are found" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<C-p>")
+        answer_search(mut editor, ["a", "c"], false)
+        type_keys(mut editor, "<Down>")
+        answer_search(mut editor, ["a", "b", "c"], true)
+        assert editor.picker.selected == 2
+        type_keys(mut editor, "x")
+        answer_search(mut editor, ["a", "b", "c"], true)
+        assert editor.picker.selected == 0
+    }
+}
+
+test "a line that was found gets the cursor, also if the file is shorter by now" {
+    let cases = [(1u64, 2u64, 6u64), (1, 100, 7), (100, 0, 4), (0, 1, 0)]
+    provide { Plugins.Last } {
+        for (line, column, position) in cases {
+            let editor = Editor.new()
+            editor.open_at("a.txt", line, column)
+            editor.receive(.FileRead { buffer: editor.windows[0].buffer, text: edit.Text.from_str("éa\none") })
+            assert (line, column, editor.windows[0].selections.head()) == (line, column, position)
+            // Now the file is open already.
+            editor.open_at("a.txt", 1, 0)
+            assert editor.windows[0].selections.head() == 4
+        }
+    }
+}
+
+test "buffers are in the order in which they were used, without the one that is open" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        for path in ["a", "b", "c", "b"] {
+            editor.open(path)
+            editor.receive(.FileMissing { buffer: editor.windows[0].buffer })
+        }
+        type_keys(mut editor, ":pick buffers<CR>")
+        assert shown(editor) == ["c", "a"]
+        type_keys(mut editor, "<CR>")
+        assert path_of_window(editor) == "c"
+    }
+}
+
+test "commands go to the command line, and keys do what they do" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, ":pick commands<CR>vsplit<CR>")
+        assert editor.vim.mode == .CommandLine && editor.vim.command_line == "vsplit"
+        type_keys(mut editor, "<Esc>:pick commands<CR>second window next<CR>")
+        assert editor.windows.len() == 2
+        type_keys(mut editor, ":pick nothing<CR>")
+        assert !editor.picker.is_open && editor.message.starts_with("There is no picker nothing.")
+    }
+}
+
+test "the preview shows the text that isn't saved yet, and a late one is dropped" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("a")
+        editor.receive(.FileRead { buffer: editor.windows[0].buffer, text: edit.Text.from_str("old") })
+        type_keys(mut editor, "inew <Esc><C-p>")
+        answer_search(mut editor, ["a", "b"], true)
+        let .Some(own) = editor.picker.preview else { assert false; return }
+        assert own.lines == ["new old"]
+        type_keys(mut editor, "<Down>")
+        editor.receive(.PreviewRead { path: "c", line: .None, lines: ["c"], first_line: 0 })
+        editor.receive(.PreviewRead { path: "b", line: .None, lines: ["b"], first_line: 0 })
+        let .Some(read) = editor.picker.preview else { assert false; return }
+        assert read.title == "b" && read.lines == ["b"]
+    }
+}
