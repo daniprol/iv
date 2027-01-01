@@ -13,6 +13,7 @@ from session import Session  # noqa: E402
 
 KEYS = 1000
 KEYS_AT_END = 150
+PLUGINS = 50
 LINE = "let some_name = another_name + 12345\n"
 
 
@@ -45,11 +46,37 @@ def prepare(folder, editors):
     (folder / "small.txt").write_text("port = 8080\n" * 20)
     (folder / "1_mb.txt").write_text(LINE * (1_000_000 // len(LINE)))
     (folder / "100_mb.txt").write_text(LINE * (100_000_000 // len(LINE)))
+    prepare_plugins(folder / "with_plugins", editors[0].settings)
+
+
+def prepare_plugins(folder, settings):
+    """A home folder for iv with 50 plugins that wait, each for a key, a command and a file type."""
+    for name in ["iv", ".local/share/iv/plugins"]:
+        (folder / name).mkdir(parents=True)
+    commit = "0123456789" * 4
+    lock = ""
+    for i in range(PLUGINS):
+        name = f"plugin{i}"
+        source = f"https://github.com/ada/{name}"
+        letters = "abcdefghij"[i // 10] + "abcdefghij"[i % 10]
+        settings += f"iv.pack.add('{source}', {{ keys = {{ '<Space>{letters}' }}, commands = {{ 'plugin{letters}' }}, filetypes = {{ 'go' }} }})\n"
+        lock += f"{name} {commit} * {source}\n"
+        git = folder / ".local/share/iv/plugins" / name / ".git"
+        git.mkdir(parents=True)
+        (git / "HEAD").write_text(commit + "\n")
+    (folder / "iv/init.lua").write_text(settings)
+    (folder / "iv/plugins.lock").write_text(lock)
+    (folder / "small.txt").write_text("port = 8080\n" * 20)
 
 
 def start(editor, folder):
     """Milliseconds from the start of the program until the text of a small file is on the screen."""
     return first_picture(editor, folder, "small.txt", "port = 8080")
+
+
+def start_with_plugins(editor, folder):
+    """How many milliseconds later the same is there with 50 plugins that wait."""
+    return start(editor, folder / "with_plugins") - start(editor, folder)
 
 
 def start_large(editor, folder):

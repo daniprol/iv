@@ -67,7 +67,7 @@ Now `:trim` works like every other command. Events are `open`, `edit` and `save`
 
 ## More than one file
 
-`require("keys")` runs `~/.config/iv/lua/keys.lua`, once. The same folder is the place for [plugins](lua-plugin.md).
+`require("keys")` runs `~/.config/iv/lua/keys.lua`, once. The same folder is the place for a small [plugin](lua-plugin.md) of your own. Those of others come [from Git](plugins.md).
 
 To try something, write it in an empty window and type `:source`. iv runs the text, and you see what `print` shows. `:source file.lua` runs a file.
 
@@ -77,4 +77,4 @@ Put a file `.iv.lua` in the folder of the project, and start iv there or [open t
 
 A script can do everything that you can do, so iv doesn't run such a file before you allow it. Read it with `:e .iv.lua`, and then type `:trust`. When the file changes, iv asks again. `:trust` also lets [language servers](language-servers.md#servers-that-run-code-of-the-project) run code of the project.
 
-See also: [Language servers](language-servers.md), [Writing a Lua plugin](lua-plugin.md)
+See also: [Adding plugins](plugins.md), [Language servers](language-servers.md), [Writing a Lua plugin](lua-plugin.md)

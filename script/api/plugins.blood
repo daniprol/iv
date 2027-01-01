@@ -1,0 +1,90 @@
+/// `iv.pack.add`: where a plugin comes from, and what it is called.
+namespace script
+
+/// The second argument of `iv.pack.add`. What a plugin gets as its options is Lua, so that isn't here.
+priv struct PluginSettings {
+    version: Option<str> = .None
+    keys: Vec<str> = []
+    commands: Vec<str> = []
+    filetypes: Vec<str> = []
+}
+
+/// What to do after `iv.pack.add`.
+@derive(Eq, Show)
+priv struct AddedPlugin {
+    name: str
+    /// It waits for nothing.
+    load_now: bool
+}
+
+priv fn add_plugin(
+    mut editor: iv.Editor, folders: Folders, leader: str, source: str, settings: PluginSettings,
+) -> AddedPlugin fails { Mistake } {
+    let plugin = find_source(editor, folders, source)?
+    if editor.pack.find(plugin.name) is .Some(known) {
+        if known.folder != plugin.folder || known.source != plugin.source {
+            fail Mistake { text: "there are two plugins with the name ${plugin.name}" }
+        }
+        // Two plugins may need the same third one.
+        return AddedPlugin { name: plugin.name.clone(), load_now: settings.keys.is_empty() && settings.commands.is_empty() && settings.filetypes.is_empty() }
+    }
+    if settings.version is .Some(version) && !is_plain(version, "/") {
+        fail Mistake { text: "'$version' can't be a version. Use the name of a branch or a tag, or a commit" }
+    }
+    for keys in settings.keys { plugin.keys.push(read_keys(with_this_leader(keys, leader))?) }
+    plugin.version = settings.version.clone()
+    plugin.commands = settings.commands.clone()
+    plugin.filetypes = settings.filetypes.clone()
+    let added = AddedPlugin { name: plugin.name.clone(), load_now: !plugin.waits() }
+    editor.add_plugin(plugin)
+    added
+}
+
+/// `ada/comment` is on GitHub. Everything with a `:` is an address for Git, and what starts like a path is a folder of the user.
+priv fn find_source(editor: iv.Editor, folders: Folders, source: str) -> iv.LuaPlugin fails { Mistake } {
+    let parts = source.split("/")
+    let name = parts[parts.len() - 1].clone()
+    if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+    // It becomes the name of a folder, so it may not lead to another one.
+    if !is_plain(name, "") {
+        fail Mistake { text: "'$source' can't be a plugin. Use owner/name for GitHub, an address such as https://…, or a folder such as ~/code/comment" }
+    }
+    if source.starts_with("~/") || source.starts_with("/") || source.starts_with("./") {
+        return iv.LuaPlugin { name, source: .None, folder: editor.full_path(folders.whole_path(source)) }
+    }
+    let .Some(plugins) = folders.plugins.clone() else {
+        fail Mistake { text: "iv needs a home folder for plugins, and the variable HOME is missing" }
+    }
+    let address = if source.contains(":") { source.clone() } else if parts.len() == 2 && is_plain(parts[0], "") {
+        "https://github.com/$source"
+    } else {
+        fail Mistake { text: "iv can't find '$source'. Use owner/name for GitHub, an address such as https://…, or a folder such as ~/code/comment" }
+    }
+    // The lock file has one line for each, with spaces in between. And Git must not take it for an option.
+    if address.starts_with("-") || address.contains(" ") || address.contains("\n") {
+        fail Mistake { text: "'$source' can't be an address" }
+    }
+    iv.LuaPlugin { name: name.clone(), source: .Some(address), folder: "$plugins/$name" }
+}
+
+/// Only letters, digits, `-`, `_`, `.` and those in `others`, and no `-` or `.` at the start.
+priv fn is_plain(name: str, others: str) -> bool {
+    if name.is_empty() || name.starts_with("-") || name.starts_with(".") { return false }
+    !std.bytes.of_str(name).any { byte => !std.text.is_ascii_alnum(byte) && !std.bytes.of_str("-_.$others").contains(byte) }
+}
+
+/// Where a module for `require` may be: in your own folder, or in that of a plugin. `plugin` is "" for your own.
+priv struct ModuleFile { path: str, plugin: str }
+
+priv fn module_files(editor: iv.Editor, folders: Folders, module: str) -> Vec<ModuleFile> {
+    let file = module.replace(".", "/")
+    let all = [folders.settings.clone()].map { folder => ("$folder", "") }
+    for plugin in editor.pack.plugins { all.push((plugin.folder.clone(), plugin.name.clone())) }
+    let files: Vec<ModuleFile> = []
+    for (folder, plugin) in all {
+        let start = "${folders.short_path(folder)}/lua/$file"
+        files.push(ModuleFile { path: "$start.lua", plugin: plugin.clone() })
+        files.push(ModuleFile { path: "$start/init.lua", plugin: plugin.clone() })
+    }
+    files
+}

@@ -1,0 +1,151 @@
+/// `iv.pack.add`, and when plugins load. Instead of Git, the files are just there.
+namespace script
+
+priv const PLUGINS: str = "/home/ada/.local/share/iv/plugins"
+
+/// A plugin with the key `gx` and the command `shout`, which put a text at the start. Its text is an option.
+priv const SHOUT: str = r#"
+local options = ...
+local words = require("shout.words")
+local function shout() iv.api.buffer():replace(0, 0, (options.text or words.normal) .. "\n") end
+iv.keymap.set("n", "gx", shout)
+iv.command("shout", shout)
+iv.on("open", function(event) iv.api.buffer():set_mark("s", 0) print("heard of " .. event.buffer:path()) end)
+"#
+
+priv fn open_with_shout(text: str, settings: str) -> Session {
+    open(text, [
+        (INIT, settings.clone()), ("$PLUGINS/shout/init.lua", SHOUT), ("$PLUGINS/shout/lua/shout/words.lua", "return { normal = 'HEY' }")
+    ])
+}
+
+priv fn state_of(session: Session) -> iv.PluginState {
+    if session.editor.pack.find("shout") is .Some(plugin) { plugin.state } else { .Failed { problem: "it isn't there" } }
+}
+
+test "a plugin that waits for nothing is there after iv.pack.add" {
+    let session = open_with_shout("text", "iv.pack.add('ada/shout')\niv.cmd('shout')")
+    assert session.editor.message == ""
+    settle(mut session)
+    assert text_of(session) == "HEY\ntext" && state_of(session) == .Loaded
+}
+
+test "a plugin with keys loads when somebody presses them, and they still do what the plugin says" {
+    let session = open_with_shout("text", "iv.pack.add('ada/shout', { keys = { 'gx' }, options = { text = 'YO' } })")
+    assert state_of(session) == .Waiting
+    type_keys(mut session, "gx")
+    assert text_of(session) == "YO\ntext" && state_of(session) == .Loaded
+    type_keys(mut session, "gx")
+    assert text_of(session) == "YO\nYO\ntext"
+}
+
+test "what somebody types before the plugin is there comes after it" {
+    let session = open_with_shout("text", "iv.pack.add('ada/shout', { keys = { 'gx' } })")
+    provide { iv.Plugins.Last } {
+        for key in move vim.keys("gxGdd") { session.editor.handle(.Key { key }) }
+        assert text_of(session) == "text"
+        settle(mut session)
+        while session.editor.has_keys_to_play() {
+            let _ = session.editor.play_next_key()
+            settle(mut session)
+        }
+    }
+    assert text_of(session) == "HEY"
+}
+
+test "a key that the plugin doesn't have does what it does in Vim" {
+    let session = open_with_shout("one two", "iv.pack.add('ada/shout', { keys = { 'x' } })")
+    type_keys(mut session, "x")
+    assert text_of(session) == "ne two" && state_of(session) == .Loaded
+}
+
+test "a plugin with commands loads when somebody runs one" {
+    let session = open_with_shout("text", "iv.pack.add('ada/shout', { commands = { 'shout' } })")
+    type_keys(mut session, ":shout<CR>")
+    assert text_of(session) == "HEY\ntext"
+}
+
+test "a plugin with file types loads for such a file, and hears of it" {
+    let session = open_with_shout("", "iv.pack.add('ada/shout', { filetypes = { 'go' } })")
+    for (path, state) in [("/project/a.py", iv.PluginState.Waiting), ("/project/a.go", iv.PluginState.Loaded)] {
+        session.editor.open(path)
+        provide { iv.Plugins.Last } {
+            session.editor.receive(.FileMissing { buffer: session.editor.buffers[session.editor.current()].id })
+            session.editor.announce()
+        }
+        settle(mut session)
+        assert state_of(session) == state
+    }
+    assert session.editor.message == "heard of /project/a.go"
+}
+
+test "require finds the modules of a plugin, and loads it if it still waits" {
+    let session = open_with_shout("text", "iv.pack.add('ada/shout', { keys = { 'gx' } })\nprint(require('shout.words').normal)")
+    assert session.editor.message == "HEY" && state_of(session) == .Loaded
+}
+
+test "a keymap of the settings wins over one of a plugin that comes later" {
+    let session = open_with_shout("text", "iv.pack.add('ada/shout', { commands = { 'shout' } })\niv.keymap.set('n', 'gx', 'dd')")
+    // The plugin has put a line before the cursor.
+    type_keys(mut session, ":shout<CR>gx")
+    assert text_of(session) == "HEY"
+}
+
+test "Ctrl-C gives up waiting for a plugin" {
+    let session = open_with_shout("text", "iv.pack.add('ada/shout', { keys = { 'gx' } })")
+    provide { iv.Plugins.Last } { for key in move vim.keys("gxx<C-c>x") { session.editor.handle(.Key { key }) } }
+    assert text_of(session) == "ext"
+}
+
+test "a plugin that fails says where, and the settings go on" {
+    let files = [(INIT, "iv.pack.add('ada/broken')\niv.opt.number = true"), ("$PLUGINS/broken/init.lua", "\nnothing.x = 1")]
+    let session = open("", files.to_vec())
+    assert session.editor.options.number
+    assert session.editor.message.starts_with("~/.local/share/iv/plugins/broken/init.lua:2:")
+}
+
+test "a folder of your own can be a plugin" {
+    let session = open("text", [
+        (INIT, "iv.pack.add('~/code/shout')"), ("/home/ada/code/shout/init.lua", "iv.opt.number = true")
+    ])
+    assert session.editor.options.number
+}
+
+test "iv asks the workers for all plugins when the settings are done" {
+    let editor = iv.Editor.new("")
+    let folders = Folders { settings: "/settings", home: .Some("/home/ada"), plugins: .Some(PLUGINS) }
+    let jobs = ask_for_settings(folders, mut editor)
+    let engine = Engine.start(folders, jobs, mut editor)
+    editor.requests.clear()
+    engine.run(mut editor, "iv.pack.add('ada/shout', { keys = { 'gx' }, version = 'v1' }) iv.pack.add('git@example.com:bob/two.git', { keys = { 'gy' } })", "test")
+    engine.run_calls(mut editor)
+    // The settings aren't there yet.
+    assert editor.requests.is_empty()
+    for job in [1u64, 2] { editor.ended_jobs.push(iv.EndedJob { job, result: .Missing { problem: "" } }) }
+    engine.run_calls(mut editor)
+    let assert .CheckPlugins { wanted, folder, lock_file } = editor.requests[editor.requests.len() - 1]
+    assert folder == PLUGINS && lock_file == "/settings/plugins.lock"
+    assert wanted == [
+        iv.WantedPlugin { name: "shout", folder: "$PLUGINS/shout", source: .Some("https://github.com/ada/shout"), version: .Some("v1") }
+        iv.WantedPlugin { name: "two", folder: "$PLUGINS/two", source: .Some("git@example.com:bob/two.git"), version: .None }
+    ]
+}
+
+test "a plugin can't have a command of iv" {
+    let session = start_with("", "iv.pack.add('a/b', { commands = { 'write' } })")
+    assert session.editor.message == "The plugin b can't wait for the command write, because iv has one with this name."
+}
+
+test "a mistake in iv.pack.add says what is wrong" {
+    for (source, problem) in [
+        ("iv.pack.add('shout')", "can't find 'shout'"), ("iv.pack.add('a/..')", "can't be a plugin"), ("iv.pack.add('')", "can't be a plugin")
+        ("iv.pack.add('https://x.org/--upload')", "can't be a plugin"), ("iv.pack.add('a/b/c')", "can't find"), ("iv.pack.add('a/é')", "can't be a plugin")
+        ("iv.pack.add('a/b', { key = { 'x' } })", "there is no 'key' for a plugin"), ("iv.pack.add('a/b', { version = '--x' })", "can't be a version")
+        ("iv.pack.add('a/b') iv.pack.add('c/b')", "two plugins with the name b")
+        ("iv.pack.add('a/b', { keys = { '' } })", "at least one key")
+    ] {
+        let session = start_with("", "\n$source")
+        let message = session.editor.message
+        assert (message.clone(), message.contains(problem) && message.contains("init.lua:2:")) == (message.clone(), true)
+    }
+}

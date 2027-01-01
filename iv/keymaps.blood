@@ -20,6 +20,8 @@ pub enum Target {
     Keys { keys: Vec<vim.Key> }
     /// A function in a script. The package `script` knows it by this number.
     Script { function: u64 }
+    /// Loads a plugin first, and then does what the plugin has for these keys. See `pack/pack.blood`.
+    Plugin { name: str }
 }
 
 pub struct Keymaps {
@@ -29,7 +31,7 @@ pub struct Keymaps {
 }
 
 priv enum Found {
-    Found { target: Target }
+    Found { target: Target, keys: Vec<vim.Key> }
     /// There are keymaps that go on from here.
     Waiting
     /// These keys have no keymap.
@@ -54,7 +56,8 @@ priv fn typing_keymap(keys: str, line: str, description: str) -> Keymap { Keymap
 
 /// Adds a keymap. An older one with the same keys in the same mode goes away.
 pub fn Keymaps.set(mut keymaps: Keymaps, move keymap: Keymap) {
-    keymaps.all.retain { old => old.mode != keymap.mode || old.keys != keymap.keys }
+    let is_old = keymaps.all.any { old => old.mode == keymap.mode && old.keys == keymap.keys }
+    if is_old { keymaps.all.retain { old => old.mode != keymap.mode || old.keys != keymap.keys } }
     keymaps.all.push(move keymap)
 }
 
@@ -76,8 +79,7 @@ pub fn Keymaps.press(mut keymaps: Keymaps, mode: vim.Mode, key: vim.Key) -> Foun
     for keymap in keymaps.all {
         if keymap.mode != mode || !starts_with(keymap.keys, keymaps.pending) { continue }
         if keymap.keys.len() == keymaps.pending.len() {
-            keymaps.pending.clear()
-            return .Found { target: keymap.target.clone() }
+            return .Found { target: keymap.target.clone(), keys: std.mem.take(mut keymaps.pending) }
         }
         goes_on = true
     }
@@ -92,10 +94,11 @@ priv fn starts_with(keys: Vec<vim.Key>, start: Vec<vim.Key>) -> bool {
     true
 }
 
-priv fn run_target(mut editor: Editor, target: Target) {
+priv fn run_target(mut editor: Editor, target: Target, pressed: Vec<vim.Key>) {
     match target {
         .Command { line } => editor.run(line)
         .Keys { keys } => for key in keys { press_in_vim(mut editor, key) }
         .Script { function } => editor.script_calls.push(.Function { function, argument: "" })
+        .Plugin { name } => load_for(mut editor, name, .Keys { keys: pressed.clone() })
     }
 }

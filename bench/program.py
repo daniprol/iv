@@ -55,6 +55,7 @@ def middle_key(plays):
 
 ROWS = [
     Row("Start to first picture, small file, with settings", "ms", measure.start, 100, statistics.median, 10, 0.5),
+    Row("The same with 50 plugins that wait: how much later", "ms", measure.start_with_plugins, 100, statistics.median, 1, 0.3),
     Row("Memory, small file", "MB", measure.memory, 5, statistics.median, 30, 1),
     Row("Start to first picture, file of 100 MB", "ms", measure.start_large, 20, statistics.median, 10, 1),
     Row("Start until a letter can be typed, file of 100 MB", "ms", measure.start_typing_large, 10, statistics.median, 100, 10),
