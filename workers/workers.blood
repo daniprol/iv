@@ -14,6 +14,8 @@ pub struct Folders {
     pub trusted_projects: Option<str> = .None
     /// The folders in `PATH`.
     pub programs: Vec<str> = []
+    /// The file with what was open lately. Without one, iv forgets that when it ends.
+    pub recent: Option<str> = .None
     /// "" if we don't know it. The same for `settings`, which is `~/.config` for most people.
     pub home: str = ""
     pub settings: str = ""
@@ -24,6 +26,7 @@ pub fn folders() -> Folders needs { std.sys.Env } {
         recovery: std.sys.state_dir().map { move folder => "$folder/iv/recovery" }
         trusted_projects: std.sys.state_dir().map { move folder => "$folder/iv/trusted_projects.json" }
         programs: (std.sys.Env.var("PATH") ?? "").split(":")
+        recent: std.sys.state_dir().map { move folder => "$folder/iv/recent" }
         home: std.sys.Env.var("HOME") ?? "", settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
     }
 }
@@ -72,7 +75,7 @@ pub fn work(
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
     scope {
-        let files = fork { look_after_files(for_files, from_workers, folders.recovery, wake) }
+        let files = fork { look_after_files(for_files, from_workers, folders, wake) }
         let searching = fork { search_when_asked(for_search, from_workers, folders, wake) }
         let comparing = fork { compare_texts(for_comparing, from_workers, wake) }
         let code = fork { read_code(for_code, from_workers, wake) }
@@ -80,10 +83,10 @@ pub fn work(
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         while next_request(to_workers) is .Some(request) {
-            if request is .StartJob { .. } | .OpenDesktop { .. } {
+            if request is .StartJob { .. } | .OpenDesktop { .. } | .FindRecent {
                 let _ = waiting.try_send(move request)
                 forget_ended_tasks(mut jobs)
-                jobs.push_linear(fork { do_waiting_job(waiting, stopped, from_workers, wake) })
+                jobs.push_linear(fork { do_waiting_job(waiting, stopped, folders, from_workers, wake) })
             } else if request is .StopJob { job } {
                 stopped.with { mut stopped => { let _ = stopped.jobs.insert(job) } }
             } else if request is .Search { .. } | .StopSearch | .ReadPreview { .. } {
@@ -120,15 +123,18 @@ pub fn work(
 }
 
 priv fn do_waiting_job(
-    waiting: std.sync.Channel<iv.Request>, stopped: std.sync.Mutex<Stopped>,
+    waiting: std.sync.Channel<iv.Request>, stopped: std.sync.Mutex<Stopped>, folders: Folders,
     from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Process } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     if request is .StartJob { job, work } {
         reply(.JobEnded { job, result: do_job(job, work, stopped) }, from_workers, wake)
-    } else if request is .OpenDesktop { path } && open_desktop(path) is .Some(problem) {
+    } else if request is .OpenDesktop { folder, path } && open_desktop(folder, path) is .Some(problem) {
         reply(.DesktopFailed { problem }, from_workers, wake)
+    } else if request is .FindRecent {
+        // Here, a file on a slow network holds up nobody.
+        reply(.RecentFound { recent: find_recent(folders) }, from_workers, wake)
     }
 }
 

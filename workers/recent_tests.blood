@@ -1,0 +1,82 @@
+namespace workers
+
+priv fn places() -> Folders { Folders { recent: .Some("/state/iv/recent"), home: "/home/ada" } }
+
+priv fn make_empty_files(paths: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for path in paths {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.write_text(path, "")?
+    }
+}
+
+/// One iv that opens these files, and ends.
+priv fn open_files(paths: [str]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let opened: Vec<Opened> = []
+    for path in paths { opened.push(.File { path: path.clone() }) }
+    write_opened(places(), mut opened)?
+    assert opened.is_empty()
+}
+
+test "the next iv knows what was open, with the last one first" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_empty_files(["/home/ada/one/.git/HEAD", "/home/ada/one/a/b.txt", "/home/ada/two/.iv.lua", "/home/ada/two/c.txt", "/etc/hosts"])?
+        open_files(["/home/ada/one/a/b.txt", "/home/ada/two/c.txt", "/etc/hosts"])?
+        open_files(["/home/ada/one/a/b.txt"])?
+        let iv.Recent { projects, files } = find_recent(places())
+        assert projects == ["/home/ada/one", "/home/ada/two"]
+        assert files == ["/home/ada/one/a/b.txt", "/etc/hosts", "/home/ada/two/c.txt"]
+    }
+}
+
+test "what is gone doesn't show" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_empty_files(["/p/.git/HEAD", "/p/a.txt", "/b.txt"])?
+        open_files(["/p/a.txt", "/b.txt"])?
+        std.sys.Fs.remove_tree("/p")?
+        assert find_recent(places()) == iv.Recent { files: ["/b.txt"] }
+    }
+}
+
+test "some files aren't worth going back to, and the home folder is no project" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_empty_files(["/home/ada/.git/HEAD", "/home/ada/.git/COMMIT_EDITMSG", "/home/ada/notes.txt"])?
+        open_files(["/home/ada/.git/COMMIT_EDITMSG", "/home/ada/notes.txt"])?
+        assert find_recent(places()) == iv.Recent { files: ["/home/ada/notes.txt"] }
+    }
+}
+
+test "a folder that somebody has opened as a project is one, without any sign of it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_empty_files(["/texts/a/b.txt", "/other/.git/HEAD", "/other/c.txt"])?
+        let opened: Vec<Opened> = [.Project { path: "/texts" }, .File { path: "/other/c.txt" }]
+        write_opened(places(), mut opened)?
+        assert find_recent(places()).projects == ["/other", "/texts"]
+        open_files(["/texts/a/b.txt"])?
+        assert find_recent(places()).projects == ["/texts", "/other"]
+    }
+}
+
+test "without a list, with a damaged one, and without a place for it, there is nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        assert find_recent(places()) == iv.Recent {}
+        make_empty_files(["/a.txt", "/state/iv/recent"])?
+        std.sys.write_text("/state/iv/recent", "{ \"files\": [")?
+        assert find_recent(places()) == iv.Recent {}
+        open_files(["/a.txt"])?
+        assert find_recent(places()) == iv.Recent { files: ["/a.txt"] }
+        let opened: Vec<Opened> = [.File { path: "/a.txt" }]
+        write_opened(Folders {}, mut opened)?
+        assert find_recent(Folders {}) == iv.Recent {}
+    }
+}
+
+test "the list doesn't grow for ever" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let paths: Vec<str> = []
+        for i in 0..MOST_FILES + 10 { paths.push("/f$i") }
+        make_empty_files(paths)?
+        open_files(paths)?
+        let files = find_recent(places()).files
+        assert files.len() == MOST_FILES && files[0] == "/f${MOST_FILES + 9}"
+    }
+}

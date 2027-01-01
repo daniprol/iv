@@ -5,6 +5,7 @@
 - [Finding files and text](guides/picker.md)
 - [Language servers](guides/language-servers.md)
 - [Completing names](guides/completion.md)
+- [Projects and recent files](guides/projects.md)
 - [Colours for code](guides/colours.md)
 - [Themes](guides/themes.md)
 - [Long lines and scrolling](guides/scrolling.md)
