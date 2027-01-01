@@ -51,8 +51,13 @@ What isn't needed for the first picture comes after it: other fonts, recent proj
 - **Lines are thin:** one point between windows, one around a box. A box has a soft shadow and slightly round corners, so that it stands above the text without a loud colour.
 - **Nothing jumps.** A sign, a message or a picture that arrives later never moves the text that you read.
 
-**Larger headings.** All rows of a window are equally high. Scrolling, splits and the mouse depend on that, and it keeps them simple. Proportional and bold letters fit into it. A heading can be larger too: our pages
-have an empty row above each heading, and its letters may use that room. Whoever builds O2 tries this first, and shows a picture, before they think of rows with different heights.
+**Larger headings.** All rows of a window are equally high. Scrolling, splits and the mouse depend on that, and it keeps them simple. Proportional and bold letters fit into it. A heading is larger than its row: 1.28 times
+the size of the text, and 1.65 times for a title. Its letters start at the top of the row, and use a little of the empty row below. So we don't need rows with different heights. Above a large heading there are two
+empty rows instead of one, which also shows that it belongs to what follows.
+
+**Who knows where a letter stands.** Only the window can measure letters, and only the package `iv` wraps lines. So the window measures the common letters once, after its first picture, and gives the widths to the
+editor as plain data: `Editor.letters`. From them, `iv/help/letters.blood` decides where each letter of a page stands. The cursor, a selection, a click and the picture all use these places, so they can't
+disagree. In a terminal there are no widths, and none of this runs. Anything else that wants prose, such as a preview, passes `editor.letters` to `page_from_markdown`.
 
 ## Keys of your system
 
@@ -107,7 +112,7 @@ it counts as done.
 | | Part | Owns | Waits for | Done when |
 |:--|:--|:--|:--|:--|
 | O1 | **Opening speed and the basics.** The limits above, measured in CI. Fonts and their size, the keys of the system, `PATH` and folder, dark and light | `window/font.blood`, `window/keys.blood`, `window/screen.blood`, `app_window/`, `bench/window.py` | nothing | The limits hold in CI; each key in the table above works on both systems; an app that was started from the Finder runs a program from Homebrew |
-| O2 | **Prose.** Proportional letters for help, cards and documentation, larger headings, shadows and round corners | `view/prose.blood`, `window/drawing.blood` | O1's fonts, N's pages | A help page reads as well as the website with the same text; its cursor, search and selection are exact to the letter; drawing it takes less than 4 ms |
+| O2 | **Prose** (done). Proportional letters for help, cards and documentation, larger headings, shadows and round corners | `iv/help/letters.blood`, `view/prose.blood`, `window/prose.blood`, `window/drawing.blood` | O1's fonts, N's pages | A help page reads as well as the website with the same text; its cursor, search and selection are exact to the letter; drawing it takes less than 4 ms |
 | O3 | **Projects.** Recent projects and files on the start screen and in the picker, in both frontends. `:projects`, and opening one in a new window | `iv/projects/`, `view/start_screen.blood` | K, which is done | From an empty window to a file in another project with five keys; the first picture isn't a millisecond later because of it |
 | O4 | **More than text.** Images with zoom and moving, a Markdown preview that follows the cursor, colours shown next to their code. In the terminal: size and format of an image, and the picture itself where the terminal can show it | `iv/viewing/`, `view/image.blood`, `workers/images/`, `window/image.blood`, `term/image.blood` | The preview needs N's pages. Images don't wait | A photo of 20 megapixels shows in 200 ms and never holds up a key; every view works with keys alone; a broken file gives a message |
 | O5 | **The system.** Menu on a Mac, dropped files, notifications for long work, and the package `desktop` | `desktop/`, `window/system.blood` | nothing | Each menu item runs a command and shows its key; files and folders dropped on the window or the Dock icon open; a click on a notification leads to what it is about |

@@ -1,4 +1,4 @@
-<!-- search: gui, menu, menu bar, drag and drop, drop, finder, open with, notification, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, hindi, thai, emoji, size, mac, application, dark mode, light mode, voiceover, screen reader, accessibility, a11y, blind, speech -->
+<!-- search: gui, menu, menu bar, drag and drop, drop, finder, open with, notification, gvim, neovide, desktop, graphical, app, icon, dock, launcher, mouse, font, guifont, font size, zoom, cmd-s, command key, shortcuts, ime, input method, japanese, chinese, korean, hindi, thai, emoji, size, mac, application, dark mode, light mode, voiceover, screen reader, accessibility, a11y, blind, speech, proportionalfont, proportional font, reading font, serif, sans, font of the help -->
 # In a window
 
 iv can run in a window of its own instead of the terminal.
@@ -27,6 +27,16 @@ The number after `:h` is the size in points. Without this setting, iv uses the f
 
 `Cmd-Plus` and `Cmd-Minus` make all letters larger and smaller until you close the window, and `Cmd-0` goes back to your setting. On Linux, it is `Ctrl` instead of `Cmd`. The command is `:zoom in`,
 `:zoom out` or `:zoom reset`.
+
+### The font for reading
+
+This help, the card on `K` and documentation from a language server have letters as in a book, which aren't all equally wide. Without a setting, they come from your system. To use another font:
+
+```lua
+iv.opt.proportionalfont = "Georgia:h16"
+```
+
+It is written like `guifont`. Without a size, its letters are a little larger than those of your code, because they look smaller. Code inside a page always has the font of `guifont`.
 
 ## Keys of your system
 

@@ -18,8 +18,8 @@ pub struct Help {
     priv pause: u64 = 0
 }
 
-/// `columns` is how wide its lines may be. The buffer has the text of the page.
-priv struct OpenPage { buffer: u64, page: Page, columns: u64 }
+/// `columns` is how wide its lines may be, and `letters` the `revision` of those that it was made for. The buffer has the text of the page.
+priv struct OpenPage { buffer: u64, page: Page, columns: u64, letters: u64 }
 
 /// The help opens next to your text if both get 80 columns, with a line between them. Otherwise it takes the whole screen.
 priv const COLUMNS_FOR_BOTH: u64 = 161
@@ -68,9 +68,20 @@ pub fn Editor.open_help(mut editor: Editor, target: str) {
 /// Puts the cursor at a place of the page, and its line at the top.
 priv fn show_place(mut editor: Editor, place: u64) {
     let text = editor.buffers[editor.current()].text
-    editor.windows[editor.active].top_line = text.line_at(place)
+    let top = match editor.page_in(editor.windows[editor.active].buffer) {
+        .Some(page) => top_line_for(place, page, text, editor.letters)
+        .None => text.line_at(place)
+    }
+    editor.windows[editor.active].top_line = top
     editor.windows[editor.active].top_row = 0
     editor.windows[editor.active].selections = edit.Selections.one(place)
+}
+
+/// The first line of the window, if a place should be at the top. The large letters of a heading look better with an empty row above them.
+priv fn top_line_for(place: u64, page: Page, text: edit.Text, letters: Letters) -> u64 {
+    let line = text.line_at(place)
+    let is_heading = page.headings.any { heading => heading.position == place }
+    if is_heading && letters.is_prose() && line > 0 { line - 1 } else { line }
 }
 
 /// The buffer with this page, which may be new. Nothing if there is no such page.
@@ -83,7 +94,7 @@ priv fn buffer_of_page(mut editor: Editor, path: str) -> Option<u64> {
     buffer.locked = true
     let id = buffer.id
     editor.buffers.push(move buffer)
-    editor.help.pages.push(OpenPage { buffer: id, page: move page, columns: PAGE_COLUMNS })
+    editor.help.pages.push(OpenPage { buffer: id, page: move page, columns: PAGE_COLUMNS, letters: editor.letters.revision })
     .Some(id)
 }
 
@@ -172,7 +183,8 @@ priv fn fit_pages(mut editor: Editor) {
         let .Some(open) = editor.help.pages.find_index { open => open.buffer == window.buffer } else { continue }
         let room = std.u64.saturating_sub(window.columns, margin_in(window.columns))
         let columns = std.num.clamp(room, 20, PAGE_COLUMNS)
-        if editor.help.pages[open].columns != columns { lay_out_again(mut editor, open, columns) }
+        let OpenPage { columns: old, letters, .. } = editor.help.pages[open]
+        if old != columns || letters != editor.letters.revision { lay_out_again(mut editor, open, columns) }
     }
 }
 
@@ -186,16 +198,17 @@ priv fn lay_out_again(mut editor: Editor, open: u64, columns: u64) {
     for window in mut editor.windows {
         if window.buffer != buffer { continue }
         let top = same_place(old, editor.buffers[index].text.line_start(window.top_line), page)
-        window.top_line = shown.text.line_at(top)
+        window.top_line = top_line_for(top, page, shown.text, editor.letters)
         window.selections = edit.Selections.one(same_place(old, window.selections.head(), page))
     }
     editor.buffers[index] = move shown
-    editor.help.pages[open] = OpenPage { buffer, page: move page, columns }
+    editor.help.pages[open] = OpenPage { buffer, page: move page, columns, letters: editor.letters.revision }
 }
 
 /// The place of the same letter in a page with lines of another length. Words don't change, only the spaces between them
 /// do. In a table, they can also change their order, so we count from the heading above.
 priv fn same_place(old: Page, position: u64, new: Page) -> u64 {
+    if old.rows.find_index({ row => row.position == position }) is .Some(row) { return new.rows[row].position }
     let heading = old.heading_at(position)
     let has_heading = old.headings.len() > 0
     let from = if has_heading { old.headings[heading].position } else { 0 }
