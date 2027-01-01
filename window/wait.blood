@@ -12,12 +12,15 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
     let events: [ui.engine.HostEvent; 64] = [ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }; 64]
     while inputs.is_empty() && !needs_picture && screen.is_open() {
         let size = screen.scene.vp()
-        let count = screen.window.poll_window(PATIENCE_MS, mut events, mut screen.scene, ui.OutlineText {})
+        let patience = if screen.mouse.scrolls_at > 0 { SCROLL_PAUSE_MS } else { PATIENCE_MS }
+        let count = screen.window.poll_window(patience, mut events, mut screen.scene, ui.OutlineText {})
         // While somebody drags the edge, `ui` uses the new size at once and sends no event.
         if screen.scene.vp() != size { needs_picture = true }
         for i in 0..count {
             if screen.receive(events[i], editor, mut inputs) { needs_picture = true }
         }
+        let is_time = count == 0 || events[count - 1].t_ns >= screen.mouse.scrolls_at
+        if inputs.is_empty() && screen.mouse.scrolls_at > 0 && is_time { drag_held(mut screen, screen.mouse.scrolls_at, editor, mut inputs) }
     }
     inputs
 }
@@ -56,11 +59,20 @@ priv fn Screen.receive(
             true
         }
         .Wheel { dx, dy, precise, .. } => {
-            let .Some(window) = screen.window_under_mouse(editor) else { return false }
-            let zooms = ui.engine.mac_mods(event.mods).cmd
-            if turn_wheel_on_image(mut screen, editor, window, dx.to_f64(), dy.to_f64(), zooms, mut inputs) { return false }
-            add_movement(mut screen.scroll, window, dy.to_f64(), precise)
-            dy != 0.0
+            let .Some(window) = window_under_mouse(screen, editor) else { return false }
+            let mods = ui.engine.mac_mods(event.mods)
+            // With Shift, a wheel goes sideways. macOS does that for us.
+            let is_turned = mods.shift && dx == 0.0
+            let x = if is_turned { dy.to_f64() } else { dx.to_f64() }
+            let y = if is_turned { 0.0 } else { dy.to_f64() }
+            if turn_wheel_on_image(mut screen, editor, window, x, y, mods.cmd, mut inputs) { return false }
+            // Fingers never go exactly up or exactly to the side.
+            if x.abs() > y.abs() {
+                turn_wheel_sideways(mut screen, window, x, mut inputs)
+                return false
+            }
+            add_movement(mut screen.scroll, window, y, precise)
+            y != 0.0
         }
         .Resize { width, height } => {
             let nothing = ()
@@ -70,25 +82,21 @@ priv fn Screen.receive(
         .Tick { .. } => is_moving(screen.scroll)
         .Down { x, y } if ui.engine.button_from_mods(event.mods) == .Left => {
             screen.move_mouse(x, y)
-            let .Some(window) = screen.window_under_mouse(editor) else { return false }
             press(mut screen.mouse, x.to_f64(), y.to_f64(), event.t_ns)
-            if screen.contents_under_mouse(editor) is .Some(target) {
-                inputs.push(.OpenHelp { target })
-                return false
-            }
-            screen.add_mouse_input(.Press { clicks: screen.mouse.clicks }, window, editor, mut inputs)
+            press_left(mut screen, editor, ui.engine.mac_mods(event.mods).shift, mut inputs)
             false
         }
         .Move { x, y } => {
-            let takes_image = screen.mouse.is_pressed && drag_image(mut screen, editor, x.to_f64(), y.to_f64(), mut inputs)
+            let is_on_text = screen.mouse.held is .Text { .. }
+            let takes_image = is_on_text && drag_image(mut screen, editor, x.to_f64(), y.to_f64(), mut inputs)
             screen.move_mouse(x, y)
-            if takes_image { return false }
-            // Selecting goes on in the same window, also if the mouse has left it.
-            if screen.mouse.is_pressed { screen.add_mouse_input(.Drag, editor.windows[editor.active].id, editor, mut inputs) }
+            show_what_mouse_does(mut screen, editor)
+            if !takes_image { drag_held(mut screen, event.t_ns, editor, mut inputs) }
             false
         }
         .Up { .. } | .Cancel => {
-            screen.mouse.is_pressed = false
+            screen.mouse.held = .Nothing
+            screen.mouse.scrolls_at = 0
             false
         }
         // Other mouse buttons, and what belongs to buttons and menus, which we don't have yet.
@@ -105,27 +113,4 @@ priv fn Screen.pasted(screen: Screen) -> Vec<iv.Input> needs { ui.WindowHost } {
 priv fn Screen.move_mouse(mut screen: Screen, x: f32, y: f32) {
     screen.mouse.x = x.to_f64()
     screen.mouse.y = y.to_f64()
-}
-
-/// Nothing without the option `mouse`.
-priv fn Screen.window_under_mouse(screen: Screen, editor: iv.Editor) -> Option<u64> needs { ui.WindowHost } {
-    if !editor.options.mouse { return .None }
-    let .Some(picture) = screen.picture else { return .None }
-    window_under(screen.mouse, picture, look_of(screen, editor))
-}
-
-priv fn Screen.contents_under_mouse(screen: Screen, editor: iv.Editor) -> Option<str> needs { ui.WindowHost } {
-    let .Some(picture) = screen.picture else { return .None }
-    contents_under(screen.mouse, picture, look_of(screen, editor))
-}
-
-priv fn Screen.add_mouse_input(
-    screen: Screen, action: iv.MouseAction, window: u64, editor: iv.Editor, mut inputs: Vec<iv.Input>,
-) needs { ui.WindowHost } {
-    let .Some(picture) = screen.picture else { return }
-    let font = screen.font
-    let position = position_under(screen.mouse, window, picture, look_of(screen, editor), editor, {
-        text => measure(font, screen.window, text)
-    })
-    if position is .Some(at) { inputs.push(.Mouse { action, window, position: at }) }
 }

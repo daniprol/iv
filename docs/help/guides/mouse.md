@@ -1,4 +1,4 @@
-<!-- search: mouse, click, select, drag, wheel, suspend, ctrl-z, background, fg, shell, terminal -->
+<!-- search: mouse, click, select, drag, wheel, resize, border, scroll sideways, suspend, ctrl-z, background, fg, shell, terminal -->
 # Mouse and the shell
 
 Click, select and scroll with the mouse, and go back to the shell for a moment.
@@ -7,10 +7,17 @@ Click, select and scroll with the mouse, and go back to the shell for a moment.
 |:--|:--|
 | Click | Move the cursor, also to another window |
 | Click twice, three times | Select a word, a line |
-| Drag | Select text |
+| Drag | Select text. After two clicks, whole words |
+| Drag above or below the window | Select more than fits on the screen: the text follows |
+| `Shift` and a click | Select up to there |
+| `d`, `c` or `y` and a click | Delete, change or copy up to there |
+| Drag the line between two windows, or a status line | Change their size |
 | Turn the wheel | Scroll the window under the mouse |
+| `Shift` and the wheel, or two fingers | Scroll to the side, if long lines don't wrap |
 
-To let the terminal select text, hold `Shift` while you drag. In some terminals on macOS it is `Option` or `Fn`. If you always want that:
+Everything here has keys too, so you never need the mouse.
+
+To let the terminal select text, hold `Shift` while you drag. Such a terminal also keeps the other uses of `Shift` for itself. In some terminals on macOS it is `Option` or `Fn`. If you always want that:
 
 ```lua
 iv.opt.mouse = false

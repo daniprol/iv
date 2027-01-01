@@ -11,6 +11,12 @@ pub enum Input {
     Mouse { action: MouseAction, window: u64, position: u64 }
     /// The mouse wheel, or two fingers.
     Scroll { window: u64, rows: u64, direction: Scrolling }
+    /// The wheel to the side, or two fingers. Only does something if long lines don't wrap.
+    ScrollSideways { window: u64, columns: u64, direction: Sideways }
+    /// Somebody drags the line on the right of a window, or with `.Down`, its status line. `to` is a column or a row of the screen.
+    MoveBorder { window: u64, direction: Direction, to: u64 }
+    /// A click on the status line of a window.
+    GoToWindow { window: u64 }
     /// Somebody moves or zooms an image with the mouse. `x` and `y` are in pixels of the screen: how far, and where the mouse is.
     MoveImage { window: u64, x: f64, y: f64 }
     ZoomImage { window: u64, direction: Scrolling, x: f64, y: f64 }
@@ -23,6 +29,14 @@ pub enum Input {
 pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
     if input is .Scroll { window, rows, direction } {
         editor.scroll(window, rows, direction)
+        return
+    }
+    if input is .ScrollSideways { window, columns, direction } {
+        turn_wheel_sideways(mut editor, window, columns, direction)
+        return
+    }
+    if input is .MoveBorder { window, direction, to } {
+        editor.move_border(window, direction, to)
         return
     }
     if input is .MoveImage { window, x, y } {
@@ -79,7 +93,7 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.buffers[editor.current()].loading || editor.question is .Some(_) {
-        if !(input is .Mouse { .. } | .OpenHelp { .. }) { editor.waiting.push(move input) }
+        if !(input is .Mouse { .. } | .OpenHelp { .. } | .GoToWindow { .. }) { editor.waiting.push(move input) }
         return
     }
     if input is .Key { key } && press_on_card(mut editor, key) { return }
@@ -99,7 +113,11 @@ priv fn take_in(mut editor: Editor, move input: Input) needs { Plugins } {
         }
         .Mouse { action, window, position } => handle_mouse(mut editor, action, window, position)
         .OpenHelp { target } => if !target.is_empty() { editor.open_help(target) }
-        .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit => {}
+        .GoToWindow { window } => if editor.vim.mode != .CommandLine {
+            stop_command(mut editor)
+            editor.go_to_window(window)
+        }
+        .Scroll { .. } | .ScrollSideways { .. } | .MoveBorder { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit => {}
     }
     let typed = typed_character(editor, typed_key, revision)
     follow_snippet(mut editor)

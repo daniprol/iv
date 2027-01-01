@@ -125,21 +125,29 @@ priv fn show_lines_above(mut editor: Editor, count: Option<u64>) {
 }
 
 /// A direction along a line, for windows without wrapping.
-@derive(Copy)
-priv enum Sideways { Left, Right }
+@derive(Copy, Eq, Show)
+pub enum Sideways { Left, Right }
 
-/// `zh` and `zl`: one column or `count`. The cursor is pulled along.
-priv fn scroll_sideways(mut editor: Editor, columns: u64, direction: Sideways) {
+/// `zh` and `zl`.
+priv fn scroll_columns(mut editor: Editor, count: Option<u64>, direction: Sideways) {
+    scroll_sideways(mut editor, editor.windows[editor.active].id, count ?? 1, direction)
+}
+
+/// Some columns to the side. The cursor is pulled along.
+priv fn scroll_sideways(mut editor: Editor, window: u64, columns: u64, direction: Sideways) {
     if editor.options.vim.wrap { return }
-    let w = editor.active
-    let b = editor.current()
-    let ruler = active_ruler(editor)
-    let (x, width) = cursor_x(editor.buffers[b].text, editor.windows[w].selections.head(), ruler, vim.cells)
+    let .Some(w) = editor.window_index(window) else { return }
+    let .Some(b) = editor.index_of(editor.windows[w].buffer) else { return }
+    let text = editor.buffers[b].text
+    let ruler = editor.windows[w].ruler(editor.options, text, 1.0, vim.cells)
+    // The mode belongs to the active window.
+    let mode = if w == editor.active { editor.vim.mode } else { vim.Mode.Normal }
+    let (x, width) = cursor_x(text, editor.windows[w].selections.head(), ruler, vim.cells)
     let room = ruler.width.to_u64()
     let left = editor.windows[w].left
     // Not further than the line of the cursor goes, so that it can stay visible.
-    let line = editor.buffers[b].text.line_at(editor.windows[w].selections.head())
-    let (line_width, _) = cursor_x(editor.buffers[b].text, editor.buffers[b].text.line_end(line), ruler, vim.cells)
+    let line = text.line_at(editor.windows[w].selections.head())
+    let (line_width, _) = cursor_x(text, text.line_end(line), ruler, vim.cells)
     let last_left = std.u64.saturating_sub(line_width.to_u64(), 1)
     let new_left = match direction {
         .Left => std.u64.saturating_sub(left, columns)
@@ -152,14 +160,44 @@ priv fn scroll_sideways(mut editor: Editor, columns: u64, direction: Sideways) {
     let wanted = std.num.max(std.num.min(x.to_u64(), last), first)
     if wanted == x.to_u64() { return }
     let start = vim.RowStart { at: 0, line_x: 0.0 }
-    let shown = ruler.line(editor.buffers[b].text, line)
+    let shown = ruler.line(text, line)
     let at = ruler.byte_at(shown, start, shown.content.len(), wanted.to_f64(), vim.cells)
-    editor.windows[w].move_cursor(editor.buffers[b].text, editor.buffers[b].text.line_start(line) + at, editor.vim.mode)
+    editor.windows[w].move_cursor(text, text.line_start(line) + at, mode)
+}
+
+/// The wheel to the side. If the line of the cursor is too short to go further, the cursor goes to the longest line that
+/// is visible. Otherwise nothing would happen on an empty line, and nobody could see why.
+priv fn turn_wheel_sideways(mut editor: Editor, window: u64, columns: u64, direction: Sideways) {
+    let .Some(w) = editor.window_index(window) else { return }
+    let before = editor.windows[w].left
+    scroll_sideways(mut editor, window, columns, direction)
+    let may_move = !editor.options.vim.wrap && (w != editor.active || editor.vim.mode == .Normal)
+    if direction == .Left || editor.windows[w].left != before || !may_move { return }
+    let .Some(b) = editor.index_of(editor.windows[w].buffer) else { return }
+    let text = editor.buffers[b].text
+    let longest = longest_visible_line(editor.windows[w], text)
+    if longest == text.line_at(editor.windows[w].selections.head()) { return }
+    editor.windows[w].move_cursor(text, text.line_start(longest), .Normal)
+    scroll_sideways(mut editor, window, columns, direction)
+}
+
+/// The one with the most bytes. That is close enough to the widest.
+priv fn longest_visible_line(window: Window, text: edit.Text) -> u64 {
+    let longest = window.top_line
+    let length: u64 = 0
+    for line in window.top_line..std.num.min(window.top_line + window.rows, vim.shown_lines(text)) {
+        let here = text.line_end(line) - text.line_start(line)
+        if here > length {
+            length = here
+            longest = line
+        }
+    }
+    longest
 }
 
 /// `zH` and `zL`.
 priv fn scroll_half_sideways(mut editor: Editor, direction: Sideways) {
-    scroll_sideways(mut editor, std.num.max(active_ruler(editor).width.to_u64() / 2, 1), direction)
+    scroll_sideways(mut editor, editor.windows[editor.active].id, std.num.max(active_ruler(editor).width.to_u64() / 2, 1), direction)
 }
 
 /// `zs` and `ze`: the cursor is at the left or at the right edge.
@@ -180,7 +218,7 @@ priv fn active_ruler(editor: Editor) -> vim.Ruler {
 }
 
 /// The top at which the last row of the text is at the bottom of the window.
-priv fn Window.last_full_top(window: Window, text: edit.Text, mut ruler: vim.Ruler) -> TextRow {
+pub fn Window.last_full_top(window: Window, text: edit.Text, mut ruler: vim.Ruler) -> TextRow {
     let line = ruler.folds.shown(vim.shown_lines(text) - 1)
     let row = window.row_starts(text, line, mut ruler, vim.cells).len() - 1
     window.rows_up(text, TextRow { line, row }, std.u64.saturating_sub(window.rows, 1), mut ruler, vim.cells)

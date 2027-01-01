@@ -148,22 +148,72 @@ priv fn Layout.has_neighbours(layout: Layout, window: u64, direction: Direction)
     own == direction || part.layout.has_neighbours(window, direction)
 }
 
-/// Changes one size. The next ones change the other way, and then those before it. Each keeps at least 2, which is
-/// one row of text and the status line.
+/// Moves the border after a window: the line on its right, or with `.Down`, its status line. `to` is the column or the
+/// row of the screen where the border should be. It stops before a window on the other side gets too small.
+/// `room` is where the layout is. Its window means nothing.
+pub fn Layout.with_border_at(layout: Layout, window: u64, direction: Direction, to: u64, room: Place) -> Layout {
+    let .Group { direction: own, parts } = layout else { return layout.clone() }
+    let .Some(index) = parts.find_index { part => part.layout.windows().contains(window) } else { return layout.clone() }
+    let now = sizes(parts, size_for_parts(layout, room))
+    let before: u64 = 0
+    for i in 0..index { before += now[i] }
+    let new_parts = parts.map { part => part.clone() }
+    let inner = match own {
+        .Right => Place { column: room.column + before + index, columns: now[index], ..room }
+        .Down => Place { row: room.row + before, rows: now[index], ..room }
+    }
+    if own != direction || new_parts[index].layout.has_border_after(window, direction) {
+        new_parts[index].layout = new_parts[index].layout.with_border_at(window, direction, to, inner)
+        return .Group { direction: own, parts: new_parts }
+    }
+    let most = now[index]
+    for i in index + 1..now.len() { most += std.u64.saturating_sub(now[i], SMALLEST) }
+    // The status line is the last row of its window, and the line on the right comes after the last column.
+    let size = match direction {
+        .Right => std.u64.saturating_sub(to, inner.column)
+        .Down => std.u64.saturating_sub(to + 1, inner.row)
+    }
+    if index + 1 == parts.len() { return layout.clone() }
+    let new_sizes = with_one_size(now, index, std.num.min(size, most))
+    for i in 0..new_parts.len() { new_parts[i].share = std.num.max(new_sizes[i], 1) }
+    .Group { direction: own, parts: new_parts }
+}
+
+/// Whether there is another window in this layout on the right of this one, or below it.
+pub fn Layout.has_border_after(layout: Layout, window: u64, direction: Direction) -> bool {
+    let .Group { direction: own, parts } = layout else { return false }
+    let .Some(index) = parts.find_index { part => part.layout.windows().contains(window) } else { return false }
+    own == direction && index + 1 < parts.len() || parts[index].layout.has_border_after(window, direction)
+}
+
+/// What the parts of a group share: the columns without the lines between them, or the rows.
+priv fn size_for_parts(layout: Layout, room: Place) -> u64 {
+    match layout {
+        .Window { .. } => 0
+        .Group { direction: .Right, parts } => std.u64.saturating_sub(room.columns, parts.len() - 1)
+        .Group { direction: .Down, .. } => room.rows
+    }
+}
+
+/// A window keeps at least this many columns and rows: one row of text and the status line.
+priv const SMALLEST: u64 = 2
+
+/// Changes one size. The next ones change the other way, and then those before it. Each keeps its `SMALLEST`
+/// size.
 priv fn with_one_size(sizes: Vec<u64>, index: u64, size: u64) -> Vec<u64> {
     let new = sizes.clone()
     let order: Vec<u64> = []
     for i in index + 1..sizes.len() { order.push(i) }
     for i in 0..index { order.push(index - 1 - i) }
     if size <= sizes[index] {
-        let smaller = std.num.min(std.num.max(size, 2), sizes[index])
+        let smaller = std.num.min(std.num.max(size, SMALLEST), sizes[index])
         new[order[0]] += sizes[index] - smaller
         new[index] = smaller
         return new
     }
     let wanted = size - sizes[index]
     for i in order {
-        let given = std.num.min(wanted, std.u64.saturating_sub(sizes[i], 2))
+        let given = std.num.min(wanted, std.u64.saturating_sub(sizes[i], SMALLEST))
         new[i] -= given
         new[index] += given
         wanted -= given
