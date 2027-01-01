@@ -44,10 +44,14 @@ A box has a frame with round corners, one empty column left and right inside, an
 of what people are reading. Close to the cursor it goes below it, or above it if there isn't enough room. In a window too small for it, it takes
 what is there, and cuts texts with `…`. Every box goes away with Escape.
 
+Two boxes that belong together share the line between them: `shares` in `BoxPicture`. In a list of files, folders are `.Comment`, so that the names stand out.
+An empty list says why it is empty: `Nothing matches.`
+
 ## Messages
 
 - A message is one sentence in the last line. It goes away with the next one.
-- An error has the tone `.Problem`. Everything else is plain.
+- What went wrong has the tone `.Problem`: call `editor.show_problem`. Everything else is plain.
+- At the right of the last line, in `.Comment`: keys that wait for more, such as `2d`, or how many lines are selected.
 - If it doesn't fit in one line, it opens in a box above the status line, and the last line stays empty.
 - Something that happened as asked needs no message, except when people can't see it, such as `:w`.
 

@@ -1,0 +1,127 @@
+/// Macros: `q` records keys into a register, and `@` plays them again.
+///
+/// Played keys go the same way as typed ones, through the keymaps too. So they wait here, and whoever runs Vim takes
+/// them one by one with `next_key`.
+namespace vim
+
+/// Stands before a key without a character of its own in the text of a register, such as `<Left>`.
+priv const KEY_MARK: str = "\u{80}"
+
+/// Keys that wait to be played.
+priv struct Playing {
+    keys: Vec<Key>
+    at: u64 = 0
+    /// How often they are played after this time.
+    times_left: u64
+}
+
+/// Takes note of a key that somebody has typed. Whoever runs Vim calls this, because keymaps come after it.
+pub fn State.record(mut state: State, key: Key) {
+    if state.recording is .Some(_) { state.recorded.push(key.clone()) }
+}
+
+/// Whether keys of a macro are left to play.
+pub fn State.is_playing(state: State) -> bool { !state.playing.is_empty() }
+
+/// The next key of a macro. Press it, and ask again.
+pub fn State.next_key(mut state: State) -> Option<Key> {
+    while !state.playing.is_empty() {
+        let last = state.playing.len() - 1
+        let Playing { keys, at, times_left } = state.playing[last]
+        if at < keys.len() {
+            let key = keys[at].clone()
+            state.playing[last].at = at + 1
+            return .Some(key)
+        }
+        if times_left == 0 {
+            state.playing.truncate(last)
+        } else {
+            state.playing[last] = Playing { keys: keys.clone(), times_left: times_left - 1 }
+        }
+    }
+    .None
+}
+
+/// Forgets the keys that are left, because one of them failed or somebody has pressed `Ctrl-C`.
+pub fn State.stop_playing(mut state: State) { state.playing = [] }
+
+/// `q` and the name of a register.
+priv fn start_recording(mut state: State, register: str) -> Outcome {
+    let byte = register.byte(0)
+    if register.len() > 1 || !(std.text.is_ascii_alpha(byte) || byte >= '0' && byte <= '9' || byte == '"') { return .Failed }
+    state.recording = .Some(register.clone())
+    state.recorded = []
+    .Done
+}
+
+/// The second `q`.
+priv fn stop_recording(mut state: State) {
+    let register = std.mem.take(mut state.recording) ?? { return }
+    // The last key is the `q` that ends it.
+    state.recorded.truncate(std.u64.saturating_sub(state.recorded.len(), 1))
+    store_recorded(mut state.registers, register, text_of_keys(state.recorded))
+}
+
+/// `@`
+priv fn play_register(mut state: State, command: Command) -> Outcome {
+    let name = if command.character != "@" { command.character.clone() } else { state.last_played.clone() ?? { return .Failed } }
+    let count = command.count ?? 1
+    if name == ":" {
+        let .Some(line) = state.last_command else { return .Failed }
+        state.last_played = .Some(name)
+        return .Run { command: line.clone() }
+    }
+    let register = state.registers.get(name) ?? { return .Failed }
+    state.last_played = .Some(name)
+    let text = std.text.join(register.texts, "\n")
+    // Whole lines all have a newline, the last one too.
+    let keys = keys_of_text(if register.shape == .Lines { "$text\n" } else { text })
+    if !keys.is_empty() { state.playing.push(Playing { keys, times_left: count - 1 }) }
+    .Done
+}
+
+/// How a register holds keys. Escape and keys with Ctrl are the characters that terminals send for them.
+priv fn text_of_keys(keys: Vec<Key>) -> str {
+    let text = ""
+    for key in keys {
+        // Backspace has a character too, but a register with `Ctrl-H` in it means that.
+        let character: Option<str> = if key.name == "Backspace" { .None } else { control_character(key) }
+        text.push(character ?? "$KEY_MARK${key.written()}")
+    }
+    text
+}
+
+priv fn keys_of_text(text: str) -> Vec<Key> {
+    let all: Vec<Key> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let next = at + std.text.decode_char(text, at).len
+        let character = text[at..next]
+        if character == KEY_MARK && key_in_brackets(text, next) is .Some(found) {
+            all.push(found.key.clone())
+            next = found.end
+        } else {
+            all.push(key_of_character(character))
+        }
+        at = next
+    }
+    all
+}
+
+priv fn key_of_character(character: str) -> Key {
+    let byte = character.byte(0)
+    match byte {
+        '\x1b' => Key.new("Escape")
+        '\r' => Key.new("Enter")
+        '\t' => Key.new("Tab")
+        _ if byte < ' ' => Key { name: std.text.from_scalar(byte.to_u32() + 96), ctrl: true }
+        _ => Key.new(character.clone())
+    }
+}
+
+/// It also works while something is selected.
+priv fn macro_word() -> Word {
+    Word { takes: .Character, ..action("@", "Plays the keys in a register. `@@` does that again, and `@:` the last command.", Action {
+        once: true, run: { mut state, mut _buffer, command => play_register(mut state, command) }
+    }) }
+}

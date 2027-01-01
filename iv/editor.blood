@@ -23,8 +23,14 @@ pub struct Editor {
     /// Commands that plugins have added.
     pub plugin_commands: Vec<PluginCommand> = []
     pub keymaps: Keymaps = Keymaps {}
+    /// iv has a window of its own, and not one of a terminal. Whoever runs the editor sets it at the start.
+    pub is_desktop: bool = false
+    /// By how many points the letters are larger than `guifont` says. Only the desktop can do that.
+    pub zoom: i64 = 0
     /// Shown in the last line until the next key.
     pub message: str = ""
+    /// The last message that said what went wrong: see `has_problem`.
+    priv problem: str = ""
     /// The messages before that, for `:messages`.
     pub old_messages: Vec<str> = []
     /// The list to choose a file or something else from, if it is open.
@@ -115,11 +121,17 @@ pub fn Editor.open_empty(mut editor: Editor) {
     show_buffer(mut editor, id)
 }
 
-/// Shows an open buffer in the active window, from its start.
+/// Shows an open buffer in the active window, from its start. `Ctrl-O` comes back.
 priv fn show_buffer(mut editor: Editor, buffer: u64) {
     remember_file(mut editor, buffer)
+    let Window { id, buffer: old, selections, .. } = editor.windows[editor.active]
+    if old == buffer { return }
+    editor.vim.add_jump(id, mut editor.buffers[editor.current()], selections.head())
+    change_buffer(mut editor, buffer)
+}
+
+priv fn change_buffer(mut editor: Editor, buffer: u64) {
     let Window { id, columns, rows, .. } = editor.windows[editor.active]
-    if editor.windows[editor.active].buffer == buffer { return }
     editor.is_untouched = false
     editor.windows[editor.active] = Window { columns, rows, ..Window.new(id, buffer) }
     close_unused_buffers(mut editor)
@@ -136,7 +148,8 @@ priv fn remember_file(mut editor: Editor, buffer: u64) {
 
 priv const MOST_RECENT_FILES: u64 = 200
 
-/// Closes buffers that no window shows and that hold nothing that could get lost.
+/// Closes buffers that no window shows and that nobody can come back to. Files stay open, with their undo steps and
+/// marks, for `Ctrl-O`.
 priv fn close_unused_buffers(mut editor: Editor) {
     let shown = editor.windows.map { window => window.buffer }
     let unused = editor.buffers.filter { buffer => !is_needed(buffer, shown) }.map { buffer => buffer.id }
@@ -153,7 +166,7 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
 }
 
 priv fn is_needed(buffer: edit.Buffer, shown: Vec<u64>) -> bool {
-    shown.contains(buffer.id) || buffer.is_changed() || buffer.saving_revision is .Some(_)
+    shown.contains(buffer.id) || buffer.path is .Some(_) || buffer.is_changed() || buffer.saving_revision is .Some(_)
 }
 
 /// Where a buffer is in `editor.buffers`, if it is still open.
