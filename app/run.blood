@@ -6,7 +6,8 @@ priv const FIRST_PICTURE_MS: u64 = 5
 
 /// Runs the editor until somebody quits. Answers the exit code.
 priv fn run(path: Option<str>) -> u8 needs {
-    std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.ProcSys
+    std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, iv.Plugins
 } {
     let screen = term.open()
@@ -16,10 +17,16 @@ priv fn run(path: Option<str>) -> u8 needs {
     defer std.sync.Channel.release(to_workers)
     let from_workers = std.sync.Channel.unbounded<iv.Reply>()
     defer std.sync.Channel.release(from_workers)
+    // When the window of the terminal is closed, the system sends this signal, and would end iv at once. We have
+    // to hold it before other threads start. Then `screen` says that it isn't open any more, and iv ends as
+    // always. If this fails, a closed window is like a crash.
+    let hangup = try std.sys.Signals.open([.Hup])
+    defer if move hangup is .Ok(watcher) { std.sys.SignalWatcher.close(move watcher) ?? () }
     let waker = screen.waker()
+    let recovery_folder = std.sys.state_dir().map { move folder => "$folder/iv/recovery" }
     // The scope ends when the worker has done everything, so what we asked it to save is saved.
     scope {
-        let working = fork { workers.work(to_workers, from_workers, { => let _ = waker.wake() }) }
+        let working = fork { workers.work(to_workers, from_workers, recovery_folder, { => let _ = waker.wake() }) }
         edit_until_quit(path, mut screen, to_workers, from_workers)
         std.sync.Channel.close(to_workers)
         std.tasks.Task.join_ok(move working)
@@ -36,7 +43,10 @@ priv fn edit_until_quit(
 } {
     let editor = iv.Editor.new()
     screen.measure(mut editor)
-    if path is .Some(file) { editor.open(file) }
+    match path {
+        .Some(file) => editor.open(file)
+        .None => editor.requests.push(.FindLostText { buffer: editor.buffers[0].id })
+    }
     // The worker reads the file while the settings run.
     workers.submit(mut editor.requests, to_workers)
     let engine = script.Engine.new()
@@ -47,7 +57,7 @@ priv fn edit_until_quit(
     while screen.is_open() {
         while workers.next_reply(from_workers) is .Some(reply) { editor.receive(reply) }
         finish_changes(mut engine, mut editor, to_workers)
-        if editor.quitting == .Now { return }
+        if editor.quitting == .Now { break }
         if editor.pausing {
             editor.pausing = false
             pause()
@@ -60,6 +70,9 @@ priv fn edit_until_quit(
             if editor.quitting == .Now { break }
         }
     }
+    // Also when the terminal was closed: then the workers keep what isn't saved.
+    editor.end()
+    workers.submit(mut editor.requests, to_workers)
 }
 
 /// Runs what the last keys and replies have caused, and passes on what the editor asks for.

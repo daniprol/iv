@@ -1,4 +1,4 @@
-<!-- search: w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload -->
+<!-- search: w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload, recover, crash, swap, swapfile, autosave -->
 # Opening and saving files
 
 iv saves a file the way it found it, and never replaces something that you haven't seen.
@@ -12,6 +12,8 @@ iv saves a file the way it found it, and never replaces something that you haven
 | `:e` | Loads the file of this window again, if you have changed nothing |
 | `:e!` | Loads it again, and throws away what you haven't saved. Undo brings it back |
 | `:wq` | Saves and quits |
+| `:recover` | Brings back what you hadn't saved when iv crashed |
+| `:recover!` | Deletes it instead |
 
 ## When another program changes the file
 
@@ -37,3 +39,11 @@ iv shows the first lines at once and loads the rest. What you type in the meanti
 ## If the power goes while you save
 
 Then you have the old file or the new one, and never half of one. iv writes a new file next to the old one, waits until it is on the disk, and then gives it the old name. Permissions stay, and a link still leads to the file.
+
+## If iv or the computer crashes
+
+Open the file again. iv says that there is a lost text, and `:recover` brings it back. All but the last two seconds is there. The file itself hasn't changed, and undo goes back to it. Save with `:w` if you want to keep the lost text. A text that never had a name comes back when you start `iv` without a file.
+
+The same happens when you close the window of the terminal, or when your connection to another computer breaks. Then nothing is missing.
+
+For this, iv keeps what you type in `~/.local/state/iv/recovery`, or in `$XDG_STATE_HOME/iv/recovery`. Only you can read it. iv deletes it when you save the file or quit.

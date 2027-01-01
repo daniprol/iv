@@ -41,6 +41,10 @@ pub struct Editor {
     priv waiting: Vec<Input> = []
     /// Buffers that are loading, but already had a text from their file.
     priv reloading: Vec<u64> = []
+    /// For `:recover`.
+    priv lost_texts: Vec<LostText> = []
+    /// Buffers with edits that the workers know of, and plugins don't yet.
+    priv edited: Vec<u64> = []
     priv next_buffer: u64 = 2
     priv next_job: u64 = 1
 }
@@ -160,10 +164,11 @@ priv fn move_other_windows(mut editor: Editor, edits_before: u64) {
 /// Tells workers and plugins what has changed. Call it after everything that can change a text.
 pub fn Editor.announce_edits(mut editor: Editor) needs { Plugins } {
     end_steps(mut editor)
-    let changed = send_edits(mut editor)
-    for buffer in changed { Plugins.on_edit(mut editor, buffer) }
+    send_edits(mut editor)
+    for buffer in std.mem.take(mut editor.edited) { Plugins.on_edit(mut editor, buffer) }
     // Plugins may have changed something too. They aren't asked again, since that might never end.
-    let _ = send_edits(mut editor)
+    send_edits(mut editor)
+    editor.edited.clear()
 }
 
 /// What keys and scripts have changed until now is one step of undo, unless somebody is still typing.
@@ -172,9 +177,8 @@ priv fn end_steps(mut editor: Editor) {
     for buffer in mut editor.buffers { buffer.end_step() }
 }
 
-/// Makes requests of all new edits. Answers the buffers that had some.
-priv fn send_edits(mut editor: Editor) -> Vec<u64> {
-    let changed: Vec<u64> = []
+/// Makes requests of all new edits, and remembers which buffers had some.
+priv fn send_edits(mut editor: Editor) {
     for i in 0..editor.buffers.len() {
         let edits = std.mem.take(mut editor.buffers[i].new_edits)
         if edits.is_empty() { continue }
@@ -184,7 +188,6 @@ priv fn send_edits(mut editor: Editor) -> Vec<u64> {
             revision += 1
             editor.requests.push(.Edited { buffer, revision, edit })
         }
-        changed.push(buffer)
+        if !editor.edited.contains(buffer) { editor.edited.push(buffer) }
     }
-    changed
 }
