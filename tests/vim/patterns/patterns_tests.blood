@@ -1,0 +1,103 @@
+/// Looks for the pattern of every case, and compares with what Neovim found.
+namespace pattern_cases
+
+/// One line of a file in `expected`. `judge.lua` writes them.
+@derive(std.Json)
+priv struct Case {
+    text: str = ""
+    /// Options, as in `:set`.
+    set: str = ""
+    /// Where the cursor, the marks and the selection are.
+    around: str = ""
+    pattern: str
+    /// Each match with its groups, such as `0-3 \1=0-2`. Nothing if the pattern is wrong.
+    matches: Option<Vec<str>>
+}
+
+test "iv finds the same as Neovim" {
+    provide { std.sys.Host } {
+        let failed: Vec<str> = []
+        let count: u64 = 0
+        for file in std.sys.Fs.list("tests/vim/patterns/expected")? {
+            for line in std.sys.Fs.read_text("tests/vim/patterns/expected/${file.name}")?.lines() {
+                let case: Case = std.json.decode(line)?
+                count += 1
+                let problem = check_case(case)
+                if !problem.is_empty() { failed.push("${file.name}: $problem") }
+            }
+        }
+        for problem in failed { std.sys.Stdio.eprintln(problem) }
+        std.sys.Stdio.eprintln("${count - failed.len()} of $count patterns find the same")
+        assert failed.len() == 0
+    }
+}
+
+/// What is different, or an empty text.
+priv fn check_case(case: Case) -> str {
+    // A text with a newline at the end has the same matches.
+    let wanted = case.matches.clone()
+    for ending in ["", "\n"] {
+        // Without an ending, the last line would have to have something in it.
+        if ending.is_empty() && case.text.ends_with("\n") { continue }
+        let got = matches(case, "${case.text}$ending")
+        if got == wanted { continue }
+        return "${case.pattern}   on ${std.text.fmt_quoted("${case.text}$ending")} ${case.set} ${case.around}\n  Neovim  ${shown(wanted)}\n  iv      ${shown(got)}"
+    }
+    ""
+}
+
+priv fn shown(matches: Option<Vec<str>>) -> str { if matches is .Some(all) { std.text.join(all, " | ") } else { "a problem" } }
+
+/// All matches in all lines, or nothing if the pattern is wrong.
+priv fn matches(case: Case, content: str) -> Option<Vec<str>> {
+    let text = edit.Text.from_str(content)
+    let words = case.set.split(" ")
+    let options = patterns.Options {
+        ignorecase: words.contains("ignorecase"), smartcase: words.contains("smartcase")
+        last_replacement: value(case.around, "replacement") ?? ""
+    }
+    let .Ok(compiled) = try patterns.Pattern.new(case.pattern, options) else { return .None }
+    let around = around(case, text)
+    let all: Vec<str> = []
+    // After a newline at the end, there is no line any more for Vim.
+    let lines = if text.ends_with_newline() { text.line_count() - 1 } else { text.line_count() }
+    for line in 0..lines {
+        for found in compiled.in_line(text, line, around) { all.push(describe(found, case.text.len())) }
+    }
+    .Some(all)
+}
+
+/// In the same words as `judge.lua`. It knows nothing of a newline after the `size` bytes of the text.
+priv fn describe(found: patterns.Found, size: u64) -> str {
+    let all = "${std.num.min(found.start, size)}-${std.num.min(found.end, size)}"
+    for i in 0..found.groups.len() {
+        if found.groups[i] is .Some(group) { all.push(" \\${i + 1}=${std.num.min(group.0, size)}-${std.num.min(group.1, size)}") }
+    }
+    all
+}
+
+/// Reads `cursor=3 a=5 v=2-7`.
+priv fn around(case: Case, text: edit.Text) -> patterns.Around {
+    let around = patterns.Around { tabstop: std.num.parse_u64(value(case.set, "tabstop") ?? "8") ?? 8 }
+    for word in case.around.split(" ") {
+        let parts = word.split("=")
+        if parts.len() < 2 { continue }
+        let places = parts[1].split("-").map { place => std.num.parse_u64(place) ?? 0 }
+        match parts[0] {
+            "cursor" => around.cursor = places[0]
+            "v" => around.selected = [patterns.Selected { start: places[0], end: places[1] }]
+            "V" => around.selected = [patterns.Selected {
+                start: text.line_start(text.line_at(places[0])), end: text.line_start(text.line_at(places[1] - 1) + 1)
+            }]
+            "replacement" => {}
+            name => around.marks.push((name.clone(), places[0]))
+        }
+    }
+    around
+}
+
+/// What comes after `name=`.
+priv fn value(words: str, name: str) -> Option<str> {
+    for word in words.split(" ") { if word.starts_with("$name=") { return .Some(word[name.len() + 1..word.len()].clone()) } }
+    .None
+}

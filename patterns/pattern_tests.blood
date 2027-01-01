@@ -1,0 +1,112 @@
+/// The tests in tests/vim/patterns compare with Neovim what a pattern matches. Here is the rest.
+namespace patterns
+
+test "a search starts where it should, and sees what is before" {
+    // pattern, from, limit, and where the match is
+    let cases: Vec<(str, u64, u64, Option<(u64, u64)>)> = [
+        ("foo", 0, 99, .Some((0, 3)))
+        ("foo", 1, 99, .Some((8, 11)))
+        ("foo", 1, 9, .Some((8, 11)))
+        ("foo", 1, 8, .None)
+        ("^foo", 1, 99, .Some((8, 11)))
+        ("\\<bar", 4, 99, .Some((4, 7)))
+        ("\\<ar", 5, 99, .None)
+        ("\\(foo \\)\\@<=bar", 4, 99, .Some((4, 7)))
+        // The place where the pattern begins counts, and not the one where the match does.
+        ("foo \\zsbar", 1, 99, .Some((12, 15)))
+        ("foo \\zsbar", 0, 1, .Some((4, 7)))
+        ("foo \\zsbar", 4, 8, .None)
+        ("$", 0, 99, .Some((7, 7)))
+        ("x*", 15, 99, .Some((15, 15)))
+        ("x*", 16, 99, .None)
+        ("\\n", 8, 99, .Some((15, 15)))
+        ("foo", 100, 200, .None)
+        ("\\zefoo\\zs", 0, 99, .Some((3, 3)))
+    ]
+    let text = edit.Text.from_str("foo bar\nfoo bar")
+    for (written, from, limit, wanted) in cases {
+        let found = Pattern.new(written, Options {})?.next(text, from, limit, Around {})
+        let place: Option<(u64, u64)> = if found is .Some(match_) { .Some((match_.start, match_.end)) } else { .None }
+        assert (written.clone(), place) == (written.clone(), wanted)
+    }
+}
+
+test "the empty line after the last newline has no matches, as in Vim" {
+    let text = edit.Text.from_str("a\n")
+    assert Pattern.new("^", Options {})?.next(text, 1, 99, Around {}) == .None
+    assert Pattern.new("^", Options {})?.in_line(text, 1, Around {}).is_empty()
+    assert Pattern.new("^", Options {})?.in_line(edit.Text.from_str(""), 0, Around {}).len() == 1
+}
+
+test "groups say where they are" {
+    let found = Pattern.new("\\(b\\)\\(x\\)\\=\\(c\\)", Options {})?.in_line(edit.Text.from_str("a\nabc"), 1, Around {})
+    assert found.len() == 1
+    assert found[0].groups.len() == 9
+    assert found[0].groups[0] == .Some((3, 4))
+    assert found[0].groups[1] == .None
+    assert found[0].groups[2] == .Some((4, 5))
+}
+
+test "a wrong pattern says what is wrong" {
+    let cases: Vec<(str, str)> = [
+        ("\\(a", "`\\(` is never closed.")
+        ("\\v%(a", "`%(` is never closed.")
+        ("a\\)", "`\\)` closes nothing. To find a bracket, write `)`.")
+        ("\\va)", "`)` closes nothing. To find a bracket, write `\\)`.")
+        ("\\+a", "`\\+` has nothing before it that it could repeat.")
+        ("a*\\{2}", "`*\\{` repeats something twice. Put the first part in `\\%(` and `\\)`.")
+        ("a\\{x}", "After `\\{` come one or two numbers and a `}`, as in `\\{2}`, `\\{2,}` or `\\{2,5}`.")
+        ("\\(a\\)\\2", "`\\2` stands for group 2, and there is none before it.")
+        ("[z-a]", "`z-a` is the wrong way around.")
+        ("\\z(a\\)", "`\\z(` and `\\z1` are only for syntax files.")
+        ("~", "`~` stands for the last replacement, and there is none yet.")
+        ("\\(a\\)\\{99999999}", "The pattern is too large. A large number in `\\{}` after a group can be the reason.")
+        ("\\%(\\)\\{99999999999}\\+a", "`\\{99999999999}\\+` repeats something twice. Put the first part in `\\%(` and `\\)`.")
+        ("\\%(".repeat(60), "There are more than 50 brackets inside each other.")
+        ("\\%U110000", "There is no character with the number 110000.")
+    ]
+    for (written, wanted) in cases {
+        let message = try { Pattern.new(written, Options {})?; "no problem" } catch { Problem { message } => message }
+        assert message == wanted
+    }
+}
+
+test "a pattern knows whether it can look at the next line" {
+    for written in ["\\n", "a\\_s*", "\\_.", "[a\\n]", "\\(a\\nb\\)\\@=", "\\_[^a]"] {
+        assert Pattern.new(written, Options {})?.can_cross_lines()
+    }
+    for written in ["a", ".*", "[^a]", "^\\s$", "\\S", "[[:space:]]", "\\%^a\\%$"] {
+        assert !Pattern.new(written, Options {})?.can_cross_lines()
+    }
+}
+
+test "a block selection has a part in each line" {
+    let text = edit.Text.from_str("abcd\nabcd\nabcd")
+    let around = Around { selected: [Selected { start: 1, end: 3 }, Selected { start: 6, end: 8 }] }
+    let compiled = Pattern.new("\\%V.*\\%V.", Options {})?
+    assert compiled.in_line(text, 0, around)[0].end == 3
+    assert compiled.in_line(text, 1, around)[0].start == 6
+    assert compiled.in_line(text, 2, around).is_empty()
+}
+
+test "a search finds matches that lie across two chunks" {
+    // So that each of them is cut somewhere, and the last one comes after many chunks.
+    for padding in [10u64, FIRST_CHUNK - 3, FIRST_CHUNK * 3 - 2, USUAL_CHUNK * 2 - 1, 400_000] {
+        let text = edit.Text.from_str("${"some text\n".repeat(padding / 10)}${".".repeat(padding % 10)}needle e\u{301}\nafter")
+        let start = padding
+        for (written, end) in [("needle", 6u64), ("n\\w*", 6), ("needle.*", 10), ("\\cNEEDLE", 6), ("needle\\_.*", 16), ("needle e\u{301}$", 10)] {
+            let found = Pattern.new(written, Options {})?.next(text, 0, text.len(), Around {})
+            let place: Option<(u64, u64)> = if found is .Some(match_) { .Some((match_.start, match_.end)) } else { .None }
+            assert (written.clone(), place) == (written.clone(), .Some((start, start + end)))
+        }
+    }
+}
+
+test "patterns that could take years come to an end" {
+    let row = edit.Text.from_str("a".repeat(20_000))
+    for written in ["\\(a*\\)*b", "\\(a*\\)*\\1b", "\\(a\\|aa\\)*\\1b", "a*a*a*a*b", "\\(\\(a*\\)*b\\)\\@=", "\\(\\(a*\\)*b\\)\\@<=$", "\\(a\\{-}\\)*\\1b"
+        "\\%(\\)\\{99999999999}b", "\\%(\\%(a\\{9999999999999}\\)\\{9999}\\)\\@<=b", "a\\{9000}b", "\\(ba\\{9000}\\)\\@<="
+    ] {
+        assert Pattern.new(written, Options {})?.next(row, 0, row.len(), Around {}) == .None
+    }
+}

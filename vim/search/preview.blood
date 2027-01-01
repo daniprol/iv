@@ -1,0 +1,67 @@
+/// Shows where a pattern leads while somebody still types it (the option `incsearch`).
+namespace vim
+
+/// How far the cursor looks for a match at each key. In a huge file, only Enter looks through all of it.
+priv const PREVIEW_BYTES: u64 = 8_000_000
+
+/// Moves the cursor to the match that Enter would go to.
+priv fn show_first_match(mut state: State, buffer: edit.Buffer) {
+    state.command_line.search_from = .None
+    show_match(mut state, buffer, 1)
+}
+
+/// `Ctrl-G` and `Ctrl-T`: goes to the next match or the one before, and leaves the pattern as it is.
+priv fn show_next_match(mut state: State, buffer: edit.Buffer, forward: bool) -> Outcome {
+    let (start, _) = state.search.found ?? { return .Failed }
+    let step = typed_step(state) ?? { return .Failed }
+    let goes_on = forward == (state.command_line.kind == .Search)
+    let text = buffer.text
+    if goes_on {
+        state.command_line.search_from = .Some(start)
+    } else {
+        // One step back is two back and one forward.
+        let back = Look { pattern: step.pattern.clone(), around: patterns.Around {}, backward: !step.backward, wraps: step.wraps, most: PREVIEW_BYTES }
+        let before = find_nth(text, back, start, 2) ?? { return .Failed }
+        state.command_line.search_from = .Some(before.start)
+    }
+    show_match(mut state, buffer, 1)
+    .Failed
+}
+
+/// `Ctrl-L`: adds the next character of the match to the pattern.
+priv fn add_from_match(mut state: State, buffer: edit.Buffer) -> Outcome {
+    let (_, end) = state.search.found ?? { return .Done }
+    if is_line_end(buffer.text, end) { return .Done }
+    let character = buffer.text.slice(end, buffer.text.next(end))
+    type_in_line(mut state.command_line, literal(character, state.command_line.kind == .SearchBack))
+    .Done
+}
+
+priv fn show_match(mut state: State, buffer: edit.Buffer, count: u64) {
+    // Keys of `.` and of macros don't need to show anything on their way.
+    let line = state.command_line.kind
+    if line == .Command || state.repeat.is_running || !state.playing.is_empty() { return }
+    if state.command_line.cursors_before is .Some(before) { state.cursors = before.clone() }
+    state.search.typed = .None
+    state.search.found = .None
+    if !state.options.incsearch { return }
+    let step = typed_step(state) ?? { return }
+    state.search.typed = .Some(read_searches(state.command_line.text, line == .SearchBack)[0].pattern.clone())
+    let around = patterns.Around { cursor: state.cursors.head(), tabstop: state.options.tabstop }
+    let look = Look { pattern: step.pattern.clone(), around, backward: step.backward, wraps: step.wraps, most: PREVIEW_BYTES }
+    let from = state.command_line.search_from ?? state.cursors.head()
+    let found = find_nth(buffer.text, look, from, count) ?? { return }
+    state.search.found = .Some((found.start, found.end))
+    state.current = state.cursors.main
+    let anchor = state.cursors.all[state.current].anchor
+    let is_visual = state.command_line.mode_before.is_visual()
+    state.cursors.all[state.current] = edit.Selection { anchor: if is_visual { anchor } else { found.start }, head: found.start }
+}
+
+/// The first search in the line. Nothing while there is no pattern yet, or if it isn't complete.
+priv fn typed_step(state: State) -> Option<SearchStep> {
+    let typed = read_searches(state.command_line.text, state.command_line.kind == .SearchBack)[0].clone()
+    if typed.pattern.is_empty() { return .None }
+    let compiled = patterns.Pattern.new(typed.pattern, pattern_options(state, false)) catch { patterns.Problem { .. } => return .None }
+    .Some(SearchStep { pattern: compiled, backward: typed.backward, offset: Offset {}, wraps: state.options.wrapscan })
+}

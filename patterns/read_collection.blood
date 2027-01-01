@@ -1,0 +1,109 @@
+/// Reads collections, such as `[a-z_]`.
+namespace patterns
+
+/// A part of a collection while we read it. Only characters can start or end a range.
+@derive(Copy)
+priv enum Listed {
+    Character { code: u32 }
+    Class { class: Class }
+    Similar { code: u32 }
+    /// `\n`
+    Newline
+}
+
+/// The rest of a collection. Without a `]`, it is none: then `[` is a plain character, and we stay behind it.
+pub fn Reader.collection(mut reader: Reader, newline: bool) -> Option<Node> fails { Problem } {
+    let before = reader.at
+    let negated = reader.takes_text("^")
+    let has_newline = newline
+    let items: Vec<Item> = []
+    let first = reader.at
+    while reader.byte() != ']' || reader.at == first {
+        if reader.at >= reader.written.len() {
+            reader.at = before
+            return .None
+        }
+        let start = reader.at
+        match reader.listed()? {
+            .Character { code } => items.push(reader.range_from(code, start)?)
+            .Class { class } => items.push(.Class { class })
+            .Similar { code } => items.push(.Similar { code })
+            // In a negated collection, Vim ignores it.
+            .Newline => has_newline = has_newline || !negated
+        }
+    }
+    reader.at += 1
+    .Some(.One { one: .Collection { items, negated, newline: has_newline } })
+}
+
+/// A range if `-` and another character follow, or only this character, which was written at `start`.
+pub fn Reader.range_from(mut reader: Reader, first: u32, start: u64) -> Item fails { Problem } {
+    let alone = Item.Range { first, last: first }
+    let after_first = reader.at
+    if !reader.takes_text("-") { return alone }
+    if reader.byte() != ']' && reader.at < reader.written.len() {
+        if reader.listed()? is .Character { code: last } {
+            if last < first { fail problem("`${reader.written_since(start)}` is the wrong way around.") }
+            return .Range { first, last }
+        }
+    }
+    // `-` is a character of its own here.
+    reader.at = after_first
+    alone
+}
+
+/// The next character, class or escape.
+pub fn Reader.listed(mut reader: Reader) -> Listed fails { Problem } {
+    if reader.byte() == '[' && reader.named() is .Some(listed) { return listed }
+    if reader.takes_text("\\") {
+        if reader.escaped()? is .Some(listed) { return listed }
+        return .Character { code: '\\' }
+    }
+    let code = std.text.decode_char(reader.written, reader.at)
+    reader.at += code.len
+    if is_upper(code.c) { reader.has_upper = true }
+    .Character { code: code.c }
+}
+
+/// What comes after a backslash. If it's nothing special, the backslash is a character of its own.
+pub fn Reader.escaped(mut reader: Reader) -> Option<Listed> fails { Problem } {
+    let key = reader.byte()
+    if reader.at >= reader.written.len() { return .None }
+    reader.at += 1
+    if key is 'd' | 'o' | 'x' | 'u' | 'U' && reader.code(key)? is .Some(code) { return .Some(.Character { code }) }
+    match key {
+        'e' => .Some(.Character { code: 0x1b })
+        't' => .Some(.Character { code: '\t' })
+        'r' => .Some(.Character { code: '\r' })
+        'b' => .Some(.Character { code: 8 })
+        'n' => .Some(.Newline)
+        '\\' | ']' | '^' | '-' => .Some(.Character { code: key.to_u32() })
+        _ => {
+            reader.at -= 1
+            .None
+        }
+    }
+}
+
+/// `[:alpha:]`, `[=e=]` and `[.a.]`. If it's nothing of these, `[` is a character like others.
+pub fn Reader.named(mut reader: Reader) -> Option<Listed> {
+    let start = reader.at
+    for kind in [":", "=", "."] {
+        if !reader.takes_text("[$kind") { continue }
+        let .Ok(end) = try reader.written.find_from("$kind]", reader.at) else { break }
+        let name = reader.written[reader.at..end].clone()
+        let listed = named(kind, name)
+        if listed.is_none() { break }
+        reader.at = end + 2
+        return listed
+    }
+    reader.at = start
+    .None
+}
+
+priv fn named(kind: str, name: str) -> Option<Listed> {
+    if kind == ":" { return class_named(name).map { move class => Listed.Class { class } } }
+    if name.is_empty() || std.text.scalar_len(name.byte(0)) != name.len() { return .None }
+    let code = first_code(name)
+    .Some(if kind == "=" { .Similar { code } } else { .Character { code } })
+}

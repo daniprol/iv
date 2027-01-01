@@ -1,0 +1,103 @@
+/// A pattern as a list of steps: what `run.blood` follows.
+namespace patterns
+
+/// After most steps comes the next one in the list.
+priv struct Step {
+    does: Action
+    /// Another step that it can go to. For a part inside the pattern, such as that of `\@=`, the one after its `Done`.
+    to: u64 = 0
+    /// The only byte that can come after a `Many`, if there is just one.
+    then: Option<u8> = .None
+}
+
+priv enum Action {
+    /// The next character has to be in the set.
+    One { set: Set }
+    /// As many characters of the set as there are, or as few as lead to a match if not `greedy`.
+    Many { set: Set, least: u64, most: Option<u64>, greedy: bool, fork: u64 }
+    /// Something has to be true at this place.
+    At { check: Check }
+    /// Two ways to go on: the next step, or step `to`. Tries the next step first, unless `other_first`.
+    Fork { other_first: bool, fork: u64 }
+    /// Goes to step `to`.
+    Jump
+    /// Writes down the position in a slot.
+    Keep { slot: u64 }
+    /// `\zs`: like `Keep`, and an earlier `\ze` doesn't count any more.
+    KeepStart
+    /// Goes to step `to` if nothing matched since `slot` was written. Else a repeated group could match nothing for ever.
+    LeaveIfEmpty { slot: u64 }
+    /// The text of a group again.
+    Again { number: u64 }
+    /// Looks ahead with the steps from the next one to a `Done`, and goes on at `to`.
+    LookAhead { wanted: bool }
+    LookBehind { wanted: bool, behind: Behind }
+    /// Matches with the steps from the next one to a `Done`, and never tries them in another way.
+    Once
+    Done
+}
+
+/// How a pattern looks at the text before it.
+@derive(Copy)
+priv struct Behind {
+    /// How many characters it can match, at least and at most.
+    shortest: u64
+    longest: Option<u64>
+    /// How many bytes it may look back.
+    bytes: Option<u64>
+    /// Whether it matters which of several matches it is. Then it is the longest, as in Neovim.
+    has_groups: bool
+}
+
+/// What has to be true at a place.
+@derive(Copy)
+priv enum Check {
+    LineStart
+    LineEnd
+    WordStart
+    WordEnd
+    Selected
+    /// Between two positions of the text. Which ones, `Facts.spans` says.
+    InSpan { index: u64 }
+    /// Columns count from 1.
+    Column { compare: Compare, number: Option<u64> }
+    Cell { compare: Compare, number: Option<u64> }
+}
+
+/// What else there is to know about a pattern before running it.
+priv struct Facts {
+    start: Start
+    /// Places that are the same during a whole search, such as `\%23l` and `\%#`.
+    spans: Vec<Place>
+    /// How many slots there are: two for `\zs` and `\ze`, two for each group, and one for each repeated group.
+    slots: u64
+    /// How many steps are forks. Each has a number.
+    forks: u64
+    /// The fork of the `*` that the pattern starts with, if it does.
+    first_row: Option<u64>
+    /// Whether it has `\1` and the like. Then the same step at the same place can go well or not.
+    has_again: bool
+    /// Whether it needs the text before, more than one character of it.
+    looks_back: bool
+    crosses_lines: bool
+    ignores_case: bool
+}
+
+/// What a match can start with.
+priv enum Start {
+    Anything
+    /// Always these characters.
+    Text { text: str }
+    /// One of these bytes.
+    Bytes { set: std.bytes.ByteSet }
+    LineStart
+}
+
+priv const START_SLOT: u64 = 0
+priv const END_SLOT: u64 = 1
+
+/// Where a group starts. The next slot is for its end.
+priv fn group_slot(number: u64) -> u64 { number * 2 }
+
+/// The first one that no group uses.
+priv const FREE_SLOT: u64 = 20
