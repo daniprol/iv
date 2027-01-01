@@ -183,6 +183,10 @@ that before each release, and a release is a merged pull request that changes on
 | L | **Git signs,** as a Blood plugin. Signs, preview, stage and undo a hunk, blame | `plugins/git_signs/`, `workers/changes/` | A, C, F | It needs nothing that other plugins can't use |
 | N | **Help.** Search with preview, pages with contents and links, cards on `K`, `:describe`, your values and keys, which-key popup, the tool that checks pages. Design: [help-design.md](help-design.md) | `docs/help/`, `iv/help/`, `tools/help/`, `tests/help/` | C, E, K | 200 searches, half of them in the words of Vim users, have the right page among the first three; every option, command and Lua function has an entry; every example runs; somebody new to iv changes three settings with nothing but the help |
 
+**Trying real language servers:** `tests/whole/language_servers.py` uses a small server of its own, which can also hang and crash. After a change in `lsp/` or
+`workers/servers/`, try two real ones too, since each has habits of its own: `gopls`, `rust-analyzer`, `tsc` from version 7 on, `pyright` and `blood lsp`. Open a project, wait until `:servers`
+says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a server that hangs, stop it with `kill -STOP` and go on typing.
+
 **Languages that many will miss:** C#, Kotlin, Swift and SQL have no exact colours yet, and C# has none at all. Their tables are so large that they don't belong in a program that everybody downloads, and the way we had planned, libraries that iv opens, doesn't work with our program for Linux. [The RFC](rfc.md#colours-and-structure) says what would. nginx waits for a better grammar.
 
 **Step 2 is done when** we use iv for a week instead of Neovim, and write down what was missing.

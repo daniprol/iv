@@ -1,0 +1,44 @@
+/// The parameters of the call that somebody is typing.
+namespace lsp
+
+/// One line such as `split(text: string, limit: number)`. The parameter that comes next is from `start` up to `end`, in bytes. Both
+/// are the same if there is none.
+@derive(Eq, Show)
+pub struct Parameters { pub text: str, pub start: u64, pub end: u64 }
+
+pub fn ask_parameters(id: u64, uri: str, position: Position) -> str {
+    question(id, "textDocument/signatureHelp", at_place(uri, position))
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct SignatureHelp { signatures: Vec<Signature>, active_signature: Option<u64>, active_parameter: Option<u64> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Signature { label: str, parameters: Option<Vec<Parameter>>, active_parameter: Option<u64> }
+
+/// The label is either a part of the signature's label, or from where to where that part goes, in units of UTF-16.
+@derive(std.Json)
+priv struct Parameter { label: std.json.Value }
+
+/// Nothing if there is no call at this place.
+pub fn read_parameters(result: str) -> Option<Parameters> fails { std.json.Bad } {
+    let .Some(help) = std.json.decode<Option<SignatureHelp>>(result)? else { return .None }
+    if help.signatures.is_empty() { return .None }
+    let signature = help.signatures[std.num.min(help.active_signature ?? 0, help.signatures.len() - 1)].clone()
+    // A signature can go over several lines.
+    let text = signature.label.replace("\n", " ")
+    let number = signature.active_parameter ?? help.active_parameter ?? 0
+    let none = Parameters { text, start: 0, end: 0 }
+    let parameter = (signature.parameters.clone() ?? []).get(number) ?? { return .Some(none) }
+    if parameter.label.as_str() is .Some(name) {
+        let start = none.text.find(name) ?? { return .Some(none) }
+        return .Some(Parameters { end: start + name.len(), start, ..none })
+    }
+    let first = parameter.label.at(0) ?? { return .Some(none) }
+    let second = parameter.label.at(1) ?? { return .Some(none) }
+    let start = column_from_lsp(none.text, first.as_u64() ?? 0, .Utf16)
+    let end = column_from_lsp(none.text, second.as_u64() ?? 0, .Utf16)
+    .Some(Parameters { start, end: std.num.max(start, end), ..none })
+}

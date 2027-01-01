@@ -1,0 +1,42 @@
+namespace workers
+
+/// Servers with one that could run code of `/work`. Somebody has just opened a file.
+priv fn servers_to_trust() -> Servers needs { std.sys.Fs } {
+    let setup = iv.LanguageServer { name: "rust", commands: [["rust-analyzer"]], filetypes: ["rust"] }
+    let servers = Servers { trusted_path: .Some("/state/iv/trusted_projects.json") }
+    let text = edit.Text.from_str("")
+    take_request(mut servers, .StartServers { buffer: 2, path: "/work/a.rs", language: "rust", revision: 0, text, servers: [setup] })
+    servers
+}
+
+test "a server that runs code waits, and the answer counts for this project only" {
+    provide { std.sys.MemFs } {
+        let servers = servers_to_trust()
+        assert needs_trust(servers, "rust-analyzer", "/work") && !needs_trust(servers, "gopls", "/work")
+        servers.all[0].stage = .Untrusted
+        let .Nobody { problem } = who_answers(servers, 0, .Hover { position: 0 }) else { assert false }
+        assert problem == "rust waits until you trust this project with :trust."
+        take_request(mut servers, .TrustProject { buffer: 2 })
+        assert servers.all[0].stage == .Wanted && !needs_trust(servers, "rust-analyzer", "/work")
+        assert needs_trust(servers, "rust-analyzer", "/work/inside") && needs_trust(servers, "rust-analyzer", "/")
+    }
+}
+
+test "a broken list trusts nobody" {
+    provide { std.sys.MemFs } {
+        let servers = servers_to_trust()
+        std.sys.Fs.make_dir_all("/state/iv")?
+        std.sys.write_text("/state/iv/trusted_projects.json", "[\"/work\"")?
+        assert needs_trust(servers, "rust-analyzer", "/work")
+    }
+}
+
+test "only a server that is installed needs trust" {
+    provide { std.sys.Host } {
+        let servers = Servers { path: "/nowhere:/bin" }
+        assert is_installed(servers, "sh") && is_installed(servers, "/opt/mine") && !is_installed(servers, "no-such-server")
+        // Started from the Dock, iv has asked the shell, and its answer counts.
+        servers.programs = .Some(ProgramFolders { variables: ["PATH=/nowhere"] })
+        assert !is_installed(servers, "sh")
+    }
+}

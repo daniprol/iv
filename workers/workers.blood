@@ -10,6 +10,8 @@ namespace workers
 pub struct Folders {
     /// Without one, there are no recovery files.
     pub recovery: Option<str> = .None
+    /// The list of projects whose code language servers may run.
+    pub trusted_projects: Option<str> = .None
     /// The file with what was open lately. Without one, iv forgets that when it ends.
     pub recent: Option<str> = .None
     /// "" if we don't know it. The same for `settings`, which is `~/.config` for most people.
@@ -18,15 +20,18 @@ pub struct Folders {
     /// Where we keep whether the system was dark or light.
     priv look: Option<str> = .None
     priv programs: ProgramFolders = ProgramFolders {}
+    /// Our own `PATH`.
+    priv path: str = ""
 }
 
 pub fn folders() -> Folders needs { std.sys.Env } {
     Folders {
         recovery: std.sys.state_dir().map { move folder => "$folder/iv/recovery" }
+        trusted_projects: std.sys.state_dir().map { move folder => "$folder/iv/trusted_projects.json" }
         recent: std.sys.state_dir().map { move folder => "$folder/iv/recent" }
         home: std.sys.Env.var("HOME") ?? "", settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
         look: std.sys.state_dir().map { move folder => "$folder/iv/look" }
-        programs: program_folders()
+        programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
     }
 }
 
@@ -50,8 +55,8 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 /// loop looks for it.
 ///
 /// This thread only hands the work out. One other thread deals with the files of all buffers, in the order of the
-/// requests, so that nothing overtakes a save. One compares texts, one searches, and one finds the colours of code: they
-/// only hear of what they need, and may drop what is out of date. Each job gets a thread of its own, since a program may run for a long time. At the
+/// requests, so that nothing overtakes a save. One compares texts, one searches, one finds the colours of
+/// code, and one talks to language servers: they only hear of what they need, and may drop what is out of date. Each job gets a thread of its own, since a program may run for a long time. At the
 /// end, we wait for the files, and stop programs that still run.
 pub fn work(
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
@@ -65,6 +70,8 @@ pub fn work(
     defer std.sync.Channel.release(for_comparing)
     let for_code = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_code)
+    let for_servers = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_servers)
     // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
     // and each task takes one.
     let waiting = std.sync.Channel.unbounded<iv.Request>()
@@ -78,6 +85,7 @@ pub fn work(
         let searching = fork { search_when_asked(for_search, from_workers, folders, wake) }
         let comparing = fork { compare_texts(for_comparing, from_workers, wake) }
         let code = fork { read_code(for_code, from_workers, wake) }
+        let serving = fork { look_after_servers(for_servers, from_workers, folders, stopped, programs, wake) }
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         while next_request(to_workers) is .Some(request) {
@@ -93,11 +101,14 @@ pub fn work(
                 let _ = for_comparing.try_send(move request)
             } else if request is .FollowCode { .. } | .FindColours { .. } {
                 let _ = for_code.try_send(move request)
+            } else if is_for_servers(request) {
+                let _ = for_servers.try_send(move request)
             } else {
                 // Who follows a text has to hear of its edits, and of its end.
                 if request is .Edited { .. } | .Closed { .. } {
                     let _ = for_comparing.try_send(request.clone())
                     let _ = for_code.try_send(request.clone())
+                    let _ = for_servers.try_send(request.clone())
                 }
                 let _ = for_files.try_send(move request)
             }
@@ -106,6 +117,8 @@ pub fn work(
         std.sync.Channel.close(for_search)
         std.sync.Channel.close(for_comparing)
         std.sync.Channel.close(for_code)
+        std.sync.Channel.close(for_servers)
+        std.tasks.Task.join_ok(move serving)
         std.tasks.Task.join_ok(move code)
         std.tasks.Task.join_ok(move comparing)
         std.tasks.Task.join_ok(move files)
@@ -149,4 +162,9 @@ priv fn forget_ended_tasks(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>
         let .Ok(task) = try tasks.pop_linear() else { return }
         std.tasks.Task.join_ok(move task)
     }
+}
+
+priv fn is_for_servers(request: iv.Request) -> bool {
+    request is .StartServers { .. } | .LeaveServers { .. } | .TellSaved { .. } | .AskServers { .. } | .RestartServers { .. }
+        | .TrustProject { .. }
 }

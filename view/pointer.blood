@@ -14,6 +14,35 @@ pub fn Picture.window_at(picture: Picture, column: u64, row: u64) -> Option<u64>
     }
 }
 
+/// How far a position is from the left edge of the window, if it is in this row. What is hidden on the left counts as the edge.
+priv fn x_in_row(
+    picture: WindowPicture, editor: iv.Editor, row: u64, position: u64, column_width: f64, measure: str -> f64,
+) -> Option<f64> {
+    let shown = picture.rows[row]
+    let .Some(b) = editor.index_of(editor.windows[editor.active].buffer) else { return .None }
+    let text = editor.buffers[b].text
+    if position < shown.start || position > text.len() || text.line_at(position) != shown.line { return .None }
+    // The line goes on in the next row, and the position is there.
+    if row + 1 < picture.rows.len() && picture.rows[row + 1].line == shown.line && position >= picture.rows[row + 1].start { return .None }
+    let line_start = text.line_start(shown.line)
+    let window = editor.windows[editor.active]
+    let ruler = window.ruler(editor.options, text, column_width, measure)
+    let content = ruler.line(text, shown.line)
+    let .Some(start) = window.row_starts(text, shown.line, mut ruler, measure).find { start => line_start + start.at == shown.start } else {
+        return .None
+    }
+    let at = start.at
+    let line_x = start.line_x
+    while line_start + at < position {
+        let character = ruler.character(content, at, line_x, measure)
+        line_x += character.full_width()
+        at = character.end
+    }
+    let indent = if start.at == 0 { 0.0 } else { ruler.indent(content, measure) }
+    let side_width = window.side_columns(editor.options, text).to_f64() * column_width
+    .Some(side_width + std.num.max(line_x - start.line_x + indent - window.left.to_f64() * column_width, 0.0))
+}
+
 /// The position of the character at `x` in a row of a window. `x` counts from the left edge of the window, in the
 /// unit of `measure`. Below the last row, we take that one. Right of a line, the answer is its end.
 pub fn WindowPicture.position_at(
@@ -27,18 +56,18 @@ pub fn WindowPicture.position_at(
     // The text may have changed since this picture was drawn.
     let line = std.num.min(shown.line, text.line_count() - 1)
     let line_start = text.line_start(line)
-    let content = text.line(line)
     let ruler = editor.windows[w].ruler(editor.options, text, column_width, measure)
+    let shown_line = ruler.line(text, line)
     let starts = editor.windows[w].row_starts(text, line, mut ruler, measure)
     let i = starts.len() - 1
     while i > 0 && line_start + starts[i].at > shown.start { i -= 1 }
     let is_last = i + 1 == starts.len()
-    let end = if is_last { content.len() } else { starts[i + 1].at }
+    let end = if is_last { shown_line.content.len() } else { starts[i + 1].at }
     let side_width = editor.windows[w].side_columns(editor.options, text).to_f64() * column_width
-    let indent = if i == 0 { 0.0 } else { ruler.indent(content, measure) }
+    let indent = if i == 0 { 0.0 } else { ruler.indent(shown_line, measure) }
     let hidden = editor.windows[w].left.to_f64() * column_width
     let text_x = std.num.max(x - side_width - indent, 0.0) + hidden
-    let position = line_start + ruler.byte_at(content, starts[i], end, text_x, measure)
+    let position = line_start + ruler.byte_at(shown_line, starts[i], end, text_x, measure)
     // The end of a row that goes on is the start of the next row, so take the character before it.
     if position == line_start + end && !is_last { text.previous(position) } else { position }
 }
