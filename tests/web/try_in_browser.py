@@ -91,10 +91,10 @@ class Browser:
         raise AssertionError(f"Waited for {what}. The page is {self.run('return document.body.dataset.state')!r}, and iv shows:\n{self.text()}")
 
     def wait_for_text(self, text):
-        self.wait_for(repr(text), f"return window.iv?.text().includes({json.dumps(text)})")
+        self.wait_for(repr(text), f"return window.iv?.text?.()?.includes({json.dumps(text)})")
 
     def text(self):
-        return self.run("return window.iv?.text()")
+        return self.run("return window.iv?.text?.()")
 
     def close(self):
         try:
