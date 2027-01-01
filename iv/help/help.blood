@@ -24,15 +24,22 @@ priv struct OpenPage { buffer: u64, page: Page, columns: u64 }
 /// The help opens next to your text if both get 80 columns, with a line between them. Otherwise it takes the whole screen.
 priv const COLUMNS_FOR_BOTH: u64 = 161
 
-/// The page that a buffer shows, if it is one of the help.
+/// The page that a buffer shows, if it is one of the help or a preview.
 pub fn Editor.page_in(editor: Editor, buffer: u64) -> Option<view Page> from { editor } {
     for i in 0..editor.help.pages.len() {
         if editor.help.pages[i].buffer == buffer { return .Some(editor.help.pages[i].page) }
     }
+    if editor.is_preview(buffer) { return .Some(editor.preview.page) }
     .None
 }
 
-pub fn Editor.is_page(editor: Editor, buffer: u64) -> bool { editor.help.pages.any({ open => open.buffer == buffer }) }
+pub fn Editor.is_page(editor: Editor, buffer: u64) -> bool {
+    editor.help.pages.any({ open => open.buffer == buffer }) || editor.is_preview(buffer)
+}
+
+pub fn Editor.is_preview(editor: Editor, buffer: u64) -> bool {
+    editor.preview.window is .Some(_) && editor.preview.buffer == buffer
+}
 
 /// Shows a place in the help, such as `reference/options/tabs.md#tabstop`. `Ctrl-O` comes back.
 pub fn Editor.open_help(mut editor: Editor, target: str) {
@@ -102,6 +109,7 @@ priv fn open_help_window(mut editor: Editor, buffer: u64) {
 /// What the status line calls a page: `Help › Options › Tabs and indentation`.
 pub fn Editor.page_name(editor: Editor, buffer: u64) -> Option<str> {
     let .Some(page) = editor.page_in(buffer) else { return .None }
+    if editor.is_preview(buffer) { return .Some("Preview › ${page.title}") }
     let group = group_of(page.path)
     .Some(if group.is_empty() { "Help › ${page.title}" } else { "Help › ${group_title(group)} › ${page.title}" })
 }
@@ -145,6 +153,7 @@ priv fn layout_after_help(editor: Editor, id: u64) -> Option<Layout> {
 /// Files don't open in the window with the help, but in the one where you were before. If the help covers that one, it
 /// closes.
 priv fn leave_help(mut editor: Editor) {
+    leave_preview(mut editor)
     if editor.help.window != .Some(editor.windows[editor.active].id) { return }
     if editor.help.covered is .Some(_) { return editor.close_help() }
     let others: Vec<u64> = [editor.previous_window]
@@ -213,16 +222,24 @@ priv const COLUMNS_FOR_CONTENTS: u64 = 110
 
 /// How many columns are left of the page in a window, if it shows one.
 pub fn Editor.page_margin(editor: Editor, window: Window) -> Option<u64> {
-    if editor.is_page(window.buffer) { .Some(margin_in(window.columns)) } else { .None }
+    if editor.is_page(window.buffer) { .Some(if editor.is_preview(window.buffer) { PAGE_MARGIN } else { margin_in(window.columns) }) } else { .None }
 }
 
-priv fn margin_in(columns: u64) -> u64 { if columns >= COLUMNS_FOR_CONTENTS { CONTENTS_COLUMNS + 1 } else { 2 } }
+/// Left of a page that has no contents next to it.
+priv const PAGE_MARGIN: u64 = 2
+
+priv fn margin_in(columns: u64) -> u64 { if columns >= COLUMNS_FOR_CONTENTS { CONTENTS_COLUMNS + 1 } else { PAGE_MARGIN } }
 
 /// The contents for a window with a page: all sections and pages, and the headings of the open page. `gO` has the same.
 pub fn Editor.contents_for(editor: Editor, window: Window) -> Vec<ContentsLine> {
     let .Some(page) = editor.page_in(window.buffer) else { return [] }
     let group = group_of(page.path)
     let lines: Vec<ContentsLine> = []
+    if editor.is_preview(window.buffer) {
+        // Its own headings.
+        for heading in page.headings { lines.push(ContentsLine { title: heading.text.clone(), level: heading.level, target: "#${heading.anchor}" }) }
+        return lines
+    }
     for line in editor.help.contents {
         // `Options` is always there, and its pages only after somebody has opened one of them.
         if line.level == 2 && group_of(line.target) != group { continue }

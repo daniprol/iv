@@ -30,7 +30,7 @@ CTRL = "abdefghjklnoprtuvwxy"
 NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1bOP", "\x1e"]
 SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
 # No `:` among the letters: a random command could write files or start programs.
-COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf"]
+COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf", ":e b.md\r", ":preview\r"]
 SIZES = [(24, 80), (5, 12), (50, 160), (2, 3)]
 
 
@@ -59,6 +59,7 @@ def random_key(choose):
 def problem_after(iv, folder, steps):
     """Takes the steps, and quits. Answers what went wrong, if anything."""
     (folder / "a.txt").write_text(TEXT)
+    (folder / "b.md").write_text("# Title\n\nSome *words* 漢字 and [a link](a.txt).\n\n```\ncode\n```\n\n- [ ] one\n" * 10)
     session = Session(iv, ["a.txt"], folder)
     session.wait_for("fn main")
     try:

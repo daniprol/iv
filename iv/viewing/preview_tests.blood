@@ -1,0 +1,163 @@
+namespace iv
+
+/// An editor with the Markdown text `a.md`, in a terminal of 120 columns and 12 rows.
+priv fn with_markdown(text: str) -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.resize(120, 12)
+    editor.open("/notes/a.md")
+    let buffer = editor.windows[editor.active].buffer
+    editor.receive(.FileRead { buffer, text: edit.Text.from_str(text) })
+    editor.requests.clear()
+    editor
+}
+
+/// Does what a frontend and a worker do, until there is nothing left to do. Answers how many pages that took.
+priv fn make_pages(mut editor: Editor) -> u64 needs { Plugins } {
+    let made: u64 = 0
+    loop {
+        editor.update_preview()
+        let orders: Vec<(PageVersion, str)> = []
+        for request in move std.mem.take(mut editor.requests) {
+            if request is .MakePage { version, text } { orders.push((version, text.to_str())) }
+        }
+        if orders.is_empty() { return made }
+        for (version, text) in orders {
+            editor.receive(.PageMade { version, page: page_from_markdown(text, version.columns) })
+            made += 1
+        }
+    }
+}
+
+/// The text of the preview.
+priv fn preview_text(editor: Editor) -> str {
+    let .Some(index) = editor.index_of(editor.preview.buffer) else { return "no preview" }
+    editor.buffers[index].text.to_str()
+}
+
+priv fn preview_top(editor: Editor) -> u64 { editor.windows[editor.window_index(editor.preview.window ?? 0) ?? 0].top_line }
+
+/// The line of the preview that belongs to the cursor.
+priv fn preview_line(editor: Editor) -> str {
+    let .Some(window) = editor.window_index(editor.preview.window ?? 0) else { return "no preview" }
+    let .Some(index) = editor.index_of(editor.preview.buffer) else { return "no text" }
+    let text = editor.buffers[index].text
+    let line = text.line_at(editor.windows[window].selections.head())
+    text.slice(text.line_start(line), text.line_end(line))
+}
+
+test "the preview opens next to the text and follows what somebody types" {
+    provide { Plugins.Last } {
+        let editor = with_markdown("# One\n\nSome **bold** words.\n")
+        editor.run("preview")
+        assert editor.windows.len() == 2 && editor.windows[editor.active].buffer == editor.preview.source
+        assert make_pages(mut editor) == 1
+        assert preview_text(editor) == "One\n\nSome bold words.\n"
+        press_all(mut editor, "Gihey ")
+        assert make_pages(mut editor) == 1
+        assert preview_text(editor) == "One\n\nhey Some bold words.\n"
+        // Nothing has changed, so there is nothing to do.
+        assert make_pages(mut editor) == 0
+        press_all(mut editor, "<Esc>")
+        editor.run("preview")
+        assert editor.windows.len() == 1 && editor.index_of(editor.preview.buffer) is .None
+    }
+}
+
+test "while a worker makes a page, we don't ask for the next one" {
+    provide { Plugins.Last } {
+        let editor = with_markdown("one\n")
+        editor.run("preview")
+        editor.update_preview()
+        press_all(mut editor, "x")
+        editor.update_preview()
+        let pages = editor.requests.filter { request => request is .MakePage { .. } }
+        assert pages.len() == 1
+    }
+}
+
+test "the preview shows the place of the cursor" {
+    provide { Plugins.Last } {
+        let source = "# Title\n\nFirst words.\n\n```sh\na\na longer line\nb\n```\n\n| k | v |\n|--|--|\n| x | 1 |\n| y | 2 |\n\n1. one\n2. two\n\n## End\n"
+        let editor = with_markdown(source)
+        editor.run("preview")
+        let _ = make_pages(mut editor)
+        for (line, shown) in [(1u64, "Title"), (3, "First words."), (6, "    a"), (7, "    a longer line"), (8, "    b"), (14, "y   2"), (17, "2. two"), (19, "End")] {
+            press_all(mut editor, "${line}gg")
+            editor.update_preview()
+            assert (line, preview_line(editor)) == (line, shown.clone())
+        }
+    }
+}
+
+test "the preview only scrolls if the place isn't visible" {
+    provide { Plugins.Last } {
+        let source = ""
+        for i in 0..40u64 { source.push("Line $i\n\n") }
+        let editor = with_markdown(source)
+        editor.run("preview")
+        let _ = make_pages(mut editor)
+        press_all(mut editor, "5gg")
+        editor.update_preview()
+        assert preview_top(editor) == 0
+        press_all(mut editor, "41gg")
+        editor.update_preview()
+        let scrolled = preview_top(editor)
+        assert scrolled > 30 && scrolled <= 40
+        press_all(mut editor, "j")
+        editor.update_preview()
+        assert preview_top(editor) == scrolled
+    }
+}
+
+test "the preview goes along to another Markdown text, and stays when it is another kind" {
+    provide { Plugins.Last } {
+        let editor = with_markdown("one\n")
+        editor.run("preview")
+        let _ = make_pages(mut editor)
+        press_all(mut editor, "<C-w>s")
+        for (name, text, shown) in [("b.md", "two\n", "two\n"), ("c.txt", "three\n", "two\n")] {
+            editor.open("/notes/$name")
+            let buffer = editor.windows[editor.active].buffer
+            editor.receive(.FileRead { buffer, text: edit.Text.from_str(text) })
+            // In another window, the text before is still there.
+            if name == "b.md" { press_all(mut editor, "<C-w>s") }
+            let _ = make_pages(mut editor)
+            assert preview_text(editor) == shown
+        }
+    }
+}
+
+test "the preview closes with its text" {
+    provide { Plugins.Last } {
+        let editor = with_markdown("one\n")
+        editor.run("preview")
+        editor.run("quit")
+        assert editor.quitting != .No
+        let editor = with_markdown("one\n")
+        editor.run("preview")
+        editor.run("close")
+        assert editor.quitting == .No && editor.windows.len() == 1 && editor.preview.window is .None
+    }
+}
+
+test "links in the preview open files next to the text, in its window" {
+    provide { Plugins.Last } {
+        let editor = with_markdown("# One\n\n[down](#two) [other](sub/b%20c.md#x)\n\n## Two\n")
+        editor.run("preview")
+        let _ = make_pages(mut editor)
+        press_all(mut editor, "<C-w>l3gg<CR>")
+        let preview = editor.windows[editor.active].id
+        assert editor.preview.window == .Some(preview) && preview_line(editor) == "Two"
+        press_all(mut editor, "3ggw<CR>")
+        assert editor.windows[editor.active].id != preview
+        assert editor.buffers[editor.current()].path == .Some("/notes/sub/b c.md")
+    }
+}
+
+test "only Markdown has a preview" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("words")
+        editor.run("preview")
+        assert editor.windows.len() == 1 && editor.message.starts_with("Only Markdown has a preview.")
+    }
+}

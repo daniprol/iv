@@ -60,6 +60,11 @@ An empty list says why it is empty: `Nothing matches.`
 - If it doesn't fit in one line, it opens in a box above the status line, and the last line stays empty.
 - Something that happened as asked needs no message, except when people can't see it, such as `:w`.
 
+## Colours that the text names
+
+The `#` of `#ff8800`, or the `rgb` of `rgb(255 136 0)`, stands on a tile in that colour: `swatch` in `Span`. The letters on it are black or white, whichever can be read.
+A square next to the code would push the rest of the line to the right, and nothing jumps. A terminal with only 16 colours shows no tiles, since they would be wrong.
+
 ## Completion
 
 The list is in `iv/language/completion_box.blood`.

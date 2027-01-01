@@ -1,0 +1,182 @@
+/// A Markdown text as people will read it, in a window next to it. `:preview` opens and closes it.
+///
+/// It is a page, as in the help, so moving, searching, copying and links work in it. A worker makes it each time when the text has
+/// changed. It shows the place where somebody is in the text, and goes to another Markdown text when they do.
+namespace iv
+
+pub struct MarkdownPreview {
+    /// The `id` of its window. Nothing means that there is no preview.
+    pub window: Option<u64> = .None
+    /// Its own text, which nobody can change.
+    pub buffer: u64 = 0
+    /// The buffer with the Markdown.
+    pub source: u64 = 0
+    priv page: Page = Page {}
+    /// What the page was made from. Nothing if there is none yet.
+    priv made: Option<PageVersion> = .None
+    /// A worker is busy with a page. The next one has to wait, so that fast typing doesn't pile up work.
+    priv is_waiting: bool = false
+    /// Which place of the text it shows now. If somebody scrolls in the preview, it stays there until they move in the text.
+    priv shown: Option<(PageVersion, u64)> = .None
+}
+
+/// A text at some moment, with the longest line that there is room for.
+@derive(Copy, Eq, Show)
+pub struct PageVersion { pub source: u64, pub revision: u64, pub columns: u64 }
+
+/// With less, both would be too narrow side by side, and the preview opens below the text.
+priv const COLUMNS_SIDE_BY_SIDE: u64 = 100
+/// This many lines around the place of the cursor stay visible, if possible.
+priv const LINES_AROUND: u64 = 3
+
+priv fn preview_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "preview", short: "preview", run: preview_command
+            description: "Shows a Markdown text as people will read it, in a window next to it that follows you. Again closes it."
+        }
+    ]
+}
+
+priv fn preview_command(mut editor: Editor, _arguments: Arguments) {
+    if editor.preview.window is .Some(_) { return editor.close_preview() }
+    let source = editor.windows[editor.active].buffer
+    if !is_markdown(editor, source) {
+        editor.show_problem("Only Markdown has a preview. If this is Markdown, say so with :set filetype=markdown")
+        return
+    }
+    let buffer = edit.Buffer.new(editor.next_buffer, "")
+    editor.next_buffer += 1
+    buffer.locked = true
+    let active = editor.windows[editor.active]
+    let window = editor.next_window
+    editor.next_window += 1
+    let direction: Direction = if active.columns >= COLUMNS_SIDE_BY_SIDE { .Right } else { .Down }
+    editor.layout = editor.layout.split(active.id, window, direction, false).with_equal_shares()
+    editor.windows.push(Window.new(window, buffer.id))
+    editor.preview = MarkdownPreview { window: .Some(window), buffer: buffer.id, source }
+    editor.buffers.push(move buffer)
+    arrange(mut editor)
+}
+
+priv fn is_markdown(editor: Editor, buffer: u64) -> bool { editor.filetype(buffer) == .Some("markdown") }
+
+pub fn Editor.close_preview(mut editor: Editor) {
+    if editor.preview.window is .None { return }
+    let MarkdownPreview { buffer, source, .. } = editor.preview
+    editor.preview = MarkdownPreview {}
+    let next_active = editor.windows[editor.active].id
+    // Somebody may have split its window.
+    let windows = editor.windows.filter { window => window.buffer == buffer }.map { window => window.id }
+    for window in windows {
+        if next_active == window { next_active = window_with(editor, source) ?? window_after_closing(editor, window) }
+        // If the text has closed before, the preview is all that is left.
+        let .Some(layout) = editor.layout.without(window) else {
+            editor.open_empty()
+            break
+        }
+        editor.layout = layout.with_equal_shares()
+        editor.windows.retain { open => open.id != window }
+        editor.active = editor.window_index(next_active) ?? 0
+    }
+    editor.vim.leave_mode()
+    close_unused_buffers(mut editor)
+    arrange(mut editor)
+}
+
+/// A window that shows this buffer, and the active one if it does.
+priv fn window_with(editor: Editor, buffer: u64) -> Option<u64> {
+    let active = editor.windows[editor.active]
+    if active.buffer == buffer { return .Some(active.id) }
+    editor.windows.find({ window => window.buffer == buffer }).map { move window => window.id }
+}
+
+/// Closes the preview if the window `id` is the last one with its text.
+priv fn close_preview_with(mut editor: Editor, id: u64) {
+    if editor.preview.window is .None { return }
+    let with_text = editor.windows.filter { window => window.buffer == editor.preview.source }
+    if with_text.len() == 1 && with_text[0].id == id { editor.close_preview() }
+}
+
+/// Files don't open in the window of the preview, but in the one with the text.
+priv fn leave_preview(mut editor: Editor) {
+    if !editor.is_preview(editor.windows[editor.active].buffer) { return }
+    if window_with(editor, editor.preview.source) is .Some(id) { editor.go_to_window(id) } else { editor.close_preview() }
+}
+
+/// Brings the preview to the text and the place where somebody is. Frontends call this before they draw, through `view.picture`.
+pub fn Editor.update_preview(mut editor: Editor) {
+    let .Some(id) = editor.preview.window else { return }
+    let active = editor.windows[editor.active].buffer
+    let source = if active != editor.preview.source && is_markdown(editor, active) { active } else { editor.preview.source }
+    let (.Some(window), .Some(text)) = (editor.window_index(id), window_with(editor, source)) else {
+        return editor.close_preview()
+    }
+    let .Some(index) = editor.index_of(source) else { return }
+    let buffer = editor.buffers[index]
+    let room = std.u64.saturating_sub(editor.windows[window].columns, PAGE_MARGIN)
+    let wanted = PageVersion { source, revision: buffer.revision, columns: std.num.clamp(room, 20, PAGE_COLUMNS) }
+    editor.preview.source = source
+    if editor.preview.made != .Some(wanted) && !editor.preview.is_waiting && !buffer.loading {
+        editor.preview.is_waiting = true
+        editor.requests.push(.MakePage { version: wanted, text: buffer.text.clone() })
+    }
+    show_same_place(mut editor, text)
+}
+
+/// A worker has made a page.
+priv fn take_page(mut editor: Editor, version: PageVersion, move page: Page) {
+    editor.preview.is_waiting = false
+    let MarkdownPreview { window, buffer, source, .. } = editor.preview
+    let .Some(index) = editor.index_of(buffer) else { return }
+    // Somebody may have closed it, or gone to another text.
+    if window is .None || version.source != source { return }
+    let text = edit.Buffer.new(buffer, page.text)
+    text.locked = true
+    for window in mut editor.windows {
+        if window.buffer != buffer { continue }
+        window.top_line = std.num.min(window.top_line, text.text.line_count() - 1)
+        window.selections = edit.Selections.one(std.num.min(window.selections.head(), text.text.len()))
+    }
+    editor.buffers[index] = move text
+    editor.preview.page = move page
+    editor.preview.made = .Some(version)
+}
+
+/// Scrolls the preview to what somebody edits in `window`. If that is visible already, it stays as it is, because nothing is
+/// harder to read than a text that moves all the time.
+priv fn show_same_place(mut editor: Editor, window: u64) {
+    let preview = editor.preview
+    let (.Some(id), .Some(made)) = (preview.window, preview.made) else { return }
+    let (.Some(from), .Some(to)) = (editor.window_index(window), editor.window_index(id)) else { return }
+    if made.source != editor.windows[from].buffer || editor.windows[to].buffer != preview.buffer { return }
+    let head = editor.windows[from].selections.head()
+    if preview.shown == .Some((made, head)) { return }
+    let (.Some(source), .Some(page)) = (editor.index_of(preview.source), editor.index_of(preview.buffer)) else { return }
+    let place = preview.page.place_of_source(head)
+    let text = editor.buffers[page].text
+    let line = text.line_at(place)
+    let Window { top_line: top, rows, .. } = editor.windows[to]
+    let is_visible = line >= top + std.num.min(LINES_AROUND, top) && line + LINES_AROUND < top + rows
+    if !is_visible {
+        // At the same height as in the text.
+        let row = std.u64.saturating_sub(editor.buffers[source].text.line_at(head), editor.windows[from].top_line)
+        let last_top = std.u64.saturating_sub(text.line_count(), rows)
+        editor.windows[to].top_line = std.num.min(std.u64.saturating_sub(line, std.num.min(row, rows / 2)), last_top)
+        editor.windows[to].top_row = 0
+    }
+    editor.windows[to].selections = edit.Selections.one(place)
+    editor.preview.shown = .Some((made, head))
+}
+
+/// Opens a link of the preview: a place in the same text, or a file next to it.
+priv fn follow_preview_link(mut editor: Editor, target: str) {
+    let (file, anchor) = split_target(target)
+    if file.is_empty() {
+        if editor.preview.page.place_of(anchor) is .Some(place) { show_place(mut editor, place) } else { editor.message = "There is no heading for #$anchor." }
+        return
+    }
+    let .Some(index) = editor.index_of(editor.preview.source) else { return }
+    let folder = std.path.parent(editor.buffers[index].path.clone() ?? "") ?? ""
+    editor.open(if file.starts_with("/") { file } else { std.path.normalize("$folder/${file.replace("%20", " ")}") })
+}
