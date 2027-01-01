@@ -4,26 +4,63 @@ namespace window
 /// Sizes are in points.
 @derive(Copy)
 priv struct Font {
+    /// The number that `ui` has for the font.
+    face: u8
     size: f32
-    /// How wide an English letter is. In the font that we use, all of them are equally wide.
+    /// How wide an English letter is. In the fonts that we use, all of them are equally wide.
     column_width: f64
     line_height: f64
 }
 
-priv const FONT_SIZE: f32 = 14.0
-
 /// Room between the lines: the height that the font asks for, times this.
 priv const LINE_SPACING: f32 = 1.2
 
-/// The font for code that the system has chosen.
-priv fn load_font(window: ui.Window) -> Font needs { ui.WindowHost } {
+/// The font for code that the system has chosen, until we know the settings.
+priv fn first_font(window: ui.Window) -> Font needs { ui.WindowHost } { font_with_size(window, ui.FACE_MONO, iv.GuiFont {}.size) }
+
+/// Uses another font or size if the settings or the zoom have changed since the last picture.
+priv fn follow_font(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    let names = editor.options.guifont.names
+    if screen.font_names != names {
+        screen.font_names = names.clone()
+        screen.font.face = ui.FACE_MONO
+        if !names.is_empty() {
+            match find_font(mut screen.window, names) {
+                .Ok(_) => screen.font.face = ui.FACE_USER
+                .Err(problem) => editor.message = problem.clone()
+            }
+        }
+        screen.font.size = 0.0
+    }
+    let size = editor.font_size()
+    if screen.font.size != size.to_f32() { screen.font = font_with_size(screen.window, screen.font.face, size) }
+}
+
+/// Gives `FACE_USER` to the first of these fonts that this computer has. Otherwise, answers what to tell the user.
+priv fn find_font(mut window: ui.Window, names: Vec<str>) -> Result<(), str> needs { ui.WindowHost } {
+    for name in names {
+        if !window.font(ui.FACE_USER, name, REGULAR) { continue }
+        // `text` says which row and column are where, so letters have to be equally wide.
+        let narrow = window.measure_text("iiiiiiiiii", 100.0, ui.FACE_USER, "")
+        let wide = window.measure_text("MMMMMMMMMM", 100.0, ui.FACE_USER, "")
+        if std.f32.abs(wide - narrow) < 1.0 { return .Ok(()) }
+        return .Err("$name is no font for code: its letters aren't equally wide. iv uses the one of your system.")
+    }
+    .Err("This computer doesn't have the font ${std.text.join(names, " or ")}. iv uses the one of your system.")
+}
+
+/// What `ui` calls the weight of ordinary letters.
+priv const REGULAR: u8 = 0
+
+priv fn font_with_size(window: ui.Window, face: u8, points: f64) -> Font needs { ui.WindowHost } {
+    let size = points.to_f32()
     // Ten letters, because the system may round.
-    let width = window.measure_text("MMMMMMMMMM", FONT_SIZE, ui.FACE_MONO, "") / 10.0
-    let height = if window.font_metrics(FONT_SIZE, ui.FACE_MONO) is .Some(metrics) { metrics.line_h() } else { FONT_SIZE * 1.2 }
+    let width = window.measure_text("MMMMMMMMMM", size, face, "") / 10.0
+    let height = if window.font_metrics(size, face) is .Some(metrics) { metrics.line_h() } else { size * 1.2 }
     Font {
-        size: FONT_SIZE
+        face, size
         // Without a window there is nothing to measure. These are usual sizes.
-        column_width: if width > 0.0 { width.to_f64() } else { FONT_SIZE.to_f64() * 0.6 }
+        column_width: if width > 0.0 { width.to_f64() } else { points * 0.6 }
         line_height: std.f32.ceil(height * LINE_SPACING).to_f64()
     }
 }
@@ -32,7 +69,7 @@ priv fn load_font(window: ui.Window) -> Font needs { ui.WindowHost } {
 priv fn measure(font: Font, window: ui.Window, text: str) -> f64 needs { ui.WindowHost } {
     // Most texts are English letters, and asking the system takes longer than counting.
     if is_ascii(text) { return text.len().to_f64() * font.column_width }
-    window.measure_text(text, font.size, ui.FACE_MONO, "").to_f64()
+    window.measure_text(text, font.size, font.face, "").to_f64()
 }
 
 priv fn is_ascii(text: str) -> bool {

@@ -1,0 +1,112 @@
+namespace iv
+
+/// An editor with `text` after somebody has pressed these keys.
+priv fn after(text: str, keys: str) -> Editor needs { Plugins } {
+    let editor = Editor.new(text)
+    type_keys(mut editor, keys)
+    editor
+}
+
+test "the keys of both systems copy, cut and select everything" {
+    provide { Plugins.Last } {
+        for (all, copy, cut) in [("<D-a>", "<D-c>", "<D-x>"), ("<C-S-a>", "<C-S-c>", "<C-S-x>")] {
+            let editor = after("one\ntwo\n", "$all$copy")
+            assert editor.vim.registers.copied == .Some("one\ntwo\n")
+            assert editor.buffers[0].text.to_str() == "one\ntwo\n"
+            type_keys(mut editor, "ggv$cut")
+            assert editor.vim.registers.copied == .Some("o")
+            assert editor.buffers[0].text.to_str() == "ne\ntwo\n"
+        }
+    }
+}
+
+test "copying without a selection leaves the clipboard alone" {
+    provide { Plugins.Last } {
+        assert after("one", "<D-c><D-x>").vim.registers.copied is .None
+    }
+}
+
+test "undo and redo work while somebody types, and typing goes on" {
+    provide { Plugins.Last } {
+        let editor = after("", "ione<D-z>")
+        assert editor.buffers[0].text.to_str() == ""
+        type_keys(mut editor, "two")
+        assert editor.buffers[0].text.to_str() == "two"
+        type_keys(mut editor, "<Esc><D-z><D-S-z>")
+        assert editor.buffers[0].text.to_str() == "two"
+    }
+}
+
+test "undo ends a selection and a command that isn't complete" {
+    provide { Plugins.Last } {
+        for start in ["v", "d", "2"] {
+            let editor = after("one two", "x$start<C-S-z>")
+            assert editor.buffers[0].text.to_str() == "one two"
+            assert editor.vim.mode == .Normal && editor.vim.pending.is_empty()
+        }
+    }
+}
+
+test "a keymap comes before a key of the system" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys("<D-s>"), target: .Keys { keys: vim.keys("x") } })
+        type_keys(mut editor, "<D-s>")
+        assert editor.buffers[0].text.to_str() == "ne"
+        assert editor.message.is_empty()
+    }
+}
+
+test "Ctrl without Shift stays a key of Vim" {
+    provide { Plugins.Last } {
+        let editor = after("1", "<C-a>")
+        assert !editor.vim.mode.is_visual()
+        // A key of the system that we don't have types nothing.
+        assert after("", "i<D-k><D-j>").buffers[0].text.to_str() == ""
+    }
+}
+
+test "the keys that open something ask for it" {
+    provide { Plugins.Last } {
+        let editor = after("", "i<D-n>")
+        assert editor.vim.mode == .Insert
+        let assert .OpenDesktop { path } = editor.requests.pop()?
+        assert path is .None
+        type_keys(mut editor, "<D-,>")
+        assert editor.script_calls == [ScriptCall.OpenSettings]
+        type_keys(mut editor, "<D-o>")
+        assert editor.picker.is_open
+    }
+}
+
+test "letters zoom on the desktop, but not below or above what anybody can read" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<D-=>")
+        assert editor.zoom == 0 && !editor.message.is_empty()
+        editor.is_desktop = true
+        for keys in ["<D-=>", "<D-+>", "<D-S-=>", "<C-=>", "<C-+>", "<C-S-+>"] { type_keys(mut editor, keys) }
+        assert editor.font_size() == 20.0
+        type_keys(mut editor, "<D-->")
+        assert editor.font_size() == 19.0
+        for _i in 0..200 { type_keys(mut editor, "<C-->") }
+        type_keys(mut editor, "<C-=>")
+        assert editor.font_size() == 5.0
+        type_keys(mut editor, "<D-0>")
+        assert editor.font_size() == 14.0
+    }
+}
+
+test "guifont is written as in Neovim" {
+    let options = Options {}
+    assert options.get("guifont") == .Some(.Text { text: ":h14" })
+    assert options.set("guifont", .Text { text: "JetBrains_Mono, Menlo:h12.5" }) is .None
+    assert options.guifont == GuiFont { names: ["JetBrains Mono", "Menlo"], size: 12.5 }
+    assert options.get("guifont") == .Some(.Text { text: "JetBrains Mono,Menlo:h12.5" })
+    assert options.set("guifont", .Text { text: ":h20" }) is .None
+    assert options.guifont == GuiFont { size: 20.0 }
+    for wrong in ["Menlo:h", "Menlo:hx", "Menlo:h1", "Menlo:h1000", "Menlo:hnan", "Menlo:b"] {
+        assert options.set("guifont", .Text { text: wrong.clone() }) is .Some(_)
+    }
+    assert options.guifont.size == 20.0
+}
