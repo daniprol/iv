@@ -1,0 +1,176 @@
+/// Text objects for what is between two brackets, two quotes or two tags.
+namespace vim
+
+priv fn block_objects() -> Vec<Word> {
+    let all: Vec<Word> = []
+    for (name, about) in [
+        ("(", "`(` and `)`"), (")", "`(` and `)`"), ("b", "`(` and `)`")
+        ("{", "`{` and `}`"), ("}", "`{` and `}`"), ("B", "`{` and `}`")
+        ("[", "`[` and `]`"), ("]", "`[` and `]`"), ("<lt>", "`<` and `>`"), (">", "`<` and `>`")
+        ("t", "two tags, as in HTML")
+    ] {
+        let select: fn(edit.Text, edit.Selection, Ask) -> Option<Area> = if name == "t" { in_tags } else { in_brackets }
+        all.push(Word { keys: "i$name", about: "What is between $about.", means: .Object(Object { select, reach: .Exclusive }) })
+        all.push(object("a$name", "Everything from the first to the second of $about.", select))
+    }
+    for quote in ["\"", "'", "`"] {
+        all.push(object("i$quote", "What is between two quotes.", in_quotes))
+        all.push(object("a$quote", "What is between two quotes, with them and the blanks after them.", in_quotes))
+    }
+    all
+}
+
+/// The `i` and `a` versions are one function. This says which one somebody typed.
+priv fn is_outer(ask: Ask) -> bool { ask.word.starts_with("a") }
+
+priv fn in_brackets(text: edit.Text, selection: edit.Selection, ask: Ask) -> Option<Area> {
+    let open: u8 = match ask.word.byte(1) {
+        'b' | '(' | ')' => '('
+        'B' | '{' | '}' => '{'
+        // `<` is written as `<lt>`.
+        '<' | '>' => '<'
+        _ => '['
+    }
+    let .Some((close, _)) = partner(open) else { return .None }
+    let start = selection.start()
+    let fresh = is_fresh(selection, ask)
+    // From the indentation, `i{` means the block that starts in this line.
+    if fresh && is_in_indent(text, start) && !is_line_end(text, start) { start = first_not_blank(text, text.line_at(start)) }
+    let search = bracket_search(text, start, open, close)
+    let count = ask.times
+    let found: Option<u64> = .None
+    if fresh && start < text.len() && text.byte(start) == open {
+        found = .Some(start)
+        count -= 1
+    } else if fresh && find_opening(text, start, search) is .None {
+        // Outside of any brackets, the next ones count.
+        found = .Some(find_next(text, start, search, count) ?? { return .None })
+        count = 0
+    }
+    for _i in 0..count { found = .Some(find_opening(text, found ?? start, search) ?? { return .None }) }
+    loop {
+        let first = found ?? { return .None }
+        let last = find_closing(text, first, search) ?? { return .None }
+        let area = if is_outer(ask) { characters(first, last + 1) } else { inside(text, first, last) }
+        // If all of it is selected already, go on with the next one around it.
+        if fresh || area.start < selection.start() || area.end > text.next(selection.end()) { return .Some(area) }
+        found = find_opening(text, first, search)
+    }
+}
+
+/// The first bracket after `position`. With a count, one that stands that many brackets deep.
+priv fn find_next(text: edit.Text, position: u64, search: BracketSearch, count: u64) -> Option<u64> {
+    let bracket = std.text.from_scalar(search.open.to_u32())
+    let at = find_text(text, bracket, position) ?? { return .None }
+    for _i in 1..count {
+        let end = find_closing(text, at, search) ?? { return .None }
+        at = find_text(text, bracket, at + 1) ?? { return .None }
+        if at > end { return .None }
+    }
+    .Some(at)
+}
+
+/// What is between two brackets. If they stand at the end and at the start of their lines, only the lines in between.
+priv fn inside(text: edit.Text, first: u64, last: u64) -> Area {
+    let start = first + 1
+    if is_line_end(text, start) { start += 1 }
+    let end = if is_in_indent(text, last) { text.line_start(text.line_at(last)) } else { last }
+    if start > end { characters(first + 1, first + 1) } else { characters(start, end) }
+}
+
+priv fn in_quotes(text: edit.Text, selection: edit.Selection, ask: Ask) -> Option<Area> {
+    let quote = ask.word.byte(1)
+    let line = text.line_at(selection.head)
+    let line_start = text.line_start(line)
+    let content = text.line(line)
+    let places: Vec<u64> = []
+    for i in 0..content.len() { if content.byte(i) == quote && !is_escaped(content, i) { places.push(i) } }
+    let fresh = is_fresh(selection, ask)
+    let at = if fresh { selection.head - line_start } else { text.next(selection.end()) - line_start }
+    let (first, last) = quotes_around(places, at) ?? { return .None }
+    let has_quotes = is_outer(ask) || ask.times > 1
+    let start = if has_quotes { first } else { first + 1 }
+    let end = if has_quotes { last + 1 } else { last }
+    if is_outer(ask) {
+        let blanks = indent_length(content[end..content.len()])
+        end += blanks
+        if blanks == 0 { while start > 0 && (content.byte(start - 1) is ' ' | '\t') { start -= 1 } }
+    }
+    if !fresh { start = std.u64.saturating_sub(selection.start(), line_start) }
+    .Some(characters(line_start + start, line_start + end))
+}
+
+/// The two quotes around a place in the line, or the next two after it.
+priv fn quotes_around(places: Vec<u64>, at: u64) -> Option<(u64, u64)> {
+    // On a quote, only the ones before it tell whether a text starts or ends here.
+    if places.contains(at) {
+        for i in 0..places.len() / 2 {
+            if places[2 * i] == at || places[2 * i + 1] == at { return .Some((places[2 * i], places[2 * i + 1])) }
+        }
+        return .None
+    }
+    let next = places.find_index({ place => place > at }) ?? { return .None }
+    if next > 0 { return .Some((places[next - 1], places[next])) }
+    if places.len() > 1 { .Some((places[0], places[1])) } else { .None }
+}
+
+/// A piece of HTML from the start of `<a>` to the end of `</a>`, and what is between the two.
+@derive(Copy, Eq, Show)
+priv struct Element { start: u64, inner_start: u64, inner_end: u64, end: u64 }
+
+priv fn in_tags(text: edit.Text, selection: edit.Selection, ask: Ask) -> Option<Area> {
+    let start = selection.start()
+    let fresh = is_fresh(selection, ask)
+    if fresh && is_in_indent(text, start) && !is_line_end(text, start) { start = first_not_blank(text, text.line_at(start)) }
+    let end = if fresh { start } else { selection.end() }
+    let left = ask.times
+    for element in elements_around(text, start, end) {
+        let area = if is_outer(ask) { characters(element.start, element.end) } else { characters(element.inner_start, element.inner_end) }
+        let is_larger = area.start < selection.start() || area.end > text.next(selection.end())
+        if ask.in_visual && !is_larger {
+            if is_outer(ask) || area.start > selection.start() || area.end < text.next(selection.end()) { continue }
+            // All that is inside is selected already, so take the tags too.
+            area = characters(element.start, element.end)
+        }
+        left -= 1
+        if left == 0 { return .Some(if area.start == area.end && ask.in_visual { characters(element.start, element.inner_start) } else { area }) }
+    }
+    .None
+}
+
+/// All elements that contain the text from `start` to `end`, the smallest first. Tags without an end don't count.
+priv fn elements_around(text: edit.Text, start: u64, end: u64) -> Vec<Element> {
+    let all = text.to_str()
+    let found: Vec<Element> = []
+    // The start tags that we have seen and that no end tag belonged to yet.
+    let open: Vec<(str, u64, u64)> = []
+    let at: u64 = 0
+    while (try all.find_from("<", at)).ok() is .Some(tag_start) {
+        let tag_last = all.find_from(">", tag_start) catch { NotFound { .. } => break }
+        let tag_end = tag_last + 1
+        let inside = all[tag_start + 1..tag_end - 1]
+        at = tag_start + 1
+        if inside.starts_with("/") {
+            let name = std.text.ascii_lower_str(inside[1..inside.len()].trim())
+            let index = open.len()
+            while index > 0 && open[index - 1].0 != name { index -= 1 }
+            if index > 0 {
+                index -= 1
+                let (_, open_start, open_end) = open.remove(index) catch { NotFound { .. } => break }
+                if open_start <= start && end < tag_end {
+                    found.push(Element { start: open_start, inner_start: open_end, inner_end: tag_start, end: tag_end })
+                }
+            }
+        } else if !inside.ends_with("/") && !inside.is_empty() && std.text.is_ascii_alpha(inside.byte(0)) {
+            open.push((tag_name(inside), tag_start, tag_end))
+        }
+    }
+    found.sort_by { a, b => b.start.cmp(a.start) }
+    found
+}
+
+/// The name in `a href="..."`.
+priv fn tag_name(inside: str) -> str {
+    let length = std.text.skip_bytes(inside, 0) { byte => !(byte is ' ' | '\t' | '\n') }
+    std.text.ascii_lower_str(inside[0..length].clone())
+}

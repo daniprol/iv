@@ -1,72 +1,126 @@
-"""Measures the whole program in a terminal of its own. Run by tools/bench.sh."""
+"""Measures how fast iv is, and says if it is too slow.
+
+    python3 bench/program.py target/iv                 against the limits of docs/rfc.md
+    python3 bench/program.py target/iv target/main/iv  and against another iv, usually the one from `main`
+    python3 bench/program.py target/iv target/main/iv --may-be-slower    shows both, but only the limits count
+
+Two programs take turns, so a computer that gets slower in between is slow for both. Something has to be too slow three
+times in a row before it counts.
+"""
 
 import os
 import statistics
 import sys
 import tempfile
-import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "tools"))
-from session import Session  # noqa: E402
+import measure
 
-STARTS = 30
-KEYS = 300
-SETTINGS = "iv.opt.number = true\niv.keymap.set('n', '<C-q>', function() iv.cmd('quit') end)\n"
+ATTEMPTS = 3
 
-
-def first_picture(iv, folder):
-    """Milliseconds from the start of the program until the text of a small file is drawn, with settings."""
-    file = folder / "small.txt"
-    file.write_text("port = 8080\n" * 20)
-    times = []
-    for _ in range(STARTS):
-        session = Session(iv, [str(file)], folder)
-        session.wait_for("8080")
-        times.append((session.drawn - session.started) * 1000)
-        session.type("\x11")
-        session.exit_code()
-    return times
+# GitHub's Linux machines give the same number twice, give or take 0.03 ms. Those with macOS differ by up to 0.6 ms from
+# one moment to the next. So macOS only shows the limits, and allows twice the difference.
+IS_PRECISE = sys.platform == "linux"
 
 
-def key_to_picture(iv, folder):
-    """Milliseconds from a key until the letter is drawn, in a file of 1 MB."""
-    file = folder / "large.txt"
-    file.write_text("let some_name = another_name + 12345\n" * 27_000)
-    session = Session(iv, [str(file)], folder, rows=40)
-    session.wait_for("some_name")
-    session.type("i")
-    session.wait_for("INSERT")
-    times = []
-    typed = ""
-    for i in range(KEYS):
-        # Start a new line now and then, so that the letter stays on the screen.
-        if i % 50 == 49:
-            row = session.screen.row + 1
-            session.type("\r")
-            session.wait_until(lambda screen: screen.row == row, "a new line")
-            typed = ""
-        typed += "@#%&"[i % 4]
-        start = time.perf_counter()
-        session.type(typed[-1])
-        session.wait_until(lambda screen: f" {typed}let some_name" in screen.lines()[screen.row], typed)
-        times.append((session.drawn - start) * 1000)
-    session.type("\x1b")
-    session.wait_for("NORMAL")
-    session.type(":q!\r")
-    session.exit_code()
-    return times
+@dataclass
+class Row:
+    """One line of the result."""
+    what: str
+    unit: str
+    # Takes an editor and a folder, and measures once.
+    sample: Callable
+    rounds: int
+    # Makes one number out of all samples.
+    summary: Callable
+    # More than this is always too slow.
+    limit: float
+    # How much more than the other iv is allowed, on a precise machine.
+    may_grow: float
+    # False while iv has never been within the limit. Then only getting slower counts.
+    was_reached: bool = True
 
 
-def show(name, times):
-    print(f"{name}: median {statistics.median(times):.1f} ms, worst {max(times):.1f} ms, of {len(times)}")
+def worst_key(plays):
+    """Every play has the same keys, and the computer doesn't disturb the same key each time. So the fastest time of each
+    key is what iv needs, and the worst of these is the worst key."""
+    return max(min(times) for times in zip(*plays))
+
+
+def middle_key(plays):
+    return statistics.median(time for times in plays for time in times)
+
+
+ROWS = [
+    Row("Start to first picture, small file, with settings", "ms", measure.start, 100, statistics.median, 10, 0.5),
+    Row("Memory, small file", "MB", measure.memory, 5, statistics.median, 30, 1),
+    Row("Start to first picture, file of 100 MB", "ms", measure.start_large, 20, statistics.median, 10, 1),
+    Row("Start until a letter can be typed, file of 100 MB", "ms", measure.start_typing_large, 10, statistics.median, 100, 10, was_reached=False),
+    Row("Key to picture, file of 1 MB", "ms", measure.keys, 3, middle_key, 2, 0.1),
+    Row("Key to picture, file of 1 MB, slowest key", "ms", measure.keys, 3, worst_key, 2, 0.5),
+]
+
+
+def measure_row(row, editors, folder):
+    """One number for each editor."""
+    samples = [[] for _ in editors]
+    for i in range(row.rounds):
+        # Each goes first as often as the other.
+        order = range(len(editors)) if i % 2 == 0 else reversed(range(len(editors)))
+        for editor in order:
+            samples[editor].append(row.sample(editors[editor], folder))
+    return [row.summary(of_editor) for of_editor in samples]
+
+
+def problem_with(row, numbers, may_be_slower):
+    """What is wrong with the numbers of a row, if anything."""
+    this, other = numbers[0], numbers[-1]
+    # If the other one is over the limit too, this one isn't to blame.
+    was_within = len(numbers) == 1 or other <= row.limit
+    if IS_PRECISE and row.was_reached and this > row.limit and was_within:
+        return f"more than {row.limit} {row.unit}"
+    may_grow = row.may_grow if IS_PRECISE else 2 * row.may_grow
+    if this - other > may_grow and not may_be_slower:
+        return f"{this - other:.2f} {row.unit} more than the other"
+    return None
+
+
+def remark_about(row, numbers):
+    return "ok" if numbers[0] <= row.limit else "not there yet"
+
+
+def check_row(row, editors, folder, may_be_slower):
+    """Measures until the numbers are good, or were bad each time. Answers the last ones, and the problem."""
+    for _ in range(ATTEMPTS):
+        numbers = measure_row(row, editors, folder)
+        problem = problem_with(row, numbers, may_be_slower)
+        if not problem:
+            break
+    return numbers, problem
+
+
+def main():
+    may_be_slower = "--may-be-slower" in sys.argv
+    editors = [measure.iv(os.path.abspath(path)) for path in sys.argv[1:] if not path.startswith("--")]
+    names = ["this iv", "the other"][: len(editors)]
+    print(f"| What | {' | '.join(names)} | limit | |")
+    print(f"|:--|{'--:|' * len(names)}--:|:--|")
+    problems = []
+    with tempfile.TemporaryDirectory() as name:
+        folder = Path(name)
+        measure.prepare(folder, editors)
+        for row in ROWS:
+            numbers, problem = check_row(row, editors, folder, may_be_slower)
+            shown = " | ".join(f"{number:.2f} {row.unit}" for number in numbers)
+            print(f"| {row.what} | {shown} | {row.limit} {row.unit} | {problem or remark_about(row, numbers)} |", flush=True)
+            if problem:
+                problems.append(f"{row.what}: {problem}")
+    if problems:
+        print("\nToo slow:\n" + "\n".join(f"- {problem}" for problem in problems))
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":
-    program = os.path.abspath(sys.argv[1])
-    with tempfile.TemporaryDirectory() as name:
-        folder = Path(name)
-        (folder / "iv").mkdir()
-        (folder / "iv/init.lua").write_text(SETTINGS)
-        show("start to first picture, small file with settings", first_picture(program, folder))
-        show("key to picture, file of 1 MB", key_to_picture(program, folder))
+    sys.exit(main())
