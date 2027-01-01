@@ -1,5 +1,5 @@
 <!-- search: mouse, click, select, drag, wheel, copy, paste, clipboard, suspend, ctrl-z, background, fg -->
-# Mouse, clipboard and the shell
+# Mouse, pasting and the shell
 
 Click, select and scroll with the mouse, and go back to the shell for a moment.
 

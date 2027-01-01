@@ -1,0 +1,126 @@
+/// Getting the text of a file into a buffer, and again when the file has changed.
+namespace iv
+
+priv fn loading_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "edit", short: "e", run: edit_command
+            description: "Opens a file. Without a name, loads the file of this window again. With !, this throws away what isn't saved."
+        }
+    ]
+}
+
+priv fn edit_command(mut editor: Editor, arguments: Arguments) {
+    if !arguments.text.is_empty() {
+        editor.open(arguments.text)
+        return
+    }
+    let current = editor.current()
+    if editor.buffers[current].path is .None {
+        editor.message = "This text has no file. Open one with its name: :e notes.txt"
+    } else if editor.buffers[current].is_changed() && !arguments.force {
+        editor.message = "${shown_name(editor.buffers[current])} isn't saved. Save it with :w, or load the file again with :e!"
+    } else {
+        reload(mut editor, current)
+    }
+}
+
+/// Reads the file of a buffer again. Until it's there, keys wait, as they do for a file that is opened.
+priv fn reload(mut editor: Editor, index: u64) {
+    let .Some(path) = editor.buffers[index].path.clone() else { return }
+    editor.buffers[index].loading = true
+    let buffer = editor.buffers[index].id
+    editor.reloading.push(buffer)
+    editor.requests.push(.ReadFile { buffer, path })
+}
+
+priv fn show_first_part(mut editor: Editor, buffer: u64, move text: edit.Text) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    // A buffer that is loaded again has a better text to show: its old one.
+    if !editor.reloading.contains(buffer) { editor.buffers[index].text = move text }
+}
+
+/// The file has been read, and this is what it has.
+priv fn finish_loading(
+    mut editor: Editor, buffer: u64, move text: edit.Text, format: edit.FileFormat, damaged: bool,
+) needs { Plugins } {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    editor.buffers[index].loading = false
+    editor.buffers[index].format = format
+    editor.buffers[index].read_only = damaged
+    if stop_reloading(mut editor, buffer) {
+        let old = editor.buffers[index].text.to_str()
+        editor.buffers[index].end_step()
+        let _ = editor.change(buffer, difference(old, text.to_str()))
+        editor.buffers[index].end_step()
+        editor.buffers[index].saved_revision = editor.buffers[index].text_revision()
+        editor.message = "Loaded ${shown_name(editor.buffers[index])} again."
+    } else {
+        editor.buffers[index].text = move text
+    }
+    if damaged {
+        editor.message = "${shown_name(editor.buffers[index])} has bytes that are no characters, shown as �. Saving would lose them."
+    }
+    handle_waiting(mut editor)
+}
+
+/// There is no file with this name.
+priv fn finish_without_file(mut editor: Editor, buffer: u64) needs { Plugins } {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    editor.buffers[index].loading = false
+    if stop_reloading(mut editor, buffer) {
+        editor.message = "${shown_name(editor.buffers[index])} is gone. Save this text with :w"
+    } else {
+        editor.message = "A new file."
+    }
+    handle_waiting(mut editor)
+}
+
+/// There is a file, but we can't read it.
+priv fn fail_loading(mut editor: Editor, buffer: u64, move problem: str) needs { Plugins } {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    editor.buffers[index].loading = false
+    // Without a path, `:w` can't replace a file that we couldn't read by an empty one. After loading it again,
+    // the buffer still has its text, and the worker notices if the file is another one than before.
+    if !stop_reloading(mut editor, buffer) { editor.buffers[index].path = .None }
+    handle_waiting(mut editor)
+    editor.message = move problem
+}
+
+/// Another program has changed the file. If nobody has typed anything, we show what it has now.
+priv fn follow_file(mut editor: Editor, buffer: u64) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    if editor.buffers[index].loading { return }
+    if editor.buffers[index].is_changed() {
+        let name = shown_name(editor.buffers[index])
+        editor.message = "Another program has changed $name. Load its version with :e!, or keep yours with :w!"
+    } else {
+        reload(mut editor, index)
+    }
+}
+
+/// Answers whether the buffer was being loaded again, and not for the first time.
+priv fn stop_reloading(mut editor: Editor, buffer: u64) -> bool {
+    let was_reloading = editor.reloading.contains(buffer)
+    editor.reloading.retain { other => other != buffer }
+    was_reloading
+}
+
+/// The edit that makes `new` of `old`. It leaves alone what is the same at the start and at the end, so that
+/// cursors there stay where they are.
+priv fn difference(old: str, new: str) -> edit.Edit {
+    let shorter = std.num.min(old.len(), new.len())
+    let start: u64 = 0
+    while start < shorter && old.byte(start) == new.byte(start) { start += 1 }
+    start = new.floor_char_boundary(old.floor_char_boundary(start))
+    let same_end: u64 = 0
+    while same_end < shorter - start && old.byte(old.len() - same_end - 1) == new.byte(new.len() - same_end - 1) {
+        same_end += 1
+    }
+    // Don't cut a character in two. Its first byte is different, so it belongs to the change.
+    while !old.is_char_boundary(old.len() - same_end) || !new.is_char_boundary(new.len() - same_end) { same_end -= 1 }
+    let end = old.len() - same_end
+    let added = new[start..new.len() - same_end].clone()
+    if start == end && added.is_empty() { return edit.Edit { changes: [] } }
+    edit.Edit { changes: [edit.Change { start, end, added }] }
+}

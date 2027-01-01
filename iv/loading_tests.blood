@@ -1,0 +1,115 @@
+namespace iv
+
+/// An editor that shows the file `a.txt` with the text `one two`.
+priv fn editor_with(text: str) -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.open("a.txt")
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str(text) })
+    editor.requests.clear()
+    editor
+}
+
+priv fn text_in(editor: Editor) -> str { editor.buffers[0].text.to_str() }
+
+test "a file that another program has changed is loaded again, and undo brings the old text back" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one two")
+        editor.windows[0].selections = edit.Selections.one(4)
+        editor.receive(.FileChanged { buffer: 2 })
+        let assert .ReadFile { buffer: 2, .. } = editor.requests.pop()?
+        assert text_in(editor) == "one two"
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("zero one two") })
+        assert text_in(editor) == "zero one two"
+        assert !editor.buffers[0].is_changed()
+        // The cursor is still on the same word.
+        assert editor.windows[0].selections.head() == 9
+        assert editor.buffers[0].undo() is .Some(_)
+        assert text_in(editor) == "one two" && editor.buffers[0].is_changed()
+    }
+}
+
+test "if something isn't saved, the file isn't loaded until :e!" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one")
+        editor.insert("x")
+        editor.receive(.FileChanged { buffer: 2 })
+        assert editor.requests.is_empty() && editor.message.starts_with("Another program has changed a.txt.")
+        editor.run("e")
+        assert editor.requests.is_empty() && editor.message.starts_with("a.txt isn't saved.")
+        editor.run("e!")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("theirs") })
+        assert text_in(editor) == "theirs" && !editor.buffers[0].is_changed()
+    }
+}
+
+test "if loading again fails, the text and its name stay" {
+    provide { Plugins.Last } {
+        let replies: Vec<Reply> = [.FileMissing { buffer: 2 }, .ReadFailed { buffer: 2, problem: "Can't." }]
+        for reply in move replies {
+            let editor = editor_with("one")
+            editor.run("e!")
+            editor.receive(move reply)
+            assert text_in(editor) == "one" && editor.buffers[0].path == .Some("a.txt")
+            assert !editor.buffers[0].loading
+        }
+    }
+}
+
+test "the first part of a large file is shown, and what is typed waits for the rest" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("large.txt")
+        editor.receive(.FirstPartRead { buffer: 2, text: edit.Text.from_str("one\n") })
+        editor.handle(.Paste { text: "x" })
+        assert text_in(editor) == "one\n"
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("one\ntwo\n") })
+        assert text_in(editor) == "xone\ntwo\n"
+    }
+}
+
+test "a damaged file is only saved with :w!" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("picture.png")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("�PNG"), damaged: true })
+        editor.requests.clear()
+        editor.run("w")
+        assert editor.requests.is_empty() && editor.message.contains(":w!")
+        editor.run("w!")
+        let assert .WriteFile { replace, .. } = editor.requests.pop()?
+        assert replace == .Anything
+        editor.receive(.FileWritten { buffer: 2, revision: 0, path: "picture.png" })
+        assert !editor.buffers[0].read_only
+    }
+}
+
+test "a file that is open already is not opened twice" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one")
+        editor.insert("x")
+        editor.run("e b.txt")
+        editor.run("e a.txt")
+        assert editor.buffers[editor.current()].id == 2
+        // `b.txt` isn't shown any more, and nobody has typed anything there.
+        let assert .Closed { buffer: 3 } = editor.requests.pop()?
+    }
+}
+
+/// Whether the edit makes `new` of `old`.
+priv fn differs_rightly(old: str, new: str) -> bool {
+    let text = edit.Text.from_str(old)
+    let edit = difference(old, new)
+    if !edit.fits(text) { return false }
+    let _ = text.apply(edit)
+    text.to_str() == new
+}
+
+test "the difference of two texts makes the new one of the old one, and is as small as it can be" {
+    // The second pair shares bytes inside a character: é is C3 A9, and è is C3 A8.
+    let pairs = [("one two", "one 2 two"), ("aéb", "aèb"), ("éa", "a"), ("", "x"), ("aa", "a"), ("x", ""), ("same", "same"), ("日本", "日木本")]
+    for (old, new) in pairs {
+        assert differs_rightly(old, new) && differs_rightly(new, old)
+    }
+    assert difference("one two", "one 2 two") == edit.Edit.insert(4, "2 ")
+    assert difference("same", "same").changes.is_empty()
+}

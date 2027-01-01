@@ -1,0 +1,121 @@
+/// From the bytes of a file to a text and back.
+namespace workers
+
+/// What was in a file.
+priv struct Content {
+    text: str
+    format: edit.FileFormat = edit.FileFormat {}
+    /// Some bytes are no characters. The text has a � for each of them, so saving it would lose something.
+    damaged: bool = false
+}
+
+priv const UTF8_MARK: [u8; 3] = [0xEF, 0xBB, 0xBF]
+priv const UTF16_LITTLE_MARK: [u8; 2] = [0xFF, 0xFE]
+priv const UTF16_BIG_MARK: [u8; 2] = [0xFE, 0xFF]
+
+/// Finds out the encoding and the line ends, and makes a text of the bytes.
+priv fn decode(move bytes: std.bytes.Bytes) -> Content {
+    let content = decode_characters(move bytes)
+    if has_windows_line_ends(content.text) {
+        content.format.line_ends = .Windows
+        content.text = content.text.replace("\r\n", "\n")
+    }
+    content
+}
+
+priv fn has_byte_order_mark(bytes: [u8]) -> bool {
+    std.bytes.starts_with(bytes, UTF8_MARK)
+        || std.bytes.starts_with(bytes, UTF16_LITTLE_MARK) || std.bytes.starts_with(bytes, UTF16_BIG_MARK)
+}
+
+priv fn decode_characters(move bytes: std.bytes.Bytes) -> Content {
+    let size = bytes.len()
+    if std.bytes.starts_with(bytes, UTF8_MARK) {
+        let format = edit.FileFormat { byte_order_mark: true }
+        return decode_utf8(std.bytes.Bytes.from_vec(bytes.view_range(3, size).to_vec()), format)
+    }
+    if std.bytes.starts_with(bytes, UTF16_LITTLE_MARK) { return decode_utf16(bytes.view_range(2, size), .Utf16Little) }
+    if std.bytes.starts_with(bytes, UTF16_BIG_MARK) { return decode_utf16(bytes.view_range(2, size), .Utf16Big) }
+    decode_utf8(move bytes, edit.FileFormat {})
+}
+
+priv fn decode_utf8(move bytes: std.bytes.Bytes, format: edit.FileFormat) -> Content {
+    let damaged = !std.bytes.is_valid_utf8(bytes)
+    if damaged && !format.byte_order_mark && looks_like_latin1(bytes) {
+        return Content { text: text_of_latin1(bytes), format: edit.FileFormat { encoding: .Latin1 } }
+    }
+    Content { text: std.bytes.Bytes.into_str_lossy(move bytes), format, damaged }
+}
+
+priv fn decode_utf16(bytes: [u8], encoding: edit.Encoding) -> Content {
+    let format = edit.FileFormat { encoding, byte_order_mark: true }
+    let units: Vec<u16> = Vec.with_capacity(bytes.len() / 2)
+    for i in 0..bytes.len() / 2 {
+        let first = bytes[2 * i].to_u16()
+        let second = bytes[2 * i + 1].to_u16()
+        units.push(if encoding == .Utf16Little { second << 8 | first } else { first << 8 | second })
+    }
+    try {
+        let text = std.utf16.utf16_to_utf8_strict(units)?
+        Content { text, format, damaged: bytes.len() % 2 != 0 }
+    } catch {
+        std.Malformed { .. } => Content { text: std.utf16.utf16_to_utf8_lossy(units), format, damaged: true }
+    }
+}
+
+/// Every list of bytes could be Latin-1, so this is a guess. A file with a zero in it isn't text. One that has
+/// characters in UTF-8 as well is UTF-8 with a mistake in it.
+priv fn looks_like_latin1(bytes: [u8]) -> bool {
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 { return false }
+        // In UTF-8, a letter such as é is one byte from 0xC2 to 0xF4, and then at least one from 0x80 to 0xBF.
+        let may_start = bytes[i] >= 0xC2 && bytes[i] <= 0xF4
+        if may_start && i + 1 < bytes.len() && bytes[i + 1] >= 0x80 && bytes[i + 1] <= 0xBF { return false }
+    }
+    true
+}
+
+/// The numbers of Latin-1 are also the first 256 of Unicode.
+priv fn text_of_latin1(bytes: [u8]) -> str {
+    let text = std.bytes.Bytes.with_capacity(bytes.len() + bytes.len() / 8)
+    for byte in bytes { let _ = text.push_scalar(byte.to_u32()) }
+    std.bytes.Bytes.into_str_lossy(move text)
+}
+
+/// Whether every line ends with `\r\n`. If only some do, we leave them alone: the text then has the `\r`
+/// of those lines in it, and saving changes nothing.
+priv fn has_windows_line_ends(text: str) -> bool {
+    // Most files have none, and then the first look is all it takes.
+    if !text.contains("\r\n") { return false }
+    std.text.count(text, "\r\n") == std.bytes.count_byte(text, '\n')
+}
+
+/// The opposite of `decode`. Answers nothing if the encoding doesn't have one of the characters.
+priv fn encode(text: str, format: edit.FileFormat) -> Option<Vec<u8>> {
+    if format.line_ends == .Windows {
+        return encode(text.replace("\n", "\r\n"), edit.FileFormat { line_ends: .Unix, ..format })
+    }
+    let bytes = std.bytes.Bytes.with_capacity(text.len() + UTF8_MARK.len())
+    match format.encoding {
+        .Utf8 => {
+            if format.byte_order_mark { bytes.push_bytes(UTF8_MARK) }
+            bytes.push_str(text)
+        }
+        .Utf16Little => {
+            if format.byte_order_mark { bytes.push_bytes(UTF16_LITTLE_MARK) }
+            for unit in std.utf16.utf8_to_utf16(text) { bytes.push_u16_le(unit) }
+        }
+        .Utf16Big => {
+            if format.byte_order_mark { bytes.push_bytes(UTF16_BIG_MARK) }
+            for unit in std.utf16.utf8_to_utf16(text) { bytes.push_u16_be(unit) }
+        }
+        .Latin1 => {
+            for character in text.chars() {
+                let number: u32 = character
+                if number > 0xFF { return .None }
+                bytes.push_byte(number.to_u8())
+            }
+        }
+    }
+    .Some(std.bytes.Bytes.into_vec(move bytes))
+}
