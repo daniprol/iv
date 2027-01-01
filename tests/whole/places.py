@@ -31,6 +31,7 @@ def test_goes_to_what_make_finds(iv, folder):
     session.wait_for("main.c:2:3")
     session.type("\r")
     session.wait_for("three")
+    session.type(":ccl\r:cc\r")
     session.wait_for("1 of 1: error: bad")
     session.type("x:wa\r:qa\r")
     assert session.exit_code() == 0
