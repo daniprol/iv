@@ -1,0 +1,117 @@
+/// Reads the atoms: characters, classes, groups, and the many things that start with `\%`, `\_` and `\z`.
+namespace patterns
+
+pub fn Reader.atom(mut reader: Reader) -> Node fails { Problem } {
+    let token = reader.token()
+    let start = reader.at
+    reader.at = token.end
+    match token.kind {
+        .End => .Sequence { nodes: [] }
+        .Plain { start } => reader.plain(start)
+        .Key { key } => reader.atom_of_key(key, start)?
+    }
+}
+
+pub fn Reader.atom_of_key(mut reader: Reader, key: u8, start: u64) -> Node fails { Problem } {
+    if class_of(key) is .Some(class) { return .One { one: .Class { class, newline: false } } }
+    match key {
+        '.' => .One { one: .Any { newline: false } }
+        '$' => if reader.dollar_is_line_end() { .At { place: .LineEnd } } else { one_character('$') }
+        '^' => one_character('^')
+        '<' => .At { place: .WordStart }
+        '>' => .At { place: .WordEnd }
+        'n' => newline()
+        'e' => one_character(0x1b)
+        't' => one_character('\t')
+        'r' => one_character('\r')
+        'b' => one_character(8)
+        '~' => reader.last_replacement()?
+        '[' => reader.collection(false)? ?? one_character('[')
+        '(' => reader.group(start)?
+        '%' => reader.after_percent(start)?
+        '_' => reader.after_underscore(start)?
+        'z' => reader.after_z()?
+        // Only inside `\%[..]`: elsewhere, what reads the parts has seen them already.
+        _ if !std.text.is_ascii_digit(key) => fail problem("`${reader.written_since(start)}` can't stand here.")
+        _ => reader.again((key - '0').to_u64())?
+    }
+}
+
+pub fn Reader.plain(mut reader: Reader, start: u64) -> Node {
+    let codes = codes_of(reader.written[start..reader.at])
+    if is_upper(codes[0]) { reader.has_upper = true }
+    character_of(codes)
+}
+
+priv fn character_of(codes: Vec<u32>) -> Node { .One { one: .Character { code: codes[0], rest: codes.slice(1, codes.len()), ignores_marks: false } } }
+
+/// Only a newline.
+priv fn newline() -> Node { .One { one: .Collection { items: [], negated: false, newline: true } } }
+
+/// `$` is the end of a line at the end of a part. Elsewhere, it is a plain character, but not after `\v` and `\V`.
+pub fn Reader.dollar_is_line_end(reader: Reader) -> bool {
+    if reader.magic is .Very | .Least { return true }
+    let ahead = reader.clone()
+    ahead.skip_settings()
+    ahead.token().kind is .End | .Key { key: '|' | '&' | ')' | 'n' }
+}
+
+pub fn Reader.last_replacement(mut reader: Reader) -> Node fails { Problem } {
+    if reader.last_replacement.is_empty() { fail problem("`~` stands for the last replacement, and there is none yet.") }
+    let nodes: Vec<Node> = []
+    let at: u64 = 0
+    while at < reader.last_replacement.len() {
+        let end = std.text.next_grapheme(reader.last_replacement, at)
+        nodes.push(character_of(codes_of(reader.last_replacement[at..end])))
+        at = end
+    }
+    .Sequence { nodes }
+}
+
+/// The rest of `\(..\)`.
+pub fn Reader.group(mut reader: Reader, start: u64) -> Node fails { Problem } {
+    reader.groups += 1
+    let number = reader.groups
+    if number > 9 { fail problem("There can be only nine `\\(`. Use `\\%(` for groups that you don't need later.") }
+    let node = reader.inside_brackets(start)?
+    reader.closed.push(number)
+    .Group { number, node: node }
+}
+
+pub fn Reader.inside_brackets(mut reader: Reader, start: u64) -> Node fails { Problem } {
+    let opening = reader.written_since(start)
+    reader.depth += 1
+    let node = reader.choice()?
+    reader.depth -= 1
+    if !reader.takes(')') { fail problem("`$opening` is never closed.") }
+    node
+}
+
+/// `\1` and the like.
+pub fn Reader.again(reader: Reader, number: u64) -> Node fails { Problem } {
+    if !reader.closed.contains(number) { fail problem("`\\$number` stands for group $number, and there is none before it.") }
+    .Again { number }
+}
+
+/// `\_x`: the same as `\x`, and newlines too.
+pub fn Reader.after_underscore(mut reader: Reader, start: u64) -> Node fails { Problem } {
+    if reader.takes_text("^") { return .At { place: .LineStart } }
+    if reader.takes_text("$") { return .At { place: .LineEnd } }
+    if reader.takes_text(".") { return .One { one: .Any { newline: true } } }
+    if reader.takes_text("[") {
+        let .Some(node) = reader.collection(true)? else { fail problem("`\\_[` has no `]`.") }
+        return node
+    }
+    if class_of(reader.byte()) is .Some(class) {
+        reader.at += 1
+        return .One { one: .Class { class, newline: true } }
+    }
+    fail problem("After `\\_` comes `^`, `$`, `.`, a collection such as `[ab]`, or the letter of a class such as `s`.")
+}
+
+pub fn Reader.after_z(mut reader: Reader) -> Node fails { Problem } {
+    if reader.takes_text("s") { return .SetStart }
+    if reader.takes_text("e") { return .SetEnd }
+    if reader.byte() == '(' || std.text.is_ascii_digit(reader.byte()) { fail problem("`\\z(` and `\\z1` are only for syntax files.") }
+    fail problem("After `\\z` comes `s` or `e`.")
+}

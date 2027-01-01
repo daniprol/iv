@@ -1,0 +1,86 @@
+namespace view
+
+/// The rows, with `[` and `]` around what a search has found, and `<` and `>` around the match at the cursor.
+priv fn found_texts(mut editor: iv.Editor) -> Vec<str> {
+    editor.resize(40, 12)
+    rows(editor, editor.windows[editor.active], 1.0, 0, vim.cells).map { row =>
+        let all = ""
+        for span in row.spans {
+            all.push(match span.found {
+                .No => span.text.clone()
+                .Match => "[${span.text}]"
+                .Current => "<${span.text}>"
+            })
+        }
+        all
+    }
+}
+
+priv fn type_keys(mut editor: iv.Editor, keys: str) needs { iv.Plugins } {
+    for key in vim.keys(keys) { editor.handle(.Key { key: key.clone() }) }
+}
+
+test "a search colours its matches, and the one at the cursor in its own way" {
+    provide { iv.Plugins.Last } {
+        let editor = iv.Editor.new("one two\ntwo one\nones")
+        type_keys(mut editor, "/one<CR>")
+        assert found_texts(mut editor) == ["[one] two", "two <one>", "[one]s"]
+        type_keys(mut editor, "n")
+        assert found_texts(mut editor) == ["[one] two", "two [one]", "<one>s"]
+        type_keys(mut editor, ":noh<CR>")
+        assert found_texts(mut editor) == ["one two", "two one", "ones"]
+        type_keys(mut editor, "n")
+        assert found_texts(mut editor) == ["<one> two", "two [one]", "[one]s"]
+        type_keys(mut editor, "<C-l>")
+        assert found_texts(mut editor) == ["one two", "two one", "ones"]
+    }
+}
+
+test "the matches show while somebody types, and go away with Escape" {
+    provide { iv.Plugins.Last } {
+        let editor = iv.Editor.new("one two\ntwo one")
+        type_keys(mut editor, "/tw")
+        assert found_texts(mut editor) == ["one <tw>o", "[tw]o one"]
+        type_keys(mut editor, "<Esc>")
+        assert found_texts(mut editor) == ["one two", "two one"]
+        editor.options.vim.hlsearch = false
+        type_keys(mut editor, "/two<CR>")
+        assert found_texts(mut editor) == ["one two", "two one"]
+    }
+}
+
+test "a match can go over several lines, and start above the window" {
+    provide { iv.Plugins.Last } {
+        let editor = iv.Editor.new("one\ntwo\nthree\nfour")
+        type_keys(mut editor, "G/e\\ntwo\\nt<CR>")
+        assert found_texts(mut editor) == ["on<e>", "<two>", "<t>hree", "four"]
+        editor.windows[0].top_line = 1
+        assert found_texts(mut editor) == ["<two>", "<t>hree", "four"]
+    }
+}
+
+test "the last line counts the matches" {
+    provide { iv.Plugins.Last } {
+        let editor = iv.Editor.new("one two\ntwo one\nones")
+        editor.resize(40, 12)
+        type_keys(mut editor, "/one")
+        assert last_line(editor, 1.0, vim.cells).aside.map({ move part => part.text.clone() }) == .Some("2 of 3")
+        type_keys(mut editor, "<CR>n")
+        assert last_line(editor, 1.0, vim.cells).aside.map({ move part => part.text.clone() }) == .Some("3 of 3")
+        type_keys(mut editor, "j")
+        assert last_line(editor, 1.0, vim.cells).aside is .None
+    }
+}
+
+test "typing a pattern scrolls to the match, and Escape brings the window back" {
+    provide { iv.Plugins.Last } {
+        let editor = iv.Editor.new("here\n${"\n".repeat(200)}there")
+        editor.resize(80, 24)
+        type_keys(mut editor, "/there")
+        let _ = picture(mut editor, 1.0, 0, vim.cells)
+        assert editor.windows[0].top_line > 150
+        type_keys(mut editor, "<Esc>")
+        let _ = picture(mut editor, 1.0, 0, vim.cells)
+        assert editor.windows[0].top_line == 0 && editor.windows[0].selections.head() == 0
+    }
+}

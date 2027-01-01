@@ -35,3 +35,7 @@ These have no cases here. Tests in `vim/` check them.
   in a line with tabs.
 - `d9gk` with fewer than nine rows above deletes nothing, and the cursor stays too. In Neovim, it moves.
 - The mark `.` is where the last change starts. In Neovim, it is somewhere else after `J` and `3rx`.
+- In the line for a search, `Ctrl-R` puts a newline in as `\n`. Neovim puts the control character there.
+
+`Ctrl-G` and `Ctrl-T` have no cases, because in Neovim they depend on how fast the keys come. What it does when somebody types slowly is in
+`vim/search/search_tests.blood`.

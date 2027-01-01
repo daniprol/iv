@@ -1,0 +1,258 @@
+/// Searching: what `/`, `n`, `*` and the like look for, and where they go.
+///
+/// `offset.blood` reads what somebody has typed, `look.blood` finds matches, and the package `patterns` knows what a
+/// pattern means.
+namespace vim
+
+/// What searches remember.
+pub struct Search {
+    /// What `n` looks for.
+    priv last: Option<LastSearch> = .None
+    /// The pattern of the last `:s` or `:g`. Without one of its own, a command uses the one that was used last, of both.
+    priv of_command: Option<LastSearch> = .None
+    priv command_was_last: bool = false
+    /// The last text that `:s` has put in the place of another. `~` stands for it.
+    priv replacement: str = ""
+    /// All matches have a colour. `:noh` ends that until the next search.
+    pub is_shown: bool = false
+    /// What somebody types right now, if it is a pattern.
+    pub typed: Option<str> = .None
+    /// The match that the cursor is at while somebody types.
+    pub found: Option<(u64, u64)> = .None
+    /// After a key that searches: which match this is, and how many there are.
+    pub count: Option<MatchCount> = .None
+    /// Where the search at work starts, if `Ctrl-G` has gone on to another match.
+    priv from: Option<u64> = .None
+    /// For the motion that is at work.
+    priv now: Vec<SearchStep> = []
+    priv around: patterns.Around = patterns.Around {}
+}
+
+/// A pattern, as somebody has typed it.
+@derive(Eq, Show)
+priv struct LastSearch {
+    pattern: str
+    backward: bool = false
+    offset: Offset = Offset {}
+    /// It comes from `*`. That one doesn't look at the option `smartcase`.
+    is_word: bool = false
+}
+
+/// A search that is ready to run.
+priv struct SearchStep { pattern: patterns.Pattern, backward: bool, offset: Offset, wraps: bool }
+
+/// What to tell people, next to the outcome of a key.
+@derive(Eq, Show)
+pub struct Notice { pub message: str, pub is_problem: bool = false }
+
+/// The pattern that was used last, by a search or by a command.
+priv fn last_pattern(search: Search) -> Option<LastSearch> {
+    if search.command_was_last { search.of_command.clone() } else { search.last.clone() }
+}
+
+/// What `/` with nothing behind it looks for.
+priv fn last_search(search: Search) -> Option<LastSearch> {
+    if search.last is .None { search.of_command.clone() } else { search.last.clone() }
+}
+
+priv fn search_motions() -> Vec<Word> {
+    // `prepare_search` puts the real motion in the place of this one.
+    let about_to_search = Motion { to: find_target, jumps: true }
+    [
+        Word { takes: .Line, ..motion("/", "Searches forward for a pattern. `d/end<CR>` deletes up to there.", about_to_search) }
+        Word { takes: .Line, ..motion("?", "Searches backward for a pattern.", about_to_search) }
+        motion("n", "Goes to the next match of the last search.", about_to_search)
+        motion("N", "Goes to the match before, or after a search with `?`, to the next one.", about_to_search)
+        motion("*", "Searches forward for the word at the cursor.", about_to_search)
+        motion("#", "Searches backward for the word at the cursor.", about_to_search)
+        motion("g*", "Like `*`, but also finds the word inside others.", about_to_search)
+        motion("g#", "Like `#`, but also finds the word inside others.", about_to_search)
+    ]
+}
+
+priv fn is_search(command: Command) -> bool {
+    let is_motion = command.word.means is .Motion(_) | .Object(_)
+    // In `g??`, the last `?` stands for the line. In Visual mode, `*` is an action of its own, which searches on with `n`.
+    (is_motion || command.word.keys is "gn" | "gN") && (command.word.keys is "/" | "?" | "n" | "N" | "*" | "#" | "g*" | "g#" | "gn" | "gN")
+}
+
+/// Finds out what to search for, and remembers it. Answers the command with the motion that it stands for now.
+priv fn prepare_search(mut state: State, buffer: edit.Buffer, command: Command) -> Option<Command> {
+    let typed = searches_of(mut state, buffer, command) ?? { return .None }
+    state.search.around = around(state, buffer, typed)
+    state.search.now = []
+    for search in typed {
+        let compiled = compile(mut state, search) ?? { return .None }
+        state.search.now.push(SearchStep { pattern: compiled, backward: search.backward, offset: search.offset, wraps: state.options.wrapscan })
+    }
+    state.search.is_shown = true
+    if command.word.keys is "gn" | "gN" { return .Some(command.clone()) }
+    let reach = match typed[typed.len() - 1].offset.from {
+        .Start => Reach.Exclusive
+        .End => Reach.Inclusive
+        .Line => Reach.Lines
+    }
+    let found = Motion { to: find_target, jumps: true, reach }
+    .Some(Command { word: Word { means: .Motion(found), ..command.word.clone() }, ..command.clone() })
+}
+
+/// Runs a search, and tells people if it found nothing or had to start again at the other end of the text.
+priv fn run_search(mut state: State, mut buffer: edit.Buffer, typed: Command) -> Outcome {
+    let command = prepare_search(mut state, buffer, typed) ?? { return .Failed }
+    let from = state.search.from ?? state.cursors.head()
+    let outcome = run_filled_in(mut state, mut buffer, command, command)
+    let last = state.search.now[state.search.now.len() - 1].clone()
+    if outcome == .Failed {
+        tell_problem(mut state, no_match_text(state, last.backward))
+    } else if command.operator is .None && !(command.word.keys is "gn" | "gN") {
+        let to = state.cursors.head()
+        if if last.backward { to >= from } else { to <= from } && state.search.now.len() == 1 { state.notice = .Some(Notice { message: went_round_text(last.backward) }) }
+        count_matches(mut state, buffer.text, last.pattern, to)
+    }
+    outcome
+}
+
+priv fn no_match_text(state: State, backward: bool) -> str {
+    let pattern = (last_pattern(state.search) ?? LastSearch { pattern: "" }).pattern
+    let place = if state.options.wrapscan { "in this text" } else if backward { "before the cursor" } else { "after the cursor" }
+    "There is no $pattern $place."
+}
+
+priv fn went_round_text(backward: bool) -> str {
+    if backward { "The search went on from the end of the text." } else { "The search went on from the start of the text." }.clone()
+}
+
+/// What a command looks for. Most commands only look for one thing.
+priv fn searches_of(mut state: State, buffer: edit.Buffer, command: Command) -> Option<Vec<LastSearch>> {
+    let keys = command.word.keys.clone()
+    if keys is "/" | "?" { return typed_searches(mut state, command.line ?? "", keys == "?") }
+    if keys is "n" | "N" {
+        let last = last_search(state.search) ?? { return no_search_yet(mut state) }
+        if keys == "N" { last.backward = !last.backward }
+        return .Some([last])
+    }
+    if keys is "gn" | "gN" {
+        let last = last_pattern(state.search) ?? { return no_search_yet(mut state) }
+        return .Some([last])
+    }
+    let word = word_to_search(buffer.text, cursor(state)) ?? {
+        tell_problem(mut state, "There is no word at the cursor.")
+        return .None
+    }
+    let backward = keys is "#" | "g#"
+    let search = LastSearch { pattern: pattern_of_word(buffer.text, word, backward, !keys.starts_with("g")), backward, is_word: true }
+    remember_search(mut state, search)
+    state.history.add(.Search, search.pattern)
+    .Some([search])
+}
+
+/// Reads what somebody typed after `/` or `?`. What they left out comes from the last search.
+priv fn typed_searches(mut state: State, line: str, backward: bool) -> Option<Vec<LastSearch>> {
+    let all: Vec<LastSearch> = []
+    for typed in move read_searches(line, backward) {
+        let last = last_search(state.search)
+        if typed.pattern.is_empty() && last is .None { return no_search_yet(mut state) }
+        let before = last ?? LastSearch { pattern: "" }
+        let offset = typed.offset ?? (if typed.pattern.is_empty() { before.offset } else { Offset {} })
+        let search = LastSearch { pattern: typed.pattern, is_word: false, backward: typed.backward, offset }
+        if search.pattern.is_empty() {
+            search.pattern = before.pattern.clone()
+            search.is_word = before.is_word
+        }
+        remember_search(mut state, search)
+        all.push(search)
+    }
+    .Some(all)
+}
+
+priv fn no_search_yet(mut state: State) -> Option<Vec<LastSearch>> {
+    tell_problem(mut state, "Nothing was searched for yet. Type / and a text.")
+    .None
+}
+
+priv fn remember_search(mut state: State, search: LastSearch) {
+    state.search.last = .Some(search.clone())
+    state.search.command_was_last = false
+    remember_pattern(mut state.registers, search.pattern)
+}
+
+priv fn compile(mut state: State, search: LastSearch) -> Option<patterns.Pattern> {
+    let options = pattern_options(state, search.is_word)
+    let compiled = patterns.Pattern.new(search.pattern, options) catch {
+        patterns.Problem { message } => {
+            tell_problem(mut state, message)
+            return .None
+        }
+    }
+    .Some(compiled)
+}
+
+priv fn pattern_options(state: State, is_word: bool) -> patterns.Options {
+    patterns.Options {
+        ignorecase: state.options.ignorecase, smartcase: state.options.smartcase && !is_word
+        last_replacement: state.search.replacement.clone()
+    }
+}
+
+/// Says something next to what the key does. The first one counts, since it is the reason for the others.
+priv fn tell_problem(mut state: State, message: str) {
+    if state.notice is .None { state.notice = .Some(Notice { message: message.clone(), is_problem: true }) }
+}
+
+/// Where the things are that patterns such as `\%#` ask for.
+priv fn around(state: State, buffer: edit.Buffer, searches: Vec<LastSearch>) -> patterns.Around {
+    let around = patterns.Around { cursor: cursor(state), tabstop: state.options.tabstop }
+    // Only patterns with `\%` or `%` ask for more than that.
+    if !(searches.any { search => search.pattern.contains("%") }) { return around }
+    around.selected = selected_for_patterns(state, buffer)
+    for name in MARKS.split("") {
+        if name.is_empty() { continue }
+        if place_of_mark(state, buffer, name) is .Some(place) { around.marks.push((name.clone(), place)) }
+    }
+    around
+}
+
+/// The marks that `\%'m` can ask for.
+priv const MARKS: str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ[]<>^.`"
+
+/// What is selected, or was last.
+priv fn selected_for_patterns(state: State, buffer: edit.Buffer) -> Vec<patterns.Selected> {
+    let start = buffer.marks.get("<") ?? { return [] }
+    let end = buffer.marks.get(">") ?? { return [] }
+    let last = state.last_visual ?? { return [] }
+    let as_before = State { mode: last.mode, options: state.options }
+    let area = area_of_selection(as_before, buffer.text, edit.Selection { anchor: start, head: end })
+    if area.shape == .Block { area.to_line_end = last.to_line_end }
+    lines_in(buffer.text, area, state.options.tabstop).map { row => patterns.Selected { start: row.start, end: row.end } }
+}
+
+/// The motion of all searches. `prepare_search` has found out what to look for.
+priv fn find_target(text: edit.Text, position: u64, ask: Ask) -> Option<u64> {
+    let at = if ask.word is "*" | "#" | "g*" | "g#" { (word_to_search(text, position) ?? { return .None }).0 } else { ask.search_from ?? position }
+    for step in ask.searches { at = follow_step(text, step, ask.around, at, ask.times, std.u64.MAX) ?? { return .None } }
+    // For `/$`, the cursor stays on the last character. Only a selection can go on to the newline.
+    let is_behind = !ask.in_visual && is_line_end(text, at) && at > text.line_start(text.line_at(at))
+    .Some(if is_behind { text.previous(at) } else { at })
+}
+
+priv fn follow_step(text: edit.Text, step: SearchStep, around: patterns.Around, from: u64, count: u64, most: u64) -> Option<u64> {
+    let SearchStep { pattern, backward, offset, wraps } = step
+    let by_end = offset.from == .End
+    let look = Look { pattern: pattern.clone(), around: around.clone(), backward, by_end, wraps, most }
+    // Or `/end/e+1` would find the same one again.
+    let start = if offset.from == .Line { from } else { characters_away(text, from, offset.steps, !offset.is_back) }
+    let found = find_nth(text, look, start, count) ?? { return .None }
+    if offset.from == .Line {
+        let line = text.line_at(found.start)
+        let target = if offset.is_back { std.u64.saturating_sub(line, offset.steps) } else { line + offset.steps }
+        return .Some(text.line_start(std.num.min(target, shown_lines(text) - 1)))
+    }
+    .Some(characters_away(text, if by_end { end_of_match(text, found) } else { found.start }, offset.steps, offset.is_back))
+}
+
+/// The place some characters away. Newlines don't count, except in empty lines.
+priv fn characters_away(text: edit.Text, from: u64, steps: u64, is_back: bool) -> u64 {
+    if steps == 0 { return from }
+    let ask = Ask { times: steps }
+    (if is_back { left_across_lines(text, from, ask) } else { right_across_lines(text, from, ask) }) ?? from
+}
