@@ -7,6 +7,8 @@ priv struct Styles {
     theme: Option<iv.Theme>
     /// The colour behind everything, if the terminal has told us.
     ground: terminal.Ground
+    /// How many colours the terminal has.
+    depth: std.sys.ColorDepth
 }
 
 pub fn Styles.of(styles: Styles, tone: iv.Tone) -> terminal.Style {
@@ -29,45 +31,85 @@ priv fn own_colour(tone: iv.Tone) -> terminal.Color {
     }
 }
 
-/// Without a theme, selected text looks the same whatever it is, because nobody knows which of the terminal's
-/// colours are easy to read on each other.
-pub fn Styles.selected_text(styles: Styles, tone: iv.Tone) -> terminal.Style {
-    styles.selected(if styles.theme is .None { plain(.Default) } else { styles.of(tone) })
+// What stands behind the letters. Without a theme, these are shades of the terminal's own background, so that iv looks
+// at home in every terminal. Each says in percent how far it is from the background on the way to white or black.
+priv const CURSOR_LINE: u64 = 5
+priv const BOX: u64 = 4
+priv const BAR: u64 = 9
+priv const ACTIVE_BAR: u64 = 17
+priv const FRAME: u64 = 30
+/// The letters of a status line in a window that isn't active.
+priv const QUIET_LETTERS: u64 = 60
+/// On the way to blue, to tell it from a status line and the line of the cursor.
+priv const SELECTION: u64 = 32
+
+/// A shade that is a little lighter than a dark background, or a little darker than a light one. Nothing if the
+/// terminal hasn't told us its background, or has too few colours.
+priv fn Styles.shade(styles: Styles, percent: u64) -> Option<terminal.Color> { styles.mixed(0xFFFFFF, 0x000000, percent) }
+
+/// The background of the terminal, mixed with one of two colours.
+priv fn Styles.mixed(styles: Styles, if_dark: u32, if_light: u32, percent: u64) -> Option<terminal.Color> {
+    if styles.depth is .Mono | .C16 { return .None }
+    let .Some(background) = styles.ground.rgb else { return .None }
+    let is_dark = iv.brightness(background) < 384
+    .Some(rgb(iv.mixed(background, if is_dark { if_dark } else { if_light }, percent)))
 }
 
+pub fn Styles.selected_text(styles: Styles, tone: iv.Tone) -> terminal.Style { styles.selected(styles.of(tone)) }
+
+/// Selected text keeps the colour of its letters. If there is no shade for it, letters and background change places,
+/// and then all of it looks the same, because nobody knows which of the terminal's colours are easy to read.
 pub fn Styles.selected(styles: Styles, style: terminal.Style) -> terminal.Style {
-    let .Some(theme) = styles.theme else { return terminal.Style { attr: terminal.ATTR_REVERSE, ..style } }
-    terminal.Style { bg: rgb(theme.selection), ..style }
+    if styles.theme is .Some(theme) { return terminal.Style { bg: rgb(theme.selection), ..style } }
+    match styles.mixed(0x80A8F8, 0x80B0FF, SELECTION) {
+        .Some(shade) => terminal.Style { bg: shade, ..style }
+        .None => terminal.Style { attr: terminal.ATTR_REVERSE, ..plain(.Default) }
+    }
 }
 
-/// Around boxes, and between windows.
+/// Between windows.
 pub fn Styles.frame(styles: Styles) -> terminal.Style {
-    let .Some(theme) = styles.theme else { return styles.of(.LineNumber) }
-    themed(theme.frame, theme.background)
+    if styles.theme is .Some(theme) { return themed(theme.frame, theme.background) }
+    if styles.shade(FRAME) is .Some(shade) { plain(shade) } else { styles.of(.LineNumber) }
 }
 
+/// Inside a box that floats over the text. Its background is a little different, so that it stands out.
+pub fn Styles.in_box(styles: Styles, style: terminal.Style) -> terminal.Style {
+    if styles.theme is .Some(theme) { return terminal.Style { bg: rgb(theme.box_background()), ..style } }
+    terminal.Style { bg: styles.shade(BOX) ?? .Default, ..style }
+}
+
+/// Without shades, a status line is underlined. That separates windows, and can be read in every terminal.
 pub fn Styles.status(styles: Styles, is_active: bool) -> terminal.Style {
     if styles.theme is .Some(theme) {
         return if is_active { themed(theme.active_bar_text, theme.active_bar) } else { themed(theme.bar_text, theme.bar) }
     }
-    // Each of these is one bit, and `|` switches on both.
-    let second = if is_active { terminal.ATTR_BOLD } else { terminal.ATTR_DIM }
-    let attr = terminal.Attr { bits: terminal.ATTR_REVERSE.bits | second.bits }
-    terminal.Style { attr, ..plain(.Default) }
+    let letters = if is_active { terminal.Color.Default } else { styles.shade(QUIET_LETTERS) ?? own_colour(.Comment) }
+    match styles.shade(if is_active { ACTIVE_BAR } else { BAR }) {
+        .Some(shade) => terminal.Style { bg: shade, ..plain(letters) }
+        .None => terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain(letters) }
+    }
 }
 
-/// Without a theme, the line of the cursor is a little lighter than a dark background, or a little darker than a
-/// light one. Some terminals don't say which one they have. Then it is underlined, which can always be read.
+/// The block that says `NORMAL`.
+pub fn Styles.mode(styles: Styles) -> terminal.Style {
+    if styles.theme is .Some(theme) { return bold(themed(theme.mode_text, theme.mode)) }
+    bold(terminal.Style { attr: terminal.ATTR_REVERSE, ..plain(.Ansi { idx: 4 }) })
+}
+
+/// A line that can't have a shade looks like the others. Its number still stands out.
 pub fn Styles.cursor_line(styles: Styles) -> terminal.Style {
     if styles.theme is .Some(theme) { return themed(theme.foreground, theme.cursor_line) }
-    let .Some(rgb) = styles.ground.rgb else { return terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain(.Default) } }
-    let brightness = (rgb >> 16 & 255) + (rgb >> 8 & 255) + (rgb & 255)
-    let color: u8 = if brightness < 384 { 236 } else { 254 }
-    terminal.Style { fg: .Default, bg: .Palette { idx: color }, attr: terminal.ATTR_NONE }
+    terminal.Style { bg: styles.shade(CURSOR_LINE) ?? .Default, ..plain(.Default) }
 }
 
 priv fn plain(color: terminal.Color) -> terminal.Style {
     terminal.Style { fg: color, bg: .Default, attr: terminal.ATTR_NONE }
+}
+
+priv fn bold(style: terminal.Style) -> terminal.Style {
+    // Each of these is one bit, and `|` switches on both.
+    terminal.Style { attr: terminal.Attr { bits: style.attr.bits | terminal.ATTR_BOLD.bits }, ..style }
 }
 
 priv fn themed(colour: u32, behind: u32) -> terminal.Style {

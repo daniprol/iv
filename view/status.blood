@@ -1,30 +1,67 @@
 /// The texts below the windows: status lines, and the last line of the screen.
 namespace view
 
-/// `left` starts at the left edge and `right` ends at the right edge. Both together fit in the window.
+/// A status line, from left to right: the mode, and then texts with a place.
 @derive(Eq, Show)
-pub struct StatusLine { pub left: str, pub right: str }
+pub struct StatusLine {
+    /// Stands at the left edge in a block of its own. Empty in windows that aren't active.
+    pub mode: str
+    pub parts: Vec<StatusPart>
+}
 
-/// The mode, the file, and where the cursor is: ` NORMAL  notes.txt [+]` and `3:14 `. Both numbers count from 1.
+/// `x` is the distance from the left of the window, in the unit of `measure`.
+@derive(Eq, Show)
+pub struct StatusPart {
+    pub x: f64
+    pub text: str
+    /// What people look for first: the name of the file.
+    pub is_strong: bool = false
+}
+
+/// The mode, the file, and where the cursor is: ` NORMAL  src/notes.txt [+]` and `3:14  50% `. Line and column count
+/// from 1.
 ///
-/// If there isn't enough room, the start of the path goes first, and then the mode. The position always stays.
+/// If there isn't enough room, the percentage goes first, then the start of the path, and then the mode. The position
+/// always stays.
 pub fn status_line(editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) -> StatusLine {
-    let .Some(index) = editor.index_of(window.buffer) else { return StatusLine { left: "", right: "" } }
+    let line = StatusLine { mode: "", parts: [] }
+    let .Some(index) = editor.index_of(window.buffer) else { return line }
     let buffer = editor.buffers[index]
     let width = window.columns.to_f64() * column_width
-    let right = shortened("${position_text(window, buffer.text)} ", width, measure)
-    let room = width - measure(right)
-    let name = buffer.path.clone() ?? "[no name]"
+    let name = without_hidden(buffer.path.clone() ?? "[no name]")
     let mark = (if buffer.loading { " [loading]" } else if buffer.is_changed() { " [+]" } else { "" }).clone()
     let is_active = editor.windows[editor.active].id == window.id
     if is_active && editor.vim.recording is .Some(register) { mark.push(" [recording @$register]") }
-    let mode = if is_active { " ${mode_name(editor.vim.mode)}  " } else { " " }
+    let mode = if is_active { " ${mode_name(editor.vim.mode)} " } else { "" }
+    let position = position_text(window, buffer.text)
+    let right = "$position  ${percent_text(window, buffer.text)} "
+    if measure("$mode $name$mark $right") > width { right = shortened("$position ", width, measure) }
+    let room = width - measure(right)
     // The last part of a path says the most.
-    let file = name[(name.rfind("/") ?? 0)..name.len()].clone()
-    if measure("$mode$file$mark ") > room { mode = " " }
-    let name_room = room - measure("$mode$mark ")
-    if name_room <= 0.0 { return StatusLine { left: "", right } }
-    StatusLine { left: "$mode${shortened(name, name_room, measure)}$mark", right }
+    let file = name[name_start(name)..name.len()].clone()
+    if measure("$mode $file$mark ") > room { mode = "" }
+    let name_room = room - measure("$mode $mark ")
+    if name_room > 0.0 { add_file(mut line, shortened(name, name_room, measure), mark, measure("$mode "), measure) }
+    line.parts.push(StatusPart { x: room, text: right })
+    line.mode = mode
+    line
+}
+
+/// Adds the folder, the name and the mark of a file, from `x` on. The name stands out.
+priv fn add_file(mut line: StatusLine, path: str, mark: str, x: f64, measure: str -> f64) {
+    let start = name_start(path)
+    let folder = path[0..start].clone()
+    let name = path[start..path.len()].clone()
+    let after_folder = x + measure(folder)
+    let after_name = after_folder + measure(name)
+    if !folder.is_empty() { line.parts.push(StatusPart { x, text: folder }) }
+    if !name.is_empty() { line.parts.push(StatusPart { x: after_folder, text: name, is_strong: true }) }
+    if !mark.is_empty() { line.parts.push(StatusPart { x: after_name, text: mark.clone() }) }
+}
+
+/// Where the name of a file starts in its path.
+priv fn name_start(path: str) -> u64 {
+    try { path.rfind("/")? + 1 } catch { std.NotFound { .. } => 0 }
 }
 
 priv fn position_text(window: iv.Window, text: edit.Text) -> str {
@@ -32,6 +69,13 @@ priv fn position_text(window: iv.Window, text: edit.Text) -> str {
     let line = text.line_at(head)
     let column = std.text.grapheme_count(text.slice(text.line_start(line), head)) + 1
     "${line + 1}:$column"
+}
+
+/// How far down in the text the cursor is. Always four characters, so that the position next to it doesn't jump.
+priv fn percent_text(window: iv.Window, text: edit.Text) -> str {
+    let percent = (text.line_at(window.selections.head()) + 1) * 100 / vim.shown_lines(text)
+    let digits = "${std.num.min(percent, 100)}%"
+    "${" ".repeat(4 - digits.len())}$digits"
 }
 
 /// The end of a text, as much as fits. `…` stands for the rest. A newline or the like in a file name can't break

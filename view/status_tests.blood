@@ -1,15 +1,34 @@
 namespace view
 
-priv fn status(mut editor: iv.Editor, columns: u64) -> (str, str) {
+/// The status line as people see it.
+priv fn status(mut editor: iv.Editor, columns: u64) -> str {
     editor.resize(columns, 5)
     let line = status_line(editor, editor.windows[editor.active], 1.0, iv.cells)
-    (line.left, line.right)
+    let shown = line.mode.clone()
+    for part in line.parts {
+        assert iv.cells(shown) <= part.x
+        shown.push(" ".repeat(part.x.to_u64() - iv.cells(shown).to_u64()))
+        shown.push(part.text)
+    }
+    shown
 }
 
 test "the status line says where we are" {
     let editor = iv.Editor.new("é\nab")
     editor.windows[0].selections = edit.Selections.one(4)
-    assert status(mut editor, 80) == (" NORMAL  [no name]", "2:2 ")
+    assert status(mut editor, 40) == " NORMAL  [no name]            2:2  100% "
+}
+
+test "the name of the file stands out, and its folder doesn't" {
+    let editor = iv.Editor.new("one\ntwo")
+    editor.buffers[0].path = .Some("src/a.txt")
+    let line = status_line(editor, editor.windows[0], 1.0, iv.cells)
+    assert line.mode == " NORMAL "
+    assert line.parts == [
+        StatusPart { x: 9.0, text: "src/" }
+        StatusPart { x: 13.0, text: "a.txt", is_strong: true }
+        StatusPart { x: 70.0, text: "1:1   50% " }
+    ]
 }
 
 test "the position stays visible, however long the path is" {
@@ -17,16 +36,24 @@ test "the position stays visible, however long the path is" {
     editor.buffers[0].path = .Some("/home/somebody/project/src/notes.txt")
     editor.insert("x")
     let cases = [
-        (60u64, " NORMAL  /home/somebody/project/src/notes.txt [+]")
-        (40, " NORMAL  …project/src/notes.txt [+]")
-        (28, " NORMAL  …notes.txt [+]")
-        (20, " …notes.txt [+]")
-        (12, " …t [+]")
-        (8, "")
+        (62u64, " NORMAL  /home/somebody/project/src/notes.txt [+]   1:2  100% ")
+        (54, " NORMAL  /home/somebody/project/src/notes.txt [+] 1:2 ")
+        (40, " NORMAL  …project/src/notes.txt [+] 1:2 ")
+        (28, " NORMAL  …notes.txt [+] 1:2 ")
+        (20, " …notes.txt [+] 1:2 ")
+        (12, " …t [+] 1:2 ")
+        (8, "    1:2 ")
+        (2, "… ")
+        (0, "")
     ]
-    for (columns, left) in cases { assert status(mut editor, columns) == (left.clone(), "1:2 ") }
-    assert status(mut editor, 2) == ("", "… ")
-    assert status(mut editor, 0) == ("", "")
+    for (columns, expected) in cases { assert (columns, status(mut editor, columns)) == (columns, expected.clone()) }
+}
+
+test "only the active window shows the mode" {
+    let editor = iv.Editor.new("")
+    editor.run("split")
+    let lines = editor.windows.map { window => status_line(editor, window, 1.0, iv.cells).mode }
+    assert lines == [" NORMAL ", ""] || lines == ["", " NORMAL "]
 }
 
 test "the last line shows the command that somebody types" {
