@@ -121,24 +121,30 @@ priv fn action_words() -> Vec<Word> {
         } })
 
         Word { takes: .Character, ..action("m", "Sets a mark with this name.", Action {
-            run: { mut state, mut buffer, command => set_mark(cursor(state), mut buffer, command.character) }
+            run: { mut state, mut buffer, command => set_mark(mut state, mut buffer, command.character) }
         }) }
+        action("<C-o>", "Goes back to where the cursor was before it jumped.", Action { once: true, run: { mut state, mut buffer, command =>
+            go_to_jump(mut state, mut buffer, command.count ?? 1, true)
+        } })
+        action("<Tab>", "Goes on to where the cursor was before `Ctrl-O`.", Action { once: true, run: { mut state, mut buffer, command =>
+            go_to_jump(mut state, mut buffer, command.count ?? 1, false)
+        } })
+        short("<C-i>", "<Tab>", "Goes on to where the cursor was before `Ctrl-O`.")
+        action("g;", "Goes to the last change, and then to older ones.", Action { once: true, run: { mut state, mut buffer, command =>
+            go_to_change(mut state, mut buffer, command.count ?? 1, true)
+        } })
+        action("g,", "Goes to newer changes, after `g;`.", Action { once: true, run: { mut state, mut buffer, command =>
+            go_to_change(mut state, mut buffer, command.count ?? 1, false)
+        } })
+
+        Word { takes: .Character, ..action("q", "Records keys into a register, until the next `q`.", Action {
+            once: true, run: { mut state, mut _buffer, command => start_recording(mut state, command.character) }
+        }) }
+        macro_word()
         action(":", "Lets you type a command.", Action { once: true, run: { mut state, mut _buffer, command =>
             start_command_line(mut state, command, "")
         } })
     ]
-}
-
-/// The name of a mark, as the buffer knows it. Some have two.
-priv fn mark_name(character: str) -> str {
-    if character == "'" { "`" } else { character.clone() }
-}
-
-priv fn set_mark(position: u64, mut buffer: edit.Buffer, character: str) -> Outcome {
-    let byte = character.byte(0)
-    if character.len() > 1 || !(std.text.is_ascii_alpha(byte) || (byte is '\'' | '`' | '[' | ']' | '<' | '>')) { return .Failed }
-    buffer.marks.set(mark_name(character), position)
-    .Done
 }
 
 priv fn replace_characters(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
@@ -213,7 +219,9 @@ priv fn join_lines(mut state: State, mut buffer: edit.Buffer, first: u64, last: 
         changes.push(edit.Change { start, end: start + 1 + indent, added: if needs_space { " " } else { "" } })
     }
     let line_start = buffer.text.line_start(first)
+    let changes_start = buffer.text.line(first).len()
     apply(mut state, mut buffer, edit.Edit { changes: move changes })
+    touch(mut state, line_start + changes_start, buffer.text.line_end(first))
     move_cursor(mut state, buffer, line_start + seam)
 }
 
@@ -222,26 +230,34 @@ priv fn undo(
     mut state: State, mut buffer: edit.Buffer, command: Command, step: (mut edit.Buffer) -> Option<edit.Restored>,
 ) -> Outcome {
     let last: Option<edit.Restored> = .None
+    let step_before = buffer.step()
     for _i in 0..(command.count ?? 1) {
         let .Some(restored) = step(mut buffer) else { break }
         last = .Some(restored)
     }
     let .Some(restored) = last else { return .Failed }
-    put_cursors_after_undo(mut state, buffer, restored)
+    put_cursors_after_undo(mut state, buffer, restored, buffer.step() < step_before)
     .Done
 }
 
 /// Vim goes to the first line that has changed. If the cursor was there before the change, it goes back to its place.
 /// After a change of something selected, that is where the selection began.
-priv fn put_cursors_after_undo(mut state: State, buffer: edit.Buffer, restored: edit.Restored) {
+priv fn put_cursors_after_undo(mut state: State, buffer: edit.Buffer, restored: edit.Restored, went_back: bool) {
     state.cursors = restored.selections.clone()
     let was_selected = state.cursors.all.any { selection => !selection.is_cursor() }
     for selection in mut state.cursors.all { selection.head = selection.anchor }
     state.current = state.cursors.main
-    if state.cursors.all.len() > 1 || was_selected || restored.changed.is_empty() { return }
-    let line = buffer.text.line_at(restored.changed[0])
-    if buffer.text.line_at(cursor(state)) != line { place_cursor(mut state, first_not_blank(buffer.text, line)) }
     move_cursor(mut state, buffer, cursor(state))
+    if restored.changed.is_empty() { return }
+    let line = buffer.text.line_at(restored.changed[0])
+    let last = buffer.text.line_at(restored.changed[restored.changed.len() - 1])
+    touch(mut state, buffer.text.line_start(line), buffer.text.line_start(last))
+    if state.cursors.all.len() > 1 || was_selected { return }
+    let line_before = buffer.text.line_at(cursor(state))
+    // `o` changes the line after the one where the cursor was, and `dk` also the ones before it.
+    let was_after = went_back && line_before > line && restored.changed.len() == 1
+    let was_there = line_before == line || line_before + 1 == line || was_after
+    if !was_there { move_cursor(mut state, buffer, first_not_blank(buffer.text, line)) }
 }
 
 /// Starts a line with `:`, where `start` is there already. A count becomes a range of lines.

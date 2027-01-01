@@ -177,11 +177,13 @@ that before each release, and a release is a merged pull request that changes on
 | | Workstream | Owns | Waits for | Done when |
 |:--|:--|:--|:--|:--|
 | H | **Search and `:` commands.** `/`, `:s` with preview, `:g`, ranges, `:norm`, `:sort`, `:!`, quickfix list, history, completion | `vim/command/`, `iv/search/` | A, B | `:help index` has no "later" for commands that edit, and Neovim agrees in 300 cases |
-| I | **Colours and structure.** `syntax` for the first picture. Then the C library, 20 languages inside, more as downloads, folds, indentation, text objects | `parser/`, `workers/syntax/`, `iv/syntax/` | A, C, F | Editing 1 MB of TypeScript stays below 2 ms per key, and the first picture has colours |
+| I | **Colours and structure.** `syntax` for the first picture. Then the C library, 32 languages inside, folds, indentation, text objects | `parser/`, `workers/syntax/`, `iv/syntax/` | A, C, F | Editing 1 MB of TypeScript stays below 2 ms per key, and the first picture has colours |
 | J | **Language servers.** Starting and restarting, diagnostics, hover, definition, references, rename, code actions, completion, inlay hints | `lsp/`, `workers/servers/`, `iv/language/` | A, E, F | It works with `gopls`, `rust-analyzer`, TypeScript, Pyright and Blood's server, and a server that hangs is not noticed while typing |
 | K | **Picker.** Files, buffers, text, symbols, commands. Uses Blood's `fuzzy` and `walk` | `iv/picker/`, `workers/search/` | C, F | In a folder with 100,000 files the first results show within 50 ms, and typing never waits |
 | L | **Git signs,** as a Blood plugin. Signs, preview, stage and undo a hunk, blame | `plugins/git_signs/`, `workers/changes/` | A, C, F | It needs nothing that other plugins can't use |
 | N | **Help.** Search with preview, pages with contents and links, cards on `K`, `:describe`, your values and keys, which-key popup, the tool that checks pages. Design: [help-design.md](help-design.md) | `docs/help/`, `iv/help/`, `tools/help/`, `tests/help/` | C, E, K | 200 searches, half of them in the words of Vim users, have the right page among the first three; every option, command and Lua function has an entry; every example runs; somebody new to iv changes three settings with nothing but the help |
+
+**Languages that many will miss:** C#, Kotlin, Swift and SQL have no exact colours yet, and C# has none at all. Their tables are so large that they don't belong in a program that everybody downloads, and the way we had planned, libraries that iv opens, doesn't work with our program for Linux. [The RFC](rfc.md#colours-and-structure) says what would. nginx waits for a better grammar.
 
 **Step 2 is done when** we use iv for a week instead of Neovim, and write down what was missing.
 

@@ -15,13 +15,13 @@ It knows the language from the name of the file, or from a first line such as `#
 
 | | |
 |:--|:--|
-| Exact colours | Bash, C, C++, CSS, diff, Go, HTML, Java, JavaScript, JSON, Lua, Markdown, PHP, Python, Ruby, Rust, TOML, TypeScript, TSX, YAML |
+| Exact colours | Bash, C, C++, CMake, CSS, diff, Dockerfile, fish, Go, GraphQL, HTML, INI, Java, JavaScript, JSON, just, Lua, Makefile, Markdown, Nix, PHP, Protocol Buffers, Python, Ruby, Rust, Terraform (HCL), TOML, TypeScript, TSX, XML, YAML, Zig |
 | Simple colours | Blood, Kotlin, SQL, Swift |
 
 With exact colours, iv knows what a word is: the name of a function, a parameter, a type. Simple colours only know words, texts, numbers and
 comments.
 
-Languages inside others have their colours too: JavaScript and CSS in HTML, HTML around PHP, and blocks of code in Markdown that say their language:
+Languages inside others have their colours too: JavaScript and CSS in HTML, HTML around PHP, commands in a Dockerfile, and blocks of code in Markdown that say their language:
 
 ````markdown
 ```python

@@ -139,3 +139,6 @@ All of these are from Blood 0.0.30.
 | Use a `fails` result in a `catch` with one last arm for the rest | `name: Type =>` is a `syntax_error` | A name alone: `other => ..` |
 
 Found another one? Add a line.
+| Answer `.None`, `.Lines` or a stored function from an `if` or `match` | Blood doesn't know the type | Say it: `let place: Option<u64> = if ..` |
+| Match a range, `'a'..'z'` | There are no such patterns | Compare in an `if`, or list the cases |
+| Show a value when an `assert` fails | `assert` takes no message | `assert (if is_right { "" } else { details }) == ""`, because both sides of `==` are shown |

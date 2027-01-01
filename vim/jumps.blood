@@ -1,0 +1,165 @@
+/// Two lists of places to go back to: the jumps, for `Ctrl-O` and `Ctrl-I`, and the changes, for `g;` and `g,`.
+///
+/// Each place is a mark in its buffer, so it stays right when the text changes.
+namespace vim
+
+priv const MOST_PLACES: u64 = 100
+/// Changes that are closer than this in one line count as one.
+priv const NEAR: u64 = 79
+
+@derive(Copy, Eq, Show)
+priv struct Place { buffer: u64, number: u64 }
+
+priv fn mark_of(place: Place) -> str { "vim/place/${place.number}" }
+
+priv struct Places {
+    /// Each window has its own jumps, and each buffer its own changes. This is the `id` of one of them.
+    owner: u64
+    /// The oldest one first.
+    all: Vec<Place> = []
+    /// The one where we are. After the last one, as long as nobody has gone back.
+    at: u64 = 0
+}
+
+/// The list of this owner. A new window starts with the jumps of the window that was used last.
+priv fn list_of(mut lists: Vec<Places>, owner: u64, copies_last: bool) -> u64 {
+    if lists.find_index({ list => list.owner == owner }) is .Some(index) {
+        // The last one is always the one that was used last.
+        let list = lists.remove(index) catch { NotFound { .. } => return 0 }
+        lists.push(move list)
+    } else if copies_last && !lists.is_empty() {
+        let last = lists[lists.len() - 1]
+        lists.push(Places { owner, all: last.all.clone(), at: last.at })
+    } else {
+        lists.push(Places { owner })
+    }
+    lists.len() - 1
+}
+
+priv fn new_place(mut state: State, mut buffer: edit.Buffer, position: u64) -> Place {
+    state.places += 1
+    let place = Place { buffer: buffer.id, number: state.places }
+    buffer.marks.set(mark_of(place), position)
+    place
+}
+
+priv fn add_place(mut list: Places, mut buffer: edit.Buffer, place: Place) {
+    if list.all.len() >= MOST_PLACES { forget_place(mut list, mut buffer, 0) }
+    list.all.push(place)
+    list.at = list.all.len()
+}
+
+/// Takes a place out of a list. If it is in another buffer, its mark stays there, which does no harm.
+priv fn forget_place(mut list: Places, mut buffer: edit.Buffer, index: u64) {
+    let place = list.all.remove(index) catch { NotFound { .. } => return }
+    if place.buffer == buffer.id { buffer.marks.remove(mark_of(place)) }
+    if list.at > index { list.at -= 1 }
+}
+
+/// The line of a place, if it is in this buffer and still exists.
+priv fn line_of(buffer: edit.Buffer, place: Place) -> Option<u64> {
+    if place.buffer != buffer.id { return .None }
+    buffer.marks.get(mark_of(place)).map { move position => buffer.text.line_at(position) }
+}
+
+/// Takes out the places whose line is gone. With `once_per_line`, also those with a later one in the same line.
+priv fn tidy(mut list: Places, mut buffer: edit.Buffer, once_per_line: bool) {
+    let seen: Vec<u64> = []
+    let index = list.all.len()
+    while index > 0 {
+        index -= 1
+        let place = list.all[index]
+        if place.buffer != buffer.id { continue }
+        if line_of(buffer, place) is .Some(line) && !(once_per_line && seen.contains(line)) {
+            seen.push(line)
+        } else {
+            forget_place(mut list, mut buffer, index)
+        }
+    }
+}
+
+/// Remembers a place to come back to. Whoever runs Vim calls this before a window shows another buffer.
+pub fn State.add_jump(mut state: State, window: u64, mut buffer: edit.Buffer, position: u64) {
+    let place = new_place(mut state, mut buffer, position)
+    let list = list_of(mut state.jumps, window, true)
+    add_place(mut state.jumps[list], mut buffer, place)
+    buffer.marks.set("`", position)
+}
+
+priv fn add_jump_here(mut state: State, mut buffer: edit.Buffer) -> Outcome {
+    let position = state.cursors.head()
+    state.add_jump(state.view.window, mut buffer, position)
+    .Done
+}
+
+/// Runs a command that may move the cursor far away, and remembers where it was.
+priv fn run_jump(mut state: State, mut buffer: edit.Buffer, command: Command) -> Outcome {
+    // A mark, because the command may also change the text. It is not in the list yet, since the command can fail.
+    let place = new_place(mut state, mut buffer, state.cursors.head())
+    let outcome = run_at_all_cursors(mut state, mut buffer, command)
+    let position = buffer.marks.get(mark_of(place))
+    buffer.marks.remove(mark_of(place))
+    if outcome != .Failed && position is .Some(before) { state.add_jump(state.view.window, mut buffer, before) }
+    outcome
+}
+
+/// `Ctrl-O` and `Ctrl-I`
+priv fn go_to_jump(mut state: State, mut buffer: edit.Buffer, count: u64, older: bool) -> Outcome {
+    let index = list_of(mut state.jumps, state.view.window, true)
+    tidy(mut state.jumps[index], mut buffer, true)
+    let here = state.cursors.head()
+    let at = state.jumps[index].at
+    let length = state.jumps[index].all.len()
+    if older && at == length {
+        // `Ctrl-I` has to come back here. If the last place is in this line already, this one is better.
+        if length > 0 && line_of(buffer, state.jumps[index].all[length - 1]) == .Some(buffer.text.line_at(here)) {
+            forget_place(mut state.jumps[index], mut buffer, length - 1)
+            at -= 1
+        }
+        if count > at { return .Failed }
+        let place = new_place(mut state, mut buffer, here)
+        add_place(mut state.jumps[index], mut buffer, place)
+    } else if older && count > at || !older && at + count >= length {
+        return .Failed
+    }
+    let target = if older { at - count } else { at + count }
+    state.jumps[index].at = target
+    go_to_place(mut state, buffer, state.jumps[index].all[target])
+}
+
+priv fn go_to_place(mut state: State, buffer: edit.Buffer, place: Place) -> Outcome {
+    if place.buffer != buffer.id { return .OtherBuffer { buffer: place.buffer, mark: mark_of(place) } }
+    let position = buffer.marks.get(mark_of(place)) ?? { return .Failed }
+    move_cursor(mut state, buffer, position)
+    .Done
+}
+
+/// Adds a change to the list of its buffer.
+priv fn add_change(mut state: State, mut buffer: edit.Buffer, position: u64) {
+    let index = list_of(mut state.changes, buffer.id, false)
+    let length = state.changes[index].all.len()
+    if length > 0 {
+        let last = mark_of(state.changes[index].all[length - 1])
+        let before = buffer.marks.get(last) ?? std.u64.MAX
+        let distance = if before > position { before - position } else { position - before }
+        if distance < NEAR && buffer.text.line_at(before) == buffer.text.line_at(position) {
+            buffer.marks.set(last, position)
+            state.changes[index].at = length
+            return
+        }
+    }
+    let place = new_place(mut state, mut buffer, position)
+    add_place(mut state.changes[index], mut buffer, place)
+}
+
+/// `g;` and `g,`. A count that is too large goes as far as there is something.
+priv fn go_to_change(mut state: State, mut buffer: edit.Buffer, count: u64, older: bool) -> Outcome {
+    let index = list_of(mut state.changes, buffer.id, false)
+    tidy(mut state.changes[index], mut buffer, false)
+    let at = state.changes[index].at
+    let length = state.changes[index].all.len()
+    if older && at == 0 || !older && at + 1 >= length { return .Failed }
+    let target = if older { std.u64.saturating_sub(at, count) } else { std.num.min(at + count, length - 1) }
+    state.changes[index].at = target
+    go_to_place(mut state, buffer, state.changes[index].all[target])
+}

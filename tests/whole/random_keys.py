@@ -68,8 +68,8 @@ def problem_after(iv, folder, steps):
             if i % 10 == 0:
                 session.read_what_is_there()
         session.resize(24, 80)
-        # Some keys wait for two more, and each of those can be an Escape.
-        session.type(ESCAPE * 4 + ":qa!\r")
+        # Ctrl-C ends a macro that calls itself. Some keys wait for two more, and each of those can be an Escape.
+        session.type("\x03" + ESCAPE * 4 + ":qa!\r")
     except OSError:
         pass  # iv has closed the terminal. The exit code says why.
     try:

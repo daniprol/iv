@@ -1,6 +1,6 @@
 /// The thread that turns files with images into pixels for the screen.
 ///
-/// It keeps the decoded image of each open buffer, and cuts out and scales what a window needs. That takes a few milliseconds, where
+/// It keeps the decoded images that it has used last, and cuts out and scales what a window needs. That takes a few milliseconds, where
 /// decoding a photo takes a hundred.
 namespace workers
 
@@ -52,18 +52,36 @@ priv fn take_image_request(mut images: Vec<Decoded>, mut orders: Vec<iv.ImageOrd
 
 priv fn draw_order(mut images: Vec<Decoded>, order: iv.ImageOrder) -> iv.Reply needs { std.sys.Fs } {
     try {
-        if images.find_index({ old => old.buffer == order.buffer && old.version == order.version }) is .None {
+        if images.find_index({ old => old.buffer == order.buffer && old.version == order.version }) is .Some(index) {
+            // What was used last is at the end.
+            images.swap(index, images.len() - 1)
+        } else {
             images.retain { old => old.buffer != order.buffer }
             let bytes = std.sys.Fs.read_regular_bounded(order.path, MAX_FILE)?
             images.push(decode_image(bytes, order)?)
+            forget_old_images(mut images)
         }
-        for decoded in images {
-            if decoded.buffer == order.buffer { return .ImageDrawn { order: order.clone(), bytes: draw_part(decoded, order)? } }
-        }
-        image_failed(order, "it is closed")
+        .ImageDrawn { order: order.clone(), bytes: draw_part(images[images.len() - 1], order)? }
     } catch {
         std.sys.IoError { kind, .. } => image_failed(order, reason(kind))
         other => image_failed(order, why_no_image(other))
+    }
+}
+
+/// How many pixels all decoded images may have together, at four bytes each. That is enough for two large photos side by side.
+/// Whoever goes through a folder of photos doesn't fill the memory, and waits for a tenth of a second when going back.
+priv const MOST_PIXELS: u64 = 50_000_000
+
+/// Drops the images that weren't used for the longest time, but never the one that was used last.
+priv fn forget_old_images(mut images: Vec<Decoded>) {
+    let pixels: u64 = 0
+    for i in 0..images.len() {
+        let index = images.len() - 1 - i
+        pixels += images[index].image.w.to_u64() * images[index].image.h.to_u64()
+        if i > 0 && pixels > MOST_PIXELS {
+            images.drop_front(index + 1)
+            return
+        }
     }
 }
 

@@ -85,3 +85,50 @@ def test_needs_a_terminal(iv, _folder):
     result = subprocess.run([iv], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
     assert result.returncode == 2
     assert "needs a terminal" in result.stderr
+
+
+def test_plays_macros(iv, folder):
+    """This one is longer than what fits between two pictures. What we type meanwhile comes after it."""
+    file = folder / "a.txt"
+    file.write_text("x\n" * 3000)
+    session = Session(iv, [str(file)], folder)
+    session.wait_for("x")
+    session.type("qa")
+    session.wait_for("recording @a")
+    session.type("A!\x1bjq5000@aihello\x1b")
+    session.type(":wq\r")
+    assert session.exit_code() == 0
+    assert file.read_text() == "x!\n" * 2999 + "xhello!\n"
+
+
+def test_ctrl_c_stops_a_macro(iv, folder):
+    """This macro calls itself, and nothing in it ever fails."""
+    file = folder / "a.txt"
+    file.write_text("x")
+    session = Session(iv, [str(file)], folder)
+    session.wait_for("x")
+    session.type("qaqqaix\x1b@aq@a")
+    session.wait_for("xxxxxxxxxx")
+    session.type("\x03")
+    session.type(":q!\r")
+    assert session.exit_code() == 0
+
+
+def test_goes_back_to_another_file(iv, folder):
+    (folder / "a.txt").write_text("one\ntwo\nthree\n")
+    (folder / "b.txt").write_text("four\nfive\n")
+    session = Session(iv, ["a.txt"], folder)
+    session.wait_for("three")
+    session.type("jlmA:e b.txt\r")
+    session.wait_for("four")
+    session.type("\x0f")
+    session.wait_for("2:2")
+    assert "two" in session.screen.text()
+    session.type("gg\t")
+    session.type(":e b.txt\r")
+    session.wait_for("four")
+    session.type("`A")
+    session.wait_for("2:2")
+    assert "two" in session.screen.text()
+    session.type(":qa\r")
+    assert session.exit_code() == 0
