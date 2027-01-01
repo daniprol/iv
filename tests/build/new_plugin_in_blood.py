@@ -21,7 +21,7 @@ def see_words(iv, folder):
     session = Session(iv, ["notes.txt"], folder)
     session.wait_for("one two three")
     session.type(":mywords\r")
-    session.wait_for("3 words")
+    session.wait_for("3 mots")
     session.type(":plugins\r")
     session.wait_for("loaded")
     session.type(":q!\r:q!\r")
@@ -41,7 +41,7 @@ def main():
         (home / "notes.txt").write_text("one two three\n")
         subprocess.run([iv, "new-plugin", "my-words", "--blood"], cwd=home, env=environment, check=True)
         (home / "iv").mkdir()
-        (home / "iv/init.lua").write_text('iv.pack.add("~/my-words")\n')
+        (home / "iv/init.lua").write_text('iv.pack.add("~/my-words", { options = { noun = "mots" } })\n')
 
         session = Session(str(iv), ["notes.txt"], home)
         session.wait_for("my-words is written in Blood.")
