@@ -20,9 +20,9 @@ pub struct MarkdownPreview {
     priv shown: Option<(PageVersion, u64)> = .None
 }
 
-/// A text at some moment, with the longest line that there is room for.
+/// A text at some moment, with the longest line that there is room for, and the `revision` of the letters.
 @derive(Copy, Eq, Show)
-pub struct PageVersion { pub source: u64, pub revision: u64, pub columns: u64 }
+pub struct PageVersion { pub source: u64, pub revision: u64, pub columns: u64, pub letters: u64 = 0 }
 
 /// With less, both would be too narrow side by side, and the preview opens below the text.
 priv const COLUMNS_SIDE_BY_SIDE: u64 = 100
@@ -115,11 +115,12 @@ pub fn Editor.update_preview(mut editor: Editor) {
     let .Some(index) = editor.index_of(source) else { return }
     let buffer = editor.buffers[index]
     let room = std.u64.saturating_sub(editor.windows[window].columns, PAGE_MARGIN)
-    let wanted = PageVersion { source, revision: buffer.revision, columns: std.num.clamp(room, 20, PAGE_COLUMNS) }
+    let columns = std.num.clamp(room, 20, PAGE_COLUMNS)
+    let wanted = PageVersion { source, revision: buffer.revision, columns, letters: editor.letters.revision }
     editor.preview.source = source
     if editor.preview.made != .Some(wanted) && !editor.preview.is_waiting && !buffer.loading {
         editor.preview.is_waiting = true
-        editor.requests.push(.MakePage { version: wanted, text: buffer.text.clone() })
+        editor.requests.push(.MakePage { version: wanted, text: buffer.text.clone(), letters: editor.letters.clone() })
     }
     show_same_place(mut editor, text)
 }
@@ -139,6 +140,8 @@ priv fn take_page(mut editor: Editor, version: PageVersion, move page: Page) {
         window.selections = edit.Selections.one(text.text.boundary_before(std.num.min(window.selections.head(), text.text.len())))
     }
     editor.buffers[index] = move text
+    // The window may have measured more letters since the worker got them.
+    if version.letters == editor.letters.revision { set_page_again(editor.letters, mut page) }
     editor.preview.page = move page
     editor.preview.made = .Some(version)
 }
