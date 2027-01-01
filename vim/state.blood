@@ -18,6 +18,8 @@ pub struct State {
     pub command_line: str = ""
     pub options: Options = Options {}
     pub registers: Registers = Registers {}
+    /// The register that `q` records keys into, while it does.
+    pub recording: Option<str> = .None
     /// Whoever runs Vim fills it in before each key.
     pub view: View = View {}
     /// What `g@` has picked, for scripts. Whoever asked for it takes it out.
@@ -33,6 +35,17 @@ pub struct State {
     priv repeat: Repeat = Repeat {}
     priv insert: Insert = Insert {}
     priv pause: Option<Pause> = .None
+    priv touched: Option<Touched> = .None
+    /// The buffers of the marks `A` to `Z`.
+    priv file_marks: Map<str, u64> = Map.new()
+    priv jumps: Vec<Places> = []
+    priv changes: Vec<Places> = []
+    /// How many places there were so far, for their numbers.
+    priv places: u64 = 0
+    priv recorded: Vec<Key> = []
+    priv playing: Vec<Playing> = []
+    priv last_played: Option<str> = .None
+    priv last_command: Option<str> = .None
     priv last_visual: Option<LastVisual> = .None
     /// What the last command in Visual mode worked on. `3v` selects three times as much.
     priv last_size: Option<LastVisual> = .None
@@ -42,7 +55,13 @@ pub fn State.new(options: Options = Options {}) -> State { State { options } }
 
 /// Which lines the window shows, for `H`, `M` and `L`.
 @derive(Copy, Eq, Show)
-pub struct View { pub top_line: u64 = 0, pub height: u64 = 24, pub width: u64 = 80 }
+pub struct View {
+    /// The `id` of the window, because each has its own list of jumps.
+    pub window: u64 = 0
+    pub top_line: u64 = 0
+    pub height: u64 = 24
+    pub width: u64 = 80
+}
 
 /// What a key led to, for the part that is not about text.
 @derive(Eq, Show)
@@ -59,6 +78,8 @@ pub enum Outcome {
     /// Keys about windows or scrolling, as people write them in settings: `<C-w>v`, `zt`. The editor knows what
     /// they do.
     Window { keys: str, count: Option<u64> }
+    /// The place that somebody wants to go to is in another buffer. It has this mark there.
+    OtherBuffer { buffer: u64, mark: str }
 }
 
 /// Whether keys go into the text. All of them together are one step of undo.
@@ -68,7 +89,11 @@ pub fn State.is_typing(state: State) -> bool { state.mode is .Insert | .Replace 
 pub fn State.press(mut state: State, key: Key, mut buffer: edit.Buffer, mut selections: edit.Selections) -> Outcome {
     std.mem.swap(mut state.cursors, mut selections)
     if state.is_typing() { start_over_if_moved(mut state, mut buffer) }
+    // All that a macro does is one step for undo.
+    if !state.is_typing() && state.playing.is_empty() && state.pending.is_empty() { buffer.begin_step(state.cursors) }
     let outcome = press_key(mut state, key, mut buffer)
+    if outcome is .Failed | .Unknown { state.stop_playing() }
+    if !state.is_typing() { set_change_marks(mut state, mut buffer) }
     state.cursors.merge()
     forget_columns(mut state)
     state.insert.left_at = .Some(state.cursors.head())
@@ -89,7 +114,7 @@ priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcom
         .CommandLine => press_in_command_line(mut state, without_ctrl(key))
         .Normal | .Visual | .VisualLine | .VisualBlock | .OperatorPending => press_in_normal(mut state, key, mut buffer)
     }
-    if !state.is_typing() && !state.repeat.is_running { buffer.end_step() }
+    if !state.is_typing() && !state.repeat.is_running && state.playing.is_empty() { buffer.end_step() }
     if !was_typing && state.pause is .Some(pause) {
         if state.is_typing() {
             // The command has started Insert mode itself.
@@ -98,7 +123,8 @@ priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcom
             resume_insert(mut state, mut buffer, pause.clone())
         }
     }
-    outcome
+    // While typing, a key may do nothing, such as `Delete` at the end of the text. What comes after it still counts.
+    if was_typing && (outcome is .Failed | .Unknown) { .Done } else { outcome }
 }
 
 /// Some keys are the same as a letter with Ctrl, since the first terminals. People use both while they type.
@@ -152,6 +178,7 @@ priv fn move_cursor(mut state: State, buffer: edit.Buffer, position: u64) {
 /// Changes the text. All cursors move along.
 priv fn apply(mut state: State, mut buffer: edit.Buffer, move change: edit.Edit) {
     let had_newline = ends_with_newline(buffer.text)
+    state.touched = touched_with(state, buffer.text, change)
     buffer.apply(move change, mut state.cursors)
     // In a text such as `one\n`, there is no line after the newline. So if the last line becomes empty, it
     // needs a newline of its own, or it would be gone.

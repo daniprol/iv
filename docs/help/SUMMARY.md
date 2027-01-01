@@ -6,6 +6,8 @@
 - [Themes](guides/themes.md)
 - [Long lines and scrolling](guides/scrolling.md)
 - [Several windows](guides/windows.md)
+- [Going back to a place](guides/going-back.md)
+- [Recording keys and playing them](guides/macros.md)
 - [Mouse, pasting and the shell](guides/mouse.md)
 - [Your settings](guides/settings.md)
 - [Writing a Lua plugin](guides/lua-plugin.md)
