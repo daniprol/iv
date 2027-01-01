@@ -17,11 +17,15 @@ class Session:
     test sees or changes the real ones."""
 
     def __init__(self, program, arguments, folder, rows=24, columns=80):
+        if not os.access(program, os.X_OK):
+            raise FileNotFoundError(f"There is no program {program}.")
         self.screen = Screen(rows, columns)
         # When the program last wrote something. After a `wait_for`, that is when the text was there.
         self.drawn = None
         # What the program used. Known after `exit_code`.
         self.usage = None
+        # The last things that the program wrote, with all codes. If it crashed, this says why.
+        self.last_output = b""
         self._exit = None
         size = struct.pack("HHHH", rows, columns, 0, 0)
         # Only these, so that the program behaves the same on everybody's computer.
@@ -112,6 +116,7 @@ class Session:
         if not output:
             return False
         self.drawn = time.perf_counter()
+        self.last_output = (self.last_output + output)[-4000:]
         self.screen.feed(output)
         if self.screen.answers:
             os.write(self.terminal, self.screen.answers)

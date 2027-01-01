@@ -23,3 +23,9 @@ These have no cases here. Tests in `vim/` check them.
 - The register `.` has the text that was typed, and no keys such as Backspace.
 - `Ctrl-T` with the cursor inside the indentation only indents the line. Neovim also splits a tab there.
 - After an undo of lines that broke by themselves (`textwidth`), the cursor is where it was before the change.
+- After a selection made with `v` or `V`, `I` types at its start and `A` at its end. In Neovim 0.13, both go to other
+  places: `I` to the start of the line, and `A` mostly before the last character.
+- `r` and Enter on a selection puts newlines there. Neovim puts the control character of Enter into the text.
+- `c` with nothing to delete, as in `ci(` on `()`, never touches the registers. In Neovim, that depends on the motion.
+- `a(` in Visual mode stops at the outermost brackets. Neovim goes on with the next ones inside.
+- `2.` after a change in Visual mode works on twice as much. Neovim often does nothing then.

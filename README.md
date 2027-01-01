@@ -64,10 +64,11 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `app`, `app_window` | The programs `iv` and `iv-window`, which put them together |
 
 - [docs/rfc.md](docs/rfc.md): how iv is built, and why
+- [docs/speed.md](docs/speed.md): how fast iv is, next to Neovim, Helix and Zed
 - [docs/plan.md](docs/plan.md): what gets built, in which order
 - [docs/blood-style.md](docs/blood-style.md): how we write Blood, and what surprised us
 
-`tools/check.sh` runs all tests, and `tools/bench.sh` measures the speed. Both need Python 3 and `~/.blood/bin` in your `PATH`.
+`tools/check.sh` runs all tests, `tools/bench.sh` measures the speed, and `tools/compare_speed.sh` says if it got worse since `main`. They need Python 3 and `~/.blood/bin` in your `PATH`.
 
 ## Licence
 
