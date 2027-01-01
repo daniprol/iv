@@ -1,0 +1,48 @@
+---
+name: iv-feature
+description: Add a command, option, keymap, event, Lua function, worker or whole feature to iv, with everything that belongs to it.
+---
+
+# Adding something to iv
+
+Use the skill `iv-code` for the code itself. This is the list of parts, so that none is forgotten.
+
+## A command
+
+1. A function that gets `mut editor: iv.Editor` and changes it. No screen, no files.
+2. One entry in the list of commands of its folder: name, description for `:describe`, arguments, function.
+3. A key, if it deserves one, in the default keymaps. Look first whether Neovim uses that key.
+4. A test that runs the command by its name.
+
+Lua, the command line and keymaps find commands by name, so there is nothing to do for them.
+
+## An option
+
+1. A field with a default value, and one entry in the list of options: name, description, what is allowed.
+2. The name from Neovim, if Neovim has the same option.
+3. A test that sets it from Lua, also with a wrong value.
+
+## Something slow
+
+1. A variant of `iv.Request` and one of `iv.Reply`, each with a comment.
+2. The work in `workers/`, which can be stopped and has a time limit if it talks to anything outside.
+3. What the editor does with the reply. The user may have typed in the meantime, or closed the buffer: compare the revision, and test both.
+4. What the user sees if it fails.
+
+## A function for Lua
+
+1. An ordinary Blood function in `script/`, with ordinary types. Types of luna stay in the few files that talk to it.
+2. If it takes time, it pauses the script. It never blocks.
+3. A description, and a test that is a Lua script.
+
+## An event for plugins
+
+1. A function in `service iv.Plugins`, and the empty one in `iv.Plugins.Last`.
+2. The same event for `iv.on` in Lua.
+3. Who needs it? Name two plugins, or wait.
+
+## A whole feature
+
+1. A folder of its own in `iv/`, with one struct for its state. One field in `Editor`, one line in `iv/commands.blood`.
+2. Could it be a plugin? If it can, build it as one. That shows whether our API is good enough.
+3. A page in `docs/`, written for users.

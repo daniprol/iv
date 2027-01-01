@@ -1,0 +1,108 @@
+# How we write Blood
+
+For people and agents. iv should be a place to learn Blood, so the reader comes first: somebody who knows Python or JavaScript, and neither
+Blood nor Rust.
+
+Blood has its own [style guide](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/style.md) and
+[rules for names](https://github.com/anomalyco/blood/blob/v0.0.30/docs/guide/naming.md), and we follow them. `blood lint` checks many of them. This page has
+what we add, and what we ran into. Run `blood guide` in a terminal for the language itself.
+
+## The reader comes first
+
+- **One file, one subject.** Its first lines say what it's for, in words that a newcomer knows. Most files stay under 300 lines.
+- **From top to bottom:** the type, then how to make one, then what others use, then the helpers.
+- **Small functions with a name for what they do.** If you want to write a comment above three lines, they may want to be a function.
+- **The plain way first.** A loop that everyone can read beats a clever line. Something faster or cleverer needs a benchmark, and a comment
+  with the number.
+- **No layers for later.** Write a generic type, a trait or a service when there is a second use for it, and not before.
+- **Comments say why,** or what you can't see: a rule, a unit, a surprise. They don't repeat the code. Explain a Blood feature at the first place in a file where
+  it does something that a newcomer wouldn't expect.
+
+```blood
+/// The position where line `line` starts. The first line is 0.
+pub fn Text.line_start(text: Text, line: u64) -> u64 {
+    if line == 0 { return 0 }
+    let left = line
+    let position: u64 = 0
+    for piece in text.pieces {
+        if left <= piece.newlines { return position + after_newline(piece.text, left) }
+        left -= piece.newlines
+        position += piece.text.len()
+    }
+    position
+}
+```
+
+## Names
+
+- **Whole words:** `position`, not `pos`. `buffer`, not `buf`. `index` or `i`, both fine.
+- **One word for one thing,** everywhere, also in Lua and in the docs:
+
+| We say | For | Not |
+|:--|:--|:--|
+| position | bytes from the start of the text | offset, pos, point |
+| line, column | counted from 0 in code | row (that's a row on the screen) |
+| row | one line of the screen | |
+| change, edit | one replaced range; changes that happen together | transaction, delta, patch |
+| selection, cursor | anchor and head; a selection with both in one place | range, caret |
+| mark | a position that moves with the text | anchor, extmark |
+| buffer, window | an open text; a view of one | document, pane |
+| request, reply | what the editor asks of the workers; what comes back | message, event |
+| command | something with a name that keys, `:` and Lua can run | action |
+| event | something that happened, which plugins can react to | hook |
+
+- **The package is the first word of a name.** `edit.Text`, not `edit.EditText`.
+- **A package must not have the name of a variable** that you would like to use. A parameter `editor` hides a package `editor`.
+- Functions that change something are verbs (`insert`, `release`), questions read like questions (`is_empty`, `contains`), and values are nouns
+  (`line_start`).
+
+## Types
+
+- **Make wrong states impossible.** An enum with three cases is better than two `bool`s of which one combination makes no sense.
+- **`Option`, not a magic number.** No `0`, `-1` or `""` for "nothing".
+- **Name every case in a `match`** on our own enums, without `_ =>`. Then the compiler shows all the places when somebody adds a case.
+- **Ordinary values.** Avoid `linear` types and `Shared` in state that lives long. They have to be released by hand, and so does everything that
+  contains them. They are fine inside one function or one worker.
+- **Mark everything `pub` or `priv`.** Without either, Blood makes it public for now.
+
+## Errors
+
+- What can go wrong in normal life is in the signature: `fails { edit.Error }`. Handle it where you know what to do, and use `?` elsewhere.
+- **Nothing goes wrong in silence.** Name the failure that you expect in a `catch`. If you ignore one on purpose, say why.
+- A message for users says what happened and what they can do: `Can't save notes.txt: the disk is full.`
+- Indexing and arithmetic stop the whole program if they go wrong. Check numbers from users, files, Lua and servers before you use them, and mind
+  subtraction: `a - b` with `b > a` is such a stop, since our numbers have no sign.
+
+## Packages and effects
+
+- `edit`, `vim`, `iv`, `view` and `script` have `caps: []`. If you need a file or the clock there, add a `Request`.
+- **Every manifest has `caps`.** If it's missing, everything is allowed.
+- Functions get what they need as parameters. `needs` is for real services, and for `iv.Plugins`.
+- C code only in `parser`. No `std.Unsafe` anywhere.
+
+## Tests
+
+- In `text_tests.blood`, next to `text.blood`. The title is a sentence that is true: `test "undo brings the deleted text back"`.
+- One test, one fact. Prefer a table of small cases to one long story.
+- No sleeping, no real network, no real home folder. Blood has a file system in memory (`std.sys.MemFs`) and a clock that you turn yourself.
+- Found a bug? First a test that fails, then the fix.
+
+## What surprised us
+
+All of these are from Blood 0.0.30.
+
+| You want to | You see | Do this |
+|:--|:--|:--|
+| Lend something to a closure and change it there, `thing.edit { mut e => .. }` | Sometimes `check` is fine and `build` says `UseUninit` | Pass it as a `mut` parameter to a function. And run `blood build`, not only `blood check` |
+| Have a value inside another one for the time of a call | You can't store a borrowed value | `std.mem.swap` it in, and swap it back after. `script` lends the editor to Lua like that |
+| Give `tui.run` a state that contains stored functions, such as the Lua machine | `type_argument … a closure` | Keep the machine out of the state |
+| Empty a list that you have as `mut` | `linear_copy` | `for x in move std.mem.take(mut list)` |
+| Send on a channel without waiting | `send` waits if it's full | `try_send`. Both answer a `Result`, so `??` and `catch` don't work on it; use `match` or `let _ =` |
+| Return from inside a `fork` | `jump_out_of_defer` | Move the loop into a function of its own |
+| Change a text while a task reads it | `live_view` | Workers have their own text |
+| Use traits for plugins | No `dyn`, and no `needs` on trait methods | A `service`, and a `layer` for each plugin |
+| Keep state in a layer | A `let` in a layer needs a type | `let uses: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)` |
+| Run tasks in the background | `Tasks.Live` is unknown | `std.tasks.PoolTasks`, until we move to a newer Blood |
+| Read bytes of a `str` | No `.as_bytes()` | Pass it to a parameter of type `[u8]`, or use `text.byte(i)` |
+
+Found another one? Add a line.

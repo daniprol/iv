@@ -1,0 +1,184 @@
+# The plan
+
+What we build, in which order, and who can work at the same time. The reasons are in [rfc.md](rfc.md), the rules for code in
+[blood-style.md](blood-style.md).
+
+A **step** ends when its "done when" is true, and not at a date. One thread owns one **workstream**, and with it the folders that are
+listed there.
+
+```text
+ 0 Foundation ──► 1 First usable editor ──► 2 Daily driver ──► 3 Yours ──► 4 Beyond
+   one thread       seven at a time           five               four        four
+```
+
+## Step 0: the foundation
+
+One thread, alone. It is small on purpose: everybody else waits for it.
+
+Three folders in the project's shared files have code that compiles with Blood 0.0.30. Use them, and improve them:
+
+| `iv/spike/…` | What it shows |
+|:--|:--|
+| `packages` | All parts working together: text, editor, Lua, a plugin, a worker, the terminal. It needs the folder `luna` of daniprol/lua.blood next to it, without its tests |
+| `text_pieces` | The list of pieces, a test against a plain string, and the benchmark |
+| `shapes` | The shared types below |
+
+**To do**
+
+1. `workspace.blood` with `toolchain: "0.0.30"`, `blood-lint.json` with `{"lexicon": true}`, `package.lock`, README, licence (MIT), `AGENTS.md`,
+   the docs and the skills from `iv/repo`.
+2. Blood's own skill at `.claude/skills/blood`, copied from `skills/blood` of anomalyco/blood **at the tag `v0.0.30`**. The newest version
+   describes names that 0.0.30 doesn't have: what is `std.tasks.Tasks.Live` there is `std.tasks.PoolTasks` here.
+3. The packages `edit`, `vim`, `iv`, `view`, `script`, `workers`, `term` and `app`, each with a manifest, `caps`, and a comment on what it is for.
+   `window` and `app_window` come with workstream D.
+4. luna as a dependency of `script`, pinned to a commit. Run its tests on 0.0.30 first. If something has to change, change it in
+   daniprol/lua.blood.
+5. The shared types, in the packages where they belong.
+6. One thin path through everything: start, run `init.lua`, show a file, move with `h j k l`, insert with `i`, leave with Escape, save with
+   `:w`, quit with `:q`. Each part may be naive. Its place has to be right.
+7. `tools/check.sh`: `blood check`, `blood lint`, the tests, and the walls: only `script` names luna, only `parser` has C code.
+   `tools/bench.sh`: time to first picture, time from key to picture, and the text benchmark.
+8. CI on Linux x86-64 and macOS arm64 that runs both, and keeps the numbers.
+
+**Done when** a stranger can clone the repository, run two commands from the README, and edit a file; CI is green; and the small file is on
+the screen within 10 ms, with an `init.lua`.
+
+### The shared types
+
+Other workstreams build on these, so they come first. The versions in `spike/shapes` compile, and have comments.
+
+| Package | Types |
+|:--|:--|
+| `edit` | `Text`, `Change { start, end, added }`, `Edit { changes }`, `Selection { anchor, head }`, `Selections { all, main }`, `Buffer` |
+| `vim` | `Mode`, `Key`, `State`, `Outcome`, and `State.press(key, mut buffer, mut selections) -> Outcome` |
+| `iv` | `Editor`, `Window`, `Request`, `Reply`, `service Plugins`, and the list of commands |
+| `view` | `Tone`, `Span`, `Row`, and `rows(editor, window, width, height, measure) -> Vec<Row>` |
+| `script` | `Engine.new()`, and `Engine.run(mut editor, source, name)`, which answers the message if something went wrong. No type of luna is visible |
+| `workers` | `start`, `submit(request)`, `next_reply()`, `stop` |
+
+**Changing a shared type** is allowed. Do it in a small pull request of its own, with every use in it, and say so in the workstreams that
+use the type. Adding a variant to `Request` or `Reply`, or a field with a default, needs nobody's permission.
+
+### How several threads stay out of each other's way
+
+- **A feature is a folder.** `iv/git_signs/`, with its state in one struct and its commands in one list. It touches shared files in two
+  lines: a field in `Editor`, and its list in `iv/commands.blood`.
+- **You change files that you own.** If you need something from others, send a small pull request to their folder, or ask.
+- **Small pull requests**, merged often, each with tests. Nobody keeps a branch for days.
+- **`main` always works.** What is half done isn't reachable: no command and no key leads to it.
+
+## Step 1: the first usable editor
+
+These seven can start together once step 0 is in.
+
+### A. Text — owns `edit/`
+
+The complete `Text`: replace ranges, slices, lines, iterating over characters that belong together on the screen. Edits with many changes, and the edit that
+undoes one. Marks with sides. The undo tree. Merging selections. Old edits for late replies.
+
+**Done when** random edits with up to 100 cursors match a plain string, undo and redo give back every byte, marks end up where a slow and
+obvious version puts them, and typing one letter in 100 MB takes less than 50 µs.
+
+### B. Vim keys — owns `vim/`, `tests/vim/`
+
+1. **The judge first.** A tool that plays keys in real Neovim (`nvim --headless -u NONE`) and writes down text, cursor and registers, and a test that
+   plays the same in iv. CI has a fixed version of Neovim.
+2. Normal mode: counts, all motions of `:help motion.txt`, operators, text objects, registers, `.`, marks, jumps, macros.
+3. Insert, Replace, and the three Visual modes. `Ctrl-A`, `gv`, `gJ` and the other small ones.
+4. The same with many cursors.
+
+**Done when** at least 1,000 cases pass, every key of Neovim's `:help index` has the state "done", "later" or "never, because", and nothing is left
+in "later" for normal, insert and visual mode except what needs another workstream.
+
+### C. Terminal — owns `view/`, `term/`
+
+Rows: tabs, wrapping, wide characters, control characters, horizontal scrolling, cursor line, selections, `scrolloff`. Splits, status line, command line,
+messages. Mouse, paste, clipboard, cursor shapes, resizing, `Ctrl-Z`.
+
+**Done when** everything from step 0 works in a terminal of any size, `:split` and `:vsplit` work, tests compare the rows, and a key takes less than 2 ms in a file of 1 MB.
+
+### D. Desktop, first part — owns `window/`, `app_window/`
+
+**Measure first:** the time until an empty `ui` window shows, on macOS and Linux, in numbers, with what takes the time. Then draw `view`'s rows
+on a surface of our own, with smooth scrolling and text input for languages such as Japanese.
+
+**Done when** the measurement is written down in `docs/`, the limit in the RFC has a number, and you can edit and save a file in a window.
+
+If this session has no screen, it says so early. Somebody's own computer can run the measurement then.
+
+### E. Lua — owns `script/`, `docs/lua/`
+
+`iv.opt`, `iv.keymap`, `iv.cmd`, `iv.on`, `iv.api` for buffers, windows and marks, `require`. Functions that wait, as coroutines, starting with `iv.fs` and
+`iv.run`. Step limits. Errors with file and line, shown in the editor. `.iv.lua` of a project, after asking. `:source` and reloading.
+
+Early on: test luna hard. Write three plugins that people really use, for example surround, comment and autopairs, and time them. Keep the files that talk to luna few, so that changing the Lua stays a change of one package.
+
+**Done when** those three work, a script with an endless loop stops with a message, a broken `init.lua` still gives you an editor, every `iv.*`
+function has a description and a test in Lua, and `script` is the only package with luna in its manifest.
+
+### F. Files and programs — owns `workers/`
+
+The threads and their queues. Reading and saving: atomic, with links, permissions, encodings and line endings kept. The first part of large
+files. Recovery. Watching for changes by others. Running programs with input, output, a time limit, and a way to stop them.
+
+**Done when** a simulated power cut at every step of saving leaves the old file or the new one, a killed iv brings back all but the last seconds, and a program
+that never ends doesn't hold anything up.
+
+### G. Proof — owns `bench/`, `tests/whole/`, `.github/`
+
+Tests of the whole program through a pseudo-terminal. The speed limits of the RFC in CI, with room for noisy machines: compare with `main` on the same
+machine, several runs. The comparison with Neovim, Helix and Zed.
+
+**Done when** a pull request that makes the start 2 ms slower fails, and a page shows all editors side by side.
+
+**Step 1 is done when** we write iv's own code in iv, with settings in Lua, and nobody lost a file.
+
+## Step 2: the daily driver
+
+| | Workstream | Owns | Waits for | Done when |
+|:--|:--|:--|:--|:--|
+| H | **Search and `:` commands.** `/`, `:s` with preview, `:g`, ranges, `:norm`, `:sort`, `:!`, quickfix list, history, completion | `vim/command/`, `iv/search/` | A, B | `:help index` has no "later" for commands that edit, and Neovim agrees in 300 cases |
+| I | **Colours and structure.** `syntax` for the first picture. Then the C library, 20 languages inside, more as downloads, folds, indentation, text objects | `parser/`, `workers/syntax/`, `iv/syntax/` | A, C, F | Editing 1 MB of TypeScript stays below 2 ms per key, and the first picture has colours |
+| J | **Language servers.** Starting and restarting, diagnostics, hover, definition, references, rename, code actions, completion, inlay hints | `lsp/`, `workers/servers/`, `iv/language/` | A, E, F | It works with `gopls`, `rust-analyzer`, TypeScript, Pyright and Blood's server, and a server that hangs is not noticed while typing |
+| K | **Picker.** Files, buffers, text, symbols, commands. Uses Blood's `fuzzy` and `walk` | `iv/picker/`, `workers/search/` | C, F | In a folder with 100,000 files the first results show within 50 ms, and typing never waits |
+| L | **Git signs,** as a Blood plugin. Signs, preview, stage and undo a hunk, blame | `plugins/git_signs/`, `workers/changes/` | A, C, F | It needs nothing that other plugins can't use |
+
+**Step 2 is done when** we use iv for a week instead of Neovim, and write down what was missing.
+
+## Step 3: yours
+
+| | Workstream | Owns | Done when |
+|:--|:--|:--|:--|
+| M | **Plugins.** `iv.pack` with lock file and loading on first use. `iv build` for Blood plugins. A template for each kind | `iv/pack/`, `workers/pack/`, `tools/build/` | 50 waiting plugins cost 1 ms, and somebody who knows no Blood can build the template plugin |
+| N | **Help.** Help pages with search, `:describe`, which-key popup, website, "coming from Neovim", "learn Blood with iv" | `docs/`, `iv/help/` | Every command and option has a page that is written from the code |
+| O | **Desktop, all of it.** Everything that the terminal can do, fonts, menus, files dropped on the window, packages for macOS and Linux, then Windows | `window/` | Step 2 works in the window, and the limit for its start holds |
+| P | **Files as text, and a terminal.** Directories that you edit. A terminal in a window, with Blood's `vt` and `pty` | `iv/directory/`, `iv/terminal/` | A hundred files renamed with `:s` and `:w`, after a preview; `htop` looks right |
+
+**Step 3 is done when** version 0.1 is out, with downloads, and people that we don't know have written plugins.
+
+## Step 4: beyond
+
+- **Text from several files in one buffer:** results of a search, references, renames before they happen.
+- **Agents:** `iv ctl`, then review of an agent's edits in such a buffer, through the Agent Client Protocol.
+- **Remote** over SSH, with several clients on one session. Then the browser.
+- **Accessibility:** screen readers on the desktop.
+
+We plan these in detail when step 3 is close. Each gets a page in `docs/` first.
+
+## What could go wrong
+
+| Risk | How we notice | What we do |
+|:--|:--|:--|
+| A desktop window takes too long to open | D measures it first | Look where the time goes, tell Blood's authors, or keep a window ready in the background |
+| luna is too slow or lacks something | E writes three real plugins early | Improve luna, or move the slow function to Blood |
+| Vim's details never end | The list of keys, and the judge | Order by use. "Never" is an answer, with a reason |
+| A list of pieces is too slow somewhere | The benchmark in CI | Larger pieces for large files, then a tree, inside `edit` |
+| Blood changes | We pin the version | One thread moves everybody to the next version, in one pull request |
+| Many agents, many styles | Lint, skills, and reviews against the style page | Fix the style page, not only the code |
+
+## Before something counts as done
+
+1. `tools/check.sh` passes, with tests for what is new.
+2. Somebody tried it in the running program, and not only in a test.
+3. New commands, options and Lua functions have their description.
+4. A reader who doesn't know Blood can follow the code. If you had to explain it in the pull request, explain it in the code.
