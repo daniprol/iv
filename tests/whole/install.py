@@ -233,9 +233,9 @@ def test_uninstalls_after_a_yes(iv, folder):
 
 def test_replaces_and_deletes_the_app_of_a_mac(iv, folder):
     computer = Computer(folder, shell="/bin/unknown")
-    computer.release("0.0.1", fake("0.0.1"), with_app=True)
+    computer.release("0.0.0", fake("0.0.0"), with_app=True)
     computer.install("--yes")
-    assert "Applications/iv.app/Contents/0.0.1" in computer.files()
+    assert "Applications/iv.app/Contents/0.0.0" in computer.files()
     computer.release(version_of(iv), Path(iv), with_app=True)
     computer.install("--yes")
     apps = [file for file in computer.files() if file.startswith("Applications")]
