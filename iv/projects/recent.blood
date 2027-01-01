@@ -1,0 +1,136 @@
+/// Projects and files that people had open lately, also in other windows and on other days.
+///
+/// The workers remember them in a file: see `workers/recent.blood`. We ask for them when somebody wants to see them, and when
+/// iv starts without a file. Then the start screen shows them.
+namespace iv
+
+/// Whole paths, the last one first. All of them exist.
+@derive(Eq, Show)
+pub struct Recent { pub projects: Vec<str> = [], pub files: Vec<str> = [] }
+
+priv fn project_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "projects", short: "projects", run: { mut editor, arguments =>
+                if arguments.text.is_empty() { open_recent_picker(mut editor, .Projects) } else { editor.open_project(arguments.text) }
+            }
+            description: "Goes to a project that you had open. With the name of a folder, goes there, and remembers it as a project."
+        }
+    ]
+}
+
+/// Works in this folder from now on, and shows its files to choose from. What is open stays open.
+pub fn Editor.open_project(mut editor: Editor, name: str) {
+    let path = std.path.normalize(editor.full_path(name))
+    editor.enter_folder(path)
+    editor.requests.push(.RememberProject { path: path.clone() })
+    editor.open_picker("Files in ${short_name(path)}", .Files { folder: "" })
+}
+
+/// Opens a window of iv of its own for this project, and changes nothing here.
+pub fn Editor.open_project_on_desktop(mut editor: Editor, name: str) {
+    let path = std.path.normalize(editor.full_path(name))
+    editor.requests.push(.RememberProject { path: path.clone() })
+    editor.requests.push(.OpenDesktop { folder: path, path: .None })
+}
+
+/// Opens a file that somebody had open before. If nothing else is open yet, iv also works in its project, so that other files
+/// of it are easy to find.
+priv fn open_recent_file(mut editor: Editor, path: str) {
+    if editor.is_untouched && project_of(editor, path) is .Some(project) { editor.enter_folder(project) }
+    editor.open(path)
+}
+
+/// The project that a file belongs to. If one project is inside another one, that's the inner one.
+priv fn project_of(editor: Editor, path: str) -> Option<str> {
+    let found: Option<str> = .None
+    let length: u64 = 0
+    for project in editor.other_projects() {
+        if project.len() > length && path.starts_with("$project/") {
+            length = project.len()
+            found = .Some(project.clone())
+        }
+    }
+    found
+}
+
+/// The projects to go to, so without the one that is open.
+pub fn Editor.other_projects(editor: Editor) -> Vec<str> {
+    let .Some(recent) = editor.recent else { return [] }
+    recent.projects.filter { path => path != editor.folder }.map { path => path.clone() }
+}
+
+/// The files to go to, so without the one in the active window.
+pub fn Editor.other_files(editor: Editor) -> Vec<str> {
+    let .Some(recent) = editor.recent else { return [] }
+    let open = editor.buffers[editor.current()].path.clone() ?? ""
+    recent.files.filter { path => path != open }.map { path => path.clone() }
+}
+
+/// A file or a folder in two parts, for a list: its name, and the folder where it is. A project ends with `/`.
+@derive(Eq, Show)
+pub struct NameAndFolder { pub name: str, pub folder: str }
+
+pub fn Editor.project_name(editor: Editor, path: str) -> NameAndFolder {
+    let parts = editor.file_name(path)
+    NameAndFolder { name: "${parts.name}/", ..parts }
+}
+
+pub fn Editor.file_name(editor: Editor, path: str) -> NameAndFolder {
+    NameAndFolder { name: short_name(path), folder: editor.shown_folder(std.path.parent(path) ?? "") }
+}
+
+/// Opens one of the two lists. What we know already shows at once, and then the workers look again.
+priv fn open_recent_picker(mut editor: Editor, move source: PickerSource) {
+    editor.requests.push(.FindRecent)
+    editor.open_picker(if source is .Projects { "Projects" } else { "Recent projects and files" }, source)
+}
+
+/// Enter on the start screen shows what was open before. In an empty text, it has nothing else to do. Answers whether it was
+/// that.
+priv fn press_on_start_screen(mut editor: Editor, key: vim.Key) -> bool {
+    let keys = key.written()
+    // `is_untouched` only hears of a change after all keys that arrived together.
+    if editor.buffers[editor.current()].is_changed() { return false }
+    // Keys that somebody presses before iv has started arrive with `Ctrl-J` for Enter.
+    if !editor.is_untouched || editor.vim.mode != .Normal || (keys != "<CR>" && keys != "<C-j>") { return false }
+    // While we don't know yet whether there is something, the picker waits for it.
+    if editor.recent is .Some(_) && editor.other_projects().is_empty() && editor.other_files().is_empty() { return false }
+    open_recent_picker(mut editor, .Recent)
+    true
+}
+
+/// The workers have found what was open lately.
+priv fn take_recent(mut editor: Editor, move recent: Recent) needs { Plugins } {
+    editor.recent = .Some(move recent)
+    if !editor.picker.is_open || !(editor.picker.source is .Projects | .Recent) { return }
+    find_results(mut editor)
+    if editor.picker.choosing is .Some(place) { choose(mut editor, place) }
+}
+
+/// The items of the two lists: projects, and then files.
+priv fn recent_items(editor: Editor, has_files: bool) -> Vec<PickerItem> {
+    let items: Vec<PickerItem> = []
+    for path in editor.other_projects() {
+        let NameAndFolder { name, folder } = editor.project_name(path)
+        items.push(PickerItem { text: name, detail: folder, choice: .OpenProject { path: path.clone() } })
+    }
+    if !has_files { return items }
+    for path in editor.other_files() {
+        let NameAndFolder { name, folder } = editor.file_name(path)
+        items.push(PickerItem { text: name, detail: folder, choice: .OpenRecent { path: path.clone() } })
+    }
+    items
+}
+
+/// What the picker shows next to a project: the files that somebody had open there.
+priv fn preview_of_project(editor: Editor, project: str) -> Preview {
+    let start = "$project/"
+    let lines: Vec<str> = []
+    if editor.recent is .Some(recent) {
+        for path in recent.files {
+            if path.starts_with(start) { lines.push(path[start.len()..path.len()].clone()) }
+        }
+    }
+    Preview { title: editor.shown_folder(project), lines }
+}
