@@ -54,3 +54,15 @@ test("iv.cmd runs a command, and iv.key waits only when it is called", function(
   equal(#iv.api.windows(), 1)
   equal(type(iv.key), "function")
 end)
+
+test("iv.theme.add makes a theme out of another one", function()
+  iv.theme.add("mine", { from = "gruvbox-dark", keyword = "#ff8800" })
+  iv.opt.theme = "mine"
+  equal(iv.opt.theme, "mine")
+  iv.opt.theme = "default"
+  fails("needs one to start with", function() iv.theme.add("other", { keyword = "#ff8800" }) end)
+  fails("There is no theme nrod", function() iv.theme.add("other", { from = "nrod" }) end)
+  fails("no colour keywrod", function() iv.theme.add("other", { from = "nord", keywrod = "#ff8800" }) end)
+  fails('keyword can\'t be "red"', function() iv.theme.add("other", { from = "nord", keyword = "red" }) end)
+  fails("The option theme has to be", function() iv.opt.theme = "other" end)
+end)
