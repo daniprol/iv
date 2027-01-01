@@ -85,10 +85,11 @@ def start_typing_large(editor, folder):
 
 
 def keys(editor, folder):
-    """Milliseconds from each key until its letter is on the screen."""
+    """Milliseconds from each key until its letter is on the screen. In the middle of the file, because finding a line can
+    take longer there than at the top."""
     session = Session(editor.program, ["1_mb.txt"], folder, rows=40, columns=100)
     session.wait_for("some_name")
-    session.type("i")
+    session.type(f"{1_000_000 // len(LINE) // 2}Gzti")
     session.wait_for(editor.insert_mode)
     times = []
     typed = ""
