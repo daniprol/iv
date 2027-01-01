@@ -10,32 +10,46 @@ priv struct IndentedText {
     buffer: u64
     path: Option<str>
     filetype: Option<str>
-    indent: Indent
+    /// How the file is indented already.
+    found: Option<Indent>
+    /// What most people do in its language.
+    usual: Indent
 }
 
 /// So much of a file is enough to see how it is indented.
 priv const BYTES_TO_GUESS_FROM: u64 = 64 * 1024
 
-/// Tells Vim's keys how the current text is indented: as the file does it already, or as most people do in its language.
-/// Call it before each key.
+/// Tells Vim's keys how the current text is indented. The file itself counts first, then what somebody has set, and then
+/// what most people do in its language. Call it before each key, after `editor.vim.options` has got the settings.
 priv fn choose_indentation(mut editor: Editor) {
-    let count = if current_indent(mut editor) is .Spaces { count } { count } else { 0 }
+    let (found, usual) = look_at_indentation(mut editor)
+    if found is .None && sets_indentation(editor.options.vim) { return }
+    let count = if (found ?? usual) is .Spaces { count } { count } else { 0 }
     editor.vim.options.expandtab = count > 0
     editor.vim.options.shiftwidth = count
     editor.vim.options.softtabstop = count
 }
 
-priv fn current_indent(mut editor: Editor) -> Indent {
+/// Whether somebody has changed one of the options that say how deep a step is.
+priv fn sets_indentation(options: vim.Options) -> bool {
+    let vim.Options { expandtab, shiftwidth, softtabstop, .. } = Options {}.vim
+    options.expandtab != expandtab || options.shiftwidth != shiftwidth || options.softtabstop != softtabstop
+}
+
+/// How the current text is indented already, and what is usual in its language.
+priv fn look_at_indentation(mut editor: Editor) -> (Option<Indent>, Indent) {
     let current = editor.current()
     let id = editor.buffers[current].id
     let path = editor.buffers[current].path.clone()
     let filetype = editor.buffers[current].filetype.clone()
-    if editor.indented is .Some(known) && known.buffer == id && known.path == path && known.filetype == filetype { return known.indent }
+    if editor.indented is .Some(known) && known.buffer == id && known.path == path && known.filetype == filetype { return (known.found, known.usual) }
     let language = editor.filetype(id) ?? ""
-    let indent = guess_indent(editor.buffers[current].text) ?? usual_indent(language)
-    editor.indented = .Some(IndentedText { buffer: id, path, filetype, indent })
+    // A Makefile only works with tabs.
+    let found: Option<Indent> = if language == "make" { .Some(.Tabs) } else { guess_indent(editor.buffers[current].text) }
+    let usual = usual_indent(language)
+    editor.indented = .Some(IndentedText { buffer: id, path, filetype, found, usual })
     editor.vim.indent_rules = indent_rules(language)
-    indent
+    (found, usual)
 }
 
 /// Looks by how much lines are deeper than the one before, and takes what is there most often.

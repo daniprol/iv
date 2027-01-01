@@ -26,17 +26,17 @@ priv fn operator_words() -> Vec<Word> {
         operator("<lt>", "Moves lines to the left. `<<` moves one line.", Operator { run: { mut state, mut buffer, area, command =>
             shift(mut state, mut buffer, area, command, false)
         } })
-        operator("gu", "Makes letters small. `guiw` does it for a word.", Operator { run: { mut state, mut buffer, area, _command =>
-            rewrite(mut state, mut buffer, area, std.text.lower)
+        operator("gu", "Makes letters small. `guiw` does it for a word.", Operator { run: { mut state, mut buffer, area, command =>
+            rewrite(mut state, mut buffer, area, command, std.text.lower)
         } })
-        operator("gU", "Makes letters large. `gUiw` does it for a word.", Operator { run: { mut state, mut buffer, area, _command =>
-            rewrite(mut state, mut buffer, area, upper)
+        operator("gU", "Makes letters large. `gUiw` does it for a word.", Operator { run: { mut state, mut buffer, area, command =>
+            rewrite(mut state, mut buffer, area, command, upper)
         } })
-        operator("g~", "Makes small letters large, and large ones small.", Operator { run: { mut state, mut buffer, area, _command =>
-            rewrite(mut state, mut buffer, area, swap_case)
+        operator("g~", "Makes small letters large, and large ones small.", Operator { run: { mut state, mut buffer, area, command =>
+            rewrite(mut state, mut buffer, area, command, swap_case)
         } })
         operator("g?", "Moves each letter by 13 places in the alphabet. Twice gives the text back.", Operator {
-            run: { mut state, mut buffer, area, _command => rewrite(mut state, mut buffer, area, rot13) }
+            run: { mut state, mut buffer, area, command => rewrite(mut state, mut buffer, area, command, rot13) }
         })
         operator("gq", "Breaks long lines and fills up short ones, up to the option `textwidth`.", Operator { run: format })
         operator("gw", "Like `gq`, and the cursor stays where it is.", Operator { run: format_in_place })
@@ -176,7 +176,7 @@ priv fn replace_rows(mut state: State, mut buffer: edit.Buffer, rows: Vec<Row>, 
 }
 
 /// Replaces the text by what `convert` makes of it.
-priv fn rewrite(mut state: State, mut buffer: edit.Buffer, area: Area, convert: str -> str) -> Outcome {
+priv fn rewrite(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command, convert: str -> str) -> Outcome {
     let rows: Vec<Row> = if area.shape == .Block {
         rows_of(buffer.text, area, state.options.tabstop)
     } else {
@@ -189,7 +189,13 @@ priv fn rewrite(mut state: State, mut buffer: edit.Buffer, area: Area, convert: 
         if new != old { changes.push(edit.Change { start: row.start, end: row.end, added: new }) }
     }
     if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
-    move_cursor(mut state, buffer, area.cursor)
+    let cursor = area.cursor
+    let line = buffer.text.line_at(cursor)
+    // `gUU` also goes back to the first character that is not blank, but `2gUU` doesn't.
+    if command.word.means is .Lines && area.end <= buffer.text.line_end(line) + 1 {
+        cursor = std.num.min(cursor, first_not_blank(buffer.text, line))
+    }
+    move_cursor(mut state, buffer, cursor)
     .Done
 }
 
@@ -232,7 +238,7 @@ priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Co
         let content = buffer.text.line(line)
         if content.is_empty() && right { continue }
         let length = indent_length(content)
-        let width = shifted(cells(content[0..length], state.options.tabstop), times, right, state.options)
+        let width = shifted(width_in_cells(content[0..length], state.options.tabstop), times, right, state.options)
         changes.push(edit.Change { start, end: start + length, added: indentation(width, state.options) })
     }
     if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
