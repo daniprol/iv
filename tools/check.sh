@@ -24,6 +24,10 @@ if grep -l 'c_sources' $manifests | grep -v '^parser/'; then fail "Only parser m
 if blood map --sig 'script.*' | grep 'pub .*luna\.'; then fail "Nobody outside script may see a type of luna."; fi
 if git grep --untracked -n 'std\.Unsafe' -- '*.blood' ':!.claude'; then fail "No std.Unsafe."; fi
 
+echo "== the window"
+# On Linux it needs a library that most computers don't have: docs/help/guides/window.md. The checks above read its code there.
+if [ "$(uname)" = Darwin ]; then blood build app_window.main --release -o target/iv-window; fi
+
 echo "== the whole program"
 blood build app.main --release -o target/iv
 python3 tests/tools/screen_tests.py

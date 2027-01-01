@@ -1,0 +1,218 @@
+/// Turns the picture that `view` makes into boxes and texts, each with its place and colour. Nothing here needs a screen, so tests can look at it.
+///
+/// All sizes are in points, and count from the top left corner of the window.
+namespace window
+
+@derive(Copy, Eq, Show)
+priv struct Box { x: f64, y: f64, width: f64, height: f64, colour: u32 }
+
+/// `y` is the top of the row that the text stands in.
+@derive(Eq, Show)
+priv struct Label { text: str, x: f64, y: f64, colour: u32 }
+
+/// Within a layer, all texts are on top of all boxes.
+@derive(Eq, Show)
+priv struct Layer { boxes: Vec<Box> = [], labels: Vec<Label> = [] }
+
+/// The layers from back to front. The bars cover a row of the text that is only half visible.
+@derive(Eq, Show)
+priv struct Drawing {
+    text: Layer = Layer {}
+    cursors: Layer = Layer {}
+    bars: Layer = Layer {}
+    /// A layer for each box that floats over the windows.
+    boxes: Vec<Layer> = []
+    /// Where the main cursor is, in one of the layers. Input methods show their suggestions there.
+    main_cursor: Option<Box> = .None
+}
+
+/// What a drawing depends on, besides the picture.
+priv struct Look {
+    width: f64
+    /// Where the first row starts. On a Mac, the buttons of the window are above it.
+    top: f64 = 0.0
+    font: Font
+    mode: vim.Mode
+    scroll: Scroll = Scroll {}
+    /// What an input method hasn't finished yet. It stands at the main cursor.
+    composing: str = ""
+}
+
+/// Room between the edge of the window and the text.
+priv const MARGIN: f64 = 6.0
+
+priv fn drawing_of(picture: view.Picture, look: Look, measure: str -> f64) -> Drawing {
+    let drawing = Drawing {}
+    for window in picture.windows {
+        add_rows(mut drawing, window, look, measure)
+        add_status(mut drawing.bars, window, look, measure)
+        add_edge(mut drawing.bars, window.place, look)
+    }
+    add_last_line(mut drawing, picture, look, measure)
+    for box in picture.boxes { drawing.boxes.push(box_layer(box, look)) }
+    if look.top > 0.0 {
+        drawing.bars.boxes.push(Box { x: 0.0, y: 0.0, width: look.width, height: look.top, colour: BACKGROUND })
+    }
+    drawing
+}
+
+/// Where a column starts.
+priv fn x_of(look: Look, column: u64) -> f64 { MARGIN + column.to_f64() * look.font.column_width }
+
+/// Where a row starts.
+priv fn y_of(look: Look, row: u64) -> f64 { look.top + row.to_f64() * look.font.line_height }
+
+/// How much of the first row of a window is hidden.
+priv fn hidden_in(look: Look, window: u64) -> f64 { if window == look.scroll.window { look.scroll.hidden } else { 0.0 } }
+
+priv fn add_rows(mut drawing: Drawing, window: view.WindowPicture, look: Look, measure: str -> f64) {
+    let x = x_of(look, window.place.column)
+    let hidden = hidden_in(look, window.id)
+    for i in 0..window.rows.len() {
+        let y = y_of(look, window.place.row + i) - hidden
+        add_row(mut drawing.text, window.rows[i], window.place, x, y, look, measure)
+        for cursor in window.rows[i].cursors {
+            if cursor.is_main && look.mode == .CommandLine { continue }
+            if cursor.is_main && !look.composing.is_empty() {
+                drawing.main_cursor = .Some(add_composing(mut drawing.cursors, look, x + cursor.x, y, measure))
+                continue
+            }
+            let covered = text_at(window.rows[i], cursor.x, measure)
+            let box = Box { x: x + cursor.x, y, width: cursor.width, height: look.font.line_height, colour: CURSOR }
+            let drawn = add_cursor(mut drawing.cursors, look.mode, covered, box)
+            if cursor.is_main { drawing.main_cursor = .Some(drawn) }
+        }
+    }
+    // As in Vim, for everybody who wonders whether there are empty lines at the end of the text.
+    for i in window.rows.len()..std.u64.saturating_sub(window.place.rows, 1) {
+        let y = y_of(look, window.place.row + i) - hidden
+        drawing.text.labels.push(Label { text: "~", x, y, colour: colour_of(.LineNumber) })
+    }
+}
+
+priv fn add_row(
+    mut layer: Layer, row: view.Row, place: iv.Place, x: f64, y: f64, look: Look, measure: str -> f64,
+) {
+    let height = look.font.line_height
+    if row.is_cursor_line {
+        let width = place.columns.to_f64() * look.font.column_width
+        layer.boxes.push(Box { x, y, width, height, colour: CURSOR_LINE })
+    }
+    for span in row.spans {
+        if span.is_selected {
+            layer.boxes.push(Box { x: x + span.x, y, width: measure(span.text), height, colour: SELECTION })
+        }
+        // Spaces don't need to be drawn.
+        if span.text.trim().is_empty() { continue }
+        layer.labels.push(Label { text: span.text.clone(), x: x + span.x, y, colour: colour_of(span.tone) })
+    }
+}
+
+/// The character at `x`, or an empty text if there is only a space.
+priv fn text_at(row: view.Row, x: f64, measure: str -> f64) -> str {
+    for span in row.spans {
+        let left = span.x
+        let at: u64 = 0
+        while at < span.text.len() && left <= x + NEARLY {
+            let next = std.text.next_grapheme(span.text, at)
+            let character = span.text[at..next].clone()
+            if (left - x).abs() < NEARLY { return character.trim() }
+            left += measure(character)
+            at = next
+        }
+    }
+    ""
+}
+
+/// Sums of widths are not exact.
+priv const NEARLY: f64 = 0.5
+
+/// The same shapes as in the terminal: a block, or a thin line before or below the character. `block` is the place of
+/// that character. Answers the box that it has drawn.
+priv fn add_cursor(mut layer: Layer, mode: vim.Mode, covered: str, block: Box) -> Box {
+    let box = match mode {
+        .Insert | .CommandLine => Box { width: 2.0, ..block }
+        .Replace | .OperatorPending => Box { y: block.y + block.height - 2.0, height: 2.0, ..block }
+        .Normal | .Visual | .VisualLine | .VisualBlock => {
+            if !covered.is_empty() {
+                layer.labels.push(Label { text: covered.clone(), x: block.x, y: block.y, colour: BACKGROUND })
+            }
+            block
+        }
+    }
+    layer.boxes.push(box)
+    box
+}
+
+/// An underline shows that the text is not finished. Answers the box of the text.
+priv fn add_composing(mut layer: Layer, look: Look, x: f64, y: f64, measure: str -> f64) -> Box {
+    let box = Box { x, y, width: measure(look.composing), height: look.font.line_height, colour: BAR }
+    layer.boxes.push(box)
+    layer.boxes.push(Box { y: y + box.height - 2.0, height: 1.0, colour: FOREGROUND, ..box })
+    layer.labels.push(Label { text: look.composing.clone(), x, y, colour: FOREGROUND })
+    box
+}
+
+priv fn add_status(mut bars: Layer, window: view.WindowPicture, look: Look, measure: str -> f64) {
+    let place = window.place
+    let y = y_of(look, place.row + place.rows - 1)
+    let left = x_of(look, place.column)
+    let right = x_of(look, place.column + place.columns)
+    // The bars of windows side by side touch each other, and reach the edges.
+    let start = if place.column == 0 { 0.0 } else { left }
+    let colour = if window.is_active { ACTIVE_BAR } else { BAR }
+    bars.boxes.push(Box { x: start, y, width: look.width - start, height: look.font.line_height, colour })
+    bars.labels.push(Label { text: window.status.left.clone(), x: left, y, colour: FOREGROUND })
+    let right_x = right - measure(window.status.right)
+    bars.labels.push(Label { text: window.status.right.clone(), x: right_x, y, colour: FOREGROUND })
+}
+
+/// The line between a window and the one on its right.
+priv fn add_edge(mut bars: Layer, place: iv.Place, look: Look) {
+    let x = x_of(look, place.column + place.columns) + look.font.column_width / 2.0
+    // Is there room for another window?
+    if x + 2.0 * look.font.column_width > look.width - MARGIN { return }
+    let height = (place.rows - 1).to_f64() * look.font.line_height
+    bars.boxes.push(Box { x, y: y_of(look, place.row), width: 1.0, height, colour: ACTIVE_BAR })
+}
+
+priv fn add_last_line(mut drawing: Drawing, picture: view.Picture, look: Look, measure: str -> f64) {
+    let row: u64 = 0
+    for window in picture.windows { row = std.num.max(row, window.place.row + window.place.rows) }
+    let y = y_of(look, row)
+    let height = look.font.line_height
+    // It is as high as two rows, because the window can be a little higher than all its rows.
+    drawing.bars.boxes.push(Box { x: 0.0, y, width: look.width, height: 2.0 * height, colour: BACKGROUND })
+    drawing.bars.labels.push(Label { text: picture.last_line.text.clone(), x: MARGIN, y, colour: FOREGROUND })
+    if picture.last_line.cursor_x is .Some(cursor_x) {
+        let x = MARGIN + cursor_x
+        drawing.main_cursor = .Some(if look.composing.is_empty() {
+            add_cursor(mut drawing.bars, .CommandLine, "", Box { x, y, width: 2.0, height, colour: CURSOR })
+        } else {
+            add_composing(mut drawing.bars, look, x, y, measure)
+        })
+    }
+}
+
+/// A box with a thin frame. It covers the cells that `view` has reserved for it.
+priv fn box_layer(box: view.BoxPicture, look: Look) -> Layer {
+    let layer = Layer {}
+    let line_height = look.font.line_height
+    let frame = Box {
+        x: x_of(look, box.place.column), y: y_of(look, box.place.row), width: box.place.columns.to_f64() * look.font.column_width
+        height: box.place.rows.to_f64() * line_height, colour: FRAME
+    }
+    let inside = Box { x: frame.x + 1.0, y: frame.y + 1.0, width: frame.width - 2.0, height: frame.height - 2.0, colour: BACKGROUND }
+    layer.boxes.push(frame)
+    layer.boxes.push(inside)
+    let text_x = x_of(look, box.place.column + 2)
+    layer.labels.push(Label { text: box.title.clone(), x: text_x, y: frame.y, colour: FOREGROUND })
+    for i in 0..box.rows.len() {
+        let y = y_of(look, box.place.row + 1 + i)
+        if box.selected_row == .Some(i) { layer.boxes.push(Box { y, height: line_height, colour: SELECTION, ..inside }) }
+        for span in box.rows[i].spans {
+            layer.labels.push(Label { text: span.text.clone(), x: text_x + span.x, y, colour: colour_of(span.tone) })
+        }
+    }
+    layer
+}
