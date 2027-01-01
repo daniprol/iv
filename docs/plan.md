@@ -131,7 +131,9 @@ files. Recovery. Watching for changes by others. Running programs with input, ou
 **Done when** a simulated power cut at every step of saving leaves the old file or the new one, a killed iv brings back all but the last seconds, and a program
 that never ends doesn't hold anything up.
 
-### G. Proof — owns `bench/`, `tests/whole/`, `.github/`
+### G. Proof — owns `bench/`, `tests/whole/`, `tests/tools/`, `.github/`
+
+To add a test of the whole program, write a function `test_…(iv, folder)` in a file of `tests/whole/`. `tests/whole/run.py` finds it.
 
 Tests of the whole program through a pseudo-terminal. The speed limits of the RFC in CI, with room for noisy machines: compare with `main` on the same
 machine, several runs. The comparison with Neovim, Helix and Zed.
