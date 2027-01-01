@@ -10,18 +10,23 @@ priv fn picker_boxes(mut editor: iv.Editor, column_width: f64, measure: str -> f
     } else {
         picker_places(editor.columns, screen_rows, editor.picker.has_preview())
     }
-    if places.list.columns <= SIDES || places.list.rows <= ENDS + PROMPT { return [] }
-    follow_selected(mut editor.picker, places.list.rows - ENDS - PROMPT)
+    if places.list.columns <= SIDES || places.list.rows <= ENDS + rows_above(places.list) { return [] }
+    follow_selected(mut editor.picker, places.list.rows - ENDS - rows_above(places.list))
     let boxes: Vec<BoxPicture> = [list_box(editor.picker, places.list, column_width, measure)]
     if places.preview is .Some(place) {
         follow_line(mut editor.picker, place.rows - ENDS)
-        boxes.push(preview_box(editor.picker, place, column_width, measure))
+        let preview = preview_box(editor.picker, place, column_width, measure)
+        preview.shares = if place.row == places.list.row { .Left } else { .Top }
+        boxes.push(move preview)
     }
     boxes
 }
 
-/// The row where somebody types.
-priv const PROMPT: u64 = 1
+/// With fewer rows than this, each of them is for the list.
+priv const ROWS_FOR_LINE: u64 = 9
+
+/// The row where somebody types, and a line below it.
+priv fn rows_above(list: BoxPlace) -> u64 { if list.rows < ROWS_FOR_LINE { 1 } else { 2 } }
 
 priv struct PickerPlaces { list: BoxPlace, preview: Option<BoxPlace> }
 
@@ -32,22 +37,25 @@ priv const ROWS_FOR_TWO: u64 = 16
 /// Longer rows are hard to read.
 priv const MOST_COLUMNS: u64 = 200
 
-/// On a small screen, the picker takes all of it. The size doesn't depend on the results, so that nothing jumps
+/// On a small screen, the picker takes all of it, except the status line if there is room for that. The size doesn't depend on the results, so that nothing jumps
 /// while somebody types.
 priv fn picker_places(screen_columns: u64, screen_rows: u64, has_preview: bool) -> PickerPlaces {
     let columns = if screen_columns <= COLUMNS_FOR_TWO { screen_columns } else {
         std.num.min(screen_columns - screen_columns / 10, MOST_COLUMNS)
     }
-    let rows = if screen_rows <= 30 { screen_rows } else { screen_rows - screen_rows / 5 }
+    let rows = if screen_rows < ROWS_FOR_TWO { screen_rows } else if screen_rows <= 30 { screen_rows - 1 } else {
+        screen_rows - screen_rows / 5
+    }
     let all = BoxPlace { column: (screen_columns - columns) / 2, row: (screen_rows - rows) / 2, columns, rows }
     if has_preview && columns >= COLUMNS_FOR_TWO {
         let left = BoxPlace { columns: columns / 2, ..all }
-        let right = BoxPlace { column: all.column + left.columns, columns: columns - left.columns, ..all }
+        // They share the line between them.
+        let right = BoxPlace { column: all.column + left.columns - 1, columns: columns - left.columns + 1, ..all }
         return PickerPlaces { list: left, preview: .Some(right) }
     }
     if has_preview && rows >= ROWS_FOR_TWO {
         let above = BoxPlace { rows: rows / 2, ..all }
-        let below = BoxPlace { row: all.row + above.rows, rows: rows - above.rows, ..all }
+        let below = BoxPlace { row: all.row + above.rows - 1, rows: rows - above.rows + 1, ..all }
         return PickerPlaces { list: above, preview: .Some(below) }
     }
     PickerPlaces { list: all, preview: .None }
@@ -77,14 +85,30 @@ priv fn follow_line(mut picker: iv.Picker, height: u64) {
 
 priv fn list_box(picker: iv.Picker, place: BoxPlace, column_width: f64, measure: str -> f64) -> BoxPicture {
     let width = (place.columns - SIDES).to_f64() * column_width
-    let end = std.num.min(picker.top + place.rows - ENDS - PROMPT, picker.results.len())
+    let above = rows_above(place)
+    let end = std.num.min(picker.top + place.rows - ENDS - above, picker.results.len())
     let rows: Vec<Row> = [prompt_row(picker, width, column_width, measure)]
-    if !picker.results.is_empty() {
+    if above > 1 { rows.push(Row { line: 0, start: 0, spans: [] }) }
+    if picker.results.is_empty() {
+        let text = start_of(why_empty(picker), width, measure)
+        rows.push(Row { line: 0, start: 0, spans: [Span { x: 0.0, text, tone: .Comment }] })
+    } else {
         let list = item_lines(picker, picker.results.slice(picker.top, end), width, column_width, measure)
         rows.append_move(box_rows(list, width, column_width, measure))
     }
-    let selected_row: Option<u64> = if picker.results.is_empty() { .None } else { .Some(PROMPT + picker.selected - picker.top) }
-    BoxPicture { place, title: start_of(picker.title, width, measure), rows, selected_row }
+    let selected_row: Option<u64> = if picker.results.is_empty() { .None } else { .Some(above + picker.selected - picker.top) }
+    BoxPicture {
+        place, title: start_of(picker.title, width, measure), rows, selected_row
+        line_at: if above > 1 { .Some(1) } else { .None }
+    }
+}
+
+/// What stands in place of an empty list. Nothing while we are still searching.
+priv fn why_empty(picker: iv.Picker) -> str {
+    let wants_words = picker.source is .Text { .. } && picker.query.trim().is_empty()
+    if wants_words { return "Type a word that is in the text." }
+    if picker.progress != .Done { return "" }
+    if picker.total == 0 { "There is nothing here." } else { "Nothing matches." }
 }
 
 /// What somebody has typed, and how much matches.
@@ -132,6 +156,8 @@ priv fn item_lines(
             // The end of a path says the most. Of a line of text, it's the start.
             let cut = if picker.source is .Files { .. } { start_that_fits(item.text, width, measure) } else { 0 }
             add_from(mut list, item, cut)
+            if picker.source is .Files { .. } { add_folder_tone(mut list) }
+            if item.choice is .GoTo { path, line, .. } { add_place_tone(mut list, item, "$path:${line + 1}:") }
         }
     }
     list
@@ -147,6 +173,18 @@ priv fn add_from(mut list: iv.FloatingBox, item: iv.PickerItem, cut: u64) {
         let start = std.num.max(part.start, cut) - cut + sign.len()
         list.highlights.push(iv.Highlight { line, start, end: part.end - cut + sign.len(), tone: .Matched })
     }
+}
+
+/// Makes the folder of the last line less visible, so that the names of files stand out.
+priv fn add_folder_tone(mut list: iv.FloatingBox) {
+    let line = list.lines.len() - 1
+    list.highlights.push(iv.Highlight { line, start: 0, end: name_start(list.lines[line]), tone: .Comment })
+}
+
+/// Makes the place at the start of a line that was found less visible, so that its text stands out.
+priv fn add_place_tone(mut list: iv.FloatingBox, item: iv.PickerItem, place: str) {
+    if !item.text.starts_with(place) { return }
+    list.highlights.push(iv.Highlight { line: list.lines.len() - 1, start: 0, end: place.len(), tone: .Comment })
 }
 
 /// Adds the text and the detail of an item, with `missing` spaces more than usual between them.
@@ -180,11 +218,21 @@ priv fn preview_box(picker: iv.Picker, place: BoxPlace, column_width: f64, measu
     let width = (place.columns - SIDES).to_f64() * column_width
     let top = std.num.min(preview.top ?? 0, preview.lines.len())
     let end = std.num.min(top + place.rows - ENDS, preview.lines.len())
+    let selected_row: Option<u64> = if preview.line is .Some(line) && line >= top && line < end { .Some(line - top) } else { .None }
+    let box = BoxPicture { place, title: shortened(preview.title, width, measure), rows: [], selected_row }
+    if top == end { return box }
+    // As wide for all lines of the preview, so that the text doesn't move while somebody scrolls.
+    let digits = std.num.max("${preview.first_line + preview.lines.len()}".len(), 2)
+    let text_x = (digits + 1).to_f64() * column_width
+    if text_x >= width { return box }
     // A box with a selected line cuts long lines. That is what we want here too.
     let shown = iv.FloatingBox { name: "preview", lines: preview.lines.slice(top, end), selected: .Some(0) }
-    let selected_row: Option<u64> = if preview.line is .Some(line) && line >= top && line < end { .Some(line - top) } else { .None }
-    BoxPicture {
-        place, title: shortened(preview.title, width, measure), selected_row
-        rows: if top == end { [] } else { box_rows(shown, width, column_width, measure) }
+    box.rows = box_rows(shown, width - text_x, column_width, measure)
+    for i in 0..box.rows.len() {
+        for span in mut box.rows[i].spans { span.x += text_x }
+        let number = "${preview.first_line + top + i + 1}"
+        let tone: iv.Tone = if selected_row == .Some(i) { .CurrentLineNumber } else { .LineNumber }
+        box.rows[i].spans.push(Span { x: 0.0, text: "${" ".repeat(digits - number.len())}$number", tone })
     }
+    box
 }

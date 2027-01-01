@@ -44,11 +44,30 @@ wait_until xdotool search --onlyvisible --name notes.txt
 # The window is there before iv listens to keys.
 sleep 1
 xdotool type 'ihello '
+xdotool key ctrl+shift+s
+has_text() { test "$(cat notes.txt)" = "$1"; }
+wait_until has_text "hello world"
+# Everything twice, by copying and pasting. Then back, and forward again.
+xdotool key ctrl+shift+a ctrl+shift+c
+xdotool type 'GA'
+xdotool key Return ctrl+shift+v ctrl+shift+s
+wait_until has_text "$(printf 'hello world\nhello world')"
+xdotool key ctrl+shift+z ctrl+shift+s
+wait_until has_text "hello world"
+xdotool key ctrl+shift+y ctrl+shift+s
+wait_until has_text "$(printf 'hello world\nhello world')"
+# Another window, which goes on alone.
+xdotool key ctrl+shift+n
+wait_until xdotool search --onlyvisible --name '^iv$'
+xdotool windowfocus --sync "$(xdotool search --onlyvisible --name notes.txt | head -n 1)"
 xdotool key Escape
 xdotool type ':wq'
 xdotool key Return
 wait_until is_closed
-test "$(cat notes.txt)" = "hello world"
+xdotool search --onlyvisible --name '^iv$' windowfocus --sync
+xdotool key ctrl+shift+w
+no_window() { ! xdotool search --onlyvisible --name '^iv$'; }
+wait_until no_window
 rm notes.txt
 
 iv uninstall --yes
