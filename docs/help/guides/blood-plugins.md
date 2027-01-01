@@ -66,6 +66,7 @@ blood run app.main --release -- notes.txt
 | Read a text | `editor.buffers[editor.current()].text` |
 | Change a text | `editor.change(buffer, edit)`. Undo and all cursors work by themselves |
 | Show a message | `editor.message = "Done."` |
+| Say what went wrong | `editor.show_problem("There is no such file.")` |
 | Show a box | `editor.show_box(box)`, with colours in `highlights` |
 | Show signs next to lines | `editor.set_signs(buffer, name, signs)`. They move along with the text |
 | Compare with an older text | `editor.compare(buffer, name, old)`. `.Compared` tells the differences, after every edit |

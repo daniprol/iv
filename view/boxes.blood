@@ -10,7 +10,14 @@ pub struct BoxPicture {
     pub rows: Vec<Row>
     /// Which of the rows stands out.
     pub selected_row: Option<u64>
+    /// Which of the rows is empty, with a line from one side of the frame to the other.
+    pub line_at: Option<u64> = .None
+    pub shares: SharedEdge = SharedEdge.Nothing
 }
+
+/// The edge of a box that is also one of the box before it. So two boxes next to each other have one line between them.
+@derive(Copy, Eq, Show)
+pub enum SharedEdge { Nothing, Left, Top }
 
 @derive(Copy, Eq, Show)
 pub struct BoxPlace { pub column: u64, pub row: u64, pub columns: u64, pub rows: u64 }
@@ -28,10 +35,15 @@ priv fn box_pictures(editor: iv.Editor, windows: Vec<WindowPicture>, last: LastL
     for box in editor.boxes {
         if box_picture(editor, box, windows, column_width, measure) is .Some(picture) { all.push(move picture) }
     }
-    let is_cut = editor.vim.mode != .CommandLine && last.text != editor.message
-    if is_cut {
+    let is_missing = editor.vim.mode != .CommandLine && !editor.message.is_empty() && last.text.is_empty()
+    if is_missing {
         let lines = editor.message.lines()
         let box = iv.FloatingBox { name: "message", lines, anchor: .Bottom, columns: editor.columns }
+        if editor.has_problem() {
+            for line in 0..box.lines.len() {
+                box.highlights.push(iv.Highlight { line, start: 0, end: box.lines[line].len(), tone: .Problem })
+            }
+        }
         if box_picture(editor, box, windows, column_width, measure) is .Some(picture) { all.push(move picture) }
     }
     all
@@ -102,7 +114,8 @@ priv fn placed(box: BoxPlace, anchor: iv.Anchor, columns: u64, rows: u64, cursor
     let last_row = rows - box.rows
     match anchor {
         .Middle => BoxPlace { column: last_column / 2, row: last_row / 2, ..box }
-        .Bottom => BoxPlace { column: 0, row: last_row, ..box }
+        // The status line stays visible, if there is room.
+        .Bottom => BoxPlace { column: 0, row: std.u64.saturating_sub(last_row, 1), ..box }
         .Cursor => {
             let (x, y) = cursor
             let column = std.num.min(x, last_column)
