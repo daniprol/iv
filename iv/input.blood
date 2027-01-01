@@ -11,6 +11,9 @@ pub enum Input {
     Mouse { action: MouseAction, window: u64, position: u64 }
     /// The mouse wheel, or two fingers.
     Scroll { window: u64, rows: u64, direction: Scrolling }
+    /// Somebody moves or zooms an image with the mouse. `x` and `y` are in pixels of the screen: how far, and where the mouse is.
+    MoveImage { window: u64, x: f64, y: f64 }
+    ZoomImage { window: u64, direction: Scrolling, x: f64, y: f64 }
     /// Somebody closes the window of the desktop, with the mouse or a key of the system.
     Quit
 }
@@ -18,6 +21,14 @@ pub enum Input {
 pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
     if input is .Scroll { window, rows, direction } {
         editor.scroll(window, rows, direction)
+        return
+    }
+    if input is .MoveImage { window, x, y } {
+        editor.move_image(window, x, y)
+        return
+    }
+    if input is .ZoomImage { window, direction, x, y } {
+        editor.zoom_image(window, direction, .Some(PixelPoint { x, y }))
         return
     }
     if input is .Quit {
@@ -43,7 +54,7 @@ pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
         .Key { key } => if !Plugins.on_key(mut editor, key) { press(mut editor, key) }
         .Paste { text } => paste(mut editor, text)
         .Mouse { action, window, position } => handle_mouse(mut editor, action, window, position)
-        .Scroll { .. } | .Quit => {}
+        .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit => {}
     }
     // The next key is for the text as the command of a plugin has left it.
     tell_plugins(mut editor)
@@ -70,6 +81,7 @@ pub fn Editor.press_keys(mut editor: Editor, written: str) {
 }
 
 priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
+    if press_on_image(mut editor, key) { return }
     let current = editor.current()
     let edits_before = editor.buffers[current].new_edits.len()
     let Window { top_line, rows, columns, .. } = editor.windows[editor.active]

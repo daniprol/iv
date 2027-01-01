@@ -1,0 +1,171 @@
+/// How a window looks at an image: how large it is, and which part of it is visible.
+///
+/// There are two kinds of pixels here: those of the image, and those of the screen. The scale says how many of the second kind one
+/// of the first kind has.
+namespace iv
+
+/// How large an image is in a window.
+@derive(Copy, Eq, Show)
+pub enum Zoom {
+    /// As large as it fits into the window, but never larger than 100 %.
+    Whole
+    /// 1.0 is 100 %: each pixel of the image has one of the screen.
+    Scale { scale: f64 }
+}
+
+/// How one window shows an image.
+priv struct ImageView {
+    window: u64
+    buffer: u64
+    zoom: Zoom = Zoom.Whole
+    /// The point of the image in the middle of the window.
+    x: f64
+    y: f64
+    whole: Option<Piece> = .None
+    visible: Option<Piece> = .None
+    /// What we have asked for last, so that we don't ask twice.
+    whole_order: Option<ImageOrder> = .None
+    visible_order: Option<ImageOrder> = .None
+}
+
+/// Pixels that the frontend has. Their number is never used again.
+@derive(Copy)
+priv struct Piece { id: u64, area: ImageArea }
+
+/// How large a window or a cell is, in pixels of the screen.
+@derive(Copy, Eq, Show)
+pub struct PixelSize { pub width: f64, pub height: f64 }
+
+/// Where the image is: its top left corner, in pixels of the screen from the top left corner of the window. They are whole numbers,
+/// because the image would be blurred if its pixels were between those of the screen.
+@derive(Copy, Eq, Show)
+priv struct ImagePlace { left: f64, top: f64, scale: f64 }
+
+/// A piece of an image and its place in the window, in pixels of the screen.
+@derive(Copy, Eq, Show)
+pub struct PlacedPiece { pub piece: u64, pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+priv fn whole_area(file: ImageFile) -> ImageArea { ImageArea { x: 0, y: 0, width: file.width, height: file.height } }
+
+/// The scale at which all of the image is visible, with a little room around it.
+priv fn whole_scale(file: ImageFile, size: PixelSize) -> f64 {
+    // A very small window has no room to give away.
+    let width = std.num.max(size.width - 2.0 * GAP, size.width / 2.0)
+    let height = std.num.max(size.height - 2.0 * GAP, size.height / 2.0)
+    std.num.min(std.num.min(width / file.width.to_f64(), height / file.height.to_f64()), 1.0)
+}
+
+/// Between the whole image and the edges of its window, in pixels of the screen.
+priv const GAP: f64 = 12.0
+
+priv fn scale_of(view: ImageView, file: ImageFile, size: PixelSize) -> f64 {
+    match view.zoom {
+        .Whole => whole_scale(file, size)
+        // The window may have become larger since somebody zoomed in.
+        .Scale { scale } => std.num.max(scale, whole_scale(file, size))
+    }
+}
+
+/// Where the image is now. First moves it back if the window would show more than the image on a side.
+priv fn place_of(mut view: ImageView, file: ImageFile, size: PixelSize) -> ImagePlace {
+    let scale = scale_of(view, file, size)
+    view.x = kept_inside(view.x, file.width.to_f64(), size.width / scale)
+    view.y = kept_inside(view.y, file.height.to_f64(), size.height / scale)
+    ImagePlace {
+        left: (size.width / 2.0 - view.x * scale).round(), top: (size.height / 2.0 - view.y * scale).round(), scale
+    }
+}
+
+/// The middle of the window, on an axis where the image is `length` long and the window shows `visible` of it.
+priv fn kept_inside(middle: f64, length: f64, visible: f64) -> f64 {
+    if visible >= length { return length / 2.0 }
+    std.num.clamp(middle, visible / 2.0, length - visible / 2.0)
+}
+
+/// What the workers should make now. `sketch` has everything that isn't about the size.
+priv fn new_orders(mut view: ImageView, file: ImageFile, size: PixelSize, sketch: ImageOrder) -> Vec<ImageOrder> {
+    let orders: Vec<ImageOrder> = []
+    let whole = sized(sketch, .Whole, whole_area(file), whole_scale(file, size))
+    if view.whole_order != .Some(whole.clone()) {
+        view.whole_order = .Some(whole.clone())
+        orders.push(whole)
+    }
+    let place = place_of(mut view, file, size)
+    if place.scale <= whole_scale(file, size) {
+        view.visible = .None
+        view.visible_order = .None
+        return orders
+    }
+    // Around the visible part, a quarter of the window is there too, so that there is something sharp to move to. We ask for more when
+    // half of that is used up.
+    let needed = sized(sketch, .Visible, area_around(place, file, size, 0.125), place.scale)
+    if view.visible_order is .Some(order) && is_enough(order, needed, place.scale) { return orders }
+    let visible = sized(sketch, .Visible, area_around(place, file, size, 0.25), place.scale)
+    view.visible_order = .Some(visible.clone())
+    orders.push(visible)
+    orders
+}
+
+/// An order for an area at a scale.
+priv fn sized(sketch: ImageOrder, layer: ImageLayer, area: ImageArea, scale: f64) -> ImageOrder {
+    ImageOrder {
+        layer, area, width: scaled(area.x, area.width, scale).1.to_u64(), height: scaled(area.y, area.height, scale).1.to_u64()
+        ..sketch.clone()
+    }
+}
+
+/// Where a part of an axis starts on the screen, and how long it is there: whole numbers, and at least 1 long.
+priv fn scaled(start: u64, length: u64, scale: f64) -> (f64, f64) {
+    let first = (start.to_f64() * scale).round()
+    (first, std.num.max(((start + length).to_f64() * scale).round() - first, 1.0))
+}
+
+/// The visible part of the image, and around it `margin` times the size of the window.
+priv fn area_around(place: ImagePlace, file: ImageFile, size: PixelSize, margin: f64) -> ImageArea {
+    let (x, width) = part_around(-place.left, size.width, margin, place.scale, file.width)
+    let (y, height) = part_around(-place.top, size.height, margin, place.scale, file.height)
+    ImageArea { x, y, width, height }
+}
+
+/// The same for one axis: the start and the length, in pixels of the image, which has `length` of them.
+priv fn part_around(start: f64, visible: f64, margin: f64, scale: f64, length: u64) -> (u64, u64) {
+    let room = visible * margin
+    let first = std.num.clamp(((start - room) / scale).floor(), 0.0, (length - 1).to_f64())
+    let end = std.num.clamp(((start + visible + room) / scale).ceil(), first + 1.0, length.to_f64())
+    (first.to_u64(), (end - first).to_u64())
+}
+
+/// Whether an order from before covers what is needed now, in the same size.
+priv fn is_enough(order: ImageOrder, needed: ImageOrder, scale: f64) -> bool {
+    let has = order.area
+    let wants = needed.area
+    let covers = has.x <= wants.x && has.x + has.width >= wants.x + wants.width
+        && has.y <= wants.y && has.y + has.height >= wants.y + wants.height
+    covers && sized(needed, .Visible, has, scale) == order
+}
+
+/// The pieces that are there for a window, from back to front.
+pub fn Editor.pieces_in(mut editor: Editor, window: u64) -> Vec<PlacedPiece> {
+    let .Some(size) = window_size(editor, window) else { return [] }
+    let .Some(v) = editor.viewing.views.find_index({ view => view.window == window }) else { return [] }
+    let .Some(image) = editor.image_of(editor.viewing.views[v].buffer) else { return [] }
+    let .Some(file) = image.file else { return [] }
+    let place = place_of(mut editor.viewing.views[v], file, size)
+    let pieces: Vec<PlacedPiece> = []
+    for layer in [editor.viewing.views[v].whole, editor.viewing.views[v].visible] {
+        let .Some(piece) = layer else { continue }
+        let (x, width) = scaled(piece.area.x, piece.area.width, place.scale)
+        let (y, height) = scaled(piece.area.y, piece.area.height, place.scale)
+        pieces.push(PlacedPiece { piece: piece.id, x: place.left + x, y: place.top + y, width, height })
+    }
+    pieces
+}
+
+/// How large the image in a window is, in percent. Nothing if the frontend can't show images.
+pub fn Editor.image_percent(editor: Editor, window: u64) -> Option<u64> {
+    let .Some(size) = window_size(editor, window) else { return .None }
+    let .Some(view) = editor.viewing.views.find({ view => view.window == window }) else { return .None }
+    let .Some(image) = editor.image_of(view.buffer) else { return .None }
+    let .Some(file) = image.file else { return .None }
+    .Some(std.num.max((scale_of(view, file, size) * 100.0).round().to_u64(), 1))
+}

@@ -52,6 +52,7 @@ priv fn read_file(mut files: Files, buffer: u64, path: str) -> iv.Reply needs { 
         }
         let bytes = std.sys.Fs.read_regular_bounded_fd(file, MAX_FILE)?
         files.remember(buffer, path, .Some(Seen { state, hash: hash_of(bytes) }))
+        if look_at_image(buffer, path, bytes) is .Some(answer) { return answer }
         let Content { text, format, damaged } = decode(move bytes)
         .FileRead { buffer, text: edit.Text.from_str(text), format, damaged }
     } catch {
@@ -79,7 +80,7 @@ priv fn read_plain(file: std.os.Fd) -> Option<Plain> needs { std.sys.Fs } fails 
     while std.sys.Fs.read_at(file, position, PART, mut part)? > 0 {
         // The part may end in the middle of a character. The next one starts with that character.
         part.truncate(std.bytes.utf8_safe_prefix_len(part, part.len()))
-        if position == 0 && has_byte_order_mark(part) { return .None }
+        if position == 0 && (has_byte_order_mark(part) || image_format(part) is .Some(_)) { return .None }
         if part.is_empty() || std.bytes.find_byte_opt(part, '\r') is .Some(_) { return .None }
         let added = part.to_str() catch { std.Malformed { .. } => return .None }
         text.append(added)
@@ -98,6 +99,7 @@ priv fn read_first_part(buffer: u64, path: str) -> Option<iv.Reply> needs { std.
         let stat = std.sys.Fs.stat_fd(file)?
         if stat.kind != .File || stat.len <= LARGE_FILE { return .None }
         let bytes = std.sys.Fs.read_exact_at(file, 0, FIRST_PART)?
+        if image_format(bytes) is .Some(_) { return .None }
         // The part may end in the middle of a character.
         let end = std.bytes.utf8_safe_prefix_len(bytes, bytes.len())
         let content = decode(std.bytes.Bytes.from_vec(bytes[0..end].to_vec()))

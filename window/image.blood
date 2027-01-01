@@ -1,0 +1,121 @@
+/// Images: passes their pixels on to the graphics card, draws them, and moves them with the mouse.
+///
+/// `iv` counts in pixels of the screen here, so that each pixel of an image can have exactly one. `ui` counts in points.
+namespace window
+
+/// A piece of an image that the graphics card has.
+@derive(Copy)
+priv struct Uploaded { piece: u64, image: ui.ImageId }
+
+/// How many pixels of the screen a point has: 1 on old screens, 2 or 3 on sharp ones.
+priv fn pixels_per_point(screen: Screen) -> f64 needs { ui.WindowHost } {
+    let points = screen.scene.vp().w.to_f64()
+    let pixels = screen.window.pixel_size().w.to_f64()
+    if points > 0.0 && pixels > 0.0 { pixels / points } else { 1.0 }
+}
+
+/// Asks for the pixels that this picture needs, and takes those that are ready.
+priv fn prepare_images(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowHost } {
+    let density = pixels_per_point(screen)
+    editor.order_images(iv.PixelSize { width: screen.font.column_width * density, height: screen.font.line_height * density })
+    for new in move std.mem.take(mut editor.viewing.new_pixels) {
+        let image = screen.window.upload_image(new.bytes, new.width, new.height)
+        if image.is_none() { editor.message = "The graphics card has no room for this image." } else { screen.uploaded.push(Uploaded { piece: new.piece, image }) }
+    }
+}
+
+/// Lets the graphics card forget what the last picture didn't show.
+priv fn release_images(mut screen: Screen, picture: view.Picture) needs { ui.WindowHost } {
+    if screen.uploaded.is_empty() { return }
+    let needed: Vec<u64> = []
+    for window in picture.windows { for piece in window.pieces { needed.push(piece.piece) } }
+    for old in move std.mem.take(mut screen.uploaded) {
+        if needed.contains(old.piece) { screen.uploaded.push(old) } else { screen.window.release_image(old.image) }
+    }
+}
+
+/// A piece with its place, in points. `inside` is the part of the window that the text would have.
+@derive(Copy)
+priv struct PlacedImage { image: ui.ImageId, x: f64, y: f64, width: f64, height: f64, inside: Box }
+
+priv fn placed_images(picture: view.Picture, uploaded: Vec<Uploaded>, look: Look, density: f64) -> Vec<PlacedImage> {
+    let images: Vec<PlacedImage> = []
+    for window in picture.windows {
+        if window.pieces.is_empty() { continue }
+        let inside = Box {
+            x: on_pixel(x_of(look, window.place.column), density), y: on_pixel(y_of(look, window.place.row), density)
+            width: window.place.columns.to_f64() * look.font.column_width
+            height: (window.place.rows - 1).to_f64() * look.font.line_height, colour: 0
+        }
+        for piece in window.pieces {
+            let .Some(found) = uploaded.find({ old => old.piece == piece.piece }) else { continue }
+            images.push(PlacedImage {
+                image: found.image, x: piece.x / density, y: piece.y / density, width: piece.width / density
+                height: piece.height / density, inside
+            })
+        }
+    }
+    images
+}
+
+/// The nearest place where a pixel of the screen starts.
+priv fn on_pixel(points: f64, density: f64) -> f64 { (points * density).round() / density }
+
+priv fn paint_images(images: Vec<PlacedImage>, mut page: ui.View<Message>) {
+    for i in 0..images.len() {
+        let PlacedImage { image, x, y, width, height, inside } = images[i]
+        let to_window = ui.Insets { left: inside.x.to_f32(), top: inside.y.to_f32() }
+        page.stack_at("image", i, ui.Box { h: .Fill, pad: to_window }) { mut page =>
+            // What is larger than the window must not cover the one next to it.
+            let frame = ui.Box { w: .Fixed { pt: inside.width.to_f32() }, h: .Fixed { pt: inside.height.to_f32() }, style: page.style(ui.Style { clip_children: true }) }
+            page.stack("frame", frame) { mut page =>
+                page.stack("place", ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }) { mut page =>
+                    page.image("pixels", ui.Size { w: width.to_f32(), h: height.to_f32() }, image)
+                }
+            }
+        }
+    }
+}
+
+/// How far somebody has to turn the wheel for one step of zooming, in points. That is about one click of a wheel.
+priv const ZOOM_DISTANCE: f64 = 40.0
+
+/// The wheel, or two fingers, above an image: moves it, or zooms it if Cmd or Ctrl is held. Answers false if the window `id` has a text.
+priv fn turn_wheel_on_image(
+    mut screen: Screen, editor: iv.Editor, id: u64, dx: f64, dy: f64, zooms: bool, mut inputs: Vec<iv.Input>,
+) -> bool needs { ui.WindowHost } {
+    if !shows_image(editor, id) { return false }
+    let density = pixels_per_point(screen)
+    if !zooms {
+        inputs.push(.MoveImage { window: id, x: dx * density, y: dy * density })
+        return true
+    }
+    // Turning back starts again.
+    if screen.zoom_waiting * dy < 0.0 { screen.zoom_waiting = 0.0 }
+    screen.zoom_waiting += dy
+    if screen.zoom_waiting.abs() < ZOOM_DISTANCE { return true }
+    let direction: iv.Scrolling = if screen.zoom_waiting < 0.0 { .Up } else { .Down }
+    screen.zoom_waiting = 0.0
+    let .Some(picture) = screen.picture else { return true }
+    let .Some(shown) = picture.windows.find({ window => window.id == id }) else { return true }
+    let look = look_of(screen, editor)
+    inputs.push(.ZoomImage {
+        window: id, direction, x: (screen.mouse.x - x_of(look, shown.place.column)) * density
+        y: (screen.mouse.y - y_of(look, shown.place.row)) * density
+    })
+    true
+}
+
+/// The hand holds the image and takes it along. `x` and `y` are where the mouse is now.
+priv fn drag_image(mut screen: Screen, editor: iv.Editor, x: f64, y: f64, mut inputs: Vec<iv.Input>) -> bool needs { ui.WindowHost } {
+    let id = editor.windows[editor.active].id
+    if !shows_image(editor, id) { return false }
+    let density = pixels_per_point(screen)
+    inputs.push(.MoveImage { window: id, x: (screen.mouse.x - x) * density, y: (screen.mouse.y - y) * density })
+    true
+}
+
+priv fn shows_image(editor: iv.Editor, window: u64) -> bool {
+    let .Some(index) = editor.window_index(window) else { return false }
+    editor.image_of(editor.windows[index].buffer) is .Some(_)
+}

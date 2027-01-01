@@ -1,0 +1,135 @@
+/// The thread that turns files with images into pixels for the screen.
+///
+/// It keeps the decoded image of each open buffer, and cuts out and scales what a window needs. That takes a few milliseconds, where
+/// decoding a photo takes a hundred.
+namespace workers
+
+/// An image that is decoded, as it is stored in the file.
+priv struct Decoded {
+    buffer: u64
+    version: u64
+    image: image.Image
+    /// The same in half the size, if the image is so large that `image` refuses to scale all of it.
+    half: Option<image.Image>
+    turn: Turn
+    has_alpha: bool
+}
+
+/// Answers orders until the channel is closed.
+priv fn draw_images(
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Fs } {
+    let images: Vec<Decoded> = []
+    let orders: Vec<iv.ImageOrder> = []
+    loop {
+        if orders.is_empty() {
+            let .Some(request) = next_request(requests) else { return }
+            take_image_request(mut images, mut orders, request)
+        }
+        // While somebody zooms, orders come faster than we can draw, and only the last one matters. So we take all that are there.
+        loop {
+            match requests.try_recv() {
+                .Ok(request) => take_image_request(mut images, mut orders, request)
+                .Err(.Empty) => break
+                .Err(.Closed) => return
+            }
+        }
+        let .Some(order) = orders.get_cloned(0) else { continue }
+        orders.drop_front(1)
+        reply(draw_order(mut images, order), from_workers, wake)
+    }
+}
+
+priv fn take_image_request(mut images: Vec<Decoded>, mut orders: Vec<iv.ImageOrder>, request: iv.Request) {
+    if request is .DrawImage { order } {
+        orders.retain { old => old.window != order.window || old.layer != order.layer }
+        orders.push(order.clone())
+    } else if request is .Closed { buffer } {
+        images.retain { decoded => decoded.buffer != buffer }
+        orders.retain { order => order.buffer != buffer }
+    }
+}
+
+priv fn draw_order(mut images: Vec<Decoded>, order: iv.ImageOrder) -> iv.Reply needs { std.sys.Fs } {
+    try {
+        if images.find_index({ old => old.buffer == order.buffer && old.version == order.version }) is .None {
+            images.retain { old => old.buffer != order.buffer }
+            let bytes = std.sys.Fs.read_regular_bounded(order.path, MAX_FILE)?
+            images.push(decode_image(bytes, order)?)
+        }
+        for decoded in images {
+            if decoded.buffer == order.buffer { return .ImageDrawn { order: order.clone(), bytes: draw_part(decoded, order)? } }
+        }
+        image_failed(order, "it is closed")
+    } catch {
+        std.sys.IoError { kind, .. } => image_failed(order, reason(kind))
+        other => image_failed(order, why_no_image(other))
+    }
+}
+
+priv fn image_failed(order: iv.ImageOrder, why: str) -> iv.Reply {
+    .ImageFailed { buffer: order.buffer, version: .Some(order.version), problem: "Can't show ${iv.short_name(order.path)}: $why." }
+}
+
+priv fn decode_image(bytes: [u8], order: iv.ImageOrder) -> Decoded fails { image.Error } {
+    let has_alpha = image.inspect(bytes, image_limits())?.has_alpha
+    let decoded = image.decode(bytes, image_limits())?
+    let is_huge = decoded.w.to_u64() * decoded.h.to_u64() > image.DEFAULT_MAX_PIXELS
+    let half: Option<image.Image> = if is_huge {
+        .Some(image.resize(decoded, std.num.max(decoded.w / 2, 1), std.num.max(decoded.h / 2, 1))?)
+    } else {
+        .None
+    }
+    Decoded { buffer: order.buffer, version: order.version, image: decoded, half, turn: turn_of(bytes), has_alpha }
+}
+
+/// The pixels for an order: cut out, scaled, turned, and with squares behind what is transparent.
+priv fn draw_part(decoded: Decoded, order: iv.ImageOrder) -> Vec<u8> fails { image.Error } {
+    let (width, height) = (order.width.to_u32(), order.height.to_u32())
+    let Turn { is_lying, .. } = decoded.turn
+    let (stored_width, stored_height) = if is_lying { (height, width) } else { (width, height) }
+    let area = stored_area(decoded.turn, order.area, decoded.image.w, decoded.image.h)
+    let part = scale_part(decoded, area, stored_width, stored_height)?
+    let pixels = turned(decoded.turn, part.pixels, width.to_u64(), height.to_u64())
+    if decoded.has_alpha { put_on_squares(mut pixels, order) }
+    pixels
+}
+
+priv fn scale_part(decoded: Decoded, area: image.Rect, width: u32, height: u32) -> image.Image fails { image.Error } {
+    // Enlarged pixels stay squares. That is what people want to see when they look this closely.
+    let filter: image.Filter = if width > area.w { .Nearest } else { .Bicubic }
+    if area.w.to_u64() * area.h.to_u64() > image.DEFAULT_MAX_PIXELS && decoded.half is .Some(half) {
+        let (x, y) = (std.num.min(area.x / 2, half.w - 1), std.num.min(area.y / 2, half.h - 1))
+        let in_half = image.Rect { x, y, w: std.num.clamp(area.w / 2, 1, half.w - x), h: std.num.clamp(area.h / 2, 1, half.h - y) }
+        return image.resample_region(half, in_half, width, height, filter)?
+    }
+    image.resample_region(decoded.image, area, width, height, filter)?
+}
+
+/// How long the side of a square is, in pixels of the screen.
+priv const SQUARE: u64 = 10
+priv const LIGHT_SQUARES: (u32, u32) = (0xFFFFFF, 0xE2E2E2)
+priv const DARK_SQUARES: (u32, u32) = (0x5A5A5A, 0x4C4C4C)
+
+/// Puts a pattern of squares behind the image, so that people see which parts are transparent. Both colours are between black and
+/// white, and a black or a white drawing can be seen on them.
+priv fn put_on_squares(mut pixels: Vec<u8>, order: iv.ImageOrder) {
+    let (one, other) = if order.is_light { LIGHT_SQUARES } else { DARK_SQUARES }
+    // The pattern belongs to the image, so it doesn't jump when somebody moves.
+    let first_x = order.area.x * order.width / order.area.width
+    let first_y = order.area.y * order.height / order.area.height
+    for y in 0..order.height {
+        for x in 0..order.width {
+            let at = (y * order.width + x) * 4
+            let opaque = pixels[at + 3].to_u32()
+            if opaque == 255 { continue }
+            let is_one = ((first_x + x) / SQUARE + (first_y + y) / SQUARE) % 2 == 0
+            let square = if is_one { one } else { other }
+            for i in [0u64, 1, 2] {
+                let behind = square >> (16 - 8 * i).to_u32() & 0xFF
+                pixels[at + i] = ((pixels[at + i].to_u32() * opaque + behind * (255 - opaque) + 127) / 255).to_u8()
+            }
+            pixels[at + 3] = 255
+        }
+    }
+}

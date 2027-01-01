@@ -42,7 +42,7 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 /// loop looks for it.
 ///
 /// This thread only hands the work out. One other thread deals with the files of all buffers, in the order of the
-/// requests, so that nothing overtakes a save. One compares texts, one searches, and one finds the colours of code: they
+/// requests, so that nothing overtakes a save. One compares texts, one searches, one finds the colours of code, and one draws images: they
 /// only hear of what they need, and may drop what is out of date. Each job gets a thread of its own, since a program may run for a long time. At the
 /// end, we wait for the files, and stop programs that still run.
 pub fn work(
@@ -57,6 +57,8 @@ pub fn work(
     defer std.sync.Channel.release(for_comparing)
     let for_code = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_code)
+    let for_images = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_images)
     // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
     // and each task takes one.
     let waiting = std.sync.Channel.unbounded<WaitingJob>()
@@ -68,6 +70,7 @@ pub fn work(
         let searching = fork { search_when_asked(for_search, from_workers, folders, wake) }
         let comparing = fork { compare_texts(for_comparing, from_workers, wake) }
         let code = fork { read_code(for_code, from_workers, wake) }
+        let images = fork { draw_images(for_images, from_workers, wake) }
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         while next_request(to_workers) is .Some(request) {
@@ -83,8 +86,11 @@ pub fn work(
                 let _ = for_comparing.try_send(move request)
             } else if request is .FollowCode { .. } | .FindColours { .. } {
                 let _ = for_code.try_send(move request)
+            } else if request is .DrawImage { .. } {
+                let _ = for_images.try_send(move request)
             } else {
                 // Who follows a text has to hear of its edits, and of its end.
+                if request is .Closed { .. } { let _ = for_images.try_send(request.clone()) }
                 if request is .Edited { .. } | .Closed { .. } {
                     let _ = for_comparing.try_send(request.clone())
                     let _ = for_code.try_send(request.clone())
@@ -96,6 +102,8 @@ pub fn work(
         std.sync.Channel.close(for_search)
         std.sync.Channel.close(for_comparing)
         std.sync.Channel.close(for_code)
+        std.sync.Channel.close(for_images)
+        std.tasks.Task.join_ok(move images)
         std.tasks.Task.join_ok(move code)
         std.tasks.Task.join_ok(move comparing)
         std.tasks.Task.join_ok(move files)

@@ -1,0 +1,175 @@
+/// Files that are images: what iv knows of them, and what it asks the workers for.
+///
+/// The pixels come from the workers, exactly as large as they are on the screen. Each window has two layers of them: the whole
+/// image, as large as it fits into the window, and above it the part that is visible, sharp. While somebody moves or zooms,
+/// the first one is there at once, and the second one follows a moment later.
+namespace iv
+
+/// What a worker has read at the start of the file.
+@derive(Eq, Show)
+pub struct ImageFile {
+    /// Such as `PNG`.
+    pub format: str
+    /// In pixels, as people see it. A camera may have stored it lying on its side.
+    pub width: u64
+    pub height: u64
+    /// Of the file, in bytes.
+    pub size: u64
+}
+
+/// A buffer whose file is an image. Its text stays empty.
+pub struct OpenImage {
+    pub buffer: u64
+    /// Nothing if not even the start of the file made sense.
+    pub file: Option<ImageFile> = .None
+    /// Why there is no picture. The window says so in its middle. Empty if there is one.
+    pub problem: str = ""
+    /// Goes up when another program has changed the file.
+    pub version: u64 = 1
+}
+
+/// A part of an image, in its own pixels.
+@derive(Copy, Eq, Show)
+pub struct ImageArea { pub x: u64, pub y: u64, pub width: u64, pub height: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum ImageLayer { Whole, Visible }
+
+/// What a worker should make: the pixels of `area`, scaled to `width` and `height`.
+@derive(Eq, Show)
+pub struct ImageOrder {
+    pub window: u64
+    pub buffer: u64
+    pub path: str
+    pub version: u64
+    pub layer: ImageLayer
+    pub area: ImageArea
+    pub width: u64
+    pub height: u64
+    /// Whether the squares behind transparent parts are light or dark.
+    pub is_light: bool
+}
+
+/// What a worker has made. There are four bytes for each pixel: red, green, blue, and 255.
+pub struct ImagePixels {
+    /// The number of the piece in `PlacedPiece`.
+    pub piece: u64
+    pub width: u64
+    pub height: u64
+    pub bytes: Vec<u8>
+}
+
+/// Everything that the editor has for images.
+pub struct Viewing {
+    priv images: Vec<OpenImage> = []
+    priv views: Vec<ImageView> = []
+    /// How many pixels of the screen a column and a row have. Nothing if the frontend can't show images.
+    priv cell: Option<PixelSize> = .None
+    /// New pieces. The frontend takes them out and passes them on to the graphics card.
+    pub new_pixels: Vec<ImagePixels> = []
+    priv next_piece: u64 = 1
+}
+
+/// The image of a buffer, or nothing if the buffer has a text.
+pub fn Editor.image_of(editor: Editor, buffer: u64) -> Option<OpenImage> {
+    // Most of the time there is none at all.
+    if editor.viewing.images.is_empty() { return .None }
+    editor.viewing.images.find({ image => image.buffer == buffer })
+}
+
+/// Whether the active window shows an image. Then there is no text to change.
+pub fn Editor.is_on_image(editor: Editor) -> bool { editor.image_of(editor.windows[editor.active].buffer) is .Some(_) }
+
+/// A worker has found out that the file of a buffer is an image. `file` is missing if it is broken, and then `problem` says why.
+priv fn open_image(mut editor: Editor, buffer: u64, file: Option<ImageFile>, problem: str) needs { Plugins } {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    editor.buffers[index].loading = false
+    let _ = stop_reloading(mut editor, buffer)
+    let version: u64 = 1
+    let has_same_size = false
+    if editor.image_of(buffer) is .Some(old) {
+        version = old.version + 1
+        has_same_size = is_as_large(old.file, file)
+    }
+    // Who exports the same drawing again and again stays in the same place, and sees the old one until the new one is there.
+    if !has_same_size { editor.viewing.views.retain { view => view.buffer != buffer } }
+    editor.viewing.images.retain { image => image.buffer != buffer }
+    editor.viewing.images.push(OpenImage { buffer, file: file.clone(), problem: problem.clone(), version })
+    handle_waiting(mut editor)
+}
+
+priv fn is_as_large(one: Option<ImageFile>, other: Option<ImageFile>) -> bool {
+    let .Some(a) = one else { return false }
+    let .Some(b) = other else { return false }
+    a.width == b.width && a.height == b.height
+}
+
+/// The start of the file was fine, but the rest isn't.
+priv fn fail_image(mut editor: Editor, buffer: u64, version: u64, problem: str) {
+    for image in mut editor.viewing.images {
+        if image.buffer == buffer && image.version == version { image.problem = problem.clone() }
+    }
+}
+
+priv fn forget_image(mut editor: Editor, buffer: u64) {
+    editor.viewing.images.retain { image => image.buffer != buffer }
+    editor.viewing.views.retain { view => view.buffer != buffer }
+}
+
+/// A worker has made what we asked for. Somebody may have moved on since then, but it is still a part of the same image.
+priv fn take_pixels(mut editor: Editor, order: ImageOrder, move bytes: Vec<u8>) {
+    let .Some(image) = editor.image_of(order.buffer) else { return }
+    if image.version != order.version { return }
+    let id = editor.viewing.next_piece
+    for view in mut editor.viewing.views {
+        if view.window != order.window || view.buffer != order.buffer { continue }
+        let piece = Piece { id, area: order.area }
+        match order.layer {
+            .Whole => view.whole = .Some(piece)
+            .Visible => view.visible = .Some(piece)
+        }
+    }
+    editor.viewing.next_piece += 1
+    editor.viewing.new_pixels.push(ImagePixels { piece: id, width: order.width, height: order.height, bytes: move bytes })
+}
+
+/// Asks for the pixels that the windows lack. A frontend that can show images calls this before each picture, and says how
+/// many pixels of the screen a column and a row have.
+pub fn Editor.order_images(mut editor: Editor, cell: PixelSize) {
+    editor.viewing.cell = .Some(cell)
+    if editor.viewing.images.is_empty() { return }
+    // Windows may be closed, or show something else by now.
+    let shown = editor.windows.map { window => (window.id, window.buffer) }
+    editor.viewing.views.retain { view => shown.contains((view.window, view.buffer)) }
+    let is_light = (editor.theme() ?? default_theme()).is_light()
+    for (window, buffer) in shown {
+        let .Some(image) = editor.image_of(buffer) else { continue }
+        let .Some(file) = image.file else { continue }
+        let .Some(size) = window_size(editor, window) else { continue }
+        if !image.problem.is_empty() { continue }
+        let v = view_of(mut editor.viewing.views, window, buffer, file)
+        let .Some(index) = editor.index_of(buffer) else { continue }
+        let sketch = ImageOrder {
+            window, buffer, path: editor.buffers[index].path.clone() ?? "", version: image.version
+            layer: .Whole, area: whole_area(file), width: 0, height: 0, is_light
+        }
+        for order in move new_orders(mut editor.viewing.views[v], file, size, sketch) { editor.requests.push(.DrawImage { order }) }
+    }
+}
+
+/// Where the view of a window is in the list. Makes one that shows the whole image if there is none.
+priv fn view_of(mut views: Vec<ImageView>, window: u64, buffer: u64, file: ImageFile) -> u64 {
+    if views.find_index({ view => view.window == window && view.buffer == buffer }) is .Some(index) { return index }
+    views.push(ImageView { window, buffer, x: file.width.to_f64() / 2.0, y: file.height.to_f64() / 2.0 })
+    views.len() - 1
+}
+
+/// How large a window is, in pixels of the screen. Nothing if it is closed, has no room, or if nobody can show images.
+priv fn window_size(editor: Editor, window: u64) -> Option<PixelSize> {
+    let .Some(cell) = editor.viewing.cell else { return .None }
+    let .Some(w) = editor.window_index(window) else { return .None }
+    let size = PixelSize {
+        width: editor.windows[w].columns.to_f64() * cell.width, height: editor.windows[w].rows.to_f64() * cell.height
+    }
+    if size.width >= 1.0 && size.height >= 1.0 { .Some(size) } else { .None }
+}
