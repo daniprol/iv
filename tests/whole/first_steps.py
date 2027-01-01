@@ -1,17 +1,12 @@
-"""Uses iv as a person would: opens files, types, saves, quits. Run by tools/check.sh."""
+"""Uses iv as a person would: opens files, types, saves, quits."""
 
-import os
 import stat
 import subprocess
-import sys
-import tempfile
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parents[2] / "tools"))
-from session import Session  # noqa: E402
+from session import Session
 
 
-def edits_and_saves(iv, folder):
+def test_edits_and_saves(iv, folder):
     """Typing, saving and quitting. Permissions of the file stay, and a link stays a link."""
     real = folder / "notes.txt"
     real.write_text("one\ntwo\n")
@@ -30,7 +25,7 @@ def edits_and_saves(iv, folder):
     assert stat.S_IMODE(real.stat().st_mode) == 0o640
 
 
-def types_faster_than_the_file_loads(iv, folder):
+def test_types_faster_than_the_file_loads(iv, folder):
     """All keys arrive at once, before anything is on the screen."""
     file = folder / "fast.txt"
     file.write_text("x")
@@ -40,7 +35,7 @@ def types_faster_than_the_file_loads(iv, folder):
     assert file.read_text() == "abcx"
 
 
-def makes_a_new_file(iv, folder):
+def test_makes_a_new_file(iv, folder):
     file = folder / "new.txt"
     session = Session(iv, [str(file)], folder)
     session.wait_for("new file")
@@ -49,7 +44,7 @@ def makes_a_new_file(iv, folder):
     assert file.read_text() == "é"
 
 
-def runs_settings(iv, folder):
+def test_runs_settings(iv, folder):
     (folder / "iv").mkdir()
     (folder / "iv/init.lua").write_text(
         "iv.opt.number = true\niv.keymap.set('n', '<C-q>', function() iv.cmd('quit') end)\n"
@@ -62,7 +57,7 @@ def runs_settings(iv, folder):
     assert session.exit_code() == 0
 
 
-def starts_with_broken_settings(iv, folder):
+def test_starts_with_broken_settings(iv, folder):
     (folder / "iv").mkdir()
     (folder / "iv/init.lua").write_text("iv.opt.number = true\nnonsense.x = 1\n")
     session = Session(iv, [], folder)
@@ -71,7 +66,7 @@ def starts_with_broken_settings(iv, folder):
     assert session.exit_code() == 0
 
 
-def does_not_lose_changes(iv, folder):
+def test_does_not_lose_changes(iv, folder):
     """`:q` stays when something isn't saved, or can't be."""
     file = folder / "a.txt"
     file.write_text("old")
@@ -86,25 +81,7 @@ def does_not_lose_changes(iv, folder):
     assert file.read_text() == "old"
 
 
-def needs_a_terminal(iv, _folder):
+def test_needs_a_terminal(iv, _folder):
     result = subprocess.run([iv], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
     assert result.returncode == 2
     assert "needs a terminal" in result.stderr
-
-
-TESTS = [
-    edits_and_saves,
-    types_faster_than_the_file_loads,
-    makes_a_new_file,
-    runs_settings,
-    starts_with_broken_settings,
-    does_not_lose_changes,
-    needs_a_terminal,
-]
-
-if __name__ == "__main__":
-    program = os.path.abspath(sys.argv[1])
-    for test in TESTS:
-        with tempfile.TemporaryDirectory() as folder:
-            test(program, Path(folder))
-        print(f"ok {test.__name__}")

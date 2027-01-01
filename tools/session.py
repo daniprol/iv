@@ -1,68 +1,106 @@
-"""Runs iv in a terminal of its own, for tests and measurements of the whole program."""
+"""Runs an editor in a terminal of its own, for tests and measurements of the whole program."""
 
 import fcntl
 import os
 import pty
-import re
 import select
 import struct
 import termios
 import time
 
-ESCAPE_CODES = re.compile(rb"\x1b\[[0-9;?<>=:]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[P_][^\x1b]*\x1b\\|\x1b.")
+from screen import Screen
 
 
 class Session:
-    """One running iv. `settings` is a folder with `iv/init.lua` in it."""
+    """One running editor. `folder` is where it starts, its home folder, and the one with settings, `iv/init.lua`. So no
+    test sees or changes the real ones."""
 
-    def __init__(self, program, arguments, settings, rows=24, columns=80):
-        self.output = b""
-        # When the text of the last `wait_for` was there.
+    def __init__(self, program, arguments, folder, rows=24, columns=80):
+        self.screen = Screen(rows, columns)
+        # When the program last wrote something. After a `wait_for`, that is when the text was there.
         self.drawn = None
+        # What the program used. Known after `exit_code`.
+        self.usage = None
+        self._exit = None
+        size = struct.pack("HHHH", rows, columns, 0, 0)
+        # Only these, so that the program behaves the same on everybody's computer.
+        environment = {
+            "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TERM": "xterm-256color",
+            "HOME": str(folder), "XDG_CONFIG_HOME": str(folder),
+        }
         self.started = time.perf_counter()
         self.process, self.terminal = pty.fork()
         if self.process == 0:
-            os.environ.update(TERM="xterm-256color", XDG_CONFIG_HOME=str(settings))
-            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
-            os.execv(program, [program, *arguments])
+            try:
+                os.chdir(folder)
+                fcntl.ioctl(0, termios.TIOCSWINSZ, size)
+                os.execve(program, [program, *arguments], environment)
+            finally:
+                os._exit(127)
 
     def type(self, keys):
         os.write(self.terminal, keys.encode())
 
-    def wait_for(self, text, seconds=5):
-        """Waits until `text` is drawn after everything that was waited for before. Answers the seconds it took."""
-        start = time.perf_counter()
-        while text not in self.screen():
-            if time.perf_counter() - start > seconds or not self._read(0.05):
-                raise AssertionError(f"{text!r} did not appear. The screen got: {self.screen()!r}")
-        self.drawn = time.perf_counter()
-        self.output = b""
-        return self.drawn - start
+    def resize(self, rows, columns):
+        self.screen.resize(rows, columns)
+        # The system tells the program about it.
+        fcntl.ioctl(self.terminal, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
-    def screen(self):
-        """What was drawn since the last `wait_for`, without colours and cursor movements."""
-        return ESCAPE_CODES.sub(b"", self.output).decode(errors="replace")
+    def signal(self, number):
+        os.kill(self.process, number)
 
-    def exit_code(self, seconds=5):
-        """Waits for the end of the program."""
+    def wait_for(self, text, seconds=10):
+        """Waits until `text` is on the screen. If it is there already, this doesn't wait."""
+        self.wait_until(lambda screen: text in screen.text(), repr(text), seconds)
+
+    def wait_until(self, is_true, what, seconds=10):
+        """Waits until `is_true(screen)`. `what` says in an error what was missing."""
         end = time.perf_counter() + seconds
-        while time.perf_counter() < end:
-            self._read(0.01)
-            process, status = os.waitpid(self.process, os.WNOHANG)
-            if process:
-                os.close(self.terminal)
-                return os.waitstatus_to_exitcode(status)
-        os.kill(self.process, 9)
-        os.waitpid(self.process, 0)
+        while self.screen.is_half_drawn or not is_true(self.screen):
+            if not self._read(end - time.perf_counter()):
+                raise AssertionError(f"{what} did not appear. The screen:\n{self.picture()}")
+
+    def read_what_is_there(self):
+        """Takes what the program has written so far, without waiting for more."""
+        while self._read(0):
+            pass
+
+    def picture(self):
+        """The screen with a frame, for messages."""
+        edge = "+" + "-" * self.screen.columns + "+"
+        return "\n".join([edge, *("|" + line for line in self.screen.lines()), edge])
+
+    def exit_code(self, seconds=10):
+        """Waits for the end of the program. If a signal ended it, this is the signal's number, negative."""
+        end = time.perf_counter() + seconds
+        # The terminal closes when the last program in it ends.
+        while self._read(end - time.perf_counter()):
+            pass
+        while not self._has_ended():
+            if time.perf_counter() > end:
+                self.signal(9)
+                raise AssertionError(f"The program did not quit. The screen:\n{self.picture()}")
+            time.sleep(0.001)
         os.close(self.terminal)
-        raise AssertionError(f"iv did not quit. The screen got: {self.screen()!r}")
+        return os.waitstatus_to_exitcode(self._exit)
+
+    def _has_ended(self):
+        process, self._exit, self.usage = os.wait4(self.process, os.WNOHANG)
+        return process != 0
 
     def _read(self, seconds):
-        """Answers False when the program has closed the terminal."""
-        if not select.select([self.terminal], [], [], seconds)[0]:
-            return True
+        """Waits for output and puts it on the screen. Answers False if none came, or if the program is gone."""
+        if not select.select([self.terminal], [], [], max(seconds, 0))[0]:
+            return False
         try:
-            self.output += os.read(self.terminal, 65536)
-            return True
+            output = os.read(self.terminal, 65536)
         except OSError:
             return False
+        if not output:
+            return False
+        self.drawn = time.perf_counter()
+        self.screen.feed(output)
+        if self.screen.answers:
+            os.write(self.terminal, self.screen.answers)
+            self.screen.answers = b""
+        return True
