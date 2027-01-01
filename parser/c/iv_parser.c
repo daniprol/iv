@@ -1,5 +1,6 @@
 // The little C code that is ours. Tree-sitter's functions often answer pointers to its own memory. These copy what is
 // behind them into buffers that Blood owns, so that iv needs no pointers.
+#include <stdlib.h>
 #include <string.h>
 #include "../vendor/tree-sitter/include/tree_sitter/api.h"
 
@@ -60,3 +61,13 @@ uint32_t iv_conditions(const TSQuery *query, uint32_t pattern, TSQueryPredicateS
     if (steps) memcpy(out, steps, sizeof(TSQueryPredicateStep) * (count < room ? count : room));
     return count;
 }
+
+// The tree as people write it in queries: `(array (number))`.
+uint32_t iv_tree_text(const TSTree *tree, uint8_t *out, size_t room) {
+    char *text = ts_node_string(ts_tree_root_node(tree));
+    uint32_t length = copy(text, (uint32_t)strlen(text), out, room);
+    free(text);
+    return length;
+}
+
+bool iv_has_mistakes(const TSTree *tree) { return ts_node_has_error(ts_tree_root_node(tree)); }

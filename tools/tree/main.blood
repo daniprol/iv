@@ -1,0 +1,89 @@
+/// Shows what iv sees in a file:
+///
+///     blood run tree.main -- tree json notes.json       the whole tree, with the names of nodes for queries
+///     blood run tree.main -- colours json notes.json    what each part is
+///     blood run tree.main -- folds json notes.json      also: objects, inside
+///
+/// Another file at the end is a query to use instead of the one that iv has. So you can try one without building anything.
+namespace tree
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, parser.TreeSitter } {
+        let arguments = std.os.args()
+        if arguments.len() != 3 && arguments.len() != 4 { return stop("What to show, the language, and a file, please.") }
+        let .Some(language) = parser.language(arguments[1]) else { return stop("There is no language ${arguments[1]}.") }
+        let .Some(text) = read(arguments[2]) else { return 2 }
+        let .Some(tree) = parser.Tree.read(language.grammar, text) else { return stop("Tree-sitter can't read it.") }
+        defer parser.Tree.close(move tree)
+        if tree.has_mistakes() { std.sys.Stdio.eprintln("Some of this isn't ${language.name}, as far as the grammar knows.") }
+        let source = match arguments[0] {
+            "tree" => return print(indented(tree.to_str()))
+            "colours" => language.colours.clone()
+            "folds" => language.folds.clone()
+            "objects" => language.objects.clone()
+            "inside" => language.inside.clone()
+            other => return stop("I can't show $other.")
+        }
+        if arguments.len() == 4 {
+            let .Some(own) = read(arguments[3]) else { return 2 }
+            source = own.clone()
+        }
+        let query = parser.Query.new(language.grammar, source) catch {
+            parser.BadQuery { at, problem } => return stop("The query is wrong at $at: $problem")
+        }
+        defer parser.Query.close(move query)
+        if arguments[0] == "colours" { show_colours(query, tree, text) } else { show_captures(query, tree, text) }
+    }
+}
+
+priv fn read(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } {
+    try { return .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("Can't read $path: ${kind.message()}.")
+        std.Malformed { .. } => std.sys.Stdio.eprintln("$path isn't UTF-8 text.")
+    }
+    .None
+}
+
+priv fn show_colours(query: parser.Query, tree: parser.Tree, text: str) -> u8 needs { parser.TreeSitter, std.sys.Stdio } {
+    let lines = ""
+    for part in query.paint(tree, text, 0, text.len()) {
+        lines.push("${query.names[part.name.to_u64()]}\t${shown(text[part.start..part.end].clone())}\n")
+    }
+    print(lines)
+}
+
+priv fn show_captures(query: parser.Query, tree: parser.Tree, text: str) -> u8 needs { parser.TreeSitter, std.sys.Stdio } {
+    let lines = ""
+    for capture in query.captures(tree, text, 0, text.len()) {
+        lines.push("${query.names[capture.name.to_u64()]}\t${shown(capture.text(text))}\n")
+    }
+    print(lines)
+}
+
+/// On one line, whatever is in it.
+priv fn shown(part: str) -> str { part.replace("\n", "⏎") }
+
+/// Each node on a line of its own, below the one that contains it.
+priv fn indented(tree: str) -> str {
+    let all = ""
+    let depth: u64 = 0
+    for i in 0..tree.len() {
+        let letter = tree.byte(i)
+        if letter == '(' {
+            depth += 1
+        } else if letter == ')' {
+            depth -= std.num.min(depth, 1)
+        }
+        if letter == ' ' && tree.byte(i - 1) != ':' { all.push("\n${"  ".repeat(depth)}") } else { all.push(tree[i..i + 1]) }
+    }
+    "$all\n"
+}
+
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+priv fn stop(problem: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(problem)
+    2
+}
