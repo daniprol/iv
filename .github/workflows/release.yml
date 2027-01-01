@@ -1,12 +1,12 @@
 # Builds the downloads that install.sh gets, and installs them once on each system.
 #
-# To release a version: put its number in app/package.blood, app/main.blood, app_window/package.blood and app_window/Info.plist. Merge that, and push a tag such as v0.1.0.
-# This makes a draft on GitHub, which nobody else sees. iv users get it when somebody presses "Publish release" there.
+# To release a version: put its number in app/package.blood, app/main.blood, app_window/package.blood and app_window/Info.plist,
+# and merge that. Then press "Run workflow" on https://github.com/daniprol/iv/actions/workflows/release.yml. It publishes what is
+# on main, and everybody gets it with `iv update`. Only a person does this, since it can't be taken back.
 name: release
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
   pull_request:
     paths: [install.sh, tools/package.sh, tools/make_app.sh, tools/install_blood.sh, workspace.blood, .github/workflows/release.yml, "app/*install*.blood", app/update.blood, tests/whole/install.py]
 
@@ -50,6 +50,7 @@ jobs:
           path: |
             target/release/*.tar.gz
             target/release/checksums.txt
+            target/release/install.sh
 
   old-linux:
     # People have older systems than our machines. The same download has to start there.
@@ -66,25 +67,32 @@ jobs:
           tar -xzf iv-*.tar.gz
           docker run --rm -v "$PWD/bin:/iv" ${{ matrix.image }} /iv/iv --version
 
-  draft:
-    if: github.event_name == 'push'
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: [build, old-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: { path: downloads }
-      - name: Make a draft
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
         run: |
           cat downloads/*/checksums.txt > checksums.txt
           cat checksums.txt
+          version=$(sed -n 's/.*  iv-\(.*\)-linux-x86_64\.tar\.gz$/\1/p' checksums.txt)
           for system in linux-x86_64 linux-arm64 macos-arm64; do
-            grep -q "  iv-${TAG#v}-$system.tar.gz$" checksums.txt || { echo "The tag $TAG and the version in app/main.blood differ."; exit 1; }
+            test -f downloads/*/"iv-$version-$system.tar.gz"
           done
-          gh release create "$TAG" --draft --verify-tag --generate-notes downloads/*/*.tar.gz checksums.txt install.sh
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "iv $version is out already. Put a new number in the files that this workflow names at its top."
+            exit 1
+          fi
+          # A draft first, so that nobody gets a release that is only half uploaded.
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "iv $version" --generate-notes \
+            downloads/*/*.tar.gz checksums.txt downloads/release-ubuntu-24.04/install.sh
+          gh release edit "v$version" --draft=false --latest
