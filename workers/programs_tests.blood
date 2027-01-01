@@ -1,0 +1,34 @@
+namespace workers
+
+test "the path of the shell takes the place of ours, whatever else the shell prints" {
+    let folders = ProgramFolders { shell: .Some("/bin/zsh"), variables: ["HOME=/Users/a", "PATH=/usr/bin"] }
+    take_path(mut folders, .Ran { exit_code: 0, output: "Welcome!\n\niv-path:/opt/homebrew/bin:/usr/bin\n", error_output: "no job control" })
+    assert folders.variables == ["HOME=/Users/a", "PATH=/opt/homebrew/bin:/usr/bin"]
+    assert folders.shell is .None
+}
+
+test "a shell that doesn't answer changes nothing, and nobody asks again" {
+    for answer in [iv.JobResult.Failed { problem: "slow" }, iv.JobResult.Ran { exit_code: 1, output: "iv-path:\n", error_output: "" }] {
+        let folders = ProgramFolders { shell: .Some("/bin/tcsh"), variables: ["PATH=/usr/bin"] }
+        take_path(mut folders, answer)
+        assert folders.variables == ["PATH=/usr/bin"]
+        assert folders.shell is .None
+    }
+}
+
+test "programs are found where the settings of the shell say" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("iv-programs")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let home = std.path.parent(folder.join("x")?)?
+        std.sys.write_text("$home/.profile", "echo Welcome\nPATH=\"$$HOME/bin:$$PATH\"; export PATH\n")?
+        std.sys.Fs.make_dir_all("$home/bin")?
+        let program = std.path.OsPath.from_str("$home/bin/hello")
+        std.sys.Fs.close(std.sys.Fs.open_mode_os(program, .CreateNew, 0o755)?)?
+        std.sys.Fs.write("$home/bin/hello", std.bytes.of_str("#!/bin/sh\necho \"hello from $$PATH\"\n"))?
+        let folders = ProgramFolders { shell: .Some("/bin/sh"), variables: ["HOME=$home", "PATH=/usr/bin:/bin"] }
+        let assert .Ran { output, .. } = result_of(.Run { program: iv.Program { name: "hello" } }, folders)
+        // The settings for everybody, /etc/profile, may have added more.
+        assert output.starts_with("hello from $home/bin:")
+    }
+}
