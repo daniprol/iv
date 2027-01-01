@@ -24,9 +24,19 @@ iv.opt.theme = "gruvbox-dark"
 | [Rosé Pine](https://rosepinetheme.com) | `rose-pine` | `rose-pine-dawn` |
 | [Tokyo Night](https://github.com/folke/tokyonight.nvim) | `tokyonight-moon`, `tokyonight-night` | `tokyonight-day` |
 
-`default` means no theme. In a terminal, iv then uses the 16 colours that you have chosen for the terminal, and its background. The window then uses `blood`.
+`default` means no theme. In a terminal, iv then uses the 16 colours that you have chosen for the terminal, and its background. The window then uses `blood` or `blood-light`, whichever fits your system.
 
 `:theme nord` takes a theme without the list. `:colorscheme nord` does the same.
+
+## Dark by night, light by day
+
+Name two themes, a dark one and a light one, with a comma:
+
+```lua
+iv.opt.theme = "gruvbox-dark,gruvbox-light"
+```
+
+On the desktop, iv takes the one that fits your system, also when you change that while iv runs. In a terminal, it takes the one that fits the background of the terminal.
 
 ## Your own theme
 

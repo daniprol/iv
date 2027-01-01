@@ -301,11 +301,16 @@ themselves if you have no edits, and ask if you do.
 3. **While you type:** the colours move along with the text until the worker has answered, about 10 ms later in 1 MB of TypeScript.
 
 We bind the C library of Tree-sitter in the package `parser`. Blood's own `tree_sitter` has no full error recovery and only one of the
-external scanners, and code that you are typing is always full of errors. We ship 20 common languages inside iv. Others are downloaded
-as libraries that are already compiled, and opened while iv runs. Blood's version can replace the C one later.
+external scanners, and code that you are typing is always full of errors. Blood's version can replace the
+C one later.
+
+iv has 32 languages inside. Small ones cost little, so those of settings files are all there. Kotlin, C#, SQL and
+Swift are missing, because their tables are so large: 3, 6, 13 and 17 MB. They were meant to be downloads, as libraries that iv opens
+while it runs. That doesn't work on Linux: iv is one file that runs on every system, and such a file can't open libraries. A download
+would have to be a small program of its own, which iv asks like a worker.
 
 Each language is one file in `parser/languages`, with queries that say what gets which colour, what folds, and what a function is.
-The C code of the grammars, 96 MB of tables that a program has written, is in `parser/vendor`. It makes the program about 15 MB
+The C code of the grammars, 103 MB of tables that a program has written, is in `parser/vendor`. It makes the program about 16 MB
 larger.
 
 The grammar for Blood doesn't know all of Blood 0.0.30. So Blood gets its colours from `syntax`, and only folds and text objects from

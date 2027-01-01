@@ -53,7 +53,8 @@ def processor_time(process):
 
 def measure_idle(program, file, environment):
     process = subprocess.Popen([program, file], env=environment, stderr=subprocess.DEVNULL)
-    time.sleep(2)
+    # macOS works on a new window for 7 seconds, about 20 ms in each.
+    time.sleep(10 if platform.system() == "Darwin" else 2)
     before = processor_time(process)
     time.sleep(3)
     used = processor_time(process) - before

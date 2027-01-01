@@ -57,7 +57,7 @@ iv.keymap.set("n", "<C-s>", function() iv.cmd("write") end, { desc = "Save" })
 | `iv` | The editor: buffers, windows, commands, options, keymaps, plugins |
 | `view` | Which rows are visible, and how they look |
 | `script` | Lua |
-| `parser` | What is a function, a text or a comment in a file, in 20 languages |
+| `parser` | What is a function, a text or a comment in a file, in 32 languages |
 | `workers` | Files, on another thread |
 | `term` | The terminal |
 | `window` | The window on the desktop |
