@@ -74,6 +74,39 @@ def test_pastes_text_and_not_keys(iv, folder):
     assert (folder / "new.txt").read_text() == "one\n:q!\n\ttwo\n"
 
 
+def test_opens_a_file_that_somebody_drops(iv, folder):
+    """Terminals paste its path then. Text that only looks like a path is text."""
+    dropped = folder / "one file.txt"
+    dropped.write_text("dropped here")
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type(f"\x1b[200~'{dropped}' \x1b[201~")
+    session.wait_for("dropped here")
+    session.type("\x1b[200~/not/there \x1b[201~")
+    session.wait_for("/not/there dropped here")
+    session.type(f"o\x1b[200~{folder}\x1b[201~\x1b:w\r")
+    session.wait_for("Saved")
+    assert dropped.read_text().splitlines() == ["/not/there dropped here", str(folder)]
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
+def test_notifies_somebody_who_looks_at_another_program(iv, folder):
+    """This terminal doesn't say that it can show notifications, so its bell rings."""
+    (folder / "iv").mkdir()
+    (folder / "iv/init.lua").write_text('''
+        iv.command("Later", function() iv.run({ "sleep", "0.1" }) iv.notify("The build is done.") end)
+    ''')
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type(":Later\r")
+    session.wait_for("The build is done.")
+    session.type("j\x1b[O:Later\r")
+    session.wait_until(lambda screen: screen.bells == 1, "one bell")
+    session.type("\x1b[I:q\r")
+    assert session.exit_code() == 0
+
+
 def test_shows_windows_side_by_side(iv, folder):
     (folder / "a.txt").write_text("same text")
     session = Session(iv, ["a.txt"], folder)

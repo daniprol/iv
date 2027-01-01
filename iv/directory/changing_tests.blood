@@ -1,0 +1,179 @@
+namespace iv
+
+/// What somebody wants, in short: `a>b` moves, `a+b` copies, `*a` makes a file, and `-a` deletes. All are in `/work`, and folders have a `/`
+/// at the end.
+priv fn wanted(written: str) -> Vec<WantedStep> {
+    written.split(" ").map { step =>
+        let is_folder = step.ends_with("/")
+        let text = "${step.trim_matches("/")}"
+        let name = "/work/${text[1..text.len()]}"
+        let step: FileStep = if text.starts_with("*") {
+            .Create { path: name, is_folder }
+        } else if text.starts_with("-") {
+            .Delete { path: name }
+        } else if text.contains(">") {
+            let names = text.split(">")
+            .Move { from: "/work/${names[0]}", to: "/work/${names[1]}" }
+        } else {
+            let names = text.split("+")
+            .Copy { from: "/work/${names[0]}", to: "/work/${names[1]}" }
+        }
+        WantedStep { step: move step, is_folder }
+    }
+}
+
+/// The opposite, for what the editor asks the workers to check. Or else the message that says why it doesn't ask.
+priv fn asked_steps(mut editor: Editor) -> str {
+    for request in std.mem.take(mut editor.requests) {
+        let .CheckSteps { steps, .. } = request else { continue }
+        let all = steps.map { step =>
+            match step {
+                .Move { from, to } => "$from>$to"
+                .Copy { from, to } => "$from+$to"
+                .Create { path, .. } => "*$path"
+                .Delete { path } => "-$path"
+            }
+        }
+        return std.text.join(all, " ").replace("/work/", "")
+    }
+    editor.message.clone()
+}
+
+priv fn change(mut editor: Editor, written: str) -> str {
+    editor.change_files("/work", wanted(written))
+    asked_steps(mut editor)
+}
+
+/// The workers find no problem, somebody says yes, and everything works.
+priv fn say_yes(mut editor: Editor) needs { Plugins } {
+    let .Some(waiting) = editor.file_changes.waiting.clone() else { return }
+    editor.receive(.StepsChecked { question: waiting.question, details: [], problem: .None })
+    type_keys(mut editor, "y")
+    let trashed: Vec<Moved> = []
+    for wanted in waiting.plan.steps { if wanted.step is .Delete { path } { trashed.push(Moved { from: path.clone(), to: "/trash/${short_name(path)}" }) } }
+    editor.receive(.StepsDone { question: waiting.question, trashed, problem: .None })
+}
+
+test "what can't work together is refused" {
+    for (written, expected) in [
+        ("a>b c>b", "Two files can't both be called b.")
+        ("src>src/deep/", "src can't go into itself.")
+        ("src+src/copy/", "src can't go into itself.")
+        ("src>lib/ b>lib/b", "b can't go into lib while lib changes too. Do one after the other.")
+        ("a>b b>a", "a>b b>a")
+        ("*new/ a>new/a", "a>new/a *new")
+    ] {
+        let editor = Editor.new()
+        assert "$written: ${change(mut editor, written)}" == "$written: $expected"
+    }
+}
+
+test "nothing happens before somebody has seen the list and presses y" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        assert change(mut editor, "b>bx -a src>old/src/") == "-a b>bx src>old/src"
+        // Too early: nobody has seen anything yet. In Vim, this y waits for a motion.
+        type_keys(mut editor, "y<Esc>")
+        editor.receive(.StepsChecked { question: 1, details: ["to the trash", "", ""], problem: .None })
+        assert editor.boxes[0].title == "Delete 1 file, rename 1 file, move 1 folder?"
+        assert editor.boxes[0].lines.slice(0, 3) == ["delete      a", "rename      b    → bx", "move        src/ → old/src/"]
+        // Other keys do nothing, and a paste doesn't either.
+        editor.requests.clear()
+        type_keys(mut editor, "<CR>dd")
+        editor.handle(.Paste { text: "y" })
+        assert editor.boxes.len() == 1 && editor.requests.is_empty()
+        type_keys(mut editor, "n")
+        assert editor.boxes.is_empty() && editor.message == "No file has changed."
+        assert editor.requests.is_empty()
+        assert editor.buffers[0].text.to_str() == "one two"
+    }
+}
+
+test "only the newest question counts, and a problem ends it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        let _ = change(mut editor, "-a")
+        let _ = change(mut editor, "-b")
+        editor.receive(.StepsChecked { question: 1, details: [""], problem: .None })
+        assert editor.boxes.is_empty()
+        editor.receive(.StepsChecked { question: 2, details: [], problem: .Some("b isn't there any more.") })
+        assert editor.boxes.is_empty() && editor.message == "b isn't there any more."
+        // While the workers are busy, nothing else can start.
+        let _ = change(mut editor, "-c")
+        editor.receive(.StepsChecked { question: 3, details: [""], problem: .None })
+        type_keys(mut editor, "y")
+        assert change(mut editor, "-d") == "iv is still busy with the files that you have changed before."
+    }
+}
+
+test "changes can be taken back, one after the other, also from the trash" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        let _ = change(mut editor, "a>ax -b c+copy *new")
+        say_yes(mut editor)
+        assert editor.message == "Deleted 1 file, renamed 1 file, copied 1 file, created 1 file."
+        let _ = change(mut editor, "ax>ay")
+        say_yes(mut editor)
+        editor.requests.clear()
+        editor.take_back_files()
+        assert asked_steps(mut editor) == "ay>ax"
+        // `n` forgets nothing.
+        editor.receive(.StepsChecked { question: 3, details: [""], problem: .None })
+        type_keys(mut editor, "n")
+        editor.take_back_files()
+        assert asked_steps(mut editor) == "ay>ax"
+        say_yes(mut editor)
+        editor.requests.clear()
+        editor.take_back_files()
+        assert asked_steps(mut editor) == "-copy -new ax>a /trash/b>b"
+        say_yes(mut editor)
+        assert editor.message == "Deleted 2 files, renamed 1 file, brought back 1 file."
+        editor.requests.clear()
+        editor.take_back_files()
+        assert asked_steps(mut editor) == "There is no change of files to take back."
+    }
+}
+
+test "what didn't go to the trash can't come back" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        let _ = change(mut editor, "-a")
+        editor.receive(.StepsChecked { question: 1, details: [""], problem: .None })
+        type_keys(mut editor, "y")
+        editor.receive(.StepsDone { question: 1, trashed: [], problem: .None })
+        editor.requests.clear()
+        editor.take_back_files()
+        assert asked_steps(mut editor) == "a didn't go to the trash, so iv can't bring it back."
+    }
+}
+
+test "an open file follows its new name, and its unsaved text stays" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.folder = "/work"
+        editor.open("src/x")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("one") })
+        editor.insert("more ")
+        let _ = change(mut editor, "src>lib/")
+        say_yes(mut editor)
+        let assert .Some(index) = editor.index_of(2)
+        assert editor.buffers[index].path == .Some("/work/lib/x") && editor.buffers[index].is_changed()
+        assert editor.recent_files == ["/work/lib/x"]
+        assert editor.requests.any { request => request is .FileMoved { buffer: 2, .. } }
+        assert editor.requests.any { request => request is .KeepText { buffer: 2, path: .Some("/work/lib/x"), .. } }
+    }
+}
+
+test "a file that is being saved doesn't move at the same time" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.folder = "/work"
+        editor.open("a")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("one") })
+        editor.run("w")
+        let _ = change(mut editor, "a>b")
+        editor.receive(.StepsChecked { question: 1, details: [""], problem: .None })
+        type_keys(mut editor, "y")
+        assert editor.message == "a is being saved right now. Try again." && !editor.requests.any { request => request is .DoSteps { .. } }
+    }
+}

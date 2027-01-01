@@ -1,4 +1,4 @@
-<!-- search: indent, tabs, spaces, tab width, expandtab, shiftwidth, softtabstop, tabstop, autoindent, smartindent, cindent, indentexpr, editorconfig, sleuth, retab -->
+<!-- search: indent, reindent, format, tabs, spaces, tab width, expandtab, shiftwidth, softtabstop, tabstop, autoindent, smartindent, cindent, indentexpr, editorconfig, sleuth, retab -->
 # Tabs, spaces and indentation
 
 iv indents a file as it already is, and a new file as most people do in its language. You don't have to set anything.
@@ -13,6 +13,24 @@ else:             goes back as soon as you have typed it
 - **What closes a block**, such as `}`, `end` or `</div>`, goes one step back.
 - **Tab** and **Backspace** go one step further or back. So do `>>` and `<<` for lines that are there already.
 - **A line that you have indented yourself** stays where you have put it.
+
+## Code that is there already
+
+`=` indents it again, for example after you have pasted something or put an `if` around it:
+
+| Keys | What they do |
+|:--|:--|
+| `==` | This line |
+| `=ap` | The paragraph around the cursor |
+| `=i{` | What is between the braces |
+| `gg=G` | The whole file |
+| `=` in Visual mode | What you have selected |
+
+A line that goes on with the one above keeps its distance to it, so what you have aligned stays aligned. Texts over several lines and comments keep their inner shape too. And where iv can't read the code because something is missing, it leaves the lines alone.
+
+In Python and YAML the indentation is a part of the code, so `=` can't know it. There it only indents what is in brackets.
+
+`=` only moves lines. To have a program write your code in its way, see [Language servers](language-servers.md).
 
 ## Choosing another indentation
 

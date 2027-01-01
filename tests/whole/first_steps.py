@@ -126,6 +126,26 @@ def test_ctrl_c_stops_a_macro(iv, folder):
     assert session.exit_code() == 0
 
 
+def test_opens_the_file_at_the_cursor(iv, folder):
+    (folder / "notes").mkdir()
+    (folder / "notes/a.txt").write_text("see b.txt:2 and no.txt\n")
+    (folder / "notes/b.txt").write_text("four\nfive\n")
+    session = Session(iv, ["notes/a.txt"], folder)
+    session.wait_for("see b.txt")
+    session.type("wgFx")
+    session.wait_for("ive")
+    session.wait_for("2:1")
+    # This is what most terminals send for Ctrl-^ and for Ctrl-6.
+    session.type("\x1e")
+    session.wait_for("see b.txt")
+    session.type("$gf")
+    session.wait_for("There is no file no.txt")
+    session.type(":e #\r")
+    session.wait_for("2:1")
+    session.type(":qa!\r")
+    assert session.exit_code() == 0
+
+
 def test_goes_back_to_another_file(iv, folder):
     (folder / "a.txt").write_text("one\ntwo\nthree\n")
     (folder / "b.txt").write_text("four\nfive\n")
