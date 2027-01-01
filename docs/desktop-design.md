@@ -67,7 +67,8 @@ On a Mac, no key of Vim uses `Cmd`. So these work in every mode, as in all other
 | `Cmd-Plus`, `Cmd-Minus`, `Cmd-0` | `Ctrl-Plus`, `Ctrl-Minus`, `Ctrl-0` | Larger and smaller letters, and back |
 | `Cmd-,` | `Ctrl-Shift-,` | Opens your settings |
 
-They are ordinary keymaps, which you can change. `Cmd` is written `<D-s>`, as in Neovim. A menu item runs the same command as its key.
+A keymap with the same keys comes before them, so you can change each one. Only pasting is fixed, because the window does it and not the editor. `Cmd` is written `<D-s>`, as in Neovim. A menu item
+runs the same command as its key. The list is in `iv/system_keys.blood`. `Cmd-F` comes as soon as iv can search with `/` (workstream H).
 
 ## Started without a terminal
 
