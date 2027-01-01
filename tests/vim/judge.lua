@@ -27,6 +27,16 @@ local describe = [[
     return typed
   end
 
+  -- In the other registers, a key without a character of its own comes after recording a macro. iv writes it as the
+  -- character 128 and then the key as in settings.
+  local function with_keys(text)
+    -- Ctrl with a letter that some keys stand for in Insert mode, such as Ctrl-W.
+    text = text:gsub("\128\252\4(%a)", function(letter) return string.char(letter:upper():byte() - 64) end)
+    -- Neovim 0.13 records this after `fx`, and it does nothing.
+    text = text:gsub("\128\253.", "")
+    return (text:gsub("\128[^\128-\191].", function(key) return "\194\128" .. vim.fn.keytrans(key) end))
+  end
+
   local registers = vim.empty_dict()
   for name in (...):gmatch(".") do
     local info = vim.fn.getreginfo(name)
@@ -34,6 +44,8 @@ local describe = [[
       info.regcontents = vim.tbl_map(typed_text, info.regcontents)
       -- It also has keys such as Ctrl-W, and we only have the text. Then the case says nothing about it.
       if table.concat(info.regcontents):find("[%z\1-\8\11-\31]") then info.regcontents = { "?" } end
+    elseif info.regcontents then
+      info.regcontents = vim.tbl_map(with_keys, info.regcontents)
     end
     if info.regcontents and #info.regcontents > 0 then
       -- The kind comes first: `v` for characters, `V` for lines, `^V` and a width for a block.
@@ -59,6 +71,8 @@ local function play(case)
   ask("nvim_command", "set undolevels=-1")
   ask("nvim_buf_set_lines", 0, 0, -1, true, vim.split(case.text, "\n"))
   ask("nvim_command", "set undolevels=1000")
+  -- It also counts as a change, and the start as a jump.
+  ask("nvim_command", "delmarks! | clearjumps")
   -- The same as if somebody typed. Lua strings can't hold `<` in front of a key's name otherwise.
   ask("nvim_input", case.keys)
   local mode = ask("nvim_get_mode")
