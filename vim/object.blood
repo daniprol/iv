@@ -8,6 +8,8 @@ priv struct Object {
     select: fn(edit.Text, edit.Selection, Ask) -> Option<Area>
     /// For the operator. In a block of lines between brackets, `.Exclusive` makes it work on whole lines.
     reach: Reach = Reach.Exact
+    /// What is selected already is always a part of the object.
+    covers_selection: bool = false
 }
 
 priv fn object(keys: str, about: str, select: fn(edit.Text, edit.Selection, Ask) -> Option<Area>) -> Word {
@@ -18,6 +20,7 @@ priv fn object_words() -> Vec<Word> {
     let all = word_objects()
     all.append_move(line_objects())
     all.append_move(block_objects())
+    all.append_move(code_objects())
     all
 }
 
@@ -25,20 +28,20 @@ priv fn run_object(mut state: State, mut buffer: edit.Buffer, object: Object, co
     let select = object.select
     let selection = state.cursors.all[state.current]
     let .Some(area) = select(buffer.text, selection, ask(state, buffer, command)) else { return .Failed }
-    if state.mode.is_visual() { return select_area(mut state, buffer.text, area) }
+    if state.mode.is_visual() { return select_area(mut state, buffer.text, area, object.covers_selection) }
     if area.shape == .Characters { area = area_of_motion(buffer.text, area.start, area.end, object.reach, command) }
     operate(mut state, mut buffer, area, command)
 }
 
 /// Selects an area. The cursor stays at the side where it was.
-priv fn select_area(mut state: State, text: edit.Text, area: Area) -> Outcome {
+priv fn select_area(mut state: State, text: edit.Text, area: Area, covers_selection: bool) -> Outcome {
     if area.start == area.end { return .Failed }
     let old = state.cursors.all[state.current]
     let last = text.previous(area.end)
     let (anchor, head) = if area.shape == .Lines { (area.start, text.line_start(text.line_at(last))) } else { (area.start, last) }
     if area.shape == .Characters {
         if state.mode == .VisualLine { state.mode = .Visual }
-    } else if text.line_at(old.anchor) == text.line_at(old.head) {
+    } else if text.line_at(old.anchor) == text.line_at(old.head) || covers_selection {
         state.mode = .VisualLine
     } else {
         // What was selected already stays as it is, and the lines come in addition.

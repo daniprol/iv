@@ -1,4 +1,4 @@
-<!-- search: gitsigns, signs, gutter, sign column, signcolumn, hunk, diff, stage, unstage, git add, blame, annotate, fugitive, vim-gitgutter, revert, reset, checkout, index, ]c, [c -->
+<!-- search: gitsigns, signs, gutter, sign column, signcolumn, hunk, diff, stage, unstage, git add, blame, annotate, fugitive, vim-gitgutter, revert, reset, checkout, index, ]c, [c, green, red, bar, changed, lines -->
 # Git signs
 
 iv shows which lines you have changed since the last version in Git, next to those lines and while you type.

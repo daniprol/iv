@@ -1,0 +1,70 @@
+namespace vim
+
+priv fn c_rules() -> IndentRules { IndentRules { opens: "{ ( [", closes: "} ) ]", comments: "// /*", quotes: "\" '" } }
+
+priv fn python_rules() -> IndentRules {
+    IndentRules { opens: "{ ( [", closes: "} ) ] else elif", ends: ":", comments: "#", quotes: "\" '" }
+}
+
+priv fn lua_rules() -> IndentRules {
+    IndentRules { opens: "{ ( function then do else", closes: "} ) end else elseif", comments: "--", quotes: "\" '" }
+}
+
+priv fn html_rules() -> IndentRules { IndentRules { opens: "<", closes: "</ />", skips: "<br <!" } }
+
+/// Types keys into an empty text, with four spaces for a step. `|` is the cursor. The newline at the end is left out.
+priv fn type_code(rules: IndentRules, written: str) -> str {
+    let state = State.new(Options { expandtab: true, shiftwidth: 4 })
+    state.indent_rules = rules.clone()
+    let buffer = edit.Buffer.new(1, "")
+    let selections = edit.Selections.one(0)
+    for key in keys(written) { let _ = state.press(key, mut buffer, mut selections) }
+    buffer.text.replace(selections.head(), selections.head(), "|")
+    std.text.trim_end(buffer.text.to_str())
+}
+
+test "a new line is as deep as the code says" {
+    assert type_code(c_rules(), "iif (a) {<CR>b") == "if (a) {\n    b|"
+    assert type_code(c_rules(), "iif (a) {<CR>b<CR>}") == "if (a) {\n    b\n}|"
+    assert type_code(c_rules(), "iif (a) {<CR>b<CR>} else {<CR>c") == "if (a) {\n    b\n} else {\n    c|"
+    assert type_code(c_rules(), "if(a, {<CR>b: 1<CR>})<CR>c") == "f(a, {\n    b: 1\n})\nc|"
+    assert type_code(c_rules(), "if(a,<CR>b") == "f(a,\n    b|"
+    assert type_code(c_rules(), "if(<CR>a)<CR>b") == "f(\n    a)\nb|"
+    assert type_code(c_rules(), "ia { // (<CR>b") == "a { // (\n    b|"
+    assert type_code(c_rules(), "ia(\"{\")<CR>b") == "a(\"{\")\nb|"
+}
+
+test "o and O look at the code too" {
+    assert type_code(c_rules(), "ia {<CR>}<Esc>kob") == "a {\n    b|\n}"
+    assert type_code(c_rules(), "ia {<CR>}<Esc>Ob") == "a {\n    b|\n}"
+    assert type_code(c_rules(), "ia {}<Esc>i<CR>") == "a {\n|}"
+}
+
+test "languages with words" {
+    assert type_code(lua_rules(), "iif a then<CR>b<CR>else<CR>c<CR>end<CR>d") == "if a then\n    b\nelse\n    c\nend\nd|"
+    assert type_code(lua_rules(), "if(function()<CR>a<CR>end)<CR>b") == "f(function()\n    a\nend)\nb|"
+    assert type_code(lua_rules(), "iif a then b else c end<CR>d") == "if a then b else c end\nd|"
+    // `end` was the start of another word.
+    assert type_code(lua_rules(), "ido<CR>endpoint") == "do\n    endpoint|"
+}
+
+test "languages with a colon" {
+    assert type_code(python_rules(), "iif a: # why<CR>b<CR>else:<CR>c") == "if a: # why\n    b\nelse:\n    c|"
+    assert type_code(python_rules(), "ia: int = 1<CR>b") == "a: int = 1\nb|"
+}
+
+test "tags" {
+    assert type_code(html_rules(), "i<lt>div>a<lt>br>b<CR>c<CR><lt>/div>") == "<div>a<br>b\n    c\n</div>|"
+    assert type_code(html_rules(), "i<lt>p>a<lt>/p><CR>b") == "<p>a</p>\nb|"
+    let react = IndentRules { has_generics: true, ..html_rules() }
+    assert type_code(react, "ilet a: Array<lt>string><CR>b") == "let a: Array<string>\nb|"
+}
+
+test "a line that somebody has indented stays" {
+    assert type_code(c_rules(), "ia {<CR><Tab>}") == "a {\n        }|"
+    assert type_code(c_rules(), "ia {<CR><C-d>}") == "a {\n}|"
+}
+
+test "without rules, a new line is as deep as the one before" {
+    assert type_code(IndentRules {}, "i  a {<CR>b<CR>}") == "  a {\n  b\n  }|"
+}

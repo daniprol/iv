@@ -7,7 +7,7 @@ Install the language server for your language, and open a file. Most start at on
 
 | Keys | Command | Do |
 |:--|:--|:--|
-| `K` | `:hover` | Shows what a name means |
+| `K` | `:hover` | Shows what a name means. In Lua for iv, it shows [the help](../start/help.md) for an option or a command |
 | `gd`, `Ctrl-]` | `:definition` | Goes to where it is defined. `Ctrl-O` comes back |
 | `grr` | `:references` | Lists all places that use it |
 | `grn` | `:rename total` | Gives it another name in the whole project |

@@ -1,0 +1,121 @@
+/// All pages together: where they are in the contents, and how to get one by its path.
+namespace iv
+
+/// A line of the contents. The title of a section has no target.
+@derive(Eq, Show)
+pub struct ContentsLine { pub title: str, pub level: u64 = 0, pub target: str = "" }
+
+/// The pages in reading order. Those in `docs/help` are in `SUMMARY.md`, and the reference comes after them.
+pub fn help_contents(editor: Editor) -> Vec<ContentsLine> {
+    let summary = page_of("SUMMARY.md", SUMMARY, std.u64.MAX)
+    let lines: Vec<ContentsLine> = []
+    // The first heading is the title of the whole.
+    let next_heading: u64 = 1
+    for link in summary.links {
+        while next_heading < summary.headings.len() && summary.headings[next_heading].position < link.start {
+            lines.push(ContentsLine { title: summary.headings[next_heading].text.clone() })
+            next_heading += 1
+        }
+        lines.push(ContentsLine { title: summary.text[link.start..link.end].clone(), level: 1, target: link.target.clone() })
+    }
+    lines.push(ContentsLine { title: "Reference" })
+    let folder = ""
+    for page in reference_pages(editor) {
+        let (title, level) = (page.title.clone(), if is_in_group(page.path) { 2u64 } else { 1 })
+        let group = group_of(page.path)
+        if group != folder {
+            folder = group.clone()
+            if !group.is_empty() { lines.push(ContentsLine { title: group_title(group), level: 1, target: page.path.clone() }) }
+        }
+        lines.push(ContentsLine { title, level, target: page.path.clone() })
+    }
+    lines
+}
+
+/// `options` for `reference/options/tabs.md`, and nothing for a page that stands alone.
+priv fn group_of(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    if parts.len() > 2 && parts[0] == "reference" { parts[1].clone() } else { "" }
+}
+
+priv fn is_in_group(path: str) -> bool { !group_of(path).is_empty() }
+
+priv fn group_title(group: str) -> str {
+    match group {
+        "options" => "Options"
+        "keys" => "Keys"
+        "lua" => "Lua"
+        _ => group.clone()
+    }
+}
+
+/// A page by its path, without an anchor. Lines are at most `columns` wide.
+pub fn help_page(editor: Editor, path: str, columns: u64) -> Option<Page> {
+    if path.starts_with("reference/") {
+        return reference_pages(editor).find({ page => page.path == path }).map { move page => page_of(path, page.source, columns) }
+    }
+    help_sources().find({ page => page.path == path }).map { move page => page_of(path, page.source, columns) }
+}
+
+/// Everything that the search can find. Exact names come first: options, commands, keys, functions.
+pub fn help_entries(editor: Editor) -> Vec<HelpEntry> {
+    let entries: Vec<HelpEntry> = []
+    for page in move reference_pages(editor) {
+        // The page itself, for those who look for all options of a kind.
+        entries.push(HelpEntry {
+            kind: .Guide, name: page.title.clone(), about: first_sentence(page_of(page.path, page.source, std.u64.MAX), 0), page: page.title.clone(), target: page.path.clone()
+        })
+        entries.append_move(page.entries)
+    }
+    for source in help_sources() { if source.path != "SUMMARY.md" { add_guide_entries(mut entries, source) } }
+    entries
+}
+
+/// One for each heading, with the text below it.
+priv fn add_guide_entries(mut entries: Vec<HelpEntry>, source: HelpSource) {
+    let page = page_of(source.path, source.source, std.u64.MAX)
+    for i in 0..page.headings.len() {
+        let heading = page.headings[i]
+        let end = if i + 1 < page.headings.len() { page.headings[i + 1].position } else { page.text.len() }
+        entries.push(HelpEntry {
+            kind: .Guide, name: heading.text.clone(), about: first_sentence(page, i), page: page.title.clone()
+            target: if i == 0 { page.path.clone() } else { "${page.path}#${heading.anchor}" }
+            words: if i == 0 { search_words(source.source) } else { "" }
+            text: page.text[heading.position..end].clone()
+        })
+    }
+    if source.path != MISSING_PAGE { return }
+    for row in page.rows {
+        entries.push(HelpEntry {
+            kind: .Missing, name: row.name.clone(), about: row.about.clone(), page: page.title.clone()
+            target: "${page.path}#${row.name}", words: other_words_for(row.name)
+        })
+    }
+}
+
+/// Its tables list what iv doesn't have. Looking for something there is an answer too.
+priv const MISSING_PAGE: str = "guides/not-in-iv.md"
+
+/// Writers can put words in a comment at the top of a page: `<!-- search: map, shortcut -->`.
+priv fn search_words(source: str) -> str {
+    let start = "<!-- search:"
+    if !source.starts_with(start) { return "" }
+    let end = source.find("-->") ?? source.len()
+    source[start.len()..end].trim()
+}
+
+/// The first sentence below a heading, which says what it is about.
+priv fn first_sentence(page: Page, heading: u64) -> str {
+    let start = page.headings[heading].position + page.headings[heading].text.len()
+    let next = if heading + 1 < page.headings.len() { page.headings[heading + 1].position } else { page.text.len() }
+    let paragraph = ""
+    for line in page.text[start..next].lines() {
+        // The logo has none.
+        let has_letters = std.bytes.of_str(line).any { byte => std.text.is_ascii_alpha(byte) }
+        if !has_letters { continue }
+        paragraph = line.trim()
+        break
+    }
+    let end = try { paragraph.find(". ")? + 1 } catch { std.NotFound { .. } => paragraph.len() }
+    paragraph[0..end].clone()
+}

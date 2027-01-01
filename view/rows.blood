@@ -29,7 +29,13 @@ pub struct Row {
     pub is_continued: bool = false
     /// The main cursor is in this line, and the option `cursorline` is on.
     pub is_cursor_line: bool = false
+    /// The row belongs to an example in the help, which has a background of its own.
+    pub shade: Option<Shade> = .None
 }
+
+/// From `x` on, `width` wide, in the unit of `measure`.
+@derive(Copy, Eq, Show)
+pub struct Shade { pub x: f64, pub width: f64 }
 
 /// The rows that a window shows, from its top on: `window.rows` of them, or fewer if the text ends.
 ///
@@ -52,21 +58,25 @@ priv fn rows_with(
     let most = window.rows + extra_rows
     let rows: Vec<Row> = []
     let line = window.top_line
-    let after_last = std.num.min(line + most, vim.shown_lines(text))
-    let code = editor.code_highlights(window, line, after_last)
-    let problems = editor.problem_parts(window.buffer, line, after_last)
+    let lines: Vec<u64> = []
+    while lines.len() < most && line < vim.shown_lines(text) {
+        lines.push(line)
+        line = ruler.folds.below(line)
+    }
+    let code = editor.code_highlights(window, lines)
+    let problems = editor.problem_parts(window.buffer, lines)
     let first_row = window.top_row
-    while rows.len() < most && line < vim.shown_lines(text) {
-        let highlights = code.get_cloned(line - window.top_line) ?? []
-        let wrong = problems.get_cloned(line - window.top_line) ?? []
-        let shown = Line.read(editor, window, text, line, move highlights, move wrong, mut ruler, measure)
+    for i in 0..lines.len() {
+        if rows.len() == most { break }
+        let highlights = code.get_cloned(i) ?? []
+        let wrong = problems.get_cloned(i) ?? []
+        let shown = Line.read(editor, window, text, lines[i], move highlights, move wrong, mut ruler, measure)
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
             rows.push(shown.row(editor, window, i, side_width, ruler, measure))
         }
         first_row = 0
-        line += 1
     }
     rows
 }
@@ -112,17 +122,20 @@ priv fn Line.row(
     let row = Row { line: line.number, start: line.position + start.at, spans: [], is_continued: i > 0 }
     let .Some(index) = editor.index_of(window.buffer) else { return row }
     let cursor_line = editor.buffers[index].text.line_at(window.selections.head())
-    row.is_cursor_line = editor.options.cursorline && is_active(editor, window) && line.number == cursor_line
+    row.is_cursor_line = editor.options.cursorline && window.page_margin is .None && is_active(editor, window) && line.number == cursor_line
     let problem: Option<iv.Severity> = if i == 0 { iv.worst_problem(line.problems) } else { .None }
     if window.sign_columns > 0 {
         if line.sign(editor, window.buffer, problem, i, is_last) is .Some(sign) { row.spans.push(move sign) }
     }
-    let number_columns = iv.number_columns(editor.options, editor.buffers[index].text)
+    let number_columns = window.number_columns(editor.options, editor.buffers[index].text)
     if number_columns > 0 {
         let x = window.sign_columns.to_f64() * ruler.column()
         let number = line_number(editor.options, line.number, cursor_line, is_active(editor, window), i > 0, number_columns, x)
         if problem is .Some(severity) { number.tone = severity.tone() }
         row.spans.push(move number)
+    }
+    if editor.page_in(window.buffer) is .Some(page) && page.example_at(row.start) is .Some(_) {
+        row.shade = .Some(Shade { x: side_width, width: iv.PAGE_COLUMNS.to_f64() * ruler.column() })
     }
     let indent = if i == 0 { 0.0 } else { ruler.indent(line.shown, measure) }
     let hidden = window.left.to_f64() * ruler.column()
@@ -135,16 +148,34 @@ priv fn Line.row(
         // The newline is selected too.
         row.spans.push(Span { x: after, text: " ", tone: .Plain, is_selected: true })
     }
+    let hidden_lines = ruler.folds.last(line.number) - line.number
     if is_last && after < edges.right {
-        add_problem_at_end(mut row, line, after)
+        // Where nothing stands yet.
+        let free = after
+        if hidden_lines > 0 {
+            free = add_fold_note(mut row, hidden_lines, after, edges.right, measure)
+        } else {
+            add_problem_at_end(mut row, line, after)
+        }
         let has_message = line.number == cursor_line && is_active(editor, window) && !editor.vim.is_typing()
-        if has_message { add_message(mut row, editor, after, edges.right, ruler, measure) }
+        if has_message { add_message(mut row, editor, free, edges.right, ruler, measure) }
     }
     if is_active(editor, window) {
         let end_x: Option<f64> = if is_last { .Some(std.num.min(after, edges.right - ruler.column())) } else { .None }
         add_cursors(mut row, line, characters, end_x, window.selections, editor.vim.mode, ruler)
     }
     row
+}
+
+/// Says how many lines a closed fold hides, after its first line. `x` is where the text ends. Answers where the note ends.
+priv fn add_fold_note(mut row: Row, hidden_lines: u64, x: f64, right: f64, measure: str -> f64) -> f64 {
+    let note = " ⋯ $hidden_lines lines"
+    // In a narrow window, the sign alone says that there is more.
+    if x + measure(note) > right { note = " ⋯" }
+    let end = x + measure(note)
+    if end > right { return x }
+    row.spans.push(Span { x, text: note, tone: .Comment })
+    end
 }
 
 /// The sign of row number `i`. Line numbers show problems with their colour. Without numbers, a letter does, and that is more

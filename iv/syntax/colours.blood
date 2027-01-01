@@ -112,17 +112,36 @@ priv fn move_colours(mut colours: Colours, moves: edit.Moves) {
     colours.parts.retain { part => part.start < part.end }
 }
 
-/// What the parts of some lines mean, for each of them: those from `first` up to `end`. Uses what the worker has
-/// told, and guesses where it hasn't.
-pub fn Editor.code_highlights(editor: Editor, window: Window, first: u64, end: u64) -> Vec<Vec<Highlight>> {
+/// What the parts of some lines mean, for each of them. Uses what the worker has told, and guesses where it hasn't.
+/// `lines` are in the order of the text. Closed folds leave gaps between them.
+pub fn Editor.code_highlights(editor: Editor, window: Window, lines: Vec<u64>) -> Vec<Vec<Highlight>> {
     let .Some(index) = editor.index_of(window.buffer) else { return [] }
+    if lines.is_empty() { return [] }
+    if editor.page_in(window.buffer) is .Some(page) {
+        // Nothing folds in the help, so there are no gaps.
+        return highlights_by_line(page, editor.buffers[index].text, lines[0], lines[lines.len() - 1] + 1)
+    }
     let .Some(language) = editor.filetype(window.buffer) else { return [] }
-    let text = editor.buffers[index].text
-    let colours = window.colours
+    let all: Vec<Vec<Highlight>> = []
+    let first: u64 = 0
+    while first < lines.len() {
+        let next = first + 1
+        while next < lines.len() && lines[next] == lines[next - 1] + 1 { next += 1 }
+        let text = editor.buffers[index].text
+        all.append_move(highlights_of_lines(text, window.colours, language, lines[first], lines[next - 1] + 1, next - first == lines.len()))
+        first = next
+    }
+    all
+}
+
+/// For neighbouring lines, from `first` up to `end`.
+priv fn highlights_of_lines(
+    text: edit.Text, colours: Colours, language: str, first: u64, end: u64, is_all: bool,
+) -> Vec<Vec<Highlight>> {
     let start = text.line_start(first)
-    let last = text.line_end(std.num.max(end, 1) - 1)
+    let last = text.line_end(end - 1)
     let is_known = colours.start <= start && std.num.min(last, start + MOST_COLOURED) <= colours.end
-    if !is_known { return quick_highlights(language, text, first, end) }
+    if !is_known { return quick_highlights(language, text, first, end, is_all) }
     let all: Vec<Vec<Highlight>> = []
     // The parts are sorted, so each line goes on where the one before it has stopped.
     let next = first_part_after(colours.parts, start)

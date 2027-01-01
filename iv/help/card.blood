@@ -1,0 +1,132 @@
+/// Cards: a few lines about one thing, in a box over the text. `K` shows the card for what is under the cursor, and
+/// `:describe` the one for a name. `K` again opens the page.
+namespace iv
+
+/// A `card` is about a text, and a second `K` means nothing for it.
+priv const CARD: str = "help card"
+
+priv fn describe_command(mut editor: Editor, arguments: Arguments) {
+    let is_found = if arguments.text.is_empty() { editor.show_help_card() } else { show_card(mut editor, names_meant(arguments.text), arguments.text) }
+    if is_found { return }
+    if arguments.text.is_empty() {
+        editor.show_problem("The help has nothing about what is under the cursor.")
+        return
+    }
+    let guess = did_you_mean(arguments.text, help_entries(editor).map { entry => entry.name.trim_matches(":") })
+    editor.show_problem("The help has nothing called ${arguments.text}.$guess")
+}
+
+/// Shows the card for the option, command, key or function of Lua under the cursor. Answers whether there is one.
+///
+/// Only settings and the help itself are about iv. In other texts, `number` has nothing to do with our option.
+pub fn Editor.show_help_card(mut editor: Editor) -> bool {
+    let buffer = editor.buffers[editor.current()]
+    let head = editor.windows[editor.active].selections.head()
+    if editor.page_in(buffer.id) is .Some(page) {
+        if page.link_at(head) is .Some(link) {
+            let found = help_entries(editor).filter { entry => entry.kind != .Guide && entry.target == link.target }
+            if !found.is_empty() { return show_entries(mut editor, found) }
+        }
+    } else if !is_script_for_iv(buffer) {
+        return false
+    }
+    let line = buffer.text.line_at(head)
+    let start = buffer.text.line_start(line)
+    let content = buffer.text.slice(start, buffer.text.line_end(line))
+    show_card(mut editor, names_at(content, head - start), "")
+}
+
+/// Other people write Lua too, for games or for Neovim. There, a language server knows more than we do.
+priv fn is_script_for_iv(buffer: edit.Buffer) -> bool {
+    (buffer.path ?? "").ends_with(".lua") && buffer.text.to_str().contains("iv.")
+}
+
+/// Shows the first of these names that the help has. `written` is for those that are two things: `ciw` is `c` and `iw`.
+priv fn show_card(mut editor: Editor, names: Vec<str>, written: str) -> bool {
+    let entries = help_entries(editor)
+    for name in names {
+        let found = entries_called(entries, name)
+        if !found.is_empty() { return show_entries(mut editor, found.map { place => entries[place].clone() }) }
+    }
+    for (operator, rest) in move operator_and_rest(written) {
+        let (operators, rests) = (entries_called(entries, operator), entries_called(entries, rest))
+        if operators.is_empty() || rests.is_empty() { continue }
+        return show_entries(mut editor, [entries[operators[0]].clone(), entries[rests[0]].clone()])
+    }
+    false
+}
+
+priv fn show_entries(mut editor: Editor, entries: Vec<HelpEntry>) -> bool {
+    let card = FloatingBox { name: CARD, lines: [], anchor: .Cursor, closes_on_key: true, columns: CARD_COLUMNS, rows: CARD_ROWS }
+    for entry in entries { add_to_card(mut card, editor, entry) }
+    // The last line has to fit, also if the text above it doesn't.
+    let most = (CARD_ROWS - 4).to_i64()
+    if card.lines.len().to_i64() > most {
+        card.lines.truncate(most.to_u64())
+        card.highlights.retain { highlight => highlight.line < most.to_u64() }
+    }
+    card.lines.push("")
+    let footer = "${entries[0].kind.label()} · K opens the page"
+    card.highlights.push(Highlight { line: card.lines.len(), start: 0, end: footer.len(), tone: .Comment })
+    card.lines.push(footer)
+    editor.help.card = entries[0].target.clone()
+    editor.show_box(move card)
+    true
+}
+
+/// The part of the page that is about the entry.
+priv fn add_to_card(mut card: FloatingBox, editor: Editor, entry: HelpEntry) {
+    let columns = CARD_COLUMNS - 4
+    let (path, anchor) = split_target(entry.target)
+    let page = help_page(editor, path, columns) ?? Page {}
+    let (first, end) = lines_of_heading(page, anchor) ?? {
+        // A row of a table has to become a text.
+        page = page_from_markdown("# ${in_code(entry.name)}\n\n${entry.about}", columns)
+        (0, page.lines().len())
+    }
+    if !card.lines.is_empty() { card.lines.push("") }
+    let moved = card.lines.len()
+    let lines = page.lines()
+    end = std.num.min(end, lines.len())
+    while end > first && lines[end - 1].trim().is_empty() { end -= 1 }
+    for line in lines.slice(first, end) { card.lines.push(line.clone()) }
+    for highlight in page.highlights() {
+        if highlight.line >= first && highlight.line < end { card.highlights.push(Highlight { line: highlight.line - first + moved, ..highlight }) }
+    }
+}
+
+/// From the line of a heading up to the next one.
+priv fn lines_of_heading(page: Page, anchor: str) -> Option<(u64, u64)> {
+    let found = page.headings.find_index({ heading => heading.anchor == anchor })?
+    let text = edit.Text.from_str(page.text)
+    let end = if found + 1 < page.headings.len() { text.line_at(page.headings[found + 1].position) } else { text.line_count() }
+    .Some((text.line_at(page.headings[found].position), end))
+}
+
+/// A second `K` opens the page of the card. Answers whether it did.
+priv fn press_on_card(mut editor: Editor, key: vim.Key) -> bool {
+    if key != vim.Key.new("K") || !editor.boxes.any({ box => box.name == CARD }) { return false }
+    close_after_key(mut editor)
+    editor.open_help(editor.help.card.clone())
+    true
+}
+
+/// What the text at a place of a line may be the name of: `iv.opt.wrap`, `wrap`, or `:write` in `iv.cmd("write")`.
+priv fn names_at(line: str, at: u64) -> Vec<str> {
+    let start = std.num.min(at, line.len())
+    while start > 0 && is_in_help_name(line.byte(start - 1)) { start -= 1 }
+    let end = std.num.min(at, line.len())
+    while end < line.len() && is_in_help_name(line.byte(end)) { end += 1 }
+    let name = line[start..end].clone()
+    let word = name.trim_matches(".").clone()
+    if word.is_empty() { return [] }
+    let before = line[0..start]
+    if before.ends_with("cmd(\"") || before.ends_with("cmd('") { return [":${word.trim_matches(":")}"] }
+    // In settings, `opt.wrap` is the same as `iv.opt.wrap` after `local opt = iv.opt`.
+    let parts = word.split(".")
+    let names = names_meant(word)
+    if parts.len() > 1 { names.push(parts[parts.len() - 1].clone()) }
+    names
+}
+
+priv fn is_in_help_name(byte: u8) -> bool { is_word_byte(byte) || ".:<>-".contains(std.text.from_utf8_lossy([byte])) }
