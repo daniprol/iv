@@ -1,0 +1,85 @@
+/// Makes one edit out of two that happen one after the other.
+///
+/// Undo needs this: everything that somebody types before they press Escape is undone as one edit.
+namespace edit
+
+/// The edit that does what `first` and then `second` do. Positions in `second` are those after `first`.
+pub fn Edit.then(move first: Edit, move second: Edit) -> Edit {
+    let walk = Walk { first: move first }
+    for change in move second.changes {
+        walk.go_to(change.start, .Keep)
+        walk.go_to(change.end, .Delete)
+        add(mut walk.joined, Change { start: walk.old, end: walk.old, added: change.added })
+    }
+    walk.go_to(BEHIND_EVERYTHING, .Keep)
+    Edit { changes: move walk.joined }
+}
+
+/// Larger than any text, and small enough that adding to it can't overflow.
+priv const BEHIND_EVERYTHING: u64 = std.u64.MAX / 2
+
+/// A walk through the text between the two edits, from its start to its end.
+priv struct Walk {
+    first: Edit
+    /// The change of `first` that comes next, and how many bytes of what it added are behind us already.
+    index: u64 = 0
+    used: u64 = 0
+    /// Where we are, as a position before `first` and as one after it.
+    old: u64 = 0
+    new: u64 = 0
+    joined: Vec<Change> = []
+}
+
+/// What the second edit does with the text that we walk over.
+@derive(Copy, Eq)
+priv enum Fate { Keep, Delete }
+
+/// Walks to a position after `first`, and writes down what both edits together do on the way.
+priv fn Walk.go_to(mut walk: Walk, new: u64, fate: Fate) {
+    while walk.index < walk.first.changes.len() {
+        let start = walk.first.changes[walk.index].start
+        let end = walk.first.changes[walk.index].end
+        let added = walk.first.changes[walk.index].added.len()
+        if walk.used == 0 {
+            if walk.new + (start - walk.old) >= new { break }
+            walk.pass_unchanged(start - walk.old, fate)
+            add(mut walk.joined, Change { start, end, added: "" })
+            walk.old = end
+        }
+        let size = std.num.min(added - walk.used, new - walk.new)
+        if fate == .Keep {
+            let kept = walk.first.changes[walk.index].added[walk.used..walk.used + size].clone()
+            add(mut walk.joined, Change { start: end, end, added: move kept })
+        }
+        walk.new += size
+        walk.used += size
+        if walk.used < added { return }
+        walk.index += 1
+        walk.used = 0
+    }
+    walk.pass_unchanged(new - walk.new, fate)
+}
+
+/// Walks over text that `first` left alone.
+priv fn Walk.pass_unchanged(mut walk: Walk, size: u64, fate: Fate) {
+    if fate == .Delete { add(mut walk.joined, Change { start: walk.old, end: walk.old + size, added: "" }) }
+    walk.old += size
+    walk.new += size
+}
+
+/// Adds a change at the end of the list. If it touches the last one, the two become one.
+priv fn add(mut joined: Vec<Change>, move change: Change) {
+    if change.start == change.end && change.added.is_empty() { return }
+    let last = joined.len()
+    if last == 0 || joined[last - 1].end < change.start {
+        joined.push(move change)
+        return
+    }
+    joined[last - 1].end = change.end
+    // Deleted text can be very long, so it is copied only if it has to be.
+    if joined[last - 1].added.is_empty() {
+        joined[last - 1].added = move change.added
+    } else {
+        joined[last - 1].added.push(change.added)
+    }
+}

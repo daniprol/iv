@@ -14,6 +14,9 @@ pub fn Selection.end(selection: Selection) -> u64 { std.num.max(selection.anchor
 pub fn Selection.is_cursor(selection: Selection) -> bool { selection.anchor == selection.head }
 
 /// Every cursor of a window. There is always at least one. `main` is the one that the window follows.
+///
+/// They are sorted and don't overlap. Moving them or changing the text can bring two together, so call
+/// `merge` after that.
 @derive(Eq, Show)
 pub struct Selections { pub all: Vec<Selection>, pub main: u64 = 0 }
 
@@ -24,11 +27,43 @@ pub fn Selections.head(selections: Selections) -> u64 { selections.all[selection
 
 /// Takes the selections along after an edit. A cursor at which text was typed ends up after it.
 pub fn Selections.follow(mut selections: Selections, edit: Edit) {
-    for i in 0..selections.all.len() {
-        let Selection { anchor, head } = selections.all[i]
-        selections.all[i] = Selection {
-            anchor: edit.move_position(anchor, .After)
-            head: edit.move_position(head, .After)
+    let moves = edit.moves()
+    for selection in mut selections.all {
+        selection.anchor = moves.position(selection.anchor, .After)
+        selection.head = moves.position(selection.head, .After)
+    }
+}
+
+/// Sorts the selections, and makes one out of those that overlap.
+pub fn Selections.merge(mut selections: Selections) {
+    if selections.all.len() == 1 { return }
+    let main = selections.all[selections.main]
+    selections.all.sort_by_key { selection => selection.start() }
+    let merged: Vec<Selection> = []
+    for selection in selections.all {
+        let last = merged.len()
+        if last > 0 && overlap(merged[last - 1], selection) {
+            merged[last - 1] = join(merged[last - 1], selection)
+        } else {
+            merged.push(selection)
         }
     }
+    // Whatever the main selection has become a part of is the main one now.
+    selections.main = merged.find_index({ selection => overlap(selection, main) }) ?? 0
+    selections.all = move merged
+}
+
+/// Two selections next to each other don't overlap. A cursor at the edge of a selection is a part of it.
+priv fn overlap(a: Selection, b: Selection) -> bool {
+    let start = std.num.max(a.start(), b.start())
+    let end = std.num.min(a.end(), b.end())
+    start < end || start == end && (a.is_cursor() || b.is_cursor())
+}
+
+/// From the start of one to the end of the other, in the direction of the first that has one.
+priv fn join(a: Selection, b: Selection) -> Selection {
+    let start = std.num.min(a.start(), b.start())
+    let end = std.num.max(a.end(), b.end())
+    let Selection { anchor, head } = if a.is_cursor() { b } else { a }
+    if head < anchor { Selection { anchor: end, head: start } } else { Selection { anchor: start, head: end } }
 }
