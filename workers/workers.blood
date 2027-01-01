@@ -23,25 +23,87 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
     from_workers.recv_timeout(milliseconds * 1_000_000).ok()
 }
 
-/// Answers requests, one after the other, until the channel is closed and empty. After each reply it calls
-/// `wake`, so that the main loop looks for it.
+/// Answers requests until the channel is closed and empty. After each reply it calls `wake`, so that the main
+/// loop looks for it.
+///
+/// This thread only hands the work out. One other thread deals with the files of all buffers, in the order of the
+/// requests, so that nothing overtakes a save. Each job gets a thread of its own, since a program may run for a
+/// long time. At the end, we wait for the files, and stop programs that still run.
 pub fn work(to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ())
-    needs { std.sys.Fs } {
-    while true {
-        let request = to_workers.recv() catch { std.sync.ChannelClosed { .. } => return }
-        if answer(request) is .Some(reply) {
-            let _ = from_workers.try_send(reply)
-            wake()
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let for_files = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_files)
+    // A task can only borrow what it uses, and a request is gone before the task is done. So jobs wait here,
+    // and each task takes one.
+    let waiting = std.sync.Channel.unbounded<WaitingJob>()
+    defer std.sync.Channel.release(waiting)
+    let stopped = std.sync.Mutex.new(Stopped {})
+    defer { let _ = std.sync.Mutex.into_inner(move stopped) }
+    scope {
+        let files = fork { work_on_files(for_files, from_workers, wake) }
+        // Blood makes sure that we wait for each task in the end, so we have to keep them.
+        let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        while next_request(to_workers) is .Some(request) {
+            if request is .StartJob { job, work } {
+                let _ = waiting.try_send(WaitingJob { job, work: work.clone() })
+                forget_ended_tasks(mut jobs)
+                jobs.push_linear(fork { do_waiting_job(waiting, stopped, from_workers, wake) })
+            } else if request is .StopJob { job } {
+                stopped.with { mut stopped => { let _ = stopped.jobs.insert(job) } }
+            } else {
+                let _ = for_files.try_send(move request)
+            }
         }
+        std.sync.Channel.close(for_files)
+        std.tasks.Task.join_ok(move files)
+        stopped.with { mut stopped => stopped.everything = true }
+        jobs.drain_with { move job => std.tasks.Task.join_ok(move job) }
     }
 }
 
+priv fn work_on_files(requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ())
+    needs { std.sys.Fs } {
+    while next_request(requests) is .Some(request) {
+        if answer(request) is .Some(answer) { reply(answer, from_workers, wake) }
+    }
+}
+
+/// Does what a request about a buffer asks for.
 priv fn answer(request: iv.Request) -> Option<iv.Reply> needs { std.sys.Fs } {
     match request {
         .ReadFile { buffer, path } => .Some(read_file(buffer, path))
         .WriteFile { buffer, revision, path, text, overwrite } => {
             .Some(write_file(buffer, revision, path, text, overwrite))
         }
-        .Edited { .. } => .None
+        .Edited { .. } | .StartJob { .. } | .StopJob { .. } => .None
+    }
+}
+
+priv struct WaitingJob { job: u64, work: iv.Job }
+
+priv fn do_waiting_job(
+    waiting: std.sync.Channel<WaitingJob>, stopped: std.sync.Mutex<Stopped>,
+    from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Process } {
+    // There is one for each task, so this never waits.
+    let .Ok(WaitingJob { job, work }) = waiting.try_recv() else { return }
+    reply(.JobEnded { job, result: do_job(job, work, stopped) }, from_workers, wake)
+}
+
+/// Waits for a request. Nothing means that the channel is closed and empty.
+priv fn next_request(to_workers: std.sync.Channel<iv.Request>) -> Option<iv.Request> {
+    try { .Some(to_workers.recv()?) } catch { std.sync.ChannelClosed { .. } => .None }
+}
+
+priv fn reply(move reply: iv.Reply, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ()) {
+    let _ = from_workers.try_send(move reply)
+    wake()
+}
+
+/// Lets go of tasks that are done. One that still runs keeps those before it, which costs next to nothing.
+priv fn forget_ended_tasks(mut tasks: Vec<std.tasks.Task<(), std.tasks.NoError>>) needs { std.tasks.Tasks } {
+    while !tasks.is_empty_linear() && tasks.view_linear()[tasks.len_linear() - 1].is_finished() {
+        let .Ok(task) = try tasks.pop_linear() else { return }
+        std.tasks.Task.join_ok(move task)
     }
 }
