@@ -1,58 +1,263 @@
-/// The Lua machine, as the rest of iv sees it: it runs scripts that change the editor.
+/// Scripts, as the rest of iv sees them: an `Engine` runs the settings, and then whatever the editor asks for.
+///
+/// A script that waits for a file, a program or a key is in `waiting`. `run_calls` goes on with it when that is there.
 namespace script
 
-/// Everything that scripts can reach. The machine owns it.
-///
-/// Between two scripts, `editor` is an empty one that nobody uses. See `Engine.lend`.
-priv struct World {
-    editor: iv.Editor
-    /// Lua functions that the editor can call later. A `ScriptCall` has the place in this list.
-    functions: Vec<luna.Pin> = []
+pub struct Engine {
+    priv machine: Machine
+    priv folders: Folders
+    priv waiting: Vec<WaitingScript> = []
+    /// Files that the engine itself reads or writes.
+    priv files: Vec<FileJob> = []
+    /// Jobs of scripts that were forgotten. Nobody wants their results any more.
+    priv forgotten: Vec<u64> = []
+    /// Somebody has typed `:reload`, and wants to know when it's done.
+    priv reloading: bool = false
 }
 
-pub struct Engine { priv vm: luna.Vm<World> }
+@derive(Copy)
+priv struct WaitingScript { script: PausedScript, wait: Wait, role: Role }
 
-pub fn Engine.new() -> Engine {
-    let vm = luna.Vm.new(World { editor: iv.Editor.new() })
-    add_functions(mut vm)
-    Engine { vm: move vm }
+/// Settings are special: the first picture waits for them, and those of the project run after your own.
+@derive(Copy, Eq)
+priv enum Role { Settings, Project, Other }
+
+priv struct FileJob { job: u64, next: Next }
+
+/// What to do with a file when it is there.
+priv enum Next {
+    RunSettings
+    /// For `:source` with the name of a file.
+    RunFile { name: str }
+    /// The project may have settings. Look whether they are trusted.
+    LookAtProject
+    /// The list of trusted files. Runs `source` if it's in there.
+    CheckTrust { source: str }
+    /// The same two files again, for `:trust`.
+    TrustProject
+    AddTrust { source: str }
+    /// The list is saved. This only matters if it went wrong.
+    FinishTrust
 }
 
-/// Runs a script, such as `init.lua`. Answers the message for the user if something went wrong.
-pub fn Engine.run(mut engine: Engine, mut editor: iv.Editor, source: str, name: str) -> Option<str> {
-    lend(mut engine, mut editor)
-    let problem: Option<str> = try { engine.vm.run(source, name)?; .None } catch { error => .Some(engine.vm.explain(error)) }
-    lend(mut engine, mut editor)
-    show_output(mut engine, mut editor)
-    problem
+/// How often scripts may cause each other to run before we stop them, as two commands do that call each other.
+priv const MAX_ROUNDS: u64 = 1000
+
+/// Gets Lua ready, and asks the workers for the settings. `run_calls` runs them when they are there.
+pub fn Engine.start(move folders: Folders, mut editor: iv.Editor) -> Engine {
+    let engine = Engine { machine: new_machine(folders), folders: move folders }
+    editor.script_functions = engine.machine.vm.world.described.clone()
+    read_file(mut engine, mut editor, "${engine.folders.settings}/init.lua", .RunSettings)
+    engine
 }
 
-/// Runs the Lua functions that keymaps and commands have asked for.
+/// Whether settings are still waiting for something, those of the project included.
+pub fn Engine.is_starting(engine: Engine) -> bool {
+    engine.files.any({ file => file.next is .RunSettings | .LookAtProject | .CheckTrust { .. } })
+        || engine.waiting.any({ waiting => waiting.role != .Other })
+}
+
+/// Runs a script from its source. What goes wrong is in `editor.message`.
+pub fn Engine.run(mut engine: Engine, mut editor: iv.Editor, source: str, name: str) {
+    let progress = start_source(mut engine.machine, mut editor, source, name)
+    take_note(mut engine, mut editor, progress, .Other)
+}
+
+/// Runs everything that is due: functions of keymaps and commands, what `iv.on` has asked for, and scripts that
+/// have waited long enough.
 pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
-    for call in move std.mem.take(mut editor.script_calls) {
-        lend(mut engine, mut editor)
-        let problem = run_call(mut engine, call)
-        lend(mut engine, mut editor)
-        show_output(mut engine, mut editor)
-        if problem is .Some(message) { editor.message = message.clone() }
+    for _ in 0..MAX_ROUNDS {
+        let calls = std.mem.take(mut editor.script_calls)
+        let events = std.mem.take(mut editor.script_events)
+        let jobs = take_jobs(mut engine, mut editor)
+        let key = editor.key_for_script.take()
+        let has_motion = is_motion_over(engine, editor)
+        if calls.is_empty() && events.is_empty() && jobs.is_empty() && key is .None && !has_motion { return finish_reload(mut engine, mut editor) }
+        for call in calls { do_call(mut engine, mut editor, call) }
+        for event in events {
+            for function in handlers_of(engine.machine, event) { call_function(mut engine, mut editor, function, .Event { event: event.clone() }) }
+        }
+        for ended in jobs { finish_job(mut engine, mut editor, ended) }
+        if key is .Some(pressed) { finish_waiting(mut engine, mut editor, .Key, .Key { key: pressed.clone() }) }
+        if has_motion {
+            let all = std.mem.take(mut editor.vim.picked)
+            finish_waiting(mut engine, mut editor, .Motion, .Picked { all })
+        }
+    }
+    editor.script_calls.clear()
+    editor.script_events.clear()
+    tell(mut editor, "Scripts kept calling each other, so iv stopped them.")
+}
+
+/// Cleans up, so that scripts don't have to stop for it later. Call this when there is nothing else to do.
+pub fn Engine.rest(mut engine: Engine) { tidy(mut engine.machine) }
+
+priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) {
+    match call {
+        .Function { function, argument } => call_function(mut engine, mut editor, function, .Text { text: argument.clone() })
+        .Run { source, name } => engine.run(mut editor, source, engine.folders.short_path(name))
+        .RunFile { path } => {
+            read_file(mut engine, mut editor, engine.folders.whole_path(path), .RunFile { name: engine.folders.short_path(path) })
+        }
+        .Reload => reload(mut engine, mut editor)
+        .Trust => read_file(mut engine, mut editor, PROJECT_FILE, .TrustProject)
     }
 }
 
-priv fn run_call(mut engine: Engine, call: iv.ScriptCall) -> Option<str> {
-    if call.function >= engine.vm.world.functions.len() { return .Some("This Lua function is gone.") }
-    let function = engine.vm.pinned(engine.vm.world.functions[call.function])
-    try {
-        let _: () = engine.vm.call_value(function, call.argument.clone())?
-        .None
-    } catch { error => .Some(engine.vm.explain(error)) }
+/// Starts again with a new machine, so that nothing is left of the old settings.
+priv fn reload(mut engine: Engine, mut editor: iv.Editor) {
+    let forgotten = std.mem.take(mut engine.forgotten)
+    for waiting in engine.waiting {
+        if waiting.wait is .Job { job } {
+            editor.stop_job(job)
+            forgotten.push(job)
+        }
+    }
+    for file in engine.files { forgotten.push(file.job) }
+    editor.forget_scripts()
+    engine = Engine.start(engine.folders.clone(), mut editor)
+    engine.forgotten = move forgotten
+    engine.reloading = true
 }
 
-/// Exchanges the editor with the one in the machine. Scripts change what the machine owns, so the editor
-/// moves in before a script runs, and out again after it. The texts themselves stay where they are.
-priv fn lend(mut engine: Engine, mut editor: iv.Editor) { std.mem.swap(mut engine.vm.world.editor, mut editor) }
+priv fn finish_reload(mut engine: Engine, mut editor: iv.Editor) {
+    if !engine.reloading || engine.is_starting() { return }
+    engine.reloading = false
+    if editor.message.is_empty() { editor.message = "Your settings ran again." }
+}
 
-/// What a script prints is shown in the last line.
-priv fn show_output(mut engine: Engine, mut editor: iv.Editor) {
-    let output = engine.vm.take_output()
-    if !output.is_empty() { editor.message = output.trim() }
+priv fn call_function(mut engine: Engine, mut editor: iv.Editor, function: u64, given: Given) {
+    let progress = start_function(mut engine.machine, mut editor, function, given)
+    take_note(mut engine, mut editor, progress, .Other)
+}
+
+/// Remembers a script that waits, and says what went wrong with one that failed.
+priv fn take_note(mut engine: Engine, mut editor: iv.Editor, progress: Progress, role: Role) {
+    match progress {
+        .Waiting { script, wait } => {
+            engine.waiting.push(WaitingScript { script, wait, role })
+            return
+        }
+        .Done => {}
+        .Failed { message } => tell(mut editor, message)
+    }
+    if role == .Settings { look_at_project(mut engine, mut editor) }
+}
+
+priv fn look_at_project(mut engine: Engine, mut editor: iv.Editor) {
+    read_file(mut engine, mut editor, PROJECT_FILE, .LookAtProject)
+}
+
+/// Goes on with the script that has waited longest for this.
+priv fn finish_waiting(mut engine: Engine, mut editor: iv.Editor, wait: Wait, given: Given) {
+    let .Some(waiting) = engine.waiting.find({ waiting => waiting.wait == wait }) else { return }
+    let WaitingScript { script, role, .. } = waiting
+    engine.waiting.retain { other => other.script != script }
+    let progress = go_on(mut engine.machine, mut editor, script, given)
+    take_note(mut engine, mut editor, progress, role)
+    // Another script may wait for a key too.
+    if engine.waiting.any({ waiting => waiting.wait is .Key }) { editor.key_wanted = true }
+}
+
+/// Whether a script waits for a motion, and it is there, or somebody has pressed something else.
+priv fn is_motion_over(engine: Engine, editor: iv.Editor) -> bool {
+    engine.waiting.any({ waiting => waiting.wait is .Motion }) && editor.vim.mode != .OperatorPending
+}
+
+// ---- Jobs ----
+
+/// Takes the results that are for us, and leaves those of others.
+priv fn take_jobs(mut engine: Engine, mut editor: iv.Editor) -> Vec<iv.EndedJob> {
+    let ours: Vec<iv.EndedJob> = []
+    for ended in move std.mem.take(mut editor.ended_jobs) {
+        if engine.forgotten.contains(ended.job) {
+            engine.forgotten.retain { job => job != ended.job }
+        } else if is_ours(engine, ended.job) {
+            ours.push(ended)
+        } else {
+            editor.ended_jobs.push(ended)
+        }
+    }
+    ours
+}
+
+priv fn is_ours(engine: Engine, job: u64) -> bool {
+    engine.waiting.any({ waiting => waiting.wait == .Job { job } }) || engine.files.any({ file => file.job == job })
+}
+
+priv fn finish_job(mut engine: Engine, mut editor: iv.Editor, ended: iv.EndedJob) {
+    if engine.files.find({ file => file.job == ended.job }) is .Some(file) {
+        engine.files.retain { other => other.job != ended.job }
+        finish_file(mut engine, mut editor, file.next, ended.result)
+    } else {
+        finish_waiting(mut engine, mut editor, .Job { job: ended.job }, .JobResult { result: ended.result.clone() })
+    }
+}
+
+priv fn read_file(mut engine: Engine, mut editor: iv.Editor, path: str, move next: Next) {
+    let job = editor.start_job(.ReadText { path: path.clone() })
+    engine.files.push(FileJob { job, next })
+}
+
+/// A file for the engine itself was read or written.
+priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, result: iv.JobResult) {
+    let text = if result is .Text { text } { text.clone() } else { "" }
+    // Nobody has to have settings. Everything else that goes wrong is worth a message.
+    let is_missing = result is .Missing { .. }
+    match result {
+        .Failed { problem } => tell(mut editor, problem)
+        .Missing { problem } => if !may_be_missing(next) { tell(mut editor, problem) }
+        .Text { .. } | .Written | .Ran { .. } => {}
+    }
+    let is_there = result is .Text { .. }
+    match next {
+        .RunSettings => {
+            if !is_there { return look_at_project(mut engine, mut editor) }
+            let name = engine.folders.short_path("${engine.folders.settings}/init.lua")
+            let progress = start_source(mut engine.machine, mut editor, text, name)
+            take_note(mut engine, mut editor, progress, .Settings)
+        }
+        .RunFile { name } => if is_there { engine.run(mut editor, text, name) }
+        .LookAtProject => if is_there { read_list(mut engine, mut editor, .CheckTrust { source: text }) }
+        .CheckTrust { source } => {
+            if is_trusted(text, engine.folders.project, source) {
+                let progress = start_source(mut engine.machine, mut editor, source, PROJECT_FILE)
+                take_note(mut engine, mut editor, progress, .Project)
+            } else {
+                tell(mut editor, "This folder has settings for iv in $PROJECT_FILE. Read them with :e $PROJECT_FILE, and allow them with :trust")
+            }
+        }
+        .TrustProject => if is_there { read_list(mut engine, mut editor, .AddTrust { source: text }) }
+        .AddTrust { source } => {
+            // If we couldn't read the list, writing it would lose what is in there.
+            if (is_there || is_missing) && list_path(engine.folders) is .Some(path) {
+                let list = add_trust(text, engine.folders.project, source)
+                let job = editor.start_job(.WriteText { path, text: list })
+                engine.files.push(FileJob { job, next: .FinishTrust })
+            }
+            engine.run(mut editor, source, PROJECT_FILE)
+        }
+        .FinishTrust => {}
+    }
+}
+
+priv fn may_be_missing(next: Next) -> bool {
+    match next {
+        .RunSettings | .LookAtProject | .CheckTrust { .. } | .AddTrust { .. } => true
+        .RunFile { .. } | .TrustProject | .FinishTrust => false
+    }
+}
+
+/// Reads the list of trusted files. Without a folder for it, nothing is trusted.
+priv fn read_list(mut engine: Engine, mut editor: iv.Editor, move next: Next) {
+    if list_path(engine.folders) is .Some(path) {
+        read_file(mut engine, mut editor, path, next)
+    } else {
+        finish_file(mut engine, mut editor, next, .Missing { problem: "" })
+    }
+}
+
+/// Shows a message, and keeps one that is there already.
+priv fn tell(mut editor: iv.Editor, message: str) {
+    editor.message = if editor.message.is_empty() { message.clone() } else { "${editor.message} | $message" }
 }

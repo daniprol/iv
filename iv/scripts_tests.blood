@@ -1,0 +1,79 @@
+namespace iv
+
+test "a script hears what happens to a file, and an edit only once" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("a.txt")
+        editor.receive(.FileMissing { buffer: 2 })
+        editor.insert("x")
+        editor.announce()
+        editor.run("w")
+        editor.receive(.FileWritten { buffer: 2, revision: 1, path: "a.txt", format: edit.FileFormat {} })
+        editor.announce()
+        assert editor.script_events.map { event => event.name.clone() } == ["open", "edit", "save"]
+        assert editor.script_events.all { event => event.buffer == 2 }
+        editor.script_events.clear()
+        // What scripts change then goes to plugins and workers, and not to scripts again.
+        editor.insert("y")
+        editor.announce_scripts()
+        editor.announce()
+        assert editor.script_events.is_empty()
+    }
+}
+
+test "a file that is read is opened once" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("a.txt")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("abc") })
+        editor.announce()
+        assert editor.script_events == [ScriptEvent { name: "open", buffer: 2 }]
+    }
+}
+
+test "a script that waits for a key gets it before keymaps and Vim" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("abc")
+        editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys("l"), target: .Command { line: "quit" } })
+        editor.key_wanted = true
+        editor.handle(.Key { key: vim.Key.new("l") })
+        assert editor.key_for_script == .Some(vim.Key.new("l"))
+        assert editor.quitting == .No && editor.windows[0].selections.head() == 0
+        editor.handle(.Key { key: vim.Key.new("l") })
+        assert editor.quitting == .Now
+    }
+}
+
+test "a keymap to other keys gives them to Vim" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("abc")
+        editor.keymaps.set(Keymap { mode: .Insert, keys: vim.keys("jj"), target: .Keys { keys: vim.keys("<Esc>") } })
+        for key in move vim.keys("ixjj") { editor.handle(.Key { key }) }
+        assert editor.vim.mode == .Normal
+        assert editor.buffers[0].text.to_str() == "xabc"
+    }
+}
+
+test "forgetting scripts removes what they have set, and nothing else" {
+    let editor = Editor.new()
+    let line = ScriptLine { file: "init.lua", line: 3 }
+    assert editor.set_option("tabstop", .Number { number: 4 }, .Some(line.clone())) is .None
+    assert editor.option_lines.lookup("tabstop") == .Some(line.clone())
+    assert editor.set_option("tabstop", .Number { number: 0 }, .Some(ScriptLine { file: "init.lua", line: 4 })) is .Some(_)
+    assert editor.option_lines.lookup("tabstop") == .Some(line.clone())
+    editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys("x"), target: .Script { function: 0 }, set_at: .Some(line.clone()) })
+    editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys("y"), target: .Command { line: "quit" } })
+    editor.forget_scripts()
+    assert editor.options.tabstop == 8 && editor.option_lines.len() == 0
+    assert editor.keymaps.all.len() == 1 && editor.keymaps.all[0].keys == vim.keys("y")
+}
+
+test ":source runs the text of the window, or a file" {
+    let editor = Editor.new("print(1)")
+    editor.run("source")
+    editor.run("source plugins.lua")
+    assert editor.script_calls == [
+        .Run { source: "print(1)", name: "this text" }
+        .RunFile { path: "plugins.lua" }
+    ]
+}

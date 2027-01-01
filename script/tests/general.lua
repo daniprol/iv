@@ -1,0 +1,56 @@
+-- Options, commands, keymaps, files and programs. What needs a key or a second script is in script_tests.blood.
+
+test("iv.opt reads and sets options", function()
+  iv.opt.tabstop = 3
+  equal(iv.opt.tabstop, 3)
+  iv.opt.tabstop = 8
+  fails("There is no option tabstpo", function() iv.opt.tabstpo = 3 end)
+  fails("There is no option tabstpo", function() return iv.opt.tabstpo end)
+end)
+
+test("iv.command refuses names that you can't type", function()
+  iv.command("Fine", function() end, { desc = "Does nothing." })
+  iv.command("Fine", function() end)
+  fails("only letters", function() iv.command("not fine", function() end) end)
+  fails("function expected", function() iv.command("Broken", "write") end)
+end)
+
+test("keymaps can be set and removed", function()
+  iv.keymap.set_leader(",")
+  iv.keymap.set({ "n", "v" }, "<leader>x", function() end)
+  iv.keymap.remove("n", ",x")
+  fails("there is no keymap", function() iv.keymap.remove("n", ",x") end)
+  iv.keymap.remove("v", "<leader>x")
+end)
+
+test("iv.fs writes and reads files", function()
+  equal(iv.fs.write("~/new.txt", "hello"), true)
+  equal(iv.fs.read("/home/ada/new.txt"), "hello")
+  local text, problem = iv.fs.read("/missing")
+  equal(text, nil)
+  equal(problem, "Can't read /missing: no such file.")
+end)
+
+test("iv.run answers what a program wrote", function()
+  local result = iv.run({ "echo", "a", "b" }, { input = "in", time_limit = 50 })
+  equal(result.code, 3)
+  equal(result.output, "echo a b<in>")
+  equal(result.error_output, "oh")
+end)
+
+test("waiting works inside pcall", function()
+  equal(select(2, pcall(iv.fs.read, "/home/ada/new.txt")), "hello")
+end)
+
+test("iv.on refuses events that don't exist", function()
+  iv.on({ "open", "edit" }, function() end)
+  fails("there is no event", function() iv.on("opne", function() end) end)
+end)
+
+test("iv.cmd runs a command, and iv.key waits only when it is called", function()
+  show("")
+  iv.cmd("split")
+  iv.cmd("only")
+  equal(#iv.api.windows(), 1)
+  equal(type(iv.key), "function")
+end)

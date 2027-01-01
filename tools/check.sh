@@ -22,6 +22,7 @@ if grep -l 'name: "luna"' $manifests | grep -v '^script/'; then fail "Only scrip
 # shellcheck disable=SC2086
 if grep -l 'c_sources' $manifests | grep -v '^parser/'; then fail "Only parser may have C code."; fi
 if blood map --sig 'script.*' | grep 'pub .*luna\.'; then fail "Nobody outside script may see a type of luna."; fi
+if git grep --untracked -n 'luna\.' -- 'script/*.blood' ':!script/lua' ':!script/package.blood'; then fail "Only script/lua may use luna."; fi
 if git grep --untracked -n 'std\.Unsafe' -- '*.blood' ':!.claude'; then fail "No std.Unsafe."; fi
 
 echo "== the window"

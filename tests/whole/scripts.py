@@ -1,0 +1,109 @@
+"""Settings and plugins in Lua, in the running program."""
+
+import shutil
+from pathlib import Path
+
+from session import Session
+
+PLUGINS = Path(__file__).parents[2] / "docs/lua/plugins"
+
+
+def write_settings(folder, source):
+    (folder / "iv").mkdir(exist_ok=True)
+    (folder / "iv/init.lua").write_text(source)
+
+
+def test_broken_settings_still_give_an_editor(iv, folder):
+    """Also if they never end. The message names the file and the line."""
+    for source, problem in [
+        ("iv.opt.number = true\niv.opt.nmuber = true", "~/iv/init.lua:2: There is no option nmuber."),
+        ("iv.opt.number = true\nlocal = 3", "~/iv/init.lua:2:"),
+        ("iv.opt.number = true\nwhile true do end", "endless loop"),
+    ]:
+        write_settings(folder, source)
+        session = Session(iv, [], folder)
+        session.wait_for(problem)
+        session.type("ihello")
+        session.wait_for("hello")
+        session.type("\x1b:q!\r")
+        assert session.exit_code() == 0
+
+
+def test_runs_the_settings_of_a_project_only_after_trust(iv, folder):
+    """And asks again when they have changed."""
+    project = folder / ".iv.lua"
+    project.write_text('iv.opt.number = true print("from the project")')
+    session = Session(iv, [], folder)
+    session.wait_for("This folder has settings")
+    assert "from the project" not in session.screen.text()
+    session.type(":trust\r")
+    session.wait_for("from the project")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+    session = Session(iv, [], folder)
+    session.wait_for("from the project")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+    project.write_text('print("something new")')
+    session = Session(iv, [], folder)
+    session.wait_for("This folder has settings")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
+def test_runs_settings_again(iv, folder):
+    """`:reload` forgets what isn't there any more."""
+    write_settings(folder, 'iv.keymap.set("n", "x", function() print("old") end)')
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type("x")
+    session.wait_for("old")
+    write_settings(folder, 'iv.keymap.set("n", "s", function() print("new") end)')
+    session.type(":reload\r")
+    session.wait_for("Your settings ran again.")
+    session.type("x")
+    session.type("s")
+    session.wait_for("new")
+    assert "old" not in session.screen.text()
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
+def test_plugins_change_a_file(iv, folder):
+    """The three plugins together, from their own files."""
+    write_settings(folder, 'require("surround") require("comment") require("autopairs")')
+    shutil.copytree(PLUGINS, folder / "iv/lua")
+    file = folder / "a.js"
+    file.write_text("one\ntwo\n")
+    session = Session(iv, [str(file)], folder)
+    session.wait_for("one")
+    session.type('yss"')
+    session.wait_for('"one"')
+    session.type("jgcc")
+    session.wait_for("// two")
+    session.type("Acall(1")
+    session.wait_for("call(1)")
+    session.type("\x1b:wq\r")
+    assert session.exit_code() == 0
+    assert file.read_text() == '"one"\n// twocall(1)\n'
+
+
+def test_a_script_waits_for_a_program(iv, folder):
+    write_settings(folder, """
+        iv.command("who", function()
+          local result = iv.run({ "sh", "-c", "sleep 0.2; printf done" })
+          print("it is " .. result.output)
+        end)
+    """)
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type(":who\r")
+    # The editor goes on in the meantime.
+    session.type("ihello")
+    session.wait_for("hello")
+    assert "it is done" not in session.screen.text()
+    session.wait_for("it is done")
+    session.type("\x1b:q!\r")
+    assert session.exit_code() == 0

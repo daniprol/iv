@@ -128,5 +128,7 @@ All of these are from Blood 0.0.30.
 | Hear of a new size of a `ui.Window` | There is no event: `poll_window` has used the size already | Compare `scene.vp()` before and after. `window/wait.blood` does |
 | Call a method `copy` | `not_built_yet: ownership` | Say what it does: `send_copied` |
 | Cut a `str` inside a character, `text[0..n]` | The program stops there | Look for the boundary first, or work with `[u8]` |
+| Take one item out of a list with `list.remove(i)` | It fails with `NotFound`, so the caller has to deal with that | `find` it, and then `retain` the others |
+| Go through what a function answers, `for key in vim.keys(..)`, and keep the items | `moved_read_param` | `for key in move vim.keys(..)` |
 
 Found another one? Add a line.

@@ -1,41 +1,286 @@
 namespace script
 
-test "settings are a Lua script" {
-    let engine = Engine.new()
-    let editor = iv.Editor.new("still here")
-    assert engine.run(mut editor, "iv.opt.number = true\niv.opt.tabstop = iv.opt.tabstop / 2", "init.lua") is .None
-    assert editor.options.number && editor.options.tabstop == 4
-    assert editor.buffers[0].text.to_str() == "still here"
+/// An editor with scripts. Instead of workers, `answer` does what they ask for, with the files in `files`.
+priv struct Session { engine: Engine, editor: iv.Editor, files: Map<str, str> }
+
+priv const INIT: str = "/home/ada/.config/iv/init.lua"
+
+priv fn open(text: str, files: Vec<(str, str)>) -> Session {
+    let editor = iv.Editor.new(text)
+    let folders = Folders {
+        settings: "/home/ada/.config/iv", state: .Some("/state"), home: .Some("/home/ada"), project: "/project"
+    }
+    let engine = Engine.start(folders, mut editor)
+    let all: Map<str, str> = Map.new()
+    for file in files { all.insert(file.0.clone(), file.1.clone()) }
+    let session = Session { engine, editor, files: move all }
+    settle(mut session)
+    session
+}
+
+/// An editor in which `init.lua` has run.
+priv fn start_with(text: str, settings: str) -> Session { open(text, [(INIT, settings.clone())]) }
+
+/// Goes on until nobody waits for a file or a program any more.
+priv fn settle(mut session: Session) {
+    while true {
+        session.engine.run_calls(mut session.editor)
+        let requests = std.mem.take(mut session.editor.requests)
+        if requests.is_empty() { return }
+        for request in requests {
+            if request is .StartJob { job, work } {
+                let result = answer_job(mut session, work)
+                session.editor.ended_jobs.push(iv.EndedJob { job, result })
+            }
+        }
+    }
+}
+
+priv fn answer_job(mut session: Session, work: iv.Job) -> iv.JobResult {
+    match work {
+        .Run { program } => .Ran { exit_code: 3, output: "${program.name} ${std.text.join(program.arguments, " ")}<${program.input}>", error_output: "oh" }
+        .ReadText { path } => {
+            if session.files.lookup(path) is .Some(text) { .Text { text } } else { .Missing { problem: "Can't read $path: no such file." } }
+        }
+        .WriteText { path, text } => {
+            session.files.insert(path.clone(), text.clone())
+            .Written
+        }
+    }
+}
+
+priv fn type_keys(mut session: Session, written: str) {
+    provide { iv.Plugins.Last } {
+        for key in move vim.keys(written) {
+            session.editor.handle(.Key { key })
+            settle(mut session)
+        }
+        session.editor.announce()
+        settle(mut session)
+    }
+}
+
+priv fn text_of(session: Session) -> str { session.editor.buffers[session.editor.current()].text.to_str() }
+
+// ---- Settings ----
+
+test "settings are a Lua script, and iv remembers which line set what" {
+    let session = start_with("still here", "iv.opt.number = true\niv.opt.tabstop = iv.opt.tabstop / 2")
+    assert session.editor.message == ""
+    assert session.editor.options.number && session.editor.options.tabstop == 4
+    let line = iv.ScriptLine { file: "~/.config/iv/init.lua", line: 2 }
+    assert session.editor.option_lines.lookup("tabstop") == .Some(line)
+    assert text_of(session) == "still here"
+}
+
+test "without settings, nothing is wrong" {
+    let session = open("text", [])
+    assert session.editor.message == "" && !session.engine.is_starting()
 }
 
 test "a mistake in Lua says where, and the editor comes back" {
-    let engine = Engine.new()
-    let editor = iv.Editor.new("still here")
     let cases = [
         "local x = 1\nx.y.z = 2"
         "\niv.opt.tabstop = 0"
         "\niv.opt.nothing = 0"
         "\niv.opt.number = 'yes'"
-        "\niv.keymap.set('n', 'x', 'write')"
+        "\niv.opt.number = {}"
+        "\niv.keymap.set('n', 'x', 7)"
         "\niv.keymap.set('hello', 'x', function() end)"
+        "\niv.keymap.set('n', '', function() end)"
+        "\niv.keymap.remove('n', 'x')"
+        "\niv.command('write', function() end)"
+        "\niv.command('two words', function() end)"
+        "\niv.on('nothing', function() end)"
+        "\niv.run({})"
+        "\niv.api.buffer():line_start(0)"
+        "\niv.api.buffer():replace(3, 2, '')"
+        "\niv.api.buffer():text(0, 99)"
+        "\niv.api.buffer():text(-1)"
+        "\niv.api.buffer():change({ { 0, 5, 'a' }, { 3, 6, 'b' } })"
+        "\niv.api.buffer():text(12)"
+        "\niv.api.window():set_selections({})"
+        "\niv.api.window().cursor(7)"
+        "\nrequire('nothing')"
+        "\nsyntax error"
+        "\nerror('mine')"
     ]
     for source in cases {
-        let assert .Some(message) = engine.run(mut editor, source, "init.lua")
-        assert (source.clone(), message.starts_with("init.lua:2:")) == (source.clone(), true)
-        assert editor.buffers[0].text.to_str() == "still here"
+        // Byte 12 is in the middle of the é.
+        let session = start_with("still here é", source)
+        let message = session.editor.message
+        assert (source.clone(), message.clone(), message.starts_with("~/.config/iv/init.lua:2:")) == (source.clone(), message.clone(), true)
+        assert text_of(session) == "still here é"
     }
 }
 
+test "an endless loop stops with a message, and scripts still work" {
+    let session = start_with("", "iv.opt.number = true\nwhile true do end")
+    // luna names the line before the loop.
+    assert session.editor.message.starts_with("~/.config/iv/init.lua:1: this script ran for too long")
+    assert session.editor.options.number
+    session.engine.run(mut session.editor, "iv.opt.number = false", "more")
+    assert !session.editor.options.number
+}
+
+test "scripts that cause each other forever are stopped" {
+    let session = start_with("", "iv.command('again', function() iv.cmd('again') end)")
+    session.editor.run("again")
+    settle(mut session)
+    assert session.editor.message.starts_with("Scripts kept calling each other")
+}
+
+// ---- Keymaps and commands ----
+
 test "a key runs a Lua function" {
-    provide { iv.Plugins.Last } {
-        let engine = Engine.new()
-        let editor = iv.Editor.new()
-        let source = "iv.keymap.set('n', '<C-q>', function() print('bye') iv.cmd('quit') end, { desc = 'Quit' })"
-        assert engine.run(mut editor, source, "init.lua") is .None
-        editor.handle(.Key { key: vim.Key { name: "q", ctrl: true } })
-        engine.run_calls(mut editor)
-        assert editor.quitting == .Now
-        assert editor.message == "bye"
-        assert editor.keymaps.all[0].description == "Quit"
+    let session = start_with("", "iv.keymap.set('n', '<C-q>', function() print('bye') iv.cmd('quit') end, { desc = 'Quit' })")
+    type_keys(mut session, "<C-q>")
+    assert session.editor.quitting != .No
+    assert session.editor.message == "bye"
+    let keymap = session.editor.keymaps.all[0]
+    assert keymap.description == "Quit" && keymap.set_at is .Some(iv.ScriptLine { line: 1, .. })
+}
+
+test "a keymap can be a command, or other keys" {
+    let session = start_with("abc", "iv.keymap.set('n', '<leader>q', ':quit<CR>') iv.keymap.set({ 'n', 'i' }, 'jj', '<Esc>l')")
+    type_keys(mut session, "ijj")
+    assert session.editor.vim.mode == .Normal && session.editor.windows[0].selections.head() == 1
+    type_keys(mut session, "<Space>q")
+    assert session.editor.quitting == .Now
+}
+
+test "a command gets what stands after its name" {
+    let session = start_with("", "iv.command('Hello', function(name) print('Hello ' .. name) end, { desc = 'Greets.' })")
+    session.editor.run("Hello Ada")
+    settle(mut session)
+    assert session.editor.message == "Hello Ada"
+    assert session.editor.script_commands[0].description == "Greets."
+}
+
+// ---- Waiting ----
+
+test "a script that waits for a key doesn't hold anything up" {
+    let session = start_with("abc", "iv.keymap.set('n', 's', function() print('got ' .. iv.key() .. iv.key()) end)")
+    type_keys(mut session, "sl")
+    assert session.editor.key_wanted && session.editor.windows[0].selections.head() == 0
+    type_keys(mut session, "<Esc>")
+    assert session.editor.message == "got l<Esc>"
+    type_keys(mut session, "l")
+    assert session.editor.windows[0].selections.head() == 1
+}
+
+test "settings can wait for files, and other scripts run in the meantime" {
+    let session = start_with("", "iv.on('open', function() print('opened') end) local t = iv.fs.read('/a') print(t)")
+    session.files.insert("/a", "the text")
+    session.editor.script_calls.push(.Reload)
+    session.engine.run_calls(mut session.editor)
+    assert session.engine.is_starting()
+    settle(mut session)
+    assert !session.engine.is_starting()
+    assert session.editor.message == "the text"
+}
+
+test "waiting where that can't work says so" {
+    let cases = [
+        "table.sort({ 2, 1 }, function() iv.fs.read('/a') end)"
+        "coroutine.wrap(function() iv.fs.read('/a') end)()"
+        "coroutine.yield()"
+    ]
+    for source in cases {
+        let session = start_with("", source)
+        assert session.editor.message != ""
+        assert !session.engine.is_starting()
+    }
+}
+
+// ---- Modules ----
+
+test "require loads a module once, also one that requires others or waits itself" {
+    let session = open("", [
+        (INIT, "print(require('one').name .. require('one').name .. count)")
+        ("/home/ada/.config/iv/lua/one.lua", "count = (count or 0) + 1 return { name = require('two.three') }")
+        ("/home/ada/.config/iv/lua/two/three/init.lua", "return iv.fs.read('~/name.txt')")
+        ("/home/ada/name.txt", "ada")
+    ])
+    assert session.editor.message == "adaada1"
+}
+
+test "a mistake in a module says where it is" {
+    let session = open("", [(INIT, "require('one')"), ("/home/ada/.config/iv/lua/one.lua", "\nlocal x = nil + 1")])
+    assert session.editor.message.starts_with("~/.config/iv/lua/one.lua:2:")
+}
+
+test "modules that wait for each other are a mistake, and not an endless loop" {
+    let session = open("", [
+        (INIT, "require('a')")
+        ("/home/ada/.config/iv/lua/a.lua", "require('b')")
+        ("/home/ada/.config/iv/lua/b.lua", "require('a')")
+    ])
+    assert session.editor.message.contains("wait for each other")
+}
+
+// ---- :source, :reload, and settings of a project ----
+
+test ":source runs a file, or the text of the window" {
+    let session = open("iv.opt.number = true", [("/a.lua", "iv.opt.tabstop = 3")])
+    session.editor.run("source")
+    session.editor.run("source /a.lua")
+    settle(mut session)
+    assert session.editor.options.number && session.editor.options.tabstop == 3
+    session.editor.run("source /b.lua")
+    settle(mut session)
+    assert session.editor.message == "Can't read /b.lua: no such file."
+}
+
+test ":reload forgets what the old settings did" {
+    let session = start_with("", "iv.opt.number = true iv.keymap.set('n', 'x', function() end) iv.on('open', function() end)")
+    session.files.insert(INIT.clone(), "iv.opt.tabstop = 3")
+    session.editor.run("reload")
+    settle(mut session)
+    assert !session.editor.options.number && session.editor.options.tabstop == 3
+    assert session.editor.keymaps.all.is_empty()
+    assert session.editor.message == "Your settings ran again."
+}
+
+test "a script that waited when the settings were reloaded never goes on" {
+    let session = open("", [(INIT, ""), ("/a", "old")])
+    session.engine.run(mut session.editor, "print(iv.fs.read('/a'))", "waits")
+    session.editor.run("reload")
+    settle(mut session)
+    assert session.editor.message == "Your settings ran again." && session.editor.ended_jobs.is_empty()
+}
+
+test "settings of a project only run when they are trusted, and again only if they didn't change" {
+    let files: Vec<(str, str)> = [(INIT, "iv.opt.tabstop = 2"), (".iv.lua", "iv.opt.tabstop = 5")]
+    let session = open("", files)
+    assert session.editor.options.tabstop == 2
+    assert session.editor.message.contains(":trust")
+    session.editor.run("trust")
+    settle(mut session)
+    assert session.editor.options.tabstop == 5
+    let list = session.files.lookup("/state/trusted") ?? ""
+    let again = open("", [(INIT, ""), (".iv.lua", "iv.opt.tabstop = 5"), ("/state/trusted", list.clone())])
+    assert again.editor.options.tabstop == 5 && again.editor.message == ""
+    let changed = open("", [(INIT, ""), (".iv.lua", "iv.opt.tabstop = 6"), ("/state/trusted", list.clone())])
+    assert changed.editor.options.tabstop == 8 && changed.editor.message.contains(":trust")
+}
+
+test "trusting a changed file replaces the old line, and keeps those of other projects" {
+    let list = add_trust(add_trust("", "/project", "old"), "/other", "theirs")
+    let new = add_trust(list, "/project", "new")
+    assert is_trusted(new, "/project", "new") && is_trusted(new, "/other", "theirs")
+    assert !is_trusted(new, "/project", "old") && !is_trusted(new, "/other", "new")
+}
+
+test "a script can wait for a motion, or take what is selected" {
+    let settings = "
+        iv.keymap.set({ 'n', 'v' }, 'gs', function()
+            local ranges, shape = iv.motion()
+            print(ranges and ranges[1][1] .. '-' .. ranges[1][2] .. ' ' .. shape or 'nothing')
+        end)"
+    for (keys, expected) in [("gsw", "0-4 characters"), ("gs2j", "0-11 lines"), ("vegs", "0-3 characters"), ("gs<Esc>", "nothing"), ("Vgs", "0-8 lines")] {
+        let session = start_with("one two\na\nb", settings)
+        type_keys(mut session, keys)
+        assert (keys.clone(), session.editor.message.clone()) == (keys.clone(), expected.clone())
     }
 }
