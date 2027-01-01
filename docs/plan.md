@@ -104,6 +104,8 @@ in "later" for normal, insert and visual mode except what needs another workstre
 
 ### C. Terminal — owns `view/`, `term/`
 
+How everything looks, also what H, J and N will add, is in [interface.md](interface.md).
+
 Rows: tabs, wrapping, wide characters, control characters, horizontal scrolling, cursor line, selections, `scrolloff`. Splits, status line, command line,
 messages. Mouse, paste, clipboard, cursor shapes, resizing, `Ctrl-Z`.
 
