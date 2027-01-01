@@ -1,4 +1,4 @@
-<!-- search: syntax, highlighting, highlight, treesitter, tree-sitter, parser, language, filetype, ft, colorscheme, set ft -->
+<!-- search: syntax, highlighting, highlight, treesitter, tree-sitter, parser, language, filetype, ft, colorscheme, set ft, plugin, colorful -->
 # Colours for code
 
 iv colours code by itself, and you don't have to install anything.

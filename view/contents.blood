@@ -1,0 +1,48 @@
+/// The contents of the help, left of a page: every page, and the headings of the one that is open.
+namespace view
+
+/// A line of the contents. A click on it opens `target`. The titles of sections lead nowhere.
+@derive(Eq, Show)
+pub struct ContentsRow { pub row: Row, pub target: str }
+
+/// The line between the contents and the page.
+pub const CONTENTS_LINE: u64 = iv.CONTENTS_COLUMNS - 1
+
+/// Nothing if the window shows no page, or isn't wide enough. If there are too many lines, those around the place of the
+/// cursor show.
+priv fn contents_rows(editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) -> Vec<ContentsRow> {
+    if (window.page_margin ?? 0) < iv.CONTENTS_COLUMNS { return [] }
+    let .Some(page) = editor.page_in(window.buffer) else { return [] }
+    let here = place_in_contents(page, window.selections.head())
+    let lines = editor.contents_for(window)
+    let current = lines.find_index({ line => line.target == here }) ?? 0
+    let most_top = std.u64.saturating_sub(lines.len(), window.rows)
+    let top = std.num.min(std.u64.saturating_sub(current, window.rows / 2), most_top)
+    let rows: Vec<ContentsRow> = []
+    // A column stays free on both sides.
+    let width = (CONTENTS_LINE - 2).to_f64() * column_width
+    for i in top..std.num.min(lines.len(), top + window.rows) {
+        let indent = (2 * lines[i].level).to_f64() * column_width
+        let text = start_of(lines[i].title, width - indent, measure)
+        let tone: iv.Tone = if lines[i].level == 0 { .Comment } else if lines[i].target == page.path { .Bold } else { .Plain }
+        let row = Row { line: i, start: 0, spans: [Span { x: column_width + indent, text, tone }], is_cursor_line: i == current }
+        rows.push(ContentsRow { row, target: lines[i].target.clone() })
+    }
+    rows
+}
+
+/// The heading that the cursor is below, or the page if it is above all of them.
+priv fn place_in_contents(page: iv.Page, position: u64) -> str {
+    let heading = page.heading_at(position)
+    while heading > 0 && page.headings[heading].level > 2 { heading -= 1 }
+    if heading == 0 { page.path.clone() } else { "${page.path}#${page.headings[heading].anchor}" }
+}
+
+/// What a click on the contents opens. Nothing if there are none at this place of the screen.
+pub fn Picture.contents_at(picture: Picture, column: u64, row: u64) -> Option<str> {
+    let index = picture.window_at(column, row)?
+    let window = picture.windows[index]
+    if window.contents.is_empty() || column >= window.place.column + CONTENTS_LINE { return .None }
+    let line = window.contents.get_cloned(row - window.place.row)?
+    .Some(line.target)
+}

@@ -91,3 +91,24 @@ test "programs that never end hold nothing up, and can be stopped" {
         assert std.sync.Channel.len(from_workers) == 39
     }
 }
+
+test "only the newest pause answers, and not before its end" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, parser.TreeSitter } {
+        let to_workers = std.sync.Channel.unbounded<iv.Request>()
+        defer std.sync.Channel.release(to_workers)
+        let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+        defer std.sync.Channel.release(from_workers)
+        scope {
+            let working = fork { work(to_workers, from_workers, Folders {}, { => }) }
+            let start = std.sys.Clock.now()
+            let requests: Vec<iv.Request> = [.Pause { pause: 1, milliseconds: 30 }, .Pause { pause: 2, milliseconds: 60 }]
+            submit(mut requests, to_workers)
+            let answer = next_reply_within(from_workers, 5000)
+            let waited = std.sys.Clock.now() - start
+            std.sync.Channel.close(to_workers)
+            std.tasks.Task.join_ok(move working)
+            assert answer is .Some(.PauseEnded { pause: 2 })
+            assert waited >= 60_000_000
+        }
+    }
+}

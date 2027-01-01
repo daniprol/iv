@@ -28,15 +28,16 @@ pub fn status_line(editor: iv.Editor, window: iv.Window, column_width: f64, meas
     let .Some(index) = editor.index_of(window.buffer) else { return line }
     let buffer = editor.buffers[index]
     let width = window.columns.to_f64() * column_width
-    let name = without_hidden(if buffer.path is .Some(path) { editor.shown_path(path) } else { "[no name]" })
+    let file = if buffer.path is .Some(path) { editor.shown_path(path) } else { "[no name]" }
+    let name = without_hidden(editor.page_name(buffer.id) ?? file)
     let mark = (if buffer.loading { " [loading]" } else if buffer.is_changed() { " [+]" } else { "" }).clone()
     let is_active = editor.windows[editor.active].id == window.id
     if is_active && editor.vim.recording is .Some(register) { mark.push(" [recording @$register]") }
     // After the first `Q`, there is nothing to see yet but this.
     if vim.has_many(window.selections) { mark.push(" [${counted(window.selections.all.len(), "cursor")}]") }
     let mode = if is_active { " ${mode_name(editor.vim.mode)} " } else { "" }
-    let position = position_text(window, buffer.text)
-    let right = "$position  ${percent_text(window, buffer.text)} "
+    let (position, percent) = place_texts(editor, window, buffer.text)
+    let right = "$position  $percent "
     if measure("$mode $name$mark $right") > width { right = shortened("$position ", width, measure) }
     let room = width - measure(right)
     // The last part of a path says the most.
@@ -97,9 +98,19 @@ priv fn add_file(mut line: StatusLine, path: str, mark: str, x: f64, measure: st
     if !mark.is_empty() { line.parts.push(StatusPart { x: after_name, text: mark.clone() }) }
 }
 
-/// Where the name of a file starts in its path.
+/// Where the name of a file starts in its path, or the title of a page in `Help › Options › Mouse`.
 priv fn name_start(path: str) -> u64 {
-    try { path.rfind("/")? + 1 } catch { std.NotFound { .. } => 0 }
+    for end in ["› ", "/"] { if path.contains(end) { return (path.rfind(end) ?? 0) + end.len() } }
+    0
+}
+
+/// What stands at the right edge: where the cursor is, or how large an image is and how much it is enlarged.
+priv fn place_texts(editor: iv.Editor, window: iv.Window, text: edit.Text) -> (str, str) {
+    let .Some(image) = editor.image_of(window.buffer) else { return (position_text(window, text), percent_text(window, text)) }
+    if !image.problem.is_empty() { return ("", "") }
+    let size = if image.file is .Some(file) { "${file.width} × ${file.height}" } else { "" }
+    let percent = if editor.image_percent(window.id) is .Some(number) { "${" ".repeat(std.u64.saturating_sub(3, "$number".len()))}$number%" } else { "" }
+    (size, percent)
 }
 
 priv fn position_text(window: iv.Window, text: edit.Text) -> str {

@@ -4,6 +4,7 @@ It understands the codes that text editors use. It stops at a code that it doesn
 test pass or fail for the wrong reason.
 """
 
+import base64
 import codecs
 import re
 import unicodedata
@@ -27,8 +28,15 @@ COVERED = ""
 
 
 class Screen:
-    def __init__(self, rows, columns):
+    def __init__(self, rows, columns, name=""):
         self.rows, self.columns = rows, columns
+        # What it says when a program asks for its name and version, such as "kitty(0.40.0)". Most terminals say nothing.
+        self.name = name
+        # The images that the program has sent: the number of each and its file. And where it shows them: the number and a
+        # second one, with the numbers of the code, and the row and the column.
+        self.images = {}
+        self.shown_images = {}
+        self._image_on_its_way = None
         self.cells = self._empty(rows)
         # Counted from 0.
         self.row, self.column = 0, 0
@@ -236,6 +244,9 @@ class Screen:
         elif marks == "?" and name == "p":
             # "Do you know this mode?" We know 2026, which says where a picture starts and ends.
             self.answers += f"\x1b[?{numbers};{2 if numbers == '2026' else 0}$y".encode()
+        elif marks == ">" and name == "q":
+            if self.name:
+                self.answers += f"\x1bP>|{self.name}\x1b\\".encode()
         elif name not in WITHOUT_LETTERS and name not in "cp":
             raise ValueError(f"the test terminal doesn't know the code ESC [ {marks}{numbers}{between}{name}")
 
@@ -266,6 +277,36 @@ class Screen:
             self.answers += b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\"
         elif kind == "P" and message.startswith("+q"):
             self.answers += b"\x1bP0+r\x1b\\"
+        elif kind == "_" and message.startswith("G"):
+            self._image(message[1:])
+
+    def _image(self, message):
+        """kitty's codes for images. https://sw.kovidgoyal.net/kitty/graphics-protocol"""
+        settings, _, content = message.partition(";")
+        values = dict(part.split("=") for part in settings.split(","))
+        action = values.get("a")
+        if self._image_on_its_way:
+            if action:
+                raise ValueError(f"an image isn't complete yet, and here comes {settings}")
+            self._image_on_its_way[1].append(content)
+        elif action == "t":
+            self._image_on_its_way = (values["i"], [content])
+        elif action == "p":
+            if values["i"] not in self.images:
+                raise ValueError(f"there is no image {values['i']}")
+            self.shown_images[values["i"], values["p"]] = {**values, "row": self.row, "column": self.column}
+        elif action == "d":
+            # A capital letter also deletes the image itself.
+            self.shown_images = {place: shown for place, shown in self.shown_images.items()
+                                 if place[0] != values["i"] or values.get("p", place[1]) != place[1]}
+            if values["d"] == "I":
+                self.images.pop(values["i"], None)
+        else:
+            raise ValueError(f"the test terminal doesn't know the code for images {settings}")
+        if self._image_on_its_way and values.get("m", "0") == "0":
+            number, parts = self._image_on_its_way
+            self.images[number] = base64.b64decode("".join(parts))
+            self._image_on_its_way = None
 
     # Helpers
 

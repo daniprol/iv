@@ -50,9 +50,12 @@ pub struct Editor {
     pub recent: Option<Recent> = .None
     /// Files that were in a window since iv started, the last one first.
     pub recent_files: Vec<str> = []
+    pub help: Help = Help {}
     priv sign_lists: Vec<SignList> = []
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
+    /// Open files that are images, and how the windows show them.
+    pub viewing: Viewing = Viewing {}
     /// What waits for a worker that reads code.
     priv question: Option<KeyQuestion> = .None
     priv next_question: u64 = 1
@@ -71,6 +74,8 @@ pub struct Editor {
     pub requests: Vec<Request> = []
     /// For the package `script`, taken out in the same way.
     pub script_calls: Vec<ScriptCall> = []
+    /// A text with places to fill in, while somebody goes through them.
+    priv snippet: Option<Snippet> = .None
     /// What has happened since scripts last heard of it. They take it out too.
     pub script_events: Vec<ScriptEvent> = []
     /// What scripts can call, for the help.
@@ -120,6 +125,7 @@ pub fn Editor.new(text: str = "") -> Editor {
 /// Shows a file in the active window. Its text arrives later, as a `Reply`, unless the file is open already.
 pub fn Editor.open(mut editor: Editor, name: str) {
     let path = editor.full_path(name)
+    leave_help(mut editor)
     if editor.buffers.find({ buffer => buffer.path == .Some(path.clone()) }) is .Some(open) {
         show_buffer(mut editor, open.id)
         return
@@ -136,6 +142,7 @@ pub fn Editor.open(mut editor: Editor, name: str) {
 
 /// Shows a new text without a file in the active window.
 pub fn Editor.open_empty(mut editor: Editor) {
+    leave_help(mut editor)
     let id = editor.next_buffer
     editor.next_buffer += 1
     editor.buffers.push(edit.Buffer.new(id, ""))
@@ -144,6 +151,7 @@ pub fn Editor.open_empty(mut editor: Editor) {
 
 /// Shows an open buffer in the active window, from its start. `Ctrl-O` comes back.
 priv fn show_buffer(mut editor: Editor, buffer: u64) {
+    if !editor.is_page(buffer) { leave_help(mut editor) }
     remember_file(mut editor, buffer)
     let Window { id, buffer: old, selections, .. } = editor.windows[editor.active]
     if old == buffer { return }
@@ -152,6 +160,7 @@ priv fn show_buffer(mut editor: Editor, buffer: u64) {
 }
 
 priv fn change_buffer(mut editor: Editor, buffer: u64) {
+    if !editor.is_page(buffer) { leave_help(mut editor) }
     let Window { id, columns, rows, .. } = editor.windows[editor.active]
     editor.is_untouched = false
     editor.windows[editor.active] = Window { columns, rows, ..Window.new(id, buffer) }
@@ -174,7 +183,7 @@ priv const MOST_RECENT_FILES: u64 = 200
 priv fn close_unused_buffers(mut editor: Editor) {
     let shown = editor.windows.map { window => window.buffer }
     for change in editor.language.waiting_changes { shown.push(change.buffer) }
-    let unused = editor.buffers.filter { buffer => !is_needed(buffer, shown) }.map { buffer => buffer.id }
+    let unused = editor.buffers.filter { buffer => !is_needed(editor, buffer, shown) }.map { buffer => buffer.id }
     for buffer in unused { close_buffer(mut editor, buffer) }
 }
 
@@ -184,12 +193,13 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     editor.events.push(.Closed { buffer })
     editor.sign_lists.retain { list => list.buffer != buffer }
     forget_code(mut editor, buffer)
+    forget_image(mut editor, buffer)
     forget_served_text(mut editor, buffer)
     editor.buffers.retain { open => open.id != buffer }
 }
 
-priv fn is_needed(buffer: edit.Buffer, shown: Vec<u64>) -> bool {
-    shown.contains(buffer.id) || buffer.path is .Some(_) || buffer.is_changed() || buffer.saving_revision is .Some(_)
+priv fn is_needed(editor: Editor, buffer: edit.Buffer, shown: Vec<u64>) -> bool {
+    shown.contains(buffer.id) || editor.is_page(buffer.id) || buffer.path is .Some(_) || buffer.is_changed() || buffer.saving_revision is .Some(_)
 }
 
 /// Where a buffer is in `editor.buffers`, if it is still open.
@@ -206,17 +216,25 @@ pub fn Editor.current(editor: Editor) -> u64 {
 /// Types a text at every cursor of the active window, whatever the mode.
 pub fn Editor.insert(mut editor: Editor, added: str) {
     let current = editor.current()
-    if editor.buffers[current].loading { return }
+    if editor.buffers[current].loading || editor.is_on_image() || is_locked(mut editor) { return }
     let edits_before = editor.buffers[current].new_edits.len()
     editor.vim.type_text(added, mut editor.buffers[current], mut editor.windows[editor.active].selections)
     follow_new_edits(mut editor, edits_before)
 }
 
+/// Whether the text of the active window can't be changed. Then there is a message too.
+priv fn is_locked(mut editor: Editor) -> bool {
+    if !editor.buffers[editor.current()].locked { return false }
+    editor.message = "This text can't be changed."
+    true
+}
+
 /// Changes any open buffer, and moves the cursors of all windows that show it. Answers whether that was
-/// possible: the buffer may be closed or still loading, and the edit may not fit.
+/// possible: the buffer may be closed, still loading or an image, and the edit may not fit.
 pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> bool {
     let .Some(index) = editor.index_of(buffer) else { return false }
-    if editor.buffers[index].loading || !edit.fits(editor.buffers[index].text) { return false }
+    if editor.buffers[index].loading || editor.buffers[index].locked || editor.image_of(buffer) is .Some(_) { return false }
+    if !edit.fits(editor.buffers[index].text) { return false }
     let cursors = cursors_in(editor, buffer)
     for window in mut editor.windows {
         if window.buffer != buffer { continue }

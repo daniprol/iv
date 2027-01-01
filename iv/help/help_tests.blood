@@ -1,0 +1,162 @@
+namespace iv
+
+priv fn editor_of(columns: u64, text: str = "one\ntwo") -> Editor {
+    let editor = Editor.new(text)
+    editor.resize(columns, 30)
+    editor
+}
+
+priv fn press_in_help(mut editor: Editor, keys: str) { provide { Plugins.Last } { type_keys(mut editor, keys) } }
+
+/// The path of the page in the active window.
+priv fn open_page(editor: Editor) -> str {
+    match editor.page_in(editor.windows[editor.active].buffer) { .Some(page) => page.path.clone(), .None => "no page" }
+}
+
+priv fn line_of_cursor(editor: Editor) -> str {
+    let text = editor.buffers[editor.current()].text
+    text.line(text.line_at(editor.windows[editor.active].selections.head()))
+}
+
+test "on a small screen the help covers everything, and q brings the windows back" {
+    let editor = editor_of(100)
+    editor.split(.Right)
+    let before = editor.layout.clone()
+    press_in_help(mut editor, ":help tabstop<CR>")
+    assert open_page(editor) == "reference/options/tabs.md"
+    assert line_of_cursor(editor) == "tabstop"
+    assert editor.places().len() == 1
+    press_in_help(mut editor, "q")
+    assert editor.layout == before
+    assert open_page(editor) == "no page"
+    assert editor.buffers.len() == 1
+    assert editor.help.window is .None
+}
+
+test "on a wide screen the help is next to the text, and files open in the window of the text" {
+    let editor = editor_of(170)
+    press_in_help(mut editor, ":help tabstop<CR>")
+    assert editor.places().len() == 2
+    assert editor.active == 1
+    editor.open("notes.txt")
+    let buffer = editor.buffers[editor.current()].id
+    provide { Plugins.Last } { editor.receive(.FileRead { buffer, text: edit.Text.from_str("text") }) }
+    assert editor.active == 0
+    assert editor.help.window is .Some(_)
+    press_in_help(mut editor, ":help wrap<CR>")
+    assert open_page(editor) == "reference/options/long-lines.md"
+    assert editor.places().len() == 2
+    press_in_help(mut editor, ":quit<CR>")
+    assert editor.places().len() == 1
+}
+
+test "a file that opens from a help that covers everything closes the help" {
+    let editor = editor_of(100)
+    press_in_help(mut editor, ":help tabstop<CR>")
+    editor.open("notes.txt")
+    assert editor.help.window is .None
+    assert editor.buffers[editor.current()].path == .Some("notes.txt")
+}
+
+test "Enter follows a link, and Ctrl-O and Ctrl-I go back and forward" {
+    let editor = editor_of(100)
+    editor.open_help("start/help.md")
+    press_in_help(mut editor, "G")
+    let place = editor.windows[editor.active].selections.head()
+    press_in_help(mut editor, "<CR>")
+    assert open_page(editor) == "guides/settings.md"
+    press_in_help(mut editor, "]]")
+    assert line_of_cursor(editor) == "Options"
+    press_in_help(mut editor, "<C-o>")
+    assert (open_page(editor), editor.windows[editor.active].selections.head()) == ("start/help.md", place)
+    press_in_help(mut editor, "<C-i>")
+    assert (open_page(editor), line_of_cursor(editor)) == ("guides/settings.md", "Options")
+    // Before the first page there is nothing.
+    press_in_help(mut editor, "<C-o><C-o><C-o>")
+    assert open_page(editor) == "start/help.md"
+}
+
+test "nobody can change a page, and copying works" {
+    let editor = editor_of(100)
+    editor.open_help("reference/options/tabs.md")
+    let text = editor.buffers[editor.current()].text.to_str()
+    for keys in ["dd", "x", "ix<Esc>", "ox<Esc>", "p", "J", "rx", "gUU", "Vd", "cwx<Esc>", "u", ">>", "Rx<Esc>", "<C-v>jIx<Esc>"] {
+        press_in_help(mut editor, keys)
+        assert (keys.clone(), editor.buffers[editor.current()].text.to_str() == text, editor.vim.mode) == (keys.clone(), true, .Normal)
+    }
+    provide { Plugins.Last } { editor.handle(.Paste { text: "new" }) }
+    editor.insert("new")
+    assert editor.buffers[editor.current()].text.to_str() == text
+    assert editor.message == "This text can't be changed."
+    press_in_help(mut editor, "ggyyq")
+    press_in_help(mut editor, "p")
+    assert editor.buffers[0].text.to_str() == "one\nTabs and indentation\ntwo"
+}
+
+test "gy copies an example without its indent" {
+    let editor = editor_of(100)
+    press_in_help(mut editor, ":help tabstop<CR>gy")
+    assert editor.vim.registers.copied == .Some("iv.opt.tabstop = 4\n")
+    press_in_help(mut editor, "qp")
+    assert editor.buffers[0].text.to_str() == "one\niv.opt.tabstop = 4\ntwo"
+}
+
+test "a narrower window wraps the page again, and the cursor stays at its word" {
+    let editor = editor_of(100)
+    editor.open_help("guides/files.md")
+    press_in_help(mut editor, "20jw")
+    let text = editor.buffers[editor.current()].text
+    let head = editor.windows[editor.active].selections.head()
+    let after = text.slice(head, head + 8)
+    editor.resize(50, 30)
+    let narrow = editor.buffers[editor.current()].text
+    for line in 0..narrow.line_count() {
+        assert narrow.line(line).starts_with("    ") || std.text.str_width(narrow.line(line)) <= 48
+    }
+    let now = editor.windows[editor.active].selections.head()
+    assert narrow.slice(now, now + 8) == after
+}
+
+test "words that are no name open the search, and Enter opens what it finds" {
+    let editor = editor_of(100)
+    press_in_help(mut editor, ":help line numbers<CR>")
+    assert editor.picker.is_open
+    assert editor.picker.results[0].text == "number"
+    press_in_help(mut editor, "<CR>")
+    assert (open_page(editor), line_of_cursor(editor)) == ("reference/options/look.md", "number")
+    press_in_help(mut editor, "gO")
+    assert editor.picker.results.any { item => item.text.trim() == "cursorline" }
+    press_in_help(mut editor, "<Esc><F1>")
+    assert editor.picker.title == "Help"
+}
+
+test "a click opens a link, and one on the contents a page" {
+    let editor = editor_of(150)
+    editor.open_help("start/help.md")
+    let window = editor.windows[editor.active].id
+    let link = match editor.page_in(editor.windows[editor.active].buffer) { .Some(page) => page.links[0].start, .None => 0 }
+    provide { Plugins.Last } {
+        editor.handle(.Mouse { action: .Press { clicks: 1 }, window, position: link })
+        assert open_page(editor) == "reference/options/look.md"
+        editor.handle(.OpenHelp { target: "guides/files.md" })
+    }
+    assert open_page(editor) == "guides/files.md"
+    let titles = editor.contents_for(editor.windows[editor.active]).map { line => line.title.clone() }
+    assert titles.contains("Large files") && !titles.contains("tabstop")
+}
+
+test "a split help window closes as well" {
+    let editor = editor_of(100)
+    editor.open_help("start/help.md")
+    editor.split(.Down)
+    editor.close_help()
+    assert editor.windows.len() == 1
+    assert editor.buffers.len() == 1
+}
+
+test "every option and command says what it does" {
+    for entry in help_entries(Editor.new()) {
+        if entry.kind == .Guide { continue }
+        assert (entry.name.clone(), entry.about.trim().ends_with(".")) == (entry.name.clone(), true)
+    }
+}

@@ -7,7 +7,7 @@ Install the language server for your language, and open a file. Most start at on
 
 | Keys | Command | Do |
 |:--|:--|:--|
-| `K` | `:hover` | Shows what a name means |
+| `K` | `:hover` | Shows what a name means. In Lua for iv, it shows [the help](../start/help.md) for an option or a command |
 | `gd`, `Ctrl-]` | `:definition` | Goes to where it is defined. `Ctrl-O` comes back |
 | `grr` | `:references` | Lists all places that use it |
 | `grn` | `:rename total` | Gives it another name in the whole project |
@@ -115,7 +115,6 @@ A server that crashes starts again by itself, a few times. One that hangs doesn'
 
 - It doesn't tell servers about files that change outside iv. `:restartservers` helps.
 - A rename can't rename, create or delete files.
-- Suggestions with places to fill in are inserted as plain text.
 - If several servers could answer, the first one does. Problems come from all.
 
 See also: [Completing names](completion.md), [Your settings](settings.md)

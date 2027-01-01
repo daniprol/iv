@@ -1,0 +1,128 @@
+/// The keys for images: moving around and zooming. What isn't about the text works as always, such as `:` and `Ctrl-W`.
+namespace iv
+
+/// The sizes that `+` and `-` go through, in percent. From 100 on, each pixel of the image has a whole number of pixels on the
+/// screen, so small pictures such as icons stay sharp.
+priv const ZOOM_STEPS: [u64; 19] = [
+    5, 10, 15, 20, 25, 33, 50, 67, 75, 100, 200, 300, 400, 600, 800, 1200, 1600, 2400, 3200
+]
+
+/// Keys that mean the same in every window.
+priv const KEYS_FOR_ALL_WINDOWS: [str; 9] = [":", "<C-w>", "<C-z>", "<C-g>", "Z", "<C-o>", "<C-i>", "<Tab>", "<C-c>"]
+
+priv fn is_for_all_windows(written: str) -> bool {
+    for key in KEYS_FOR_ALL_WINDOWS { if key == written { return true } }
+    false
+}
+
+/// What a key does to the image in the active window. Answers whether that was all. Otherwise Vim gets the key.
+priv fn press_on_image(mut editor: Editor, key: vim.Key) -> bool {
+    if !editor.is_on_image() || editor.vim.mode == .CommandLine { return false }
+    // Somebody was typing in another window, and came here with a click.
+    if editor.vim.mode != .Normal { leave_mode(mut editor) }
+    let written = key.written()
+    // After `Ctrl-W`, the next key belongs to it.
+    if !editor.vim.pending.is_empty() || is_for_all_windows(written) { return false }
+    // Somebody has started to record keys in a text, and ends it here.
+    if written == "q" && editor.vim.recording is .Some(_) { return false }
+    let window = editor.windows[editor.active].id
+    match written {
+        "h" | "<Left>" => move_by_part(mut editor, window, -IMAGE_STEP, 0.0)
+        "l" | "<Right>" => move_by_part(mut editor, window, IMAGE_STEP, 0.0)
+        "k" | "<Up>" | "<C-y>" => move_by_part(mut editor, window, 0.0, -IMAGE_STEP)
+        "j" | "<Down>" | "<C-e>" => move_by_part(mut editor, window, 0.0, IMAGE_STEP)
+        "<C-u>" => move_by_part(mut editor, window, 0.0, -0.5)
+        "<C-d>" => move_by_part(mut editor, window, 0.0, 0.5)
+        "<C-b>" | "<PageUp>" => move_by_part(mut editor, window, 0.0, -IMAGE_PAGE)
+        "<C-f>" | "<PageDown>" | "<Space>" => move_by_part(mut editor, window, 0.0, IMAGE_PAGE)
+        // A second `g`, as in `gg`, does no harm.
+        "g" | "<Home>" => move_by_part(mut editor, window, 0.0, -FAR)
+        "G" | "<End>" => move_by_part(mut editor, window, 0.0, FAR)
+        "+" | "=" => editor.zoom_image(window, .Up, .None)
+        "-" => editor.zoom_image(window, .Down, .None)
+        "0" => set_zoom(mut editor, window, .Whole, .None)
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
+            set_zoom(mut editor, window, .Scale { scale: (written.byte(0) - '0').to_f64() }, .None)
+        }
+        "<Esc>" => {}
+        _ if editor.viewing.cell is .None => editor.message = "This is an image, so there is no text to change."
+        _ => editor.message = "This is an image. Move with h j k l, zoom with + and -, and see all of it with 0."
+    }
+    true
+}
+
+/// How far `j` and `Ctrl-F` move, as a part of the window.
+priv const IMAGE_STEP: f64 = 0.125
+priv const IMAGE_PAGE: f64 = 0.9
+/// Further than any image is long, as a part of the window.
+priv const FAR: f64 = 1_000_000.0
+
+/// There is nothing to type and nothing to select in an image.
+priv fn leave_mode(mut editor: Editor) {
+    let current = editor.current()
+    let _ = editor.vim.press(vim.Key.new("Escape"), mut editor.buffers[current], mut editor.windows[editor.active].selections)
+    editor.vim.mode = .Normal
+    editor.vim.pending.clear()
+}
+
+priv fn move_by_part(mut editor: Editor, window: u64, x: f64, y: f64) {
+    let .Some(size) = window_size(editor, window) else { return }
+    editor.move_image(window, x * size.width, y * size.height)
+}
+
+/// Looks further to the right by `x` and further down by `y`, in pixels of the screen. Never leaves the image.
+pub fn Editor.move_image(mut editor: Editor, window: u64, x: f64, y: f64) {
+    change_view(mut editor, window, { mut view, file, size =>
+        // Takes back first what is too far, so that the way back starts at the edge.
+        let place = image_place(mut view, file, size)
+        view.x += x / place.scale
+        view.y += y / place.scale
+        let _ = image_place(mut view, file, size)
+    })
+}
+
+/// A point in a window, in pixels of the screen from its top left corner.
+@derive(Copy, Eq, Show)
+pub struct PixelPoint { pub x: f64, pub y: f64 }
+
+/// Shows an image one step larger (`.Up`) or smaller. What is at the point `around` stays there. Without one, that is the middle.
+pub fn Editor.zoom_image(mut editor: Editor, window: u64, direction: Scrolling, around: Option<PixelPoint>) {
+    let .Some(percent) = editor.image_percent(window) else { return }
+    let .Some(step) = next_step(percent, direction) else { return }
+    // Smaller than the whole image makes no sense, and `scale_of` takes care of that.
+    set_zoom(mut editor, window, .Scale { scale: step.to_f64() / 100.0 }, around)
+}
+
+priv fn next_step(percent: u64, direction: Scrolling) -> Option<u64> {
+    let below: Option<u64> = .None
+    for step in ZOOM_STEPS {
+        if step > percent && direction == .Up { return .Some(step) }
+        if step < percent && direction == .Down { below = .Some(step) }
+    }
+    below
+}
+
+priv fn set_zoom(mut editor: Editor, window: u64, zoom: Zoom, around: Option<PixelPoint>) {
+    change_view(mut editor, window, { mut view, file, size =>
+        let old_scale = image_place(mut view, file, size).scale
+        view.zoom = zoom
+        let scale = scale_of(view, file, size)
+        // When all of it is visible again, it also follows when the window changes its size.
+        if scale <= whole_scale(file, size) { view.zoom = .Whole }
+        if around is .Some(point) {
+            let (from_middle_x, from_middle_y) = (point.x - size.width / 2.0, point.y - size.height / 2.0)
+            view.x += from_middle_x / old_scale - from_middle_x / scale
+            view.y += from_middle_y / old_scale - from_middle_y / scale
+        }
+        let _ = image_place(mut view, file, size)
+    })
+}
+
+/// Lends the view of a window to `change`. Does nothing if the window has none.
+priv fn change_view(mut editor: Editor, window: u64, change: (mut ImageView, ImageFile, PixelSize) -> ()) {
+    let .Some(size) = window_size(editor, window) else { return }
+    let .Some(v) = editor.viewing.views.find_index({ view => view.window == window }) else { return }
+    let .Some(image) = editor.image_of(editor.viewing.views[v].buffer) else { return }
+    let .Some(file) = image.file else { return }
+    change(mut editor.viewing.views[v], file, size)
+}
