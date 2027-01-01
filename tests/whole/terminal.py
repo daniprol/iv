@@ -48,6 +48,18 @@ def test_tells_the_program_its_size(iv, folder):
     assert session.exit_code() == 0
 
 
+def test_tells_the_program_its_new_size_at_once(iv, folder):
+    """Nobody has to press a key first."""
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type(":terminal trap 'stty size' WINCH; echo ready; while true; do sleep 0.02; done\r")
+    session.wait_until(lambda screen: screen.lines()[0] == "ready", "the start of the program")
+    session.resize(30, 100)
+    session.wait_for("28 100")
+    session.type(LEAVE + ":qa!\r")
+    assert session.exit_code() == 0
+
+
 def test_puts_the_cursor_where_the_program_has_it(iv, folder):
     session = Session(iv, [], folder)
     session.wait_for("NORMAL")
@@ -67,7 +79,7 @@ def test_a_program_gets_every_key(iv, folder):
     time.sleep(0.2)
     # A click in row 2 and column 5, counted from 1.
     session.type("\x1b[27u\x03x\x1b[A" + "\x1b[<0;5;2M" + "\x1b[<0;5;2m")
-    session.wait_for("[Ended]")
+    session.wait_for("[ended]")
     shown = " ".join(session.screen.text().split())
     assert "033 003 x 033 [ A 033 [ < 0 ; 5 ; 2 M" in shown, session.picture()
     session.type(":qa\r")
@@ -98,6 +110,21 @@ def is_running(process):
         return True
     except ProcessLookupError:
         return False
+
+
+def test_a_closed_terminal_ends_the_program(iv, folder):
+    """When somebody closes the window that iv itself runs in, nothing goes on without a screen."""
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type(":terminal echo $$; sleep 100\r")
+    session.wait_until(lambda screen: screen.lines()[0].isdigit(), "the number of the program")
+    program = int(session.screen.lines()[0])
+    os.close(session.terminal)
+    os.waitpid(session.process, 0)
+    end = time.monotonic() + 5
+    while is_running(program):
+        assert time.monotonic() < end, "The program runs without iv."
+        time.sleep(0.02)
 
 
 def test_stays_fast_beside_a_flood(iv, folder):

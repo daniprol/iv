@@ -51,7 +51,6 @@ test "a terminal runs in the folder of the editor, as large as its window" {
         assert editor.vim.mode == .Terminal
         editor.requests.clear()
         editor.resize(30, 9)
-        editor.announce()
         assert editor.requests.any { request => request is .ResizeTerminal { buffer: 2, rows: 7, columns: 30 } }
         editor.requests.clear()
         editor.announce()
@@ -152,8 +151,8 @@ test "a shell that ends gives its window back, and a command leaves what it has 
         editor.receive(.TerminalEnded { buffer: 2, end: .WithCode { code: 0 } })
         assert text_of(editor) == "one" && editor.buffers.len() == 1 && editor.vim.mode == .Normal
         for (end, expected) in [
-            (ProgramEnd.WithCode { code: 0 }, "[Ended]"), (.WithCode { code: 2 }, "[Ended with code 2]")
-            (.BySignal { signal: 9 }, "[Stopped by signal 9]")
+            (ProgramEnd.WithCode { code: 0 }, "[ended]"), (.WithCode { code: 2 }, "[ended with code 2]")
+            (.BySignal { signal: 9 }, "[stopped by signal 9]")
         ] {
             let editor = with_terminal("make")
             shows(mut editor, Shown { screen: ["done"], row: 1 })
@@ -162,6 +161,17 @@ test "a shell that ends gives its window back, and a command leaves what it has 
             type_keys(mut editor, "i")
             assert editor.vim.mode == .Normal && editor.message == "This program has ended."
         }
+    }
+}
+
+test "the end of a program that has cleared its screen shows what was there before" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("make")
+        shows(mut editor, Shown { screen: [""], scrolled: ["1", "2", "3", "4", "5", "6"], history: 6 })
+        assert editor.windows[0].top_line == 6
+        editor.receive(.TerminalEnded { buffer: 2, end: .WithCode { code: 0 } })
+        // Eight lines, and the window has room for five.
+        assert text_of(editor) == "1\n2\n3\n4\n5\n6\n\n[ended]\n" && editor.windows[0].top_line == 3
     }
 }
 
@@ -196,6 +206,23 @@ test "iv doesn't end while a program runs, unless somebody insists" {
         assert editor.is_terminal(2) && !editor.requests.any { request => request is .Closed { buffer: 2 } }
         editor.run("qa!")
         assert editor.quitting == .Now
+    }
+}
+
+test "what a long build has written waits until somebody has read it" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("make")
+        shows(mut editor, Shown { screen: ["done"], row: 1 })
+        editor.run("e /work/a.txt")
+        editor.receive(.TerminalEnded { buffer: 2, end: .WithCode { code: 2 } })
+        assert editor.message == "make has ended with code 2. :pick buffers shows what it has written."
+        editor.announce()
+        assert editor.is_terminal(2)
+        show_buffer(mut editor, 2)
+        editor.announce()
+        assert text_of(editor) == "done\n[ended with code 2]\n"
+        editor.run("e /work/a.txt")
+        assert !editor.is_terminal(2)
     }
 }
 
