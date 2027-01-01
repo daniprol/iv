@@ -1,0 +1,230 @@
+/// What a screen reader such as VoiceOver knows about the window.
+///
+/// We draw the window ourselves, so to the system it is one empty picture. Here we tell it what is in there, as a list of elements:
+/// the lines that are visible, the list of the picker, messages. After each picture, it hears which of them have changed.
+/// `spoken.blood` says what to read out.
+///
+/// What gets the keys is a text field, as in any other program. But it has no text in it. VoiceOver reads out what changes in a field by itself,
+/// and for that it has to ask where the cursor is, and for letters, words and lines. Blood's `ui` can't answer that, so VoiceOver
+/// guessed, and said wrong letters a second too late (tried with Blood 0.0.30 on macOS 15). The text is in the elements after the field.
+///
+/// `ui` passes all of this on to macOS. On Linux it can't yet, and then nothing here runs.
+namespace window
+
+/// One thing that somebody can go to with the keys of their screen reader.
+@derive(Eq, Show)
+priv struct Element {
+    /// Stays the same as long as it is the same thing.
+    id: u64
+    role: ui.engine.Role
+    /// What it says: its text, or for a text field its name.
+    label: str
+    is_selected: bool = false
+    /// In a list: its place, from 1, and how many there are.
+    number: u64 = 0
+    total: u64 = 0
+    /// The element that it is a part of, or 0.
+    parent: u64 = 0
+    /// In points, from the top left corner of its parent, or of the window.
+    place: Area
+}
+
+@derive(Copy, Eq, Show)
+priv struct Area { x: f64, y: f64, width: f64, height: f64 }
+
+/// Everything in the window, in the order in which somebody reads it.
+@derive(Eq, Show)
+priv struct Elements {
+    all: Vec<Element> = []
+    /// The `id` of the one that gets the keys.
+    focused: u64 = 0
+}
+
+// The windows of the editor have their own `id`, which starts at 1. These are far above.
+priv const MESSAGE: u64 = 0x1_0000_0000
+priv const COMMAND_LINE: u64 = 0x1_0000_0001
+priv const QUERY: u64 = 0x1_0000_0002
+/// What somebody has typed in one of these two.
+priv const TYPED: u64 = 0x1_0000_0003
+priv const LIST: u64 = 0x1_0000_0004
+priv const FIRST_STEPS: u64 = 0x1_0000_0005
+priv const FIRST_BOX: u64 = 0x2_0000_0000
+priv const FIRST_ITEM: u64 = 0x3_0000_0000
+/// The lines of a window have this times the `id` of the window, and then the number of the line.
+priv const LINES: u64 = 0x100_0000_0000
+
+/// What the screen reader knows, and somebody who listens to it.
+priv struct Told { elements: Elements, moment: Moment }
+
+/// Tells the screen reader what is in the window now, and what to say about it.
+priv fn tell_screen_reader(mut screen: Screen, editor: iv.Editor) needs { ui.WindowHost } {
+    if !screen.window.has_cap(ui.CAP_A11Y) { return }
+    let .Some(picture) = screen.picture else { return }
+    let now = Told { elements: elements_of(picture, editor, look_of(screen, editor)), moment: moment_of(editor) }
+    match screen.told {
+        .Some(before) => {
+            send(screen, changes_between(before.elements, now.elements))
+            let words = what_to_say(before.moment, now.moment)
+            // Not polite: it interrupts what was said about the key before.
+            if !words.is_empty() { let _ = screen.window.a11y_announce(words, false) }
+        }
+        // By itself, the screen reader says the title of a new window and what gets its keys.
+        .None => send(screen, changes_between(Elements {}, now.elements))
+    }
+    screen.told = .Some(move now)
+}
+
+priv fn elements_of(picture: view.Picture, editor: iv.Editor, look: Look) -> Elements {
+    let elements = Elements { focused: editor.windows[editor.active].id }
+    for window in picture.windows { add_window(mut elements, window, editor, look) }
+    add_bottom_line(mut elements, editor, look)
+    // The first box belongs to the picker, if it is open.
+    let is_picking = editor.picker.is_open && !picture.boxes.is_empty()
+    if is_picking { add_picker(mut elements, picture.boxes[0], editor.picker, look) }
+    for i in (if is_picking { 1u64 } else { 0u64 })..picture.boxes.len() {
+        let box = picture.boxes[i]
+        elements.all.push(Element { id: FIRST_BOX + i, role: .Label, label: text_in(box), place: area_of(box.place, look) })
+    }
+    elements
+}
+
+/// The most of a line that an element says. Only files that aren't made for people have longer ones.
+priv const MOST_OF_LINE: u64 = 1000
+
+/// A window of the editor is a text field, and then the lines that are visible now.
+priv fn add_window(mut elements: Elements, window: view.WindowPicture, editor: iv.Editor, look: Look) {
+    let .Some(w) = editor.window_index(window.id) else { return }
+    let .Some(b) = editor.index_of(editor.windows[w].buffer) else { return }
+    let buffer = editor.buffers[b]
+    let iv.Place { column, row, columns, rows, .. } = window.place
+    let place = view.BoxPlace { column, row, columns, rows: std.u64.saturating_sub(rows, 1) }
+    elements.all.push(Element { id: window.id, role: .TextField, label: file_name(editor, buffer), place: area_of(place, look) })
+    if editor.is_untouched {
+        add_first_steps(mut elements, window.rows, area_of(place, look))
+        return
+    }
+    let i: u64 = 0
+    while i < window.rows.len() {
+        // A long line has several rows.
+        let end = i + 1
+        while end < window.rows.len() && window.rows[end].line == window.rows[i].line { end += 1 }
+        let line = window.rows[i].line
+        let start = buffer.text.line_start(line)
+        let label = buffer.text.slice(start, buffer.text.boundary_before(std.num.min(buffer.text.line_end(line), start + MOST_OF_LINE)))
+        let hidden_lines = editor.windows[w].folds.hidden.last(line) - line
+        if hidden_lines > 0 { label = joined([move label, counted(hidden_lines, "hidden")]) }
+        let line_place = view.BoxPlace { row: row + i, rows: end - i, ..place }
+        elements.all.push(Element { id: window.id * LINES + line, role: .Label, label, place: area_of(line_place, look) })
+        i = end
+    }
+}
+
+/// What the start screen says, without the picture of the logo.
+priv fn add_first_steps(mut elements: Elements, rows: Vec<view.Row>, place: Area) {
+    let all = rows.map { row => text_of_row(row) }
+    let steps = all.filter { line => line.find_byte_from(0, { byte => std.text.is_ascii_alpha(byte) }) is .Some(_) }
+    if !steps.is_empty() { elements.all.push(Element { id: FIRST_STEPS, role: .Label, label: joined_with(steps, "\n"), place }) }
+}
+
+/// How a screen reader calls a text.
+priv fn file_name(editor: iv.Editor, buffer: edit.Buffer) -> str {
+    let name = spoken_name(editor, buffer)
+    if buffer.is_changed() { "$name, not saved" } else { name }
+}
+
+priv fn add_bottom_line(mut elements: Elements, editor: iv.Editor, look: Look) {
+    let place = area_of(view.BoxPlace { column: 0, row: std.u64.saturating_sub(editor.rows, 1), columns: editor.columns, rows: 1 }, look)
+    if editor.vim.mode is .CommandLine {
+        elements.focused = COMMAND_LINE
+        elements.all.push(Element { id: COMMAND_LINE, role: .TextField, label: "command line", place })
+        elements.all.push(Element { id: TYPED, role: .Label, label: editor.vim.command_line.clone(), place })
+    } else if !editor.message.is_empty() {
+        elements.all.push(Element { id: MESSAGE, role: .Label, label: editor.message.clone(), place })
+    }
+}
+
+priv fn add_picker(mut elements: Elements, box: view.BoxPicture, picker: iv.Picker, look: Look) {
+    let place = area_of(row_in(box, 0), look)
+    elements.focused = QUERY
+    elements.all.push(Element { id: QUERY, role: .TextField, label: picker.title.clone(), place })
+    elements.all.push(Element { id: TYPED, role: .Label, label: picker.query.clone(), place })
+    let list = area_of(box.place, look)
+    elements.all.push(Element { id: LIST, role: .List, label: "results", place: list })
+    let first = if box.line_at is .Some(line) { line + 1 } else { 1 }
+    for row in first..box.rows.len() {
+        let item = picker.top + row - first
+        if item >= picker.results.len() { return }
+        let place = area_of(row_in(box, row), look)
+        elements.all.push(Element {
+            id: FIRST_ITEM + item, role: .ListItem, label: item_text(picker.results[item]), is_selected: item == picker.selected
+            number: item + 1, total: picker.matching, parent: LIST, place: Area { x: place.x - list.x, y: place.y - list.y, ..place }
+        })
+    }
+}
+
+priv fn row_in(box: view.BoxPicture, row: u64) -> view.BoxPlace {
+    view.BoxPlace { row: box.place.row + 1 + row, rows: 1, ..box.place }
+}
+
+priv fn text_in(box: view.BoxPicture) -> str {
+    let lines: Vec<str> = []
+    if !box.title.is_empty() { lines.push(box.title.clone()) }
+    for row in box.rows { lines.push(text_of_row(row)) }
+    joined_with(lines, "\n")
+}
+
+priv fn text_of_row(row: view.Row) -> str {
+    let text = ""
+    for span in row.spans { text.push(span.text) }
+    text
+}
+
+priv fn area_of(place: view.BoxPlace, look: Look) -> Area {
+    Area {
+        x: x_of(look, place.column), y: y_of(look, place.row)
+        width: place.columns.to_f64() * look.font.column_width, height: place.rows.to_f64() * look.font.line_height
+    }
+}
+
+/// What the system has to hear after a change.
+@derive(Eq, Show)
+priv struct Update {
+    elements: Vec<Element>
+    removed: Vec<u64>
+    focused: u64
+    has_new_focus: bool
+}
+
+/// Usually only an element or two have changed. If one comes or goes, the system needs all of them, because that is how it learns
+/// their order.
+priv fn changes_between(before: Elements, now: Elements) -> Update {
+    let update = Update { elements: [], removed: [], focused: now.focused, has_new_focus: now.focused != before.focused }
+    let ids = now.all.map { element => element.id }
+    let has_same_ids = ids == before.all.map { element => element.id }
+    for i in 0..now.all.len() {
+        if !has_same_ids || now.all[i] != before.all[i] { update.elements.push(now.all[i].clone()) }
+    }
+    for element in before.all { if !ids.contains(element.id) { update.removed.push(element.id) } }
+    update
+}
+
+priv fn send(screen: Screen, update: Update) needs { ui.WindowHost } {
+    if update.elements.is_empty() && update.removed.is_empty() && !update.has_new_focus { return }
+    let nodes: Vec<ui.engine.A11yNode> = []
+    // The texts of all elements, one after the other.
+    let texts = ""
+    for element in update.elements {
+        nodes.push(ui.engine.A11yNode {
+            id: element.id, parent: element.parent
+            x: element.place.x.to_f32(), y: element.place.y.to_f32(), w: element.place.width.to_f32(), h: element.place.height.to_f32()
+            label_at: texts.len().to_u32(), label_len: element.label.len().to_u32()
+            value_at: 0, value_len: 0
+            pos_in_set: element.number.to_u32(), set_size: element.total.to_u32()
+            role: element.role.raw(), flags: if element.is_selected { ui.SELECTED } else { 0 }, reserved: 0, pad: 0
+        })
+        texts.push(element.label)
+    }
+    let _ = ui.WindowHost.a11y_update(
+        screen.window.host_handle(), nodes, update.removed, texts, update.focused, if update.has_new_focus { 1 } else { 0 },
+    )
+}
