@@ -69,7 +69,7 @@ In the window, a page of the help, a card and documentation have proportional le
 
 - A line of prose is at most 66 columns wide, about 75 letters. Tables and examples may use the whole page.
 - An example has a box behind it with round corners, in the colour of other boxes. In a card, it has none.
-- Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. There are no italic letters, and emphasis is a tone.
+- Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. Blood's `ui` has no italic letters, so words in italics are bold too.
 
 ## Messages
 
