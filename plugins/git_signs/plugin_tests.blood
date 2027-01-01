@@ -1,0 +1,123 @@
+namespace git_signs
+
+/// The number of the last job, and what Git was asked for, without the options that are always the same.
+priv fn last_job(editor: iv.Editor) -> (u64, str) {
+    for i in 0..editor.requests.len() {
+        let request = editor.requests[editor.requests.len() - 1 - i]
+        if request is .StartJob { job, work: .Run { program } } {
+            assert program.name == "git"
+            return (job, std.text.join(program.arguments.slice(4, program.arguments.len()), " "))
+        }
+    }
+    (0, "")
+}
+
+/// Answers the last job as the workers would.
+priv fn answer(mut editor: iv.Editor, output: str) needs { iv.Plugins } {
+    let (job, _) = last_job(editor)
+    editor.receive(.JobEnded { job, result: .Ran { exit_code: 0, output: output.clone(), error_output: "" } })
+    editor.announce()
+}
+
+/// An editor with a file that Git knows with the text `staged`.
+priv fn editor_with(staged: str, text: str) -> iv.Editor needs { iv.Plugins } {
+    let editor = iv.Editor.new()
+    iv.Plugins.on_event(mut editor, .Started)
+    editor.open("folder/a.txt")
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str(text) })
+    editor.announce()
+    answer(mut editor, "/folder/.git/index\n")
+    answer(mut editor, "100644 1234 0\ta.txt\0")
+    answer(mut editor, staged)
+    editor
+}
+
+priv fn compared(mut editor: iv.Editor, move differences: Vec<iv.Difference>) needs { iv.Plugins } {
+    let revision = editor.buffers[0].revision
+    editor.receive(.Compared { buffer: 2, name: "git_signs", revision, differences })
+    editor.announce()
+}
+
+priv fn press(mut editor: iv.Editor, written: str) needs { iv.Plugins } {
+    for key in move vim.keys(written) { editor.handle(.Key { key }) }
+}
+
+test "a file that Git doesn't know has no signs" {
+    for version in ["", "120000 1234 0\tlink\0", "100644 1234 2\ta.txt\0100644 5678 3\ta.txt\0"] {
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = iv.Editor.new()
+            iv.Plugins.on_event(mut editor, .Started)
+            editor.open("a.txt")
+            editor.receive(.FileMissing { buffer: 2 })
+            editor.announce()
+            editor.run("gitstage")
+            editor.announce()
+            // Nobody knows yet, so the command waits.
+            assert editor.message == "A new file."
+            answer(mut editor, "/.git/index\n")
+            answer(mut editor, version)
+            assert editor.message == "Git doesn't know this file."
+            assert editor.sign_columns(2) == 0
+            editor.message = ""
+            editor.run("gitstage")
+            editor.announce()
+            assert editor.message == "Git doesn't know this file."
+        }
+    }
+}
+
+test "the keys go to changes, also right after typing" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with("a\nb\nc\n", "a\nB\nc\n")
+        assert editor.sign_columns(2) == 2
+        compared(mut editor, [iv.Difference { old_line: 1, old_count: 1, new_line: 1, new_count: 1 }])
+        // The change is one line further down now, and the worker hasn't said so yet.
+        press(mut editor, "Onew<Esc>]c")
+        assert editor.windows[0].selections.head() == 6
+        assert editor.message == "Change 1 of 1"
+    }
+}
+
+test "staging right after typing waits for the new comparison" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with("a\nb\n", "a\nb\n")
+        compared(mut editor, [])
+        press(mut editor, "x:gitstage<CR>")
+        let (before, _) = last_job(editor)
+        compared(mut editor, [iv.Difference { old_line: 0, old_count: 1, new_line: 0, new_count: 1 }])
+        let (after, asked) = last_job(editor)
+        assert after == before + 1
+        assert asked == "apply --cached --whitespace=nowarn -"
+        answer(mut editor, "")
+        assert editor.message == "Staged 1 change."
+        assert last_job(editor).1 == "ls-files --stage -z -- a.txt"
+    }
+}
+
+test "a changed index is only read if it has another version of the file" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with("a\n", "a\n")
+        let (before, _) = last_job(editor)
+        editor.receive(.WatchedFileChanged { path: "/folder/.git/index" })
+        editor.announce()
+        answer(mut editor, "100644 1234 0\ta.txt\0")
+        assert last_job(editor).0 == before + 1
+        editor.receive(.WatchedFileChanged { path: "/folder/.git/index" })
+        editor.announce()
+        answer(mut editor, "100644 5678 0\ta.txt\0")
+        assert last_job(editor).1 == "cat-file blob 5678"
+    }
+}
+
+test "restoring is one step of undo, and keeps the cursor in its line" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with("a\nb\nc\n", "a\nc\n")
+        compared(mut editor, [iv.Difference { old_line: 1, old_count: 1, new_line: 1, new_count: 0 }])
+        press(mut editor, "j:gitrestore<CR>x")
+        assert editor.buffers[0].text.to_str() == "a\n\nc\n"
+        press(mut editor, "u")
+        assert editor.buffers[0].text.to_str() == "a\nb\nc\n"
+        press(mut editor, "u")
+        assert editor.buffers[0].text.to_str() == "a\nc\n"
+    }
+}
