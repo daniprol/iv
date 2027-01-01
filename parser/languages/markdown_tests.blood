@@ -1,0 +1,69 @@
+namespace parser
+
+test "Markdown has colours" {
+    provide { TreeSitter } {
+        let cases = [
+            ("# One\n", "markup.heading:# One\n")
+            ("One\n===\n", "markup.heading:One\n===\n")
+            ("- [x] a\n", "punctuation:-  constant:[x]")
+            ("> a\n", "punctuation:>  markup.quote:a\n")
+            // Only a block that doesn't say its language is raw.
+            ("```\na\n```\n", "punctuation:``` markup.raw:a\n punctuation:```")
+            ("```sh\na\n```\n", "punctuation:``` label:sh punctuation:```")
+            ("[a]: b.md 'c'\n", "markup.link:[a] punctuation:: markup.link:b.md string:'c'")
+        ]
+        for (text, colours) in cases { assert painted("markdown", text) == colours }
+    }
+}
+
+test "what is inside a paragraph of Markdown has colours" {
+    provide { TreeSitter } {
+        let cases = [
+            ("a *b* **c**", "punctuation:* markup.italic:b punctuation:* punctuation:** markup.bold:c punctuation:**")
+            ("`a`", "punctuation:` markup.raw:a punctuation:`")
+            ("[a](b)", "punctuation:[ markup.link:a punctuation:]( markup.link:b punctuation:)")
+            (r#"<br> \* <!-- a -->"#, r#"tag:<br> string.escape:\* comment:<!-- a -->"#)
+        ]
+        for (text, colours) in cases { assert painted("markdown_inline", text) == colours }
+    }
+}
+
+test "Markdown contains other languages" {
+    provide { TreeSitter } {
+        let text = "---\na: 1\n---\n\n# One\n\n```sh\nls\n```\n\na | b\n--|--\n`1` | 2\n\n<p>\n"
+        let wanted = ["---\na: 1\n---\n", "One", "ls\n", "a ", "b", "`1` ", "2", "<p>\n"]
+        let language = markdown()
+        assert found(language.grammar, language.inside, text, "injection.content") == wanted
+        assert found(language.grammar, language.inside, text, "injection.language") == ["sh"]
+        assert languages_inside(language) == ["markdown_inline", "the text says it", "html", "yaml", "toml"]
+    }
+}
+
+/// What each pattern for what is inside says about its language.
+priv fn languages_inside(language: Language) -> Vec<str> needs { TreeSitter } {
+    let query = Query.new(language.grammar, language.inside) catch { BadQuery { problem, .. } => return [problem.clone()] }
+    let all: Vec<str> = []
+    for pattern in 0..query.patterns.len() {
+        all.push(query.property(pattern, "injection.language") ?? "the text says it")
+    }
+    query.close()
+    all
+}
+
+test "a section of Markdown goes from its heading to the next one" {
+    provide { TreeSitter } {
+        let text = "Before.\n\n# One\n\na\n\n## Two\n\nb\n\n# Three\n"
+        assert folds("markdown", text) == ["# One", "## Two", "# Three"]
+        assert objects("markdown", text, "class.outer") == ["# One\n\na\n\n## Two\n\nb\n\n", "## Two\n\nb\n\n", "# Three\n"]
+        // That of the first section consists of its first and its last part.
+        assert objects("markdown", text, "class.inner") == ["a\n", "## Two\n\nb\n\n", "b\n"]
+    }
+}
+
+test "a block of code is a function of Markdown" {
+    provide { TreeSitter } {
+        let text = "```sh\nls\n```\n"
+        assert objects("markdown", text, "function.outer") == [text.clone()]
+        assert objects("markdown", text, "function.inner") == ["ls\n"]
+    }
+}

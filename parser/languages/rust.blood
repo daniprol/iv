@@ -1,0 +1,179 @@
+/// Rust.
+namespace parser
+
+priv fn rust() -> Language needs { TreeSitter } {
+    Language { name: "rust", grammar: TreeSitter.rust(), colours: RUST_COLOURS, folds: RUST_FOLDS, objects: RUST_OBJECTS }
+}
+
+priv const RUST_COLOURS: str = r##"
+; Names, and what they are by their place
+
+(type_identifier) @type
+(primitive_type) @type
+(never_type) @type
+(fragment_specifier) @type
+(field_identifier) @property
+(shorthand_field_identifier) @property
+(shorthand_field_initializer (identifier) @property)
+(field_expression field: (integer_literal) @property)
+
+(parameter pattern: (identifier) @variable.parameter)
+(parameter pattern: (_ (identifier) @variable.parameter))
+(closure_parameters (identifier) @variable.parameter)
+(closure_parameters (_ (identifier) @variable.parameter))
+(metavariable) @variable.parameter
+
+(scoped_identifier path: (identifier) @module)
+(scoped_identifier path: (scoped_identifier name: (identifier) @module))
+(scoped_type_identifier path: (identifier) @module)
+(scoped_type_identifier path: (scoped_identifier name: (identifier) @module))
+(mod_item name: (identifier) @module)
+(extern_crate_declaration (identifier) @module)
+(use_declaration argument: [(identifier) @module (scoped_identifier name: (identifier) @module)])
+(use_list [(identifier) @module (scoped_identifier name: (identifier) @module)])
+(use_as_clause (identifier) @module)
+(use_as_clause path: (scoped_identifier name: (identifier) @module))
+(use_wildcard [(identifier) @module (scoped_identifier name: (identifier) @module)])
+(scoped_use_list path: [(identifier) @module (scoped_identifier name: (identifier) @module)])
+
+; Functions
+
+(function_item name: (identifier) @function)
+(function_signature_item name: (identifier) @function)
+(call_expression function: (identifier) @function)
+(call_expression function: (scoped_identifier name: (identifier) @function))
+(call_expression function: (field_expression field: (field_identifier) @function))
+(generic_function function: (identifier) @function)
+(generic_function function: (scoped_identifier name: (identifier) @function))
+(generic_function function: (field_expression field: (field_identifier) @function))
+(macro_definition name: (identifier) @function)
+
+; What is inside the parentheses of a macro is only a list of words, so these are guesses
+
+(token_tree (identifier) @module . "::")
+(token_tree "." . (identifier) @property)
+(token_tree (identifier) @function . (token_tree . "("))
+(token_tree (identifier) @function . "!" @function . (token_tree))
+(token_repetition (identifier) @function . (token_tree . "("))
+((token_tree (identifier) @keyword) (#any-of? @keyword "dyn" "else" "in" "move" "ref"))
+
+; Names with a capital are types, and variants such as `Some`. This is also true for calls and paths
+
+((identifier) @type (#match? @type "^[A-Z]"))
+((identifier) @constant (#match? @constant "^[A-Z][A-Z0-9_]+$"))
+(const_item name: (identifier) @constant)
+(static_item name: (identifier) @constant)
+(const_parameter name: (identifier) @constant)
+
+; Keywords
+
+[
+  "as" "async" "await" "break" "const" "continue" "default" "dyn" "else" "enum" "extern" "fn" "for" "gen" "if" "impl"
+  "in" "let" "loop" "macro_rules!" "match" "mod" "move" "pub" "raw" "ref" "return" "static" "struct" "trait" "try" "type"
+  "union" "unsafe" "use" "where" "while" "yield" (mutable_specifier) (crate) (super)
+] @keyword
+
+(self) @variable.builtin
+; In `use self::list` it is a place, like `crate`
+(scoped_identifier path: (self) @keyword)
+(use_list (self) @keyword)
+(visibility_modifier (self) @keyword)
+
+(lifetime) @label
+(label) @label
+(token_tree "'" @label . (identifier) @label)
+
+; Punctuation and operators
+
+["(" ")" "[" "]" "{" "}" "," ";" ":" "::" "."] @punctuation
+
+[
+  "+" "-" "*" "/" "%" "=" "==" "!=" "<" ">" "<=" ">=" "&&" "||" "!" "&" "|" "^" "<<" ">>" "?" "->" "=>" "@" ".." "..=" "..."
+  "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>="
+] @operator
+
+(type_arguments ["<" ">"] @punctuation)
+(type_parameters ["<" ">"] @punctuation)
+(closure_parameters "|" @punctuation)
+(macro_invocation macro: [(identifier) @function (scoped_identifier name: (identifier) @function)] "!" @function)
+
+; Values, comments and attributes
+
+[(string_literal) (raw_string_literal) (char_literal)] @string
+(escape_sequence) @string.escape
+[(integer_literal) (float_literal)] @number
+(boolean_literal) @constant
+
+[(line_comment) (block_comment) (shebang)] @comment
+(outer_doc_comment_marker ["/" "*"] @comment)
+(inner_doc_comment_marker "!" @comment)
+
+[(attribute_item) (inner_attribute_item)] @attribute
+(attribute_item ["#" "[" "]"] @attribute)
+(inner_attribute_item ["#" "!" "[" "]"] @attribute)
+"##
+
+priv const RUST_FOLDS: str = r##"
+[
+  (function_item) (struct_item) (enum_item) (union_item) (trait_item) (impl_item) (mod_item) (foreign_mod_item)
+  (macro_definition) (const_item) (static_item) (use_declaration)
+  (for_expression) (while_expression) (loop_expression) (match_expression) (match_arm)
+  (unsafe_block) (async_block) (const_block) (closure_expression)
+  (parameters) (arguments) (array_expression) (tuple_expression) (struct_expression) (macro_invocation)
+  (enum_variant) (where_clause) (block_comment)
+] @fold
+
+; Each part of an `if` has its own
+(if_expression consequence: (block) @fold)
+(else_clause (block) @fold)
+(let_declaration alternative: (block) @fold)
+(block (expression_statement (block) @fold))
+"##
+
+priv const RUST_OBJECTS: str = r##"
+; Attributes and the comment above are part of a function or a type
+
+(
+  [(attribute_item) (line_comment outer: (_)) (block_comment outer: (_))]* @function.outer .
+  [(function_item) (function_signature_item) (macro_definition)] @function.outer
+)
+(function_item body: (block) @function.inner)
+(closure_expression body: (_) @function.inner) @function.outer
+
+(
+  [(attribute_item) (line_comment outer: (_)) (block_comment outer: (_))]* @class.outer .
+  [(struct_item) (enum_item) (union_item) (trait_item) (impl_item) (mod_item)] @class.outer
+)
+(struct_item body: (_) @class.inner)
+(enum_item body: (_) @class.inner)
+(union_item body: (_) @class.inner)
+(trait_item body: (_) @class.inner)
+(impl_item body: (_) @class.inner)
+(mod_item body: (_) @class.inner)
+
+(parameters [(parameter) (self_parameter) (variadic_parameter)] @parameter.inner @parameter.outer)
+(closure_parameters [(parameter) (_pattern)] @parameter.inner @parameter.outer)
+(type_parameters [(type_parameter) (lifetime_parameter) (const_parameter)] @parameter.inner @parameter.outer)
+(arguments (_expression) @parameter.inner @parameter.outer)
+(type_arguments [(_type) (lifetime)] @parameter.inner @parameter.outer)
+(array_expression (_expression) @parameter.inner @parameter.outer)
+(tuple_expression (_expression) @parameter.inner @parameter.outer)
+(tuple_pattern (_pattern) @parameter.inner @parameter.outer)
+(tuple_struct_pattern type: (_) (_pattern) @parameter.inner @parameter.outer)
+(field_initializer value: (_) @parameter.inner) @parameter.outer
+(shorthand_field_initializer) @parameter.inner @parameter.outer
+(use_list (_) @parameter.inner @parameter.outer)
+
+(call_expression arguments: (arguments) @call.inner) @call.outer
+(macro_invocation (token_tree) @call.inner) @call.outer
+
+(if_expression consequence: (block) @conditional.inner) @conditional.outer
+(else_clause (block) @conditional.inner)
+(match_expression body: (match_block) @conditional.inner) @conditional.outer
+
+(for_expression body: (block) @loop.inner) @loop.outer
+(while_expression body: (block) @loop.inner) @loop.outer
+(loop_expression body: (block) @loop.inner) @loop.outer
+
+[(line_comment) (block_comment)] @comment.outer
+"##

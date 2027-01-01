@@ -1,0 +1,84 @@
+/// HTML, with the CSS and the scripts in it.
+namespace parser
+
+priv fn html() -> Language needs { TreeSitter } {
+    Language {
+        name: "html"
+        grammar: TreeSitter.html()
+        colours: HTML_COLOURS
+        folds: "[(element (end_tag)) (script_element) (style_element) (start_tag) (self_closing_tag) (comment)] @fold"
+        inside: HTML_INSIDE
+        objects: HTML_OBJECTS
+    }
+}
+
+priv const HTML_COLOURS: str = r##"
+(comment) @comment
+(doctype) @keyword
+
+["<" "</" ">" "/>"] @punctuation
+"=" @operator
+[(tag_name) (erroneous_end_tag_name)] @tag
+(attribute_name) @attribute
+[(quoted_attribute_value) (attribute_value)] @string
+(entity) @string.escape
+
+; Headings, bold text and so on look a little like they do on the page.
+((element (start_tag (tag_name) @_tag) (text) @markup.heading)
+  (#any-of? @_tag "h1" "h2" "h3" "h4" "h5" "h6" "title"))
+((element (start_tag (tag_name) @_tag) (text) @markup.bold) (#any-of? @_tag "b" "strong"))
+((element (start_tag (tag_name) @_tag) (text) @markup.italic) (#any-of? @_tag "i" "em"))
+((element (start_tag (tag_name) @_tag) (text) @markup.raw) (#any-of? @_tag "code" "kbd" "pre" "samp"))
+((element (start_tag (tag_name) @_tag) (text) @markup.link) (#eq? @_tag "a"))
+"##
+
+priv const HTML_INSIDE: str = r##"
+((style_element (raw_text) @injection.content) (#set! injection.language "css"))
+
+; For the same part, the last pattern wins. A script without a type is JavaScript, and one with a type that nobody knows
+; isn't: such a script holds data for the page.
+((script_element (raw_text) @injection.content) (#set! injection.language "javascript"))
+
+((script_element
+  (start_tag (attribute
+    (attribute_name) @_name
+    [(attribute_value) @_type (quoted_attribute_value (attribute_value) @_type)]))
+  (raw_text) @injection.content)
+  (#eq? @_name "type")
+  (#not-any-of? @_type "module" "text/javascript" "application/javascript" "text/babel")
+  (#set! injection.language "text"))
+
+((script_element
+  (start_tag (attribute
+    (attribute_name) @_name
+    [(attribute_value) @_type (quoted_attribute_value (attribute_value) @_type)]))
+  (raw_text) @injection.content)
+  (#any-of? @_name "type" "lang")
+  (#any-of? @_type "ts" "typescript" "text/typescript" "application/typescript")
+  (#set! injection.language "typescript"))
+
+((script_element
+  (start_tag (attribute
+    (attribute_name) @_name
+    [(attribute_value) @_type (quoted_attribute_value (attribute_value) @_type)]))
+  (raw_text) @injection.content)
+  (#eq? @_name "type")
+  (#any-of? @_type "application/json" "application/ld+json" "importmap" "speculationrules")
+  (#set! injection.language "json"))
+
+; onclick="save()" and style="color: red;". Without the last semicolon, the grammar of CSS takes it for a selector.
+((attribute (attribute_name) @_name (quoted_attribute_value (attribute_value) @injection.content))
+  (#eq? @_name "style")
+  (#match? @injection.content ";\\s*$")
+  (#set! injection.language "css"))
+((attribute (attribute_name) @_name (quoted_attribute_value (attribute_value) @injection.content))
+  (#match? @_name "^on[a-z]+$")
+  (#set! injection.language "javascript"))
+"##
+
+priv const HTML_OBJECTS: str = r##"
+; For tags, there are `it` and `at`. An attribute is like a parameter.
+(attribute [(quoted_attribute_value) (attribute_value)] @parameter.inner) @parameter.outer
+
+(comment) @comment.outer
+"##

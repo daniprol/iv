@@ -1,0 +1,119 @@
+/// C++. Everything that is true for C comes from c.blood.
+namespace parser
+
+priv fn cpp() -> Language needs { TreeSitter } {
+    Language {
+        name: "cpp"
+        grammar: TreeSitter.cpp()
+        colours: "$C_COLOURS$CPP_COLOURS"
+        folds: "$C_FOLDS$CPP_FOLDS"
+        inside: CPP_INSIDE
+        objects: "$C_OBJECTS$CPP_OBJECTS"
+    }
+}
+
+priv const CPP_COLOURS: str = r##"
+; Names with :: in front. A scope that begins with a capital is a class.
+(namespace_identifier) @module
+((namespace_identifier) @type
+  (#match? @type "^_*[A-Z]"))
+(using_declaration "namespace" [
+  (identifier) @module
+  (qualified_identifier name: (identifier) @module)
+])
+(concept_definition name: (identifier) @type)
+(auto) @type
+(this) @variable.builtin
+
+; Parameters that C doesn't have.
+(parameter_declaration declarator: (reference_declarator (identifier) @variable.parameter))
+(optional_parameter_declaration declarator: [
+  (identifier) @variable.parameter
+  (_ declarator: (identifier) @variable.parameter)
+  (reference_declarator (identifier) @variable.parameter)
+])
+(variadic_parameter_declaration declarator: [
+  (variadic_declarator (identifier) @variable.parameter)
+  (reference_declarator (variadic_declarator (identifier) @variable.parameter))
+])
+
+(function_declarator declarator: [
+  (qualified_identifier name: (identifier) @function)
+  (qualified_identifier name: (qualified_identifier name: (identifier) @function))
+])
+(call_expression function: [
+  (qualified_identifier name: (identifier) @function)
+  (qualified_identifier name: (qualified_identifier name: (identifier) @function))
+])
+(destructor_name ["~" (identifier)] @function)
+(template_function name: (identifier) @function)
+(template_method name: (field_identifier) @function)
+((template_function name: (identifier) @keyword)
+  (#any-of? @keyword "static_cast" "dynamic_cast" "const_cast" "reinterpret_cast"))
+
+; The brackets of a raw string are part of it.
+(raw_string_literal) @string
+(raw_string_literal ["(" ")"] @string)
+(user_defined_literal (number_literal) (literal_suffix) @number)
+(user_defined_literal [(string_literal) (raw_string_literal) (char_literal)] (literal_suffix) @string)
+
+[
+  "catch" "class" "co_await" "co_return" "co_yield" "concept" "consteval" "constinit" "decltype" "delete" "explicit"
+  "final" "friend" "mutable" "namespace" "new" "noexcept" "operator" "override" "private" "protected" "public"
+  "requires" "static_assert" "template" "throw" "try" "typename" "using" "virtual"
+  "and" "and_eq" "bitand" "bitor" "compl" "not" "not_eq" "or" "or_eq" "xor" "xor_eq"
+] @keyword
+
+["<=>" "->*" ".*" "()" "[]" "\"\""] @operator
+(template_parameter_list ["<" ">"] @punctuation)
+(template_argument_list ["<" ">"] @punctuation)
+"##
+
+priv const CPP_FOLDS: str = r##"
+[
+  (template_declaration) (class_specifier) (namespace_definition)
+  (field_initializer_list) (template_parameter_list) (template_argument_list) (requirement_seq)
+  (raw_string_literal)
+] @fold
+"##
+
+priv const CPP_INSIDE: str = r##"
+; What a macro stands for is C++ again.
+(preproc_def value: (preproc_arg) @injection.content
+  (#set! injection.language "cpp"))
+(preproc_function_def value: (preproc_arg) @injection.content
+  (#set! injection.language "cpp"))
+
+; R"json(...)json" says itself which language it is.
+(raw_string_literal
+  delimiter: (raw_string_delimiter) @injection.language
+  (raw_string_content) @injection.content)
+"##
+
+priv const CPP_OBJECTS: str = r##"
+; A template is the outer object of what it is a template for.
+(template_declaration (function_definition body: (_) @function.inner)) @function.outer
+(function_definition [(default_method_clause) (delete_method_clause)]) @function.outer
+(lambda_expression body: (_) @function.inner) @function.outer
+
+((class_specifier body: (_) @class.inner) @class.outer . ";"? @class.outer)
+(template_declaration [
+  (class_specifier body: (_) @class.inner)
+  (struct_specifier body: (_) @class.inner)
+]) @class.outer
+(namespace_definition body: (_) @class.inner) @class.outer
+
+(parameter_list [
+  (optional_parameter_declaration)
+  (variadic_parameter_declaration)
+] @parameter.inner @parameter.outer)
+(argument_list (initializer_list) @parameter.inner @parameter.outer)
+(template_parameter_list (_) @parameter.inner @parameter.outer)
+(template_argument_list (_) @parameter.inner @parameter.outer)
+(subscript_argument_list (_) @parameter.inner @parameter.outer)
+(lambda_capture_specifier (_) @parameter.inner @parameter.outer)
+
+(new_expression arguments: (_) @call.inner) @call.outer
+
+(for_range_loop body: (_) @loop.inner) @loop.outer
+"##

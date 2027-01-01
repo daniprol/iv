@@ -1,0 +1,45 @@
+namespace parser
+
+/// What a query finds in a text, as `name:text`.
+priv fn ask(grammar: Grammar, text: str, source: str) -> Vec<str> needs { TreeSitter } {
+    let .Some(tree) = Tree.read(grammar, text) else { return ["no tree"] }
+    let query = Query.new(grammar, source) catch { BadQuery { at, problem } => return ["at $at: $problem"] }
+    let found = query.captures(tree, text, 0, text.len()).map { capture =>
+        "${query.names[capture.name.to_u64()]}:${capture.text(text)}"
+    }
+    query.close()
+    tree.close()
+    found
+}
+
+test "a query finds parts of a text" {
+    provide { TreeSitter } {
+        let text = r#"{"a": [1, 2], "b": true}"#
+        assert ask(TreeSitter.json(), text, "(number) @n") == ["n:1", "n:2"]
+        assert ask(TreeSitter.json(), text, "(pair key: (string) @key) (true) @yes") == [r#"key:"a""#, r#"key:"b""#, "yes:true"]
+    }
+}
+
+test "conditions decide what a query finds" {
+    provide { TreeSitter } {
+        let text = "[1, 22, 333, 1]"
+        for (source, found) in [
+            (r#"((number) @n (#eq? @n "22"))"#, ["n:22"].to_vec())
+            (r#"((number) @n (#not-eq? @n "1"))"#, ["n:22", "n:333"].to_vec())
+            (r#"((number) @n (#any-of? @n "1" "333"))"#, ["n:1", "n:333", "n:1"].to_vec())
+            (r#"((number) @n (#match? @n "^[23]+$"))"#, ["n:22", "n:333"].to_vec())
+            (r#"(array . (number) @a (number) @b . (#eq? @a @b))"#, ["a:1", "b:1"].to_vec())
+            (r#"((number) @n (#unknown? @n "1") (#eq? @n "22"))"#, ["n:22"].to_vec())
+        ] {
+            assert ask(TreeSitter.json(), text, source) == found
+        }
+    }
+}
+
+test "a bad query says what is wrong" {
+    provide { TreeSitter } {
+        assert ask(TreeSitter.json(), "1", "(nothing) @n") == ["at 1: the language has no such node"]
+        assert ask(TreeSitter.json(), "1", "(number") == ["at 7: this isn't written like a query"]
+        assert ask(TreeSitter.json(), "1", r#"((number) @n (#match? @n "("))"#) == ["at 0: pattern 1: the regular expression ( doesn't work"]
+    }
+}

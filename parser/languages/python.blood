@@ -1,0 +1,132 @@
+/// Python.
+namespace parser
+
+priv fn python() -> Language needs { TreeSitter } {
+    Language {
+        name: "python", grammar: TreeSitter.python()
+        colours: PYTHON_COLOURS, folds: PYTHON_FOLDS, objects: PYTHON_OBJECTS
+    }
+}
+
+priv const PYTHON_COLOURS: str = r##"
+; Only the parts of a string, since there can be code between them: `f"{code}"`.
+[(string_start) (string_content) (string_end)] @string
+[(escape_sequence) (escape_interpolation) (type_conversion) (format_specifier)] @string.escape
+[(integer) (float)] @number
+[(true) (false) (none) (ellipsis)] @constant
+(comment) @comment
+
+[
+  "+" "-" "*" "**" "/" "//" "%" "@" "&" "|" "^" "~" "<<" ">>"
+  "=" "+=" "-=" "*=" "**=" "/=" "//=" "%=" "@=" "&=" "|=" "^=" "<<=" ">>=" ":="
+  "==" "!=" "<>" "<" "<=" ">" ">=" "->"
+] @operator
+["(" ")" "[" "]" "{" "}" "," ":" "." ";"] @punctuation
+[
+  "and" "as" "assert" "async" "await" "break" "case" "class" "continue" "def" "del" "elif" "else" "except" "exec"
+  "finally" "for" "from" "global" "if" "import" "in" "is" "is not" "lambda" "match" "nonlocal" "not" "not in" "or" "pass" "print"
+  "raise" "return" "try" "type" "while" "with" "yield"
+] @keyword
+
+(attribute attribute: (identifier) @property)
+(keyword_pattern . (identifier) @property)
+; The fields of a class, as in `name: str`
+(class_definition body: (block (expression_statement (assignment left: (identifier) @property))))
+
+(call function: [(identifier) @function (attribute attribute: (identifier) @function)])
+
+; Names that look like `MAX_SIZE` are constants, and those like `Path` are classes, also if they are called.
+((identifier) @constant (#match? @constant "^_?[A-Z][A-Z0-9_]+$"))
+((identifier) @type (#match? @type "^_?[A-Z][A-Z0-9]*[a-z]"))
+((identifier) @variable.builtin (#any-of? @variable.builtin "self" "cls" "__name__" "__file__" "__doc__" "__all__"))
+((identifier) @constant (#eq? @constant "NotImplemented"))
+
+(type (identifier) @type)
+(type (attribute attribute: (identifier) @type))
+(type (binary_operator (identifier) @type))
+(type (binary_operator (binary_operator (identifier) @type)))
+(generic_type . (identifier) @type)
+(class_definition name: (identifier) @type)
+(class_definition superclasses: (argument_list [(identifier) @type (attribute attribute: (identifier) @type)]))
+(class_pattern (dotted_name (identifier) @type .))
+
+(parameters [
+  (identifier) @variable.parameter
+  (_ . (identifier) @variable.parameter)
+  (_ . (_ . (identifier) @variable.parameter))
+])
+(lambda_parameters [(identifier) @variable.parameter (_ . (identifier) @variable.parameter)])
+(keyword_argument name: (identifier) @variable.parameter)
+; `self` is a parameter too, but it looks the same everywhere.
+(parameters . (identifier) @variable.builtin (#any-of? @variable.builtin "self" "cls"))
+
+(import_statement name: [
+  (dotted_name (identifier) @module)
+  (aliased_import (dotted_name (identifier) @module) alias: (identifier) @module)
+])
+(import_from_statement module_name: [
+  (dotted_name (identifier) @module)
+  (relative_import (dotted_name (identifier) @module))
+])
+(future_import_statement "__future__" @module)
+[(import_prefix) (wildcard_import)] @operator
+
+(function_definition name: (identifier) @function)
+(decorator [
+  "@" @attribute
+  (identifier) @attribute
+  (attribute attribute: (identifier) @attribute) @attribute
+  (call function: [(identifier) @attribute (attribute attribute: (identifier) @attribute) @attribute])
+])
+"##
+
+priv const PYTHON_FOLDS: str = r##"
+[
+  (function_definition) (class_definition) (lambda)
+  (if_statement) (elif_clause) (else_clause) (match_statement) (case_clause) (for_statement) (while_statement)
+  (try_statement) (except_clause) (finally_clause) (with_statement)
+  (import_from_statement) (future_import_statement) (parameters) (argument_list) (parenthesized_expression)
+  (list) (tuple) (set) (dictionary) (subscript)
+  (list_comprehension) (set_comprehension) (dictionary_comprehension) (generator_expression)
+  (string)
+] @fold
+"##
+
+priv const PYTHON_OBJECTS: str = r##"
+; A decorator belongs to what comes after it, so it's the whole that counts there.
+(module (function_definition) @function.outer)
+(block (function_definition) @function.outer)
+(decorated_definition definition: (function_definition)) @function.outer
+(function_definition body: (_) @function.inner)
+(lambda body: (_) @function.inner) @function.outer
+
+(module (class_definition) @class.outer)
+(block (class_definition) @class.outer)
+(decorated_definition definition: (class_definition)) @class.outer
+(class_definition body: (_) @class.inner)
+
+(parameters (parameter) @parameter.inner @parameter.outer)
+(lambda_parameters (parameter) @parameter.inner @parameter.outer)
+(argument_list [(expression) (list_splat) (dictionary_splat)] @parameter.inner @parameter.outer)
+(argument_list (keyword_argument value: (_) @parameter.inner) @parameter.outer)
+(list [(expression) (list_splat)] @parameter.inner @parameter.outer)
+(tuple [(expression) (list_splat)] @parameter.inner @parameter.outer)
+(set [(expression) (list_splat)] @parameter.inner @parameter.outer)
+(dictionary (pair value: (_) @parameter.inner) @parameter.outer)
+(dictionary (dictionary_splat) @parameter.inner @parameter.outer)
+(type_parameter (type) @parameter.inner @parameter.outer)
+
+(call arguments: (_) @call.inner) @call.outer
+
+[(if_statement) (match_statement) (conditional_expression)] @conditional.outer
+(if_statement consequence: (_) @conditional.inner)
+(if_statement alternative: (else_clause body: (_) @conditional.inner))
+(elif_clause consequence: (_) @conditional.inner)
+(case_clause consequence: (_) @conditional.inner)
+
+[(for_statement) (while_statement)] @loop.outer
+(for_statement body: (_) @loop.inner)
+(while_statement body: (_) @loop.inner)
+
+(comment) @comment.outer
+"##
