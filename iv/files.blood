@@ -1,4 +1,4 @@
-/// Saving, quitting, and what the workers answer.
+/// The commands for saving and quitting, and what the workers answer. `saving.blood` has the rest of saving.
 namespace iv
 
 priv fn file_commands() -> Vec<Command> {
@@ -100,11 +100,11 @@ priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
     let .Some(index) = editor.index_of(buffer) else { return .None }
     let open = editor.buffers[index]
     // What is being saved right now will be safe in a moment.
-    let is_safe = !open.is_changed() || open.saving_revision == .Some(open.text_revision())
+    let is_safe = !open.is_changed() || is_about_to_be_saved(editor, open)
     if is_safe { .None } else { .Some(shown_name(open)) }
 }
 
-/// Asks the workers to save a buffer: its place in `editor.buffers`. Answers whether there was a name to save it under.
+/// Saves a buffer: its place in `editor.buffers`. Answers whether there was a name to save it under.
 priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
     if editor.image_of(editor.buffers[current].id) is .Some(_) {
         // Its buffer has an empty text, which must never take the place of the image.
@@ -124,13 +124,7 @@ priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
     }
     // Another file that exists may have a text that somebody still needs.
     let replace: Replace = if arguments.force { .Anything } else if is_own { .OwnFile } else { .Nothing }
-    let buffer = editor.buffers[current].id
-    let revision = editor.buffers[current].text_revision()
-    let text = editor.buffers[current].text.clone()
-    send_edits(mut editor)
-    let format = editor.buffers[current].format
-    if is_own || own_path is .None { editor.buffers[current].saving_revision = .Some(revision) }
-    editor.requests.push(.WriteFile { buffer, revision, path, text, format, replace })
+    ask_to_save(mut editor, Save { buffer: editor.buffers[current].id, path, replace, is_own: is_own || own_path is .None })
     true
 }
 
@@ -164,7 +158,11 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         }
         .PathsFound { files, folders, window, pasted } => open_found(mut editor, files, folders, window, pasted)
         .NotificationClicked { number } => run_clicked(mut editor, number)
-        .PauseEnded { pause } => end_pause(mut editor, pause)
+        .PauseEnded { pause } => {
+            if pause == editor.help.pause { end_pause(mut editor) }
+            if pause == editor.saves_pause { stop_preparing(mut editor) }
+            if pause == editor.keymaps.pause { stop_waiting_for_key(mut editor) }
+        }
         .PreviewRead { path, line, lines, first_line } => take_preview(mut editor, path, line, lines, first_line)
         .ColoursFound { window, buffer, revision, start, end, parts } => {
             take_colours(mut editor, window, buffer, revision, start, end, parts)
@@ -204,7 +202,9 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
 priv fn finish_writing(
     mut editor: Editor, buffer: u64, revision: u64, path: str, format: edit.FileFormat,
 ) {
-    editor.message = "Saved ${editor.shown_path(path)}."
+    let saved = "Saved ${editor.shown_path(path)}."
+    // Maybe a script had a problem just before, and nobody has read that yet.
+    if editor.has_problem() { editor.show_problem("$saved ${editor.message}") } else { editor.message = saved }
     let .Some(index) = editor.index_of(buffer) else { return }
     if editor.buffers[index].path is .None { editor.buffers[index].path = .Some(path.clone()) }
     if editor.buffers[index].path != .Some(path.clone()) { return }
@@ -220,7 +220,7 @@ priv fn finish_writing(
 
 /// The second half of quitting, when the last file is saved.
 priv fn quit_if_saved(mut editor: Editor) {
-    if editor.quitting != .WhenSaved { return }
+    if editor.quitting != .WhenSaved || !editor.saves.is_empty() { return }
     for buffer in editor.buffers {
         if buffer.saving_revision is .Some(_) { return }
     }
