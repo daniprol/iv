@@ -1,0 +1,144 @@
+/// Fonts for scripts that most fonts for code don't have, such as Japanese and Thai.
+///
+/// A Mac finds them by itself. On Linux, `ui` only tries one more font, which has Latin, Greek, Cyrillic, Arabic and Hebrew. So
+/// there we look for a font when the first letter of another script should be drawn. Without one, a box stands for the letter.
+namespace window
+
+/// Each script has a number, which is its place in this list.
+priv const EAST_ASIAN: u8 = 0
+priv const DEVANAGARI: u8 = 1
+priv const BENGALI: u8 = 2
+priv const TAMIL: u8 = 3
+priv const TELUGU: u8 = 4
+priv const THAI: u8 = 5
+/// Also in most fonts for Chinese, but not in all for Japanese.
+priv const KOREAN: u8 = 6
+
+/// Nothing for letters that don't need a font of their own.
+priv fn script_of(letter: u32) -> Option<u8> {
+    let ranges: [(u32, u32, u8); 13] = [
+        (0x0900, 0x097F, DEVANAGARI), (0x0980, 0x09FF, BENGALI), (0x0B80, 0x0BFF, TAMIL), (0x0C00, 0x0C7F, TELUGU)
+        (0x0E00, 0x0E7F, THAI), (0x1100, 0x11FF, KOREAN), (0x3130, 0x318F, KOREAN), (0xAC00, 0xD7FF, KOREAN)
+        (0x2E80, 0xA4CF, EAST_ASIAN), (0xF900, 0xFAFF, EAST_ASIAN), (0xFE30, 0xFE4F, EAST_ASIAN), (0xFF00, 0xFFEF, EAST_ASIAN), (0x20000, 0x3FFFF, EAST_ASIAN)
+    ]
+    for range in ranges {
+        if letter >= range.0 && letter <= range.1 { return .Some(range.2) }
+    }
+    .None
+}
+
+/// The fonts that Linux systems have for a script, the best first. `language` is what the variable `LANG` says, such as
+/// `zh_CN.UTF-8`: Chinese and Japanese write some of the same signs in different ways.
+priv fn fonts_for(script: u8, language: str) -> Vec<str> {
+    match script {
+        EAST_ASIAN => {
+            let place = if language.starts_with("zh_TW") || language.starts_with("zh_HK") { "TC" }
+                else if language.starts_with("zh") { "SC" }
+                else if language.starts_with("ko") { "KR" }
+                else { "JP" }
+            [
+                "Noto Sans CJK $place", "Noto Sans $place", "Source Han Sans $place", "IPAGothic", "TakaoGothic", "VL Gothic"
+                "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "Droid Sans Fallback", "Unifont"
+            ]
+        }
+        DEVANAGARI => ["Noto Sans Devanagari", "Lohit Devanagari", "FreeSerif"]
+        BENGALI => ["Noto Sans Bengali", "Lohit Bengali", "FreeSerif"]
+        TAMIL => ["Noto Sans Tamil", "Lohit Tamil", "FreeSerif"]
+        TELUGU => ["Noto Sans Telugu", "Lohit Telugu"]
+        KOREAN => ["Noto Sans CJK KR", "Noto Sans KR", "NanumGothic", "UnDotum", "WenQuanYi Zen Hei", "Unifont"]
+        _ => ["Noto Sans Thai", "Loma", "Garuda"]
+    }
+}
+
+/// The number that `ui` has for the font of a script.
+priv fn face_for(script: u8) -> u8 { ui.FACE_USER + 1 + script }
+
+/// Looks for the fonts of scripts that appear in this drawing for the first time. Answers whether it has found one. Then
+/// letters have other widths, and the drawing has to be made again.
+priv fn find_missing_fonts(mut screen: Screen, drawing: Drawing) -> bool needs { ui.WindowHost } {
+    if std.os.macos() { return false }
+    let before = screen.font.scripts
+    look_at_letters(mut screen, drawing.text)
+    look_at_letters(mut screen, drawing.cursors)
+    look_at_letters(mut screen, drawing.bars)
+    for layer in drawing.boxes { look_at_letters(mut screen, layer) }
+    screen.font.scripts != before
+}
+
+priv fn look_at_letters(mut screen: Screen, layer: Layer) needs { ui.WindowHost } {
+    for label in layer.labels {
+        if is_ascii(label.text) { continue }
+        let at: u64 = 0
+        while at < label.text.len() {
+            let letter = std.text.decode_char(label.text, at)
+            let start = at
+            at += letter.len
+            let .Some(script) = script_of(letter.c) else { continue }
+            if screen.scripts_looked_for & 1 << script != 0 { continue }
+            screen.scripts_looked_for |= 1 << script
+            if !is_missing(screen.font, screen.window, label.text[start..at]) { continue }
+            for name in fonts_for(script, screen.language) {
+                if screen.window.font(face_for(script), name, REGULAR) {
+                    screen.font.scripts |= 1 << script
+                    break
+                }
+            }
+        }
+    }
+}
+
+/// `ui` doesn't say whether a font has a letter. But all letters that it doesn't have are equally wide, and U+10FFFD is never
+/// there. If a letter is as wide by chance, we take it from another font, which does no harm.
+priv fn is_missing(font: Font, window: ui.Window, letter: str) -> bool needs { ui.WindowHost } {
+    window.measure_text(letter, 100.0, font.face, "") == window.measure_text("\u{10FFFD}", 100.0, font.face, "")
+}
+
+/// A part of a text, all in one font.
+@derive(Eq, Show)
+priv struct Run { text: str, face: u8 }
+
+/// Splits a text where the font changes.
+priv fn runs_of(font: Font, text: str) -> Vec<Run> {
+    if font.scripts == 0 || is_ascii(text) { return [Run { text: text.clone(), face: font.face }] }
+    let runs: Vec<Run> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    let face = font.face
+    while at < text.len() {
+        let letter = std.text.decode_char(text, at)
+        let next = if script_of(letter.c) is .Some(script) && font.scripts & 1 << script != 0 { face_for(script) } else { font.face }
+        if next != face {
+            if at > start { runs.push(Run { text: text[start..at].clone(), face }) }
+            face = next
+            start = at
+        }
+        at += letter.len
+    }
+    runs.push(Run { text: text[start..at].clone(), face })
+    runs
+}
+
+/// Splits the labels where the font changes.
+priv fn give_scripts_their_fonts(mut drawing: Drawing, font: Font, measure: str -> f64) {
+    if font.scripts == 0 { return }
+    split_labels(mut drawing.text, font, measure)
+    split_labels(mut drawing.cursors, font, measure)
+    split_labels(mut drawing.bars, font, measure)
+    for i in 0..drawing.boxes.len() { split_labels(mut drawing.boxes[i], font, measure) }
+}
+
+priv fn split_labels(mut layer: Layer, font: Font, measure: str -> f64) {
+    let labels: Vec<Label> = []
+    for label in move std.mem.take(mut layer.labels) {
+        if is_ascii(label.text) {
+            labels.push(move label)
+            continue
+        }
+        let x = label.x
+        for run in runs_of(font, label.text) {
+            labels.push(Label { text: run.text.clone(), x, face: .Some(run.face), ..label })
+            x += measure(run.text)
+        }
+    }
+    layer.labels = move labels
+}

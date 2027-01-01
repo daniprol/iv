@@ -1,0 +1,51 @@
+/// Whether the system is dark or light.
+///
+/// Only a program can tell us, and that takes longer than the first picture should. So we keep the answer, and the next iv
+/// starts with it.
+namespace workers
+
+/// How long the system may take to answer.
+priv const LOOK_MS: u64 = 2_000
+
+/// What the system said the last time. Dark, if nobody has asked yet.
+pub fn was_light(folders: Folders) -> bool needs { std.sys.Fs } {
+    let .Some(file) = folders.look else { return false }
+    try { std.sys.Fs.read(file)? == std.bytes.of_str("light") } catch { std.sys.IoError { .. } => false }
+}
+
+/// Asks the system, and keeps the answer. Nothing means that the system has none.
+priv fn find_look(folders: Folders, stopped: std.sync.Mutex<Stopped>) -> Option<bool> needs { std.sys.Fs, std.sys.Process } {
+    let answer = run_program(0, question_about_look(std.os.macos()), stopped, folders.programs)
+    let is_light = says_light(answer, std.os.macos())
+    if is_light is .Some(light) && folders.look is .Some(file) && light != was_light(folders) {
+        // If this fails, the next iv starts with the wrong colours for a moment.
+        let _ = write_text(file, if light { "light" } else { "dark" })
+    }
+    is_light
+}
+
+/// On Linux, desktops answer on the D-Bus under one name. Older ones with GNOME only have the setting.
+priv fn question_about_look(is_mac: bool) -> iv.Program {
+    if is_mac {
+        return iv.Program { name: "/usr/bin/defaults", arguments: ["read", "-g", "AppleInterfaceStyle"], time_limit_ms: LOOK_MS }
+    }
+    let ask_desktop = "gdbus call --session --timeout 1 --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop --method org.freedesktop.portal.Settings.Read org.freedesktop.appearance color-scheme"
+    let ask_gnome = "gsettings get org.gnome.desktop.interface color-scheme"
+    iv.Program { name: "/bin/sh", arguments: ["-c", "$ask_desktop || $ask_gnome"], time_limit_ms: LOOK_MS }
+}
+
+/// A Mac only has the setting while it is dark, so there a failure means light. A desktop on Linux says 1 for dark, 2 for light
+/// and 0 if somebody has chosen nothing, and then its own windows are light.
+priv fn says_light(answer: iv.JobResult, is_mac: bool) -> Option<bool> {
+    let .Ran { exit_code, output, .. } = answer else { return .None }
+    if is_mac { return .Some(!output.contains("Dark")) }
+    if exit_code != 0 { return .None }
+    .Some(!output.contains("uint32 1") && !output.contains("prefer-dark"))
+}
+
+/// When somebody changes the look of the system, one of these files changes.
+priv fn files_of_look(folders: Folders) -> Vec<str> {
+    if std.os.macos() { return ["${folders.home}/Library/Preferences/.GlobalPreferences.plist"] }
+    let settings = if folders.settings.is_empty() { "${folders.home}/.config" } else { folders.settings.clone() }
+    ["$settings/dconf/user", "$settings/kdeglobals"]
+}
