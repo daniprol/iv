@@ -43,6 +43,7 @@ iv.keymap.set("n", "<leader>m", function() print("You are in mode " .. iv.api.mo
 
 - **Modes:** `n` normal, `i` insert, `v` all three visual modes, `o` after a key such as `d`, `c` the command line.
 - **Keys** are written as in Vim: `<Esc>`, `<CR>`, `<C-s>`, `<S-Tab>`, `<Space>`.
+- **Tab is also `<C-i>`**, because many terminals send the same for both. A keymap for one works for the other, until both have one. The same goes for `<CR>` and `<C-m>`, and for `<Esc>` and `<C-[>`.
 - **A command** ends with `<CR>`, which is the Enter key. Without it, the command only stands in the last line.
 - **`<leader>`** is the space bar. `iv.keymap.set_leader(",")` chooses another key, for the keymaps after it.
 - Keys in a keymap do what they do in Vim, and start no other keymap. So there is no `noremap`.
