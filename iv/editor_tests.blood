@@ -1,0 +1,67 @@
+namespace iv
+
+/// Presses keys one after the other, as a frontend would.
+priv fn type_keys(mut editor: Editor, written: str) needs { Plugins } {
+    for key in move vim.keys(written) { editor.handle(.Key { key }) }
+    editor.announce_edits()
+}
+
+priv fn text_of(editor: Editor) -> str { editor.buffers[editor.current()].text.to_str() }
+
+test "keys go to Vim, and workers hear about the edits" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("world")
+        type_keys(mut editor, "ihi<Esc>")
+        assert text_of(editor) == "hiworld"
+        assert editor.requests.len() == 2
+        let .Edited { buffer, revision, edit: last } = editor.requests[1] else { assert false; return }
+        assert buffer == 1 && revision == 2
+        assert last == edit.Edit.insert(1, "i")
+    }
+}
+
+test "what is typed while a file loads goes into its text" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("a.txt")
+        type_keys(mut editor, "ix")
+        assert text_of(editor) == ""
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("abc") })
+        assert text_of(editor) == "xabc"
+        assert editor.buffers.len() == 1
+    }
+}
+
+test "the cursors of other windows with the same buffer move along" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one two")
+        editor.windows.push(Window { buffer: 1, selections: edit.Selections.one(4) })
+        type_keys(mut editor, "i12<Esc>")
+        assert editor.windows[1].selections.head() == 6
+        let _ = editor.change(1, edit.Edit.delete(0, 2))
+        assert editor.windows[0].selections.head() == 0
+        assert editor.windows[1].selections.head() == 4
+    }
+}
+
+test "a keymap with several keys waits for all of them, and gives the keys back otherwise" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("abc")
+        editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys("lx"), target: .Command { line: "quit" } })
+        type_keys(mut editor, "l")
+        assert editor.windows[0].selections.head() == 0
+        type_keys(mut editor, "l")
+        // The first `l` can't belong to the keymap any more, so both move the cursor.
+        assert editor.windows[0].selections.head() == 2
+        type_keys(mut editor, "lx")
+        assert editor.quitting == .Now
+    }
+}
+
+test "an option refuses what doesn't fit" {
+    let options = Options {}
+    assert options.set("tabstop", .Number { number: 4 }) is .None
+    assert options.get("tabstop") == .Some(.Number { number: 4 })
+    assert options.set("tabstop", .Number { number: 0 }) == .Some("The option tabstop has to be a number from 1 to 32.")
+    assert options.set("nothing", .Number { number: 0 }) == .Some("There is no option nothing.")
+}

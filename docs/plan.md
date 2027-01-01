@@ -45,16 +45,19 @@ the screen within 10 ms, with an `init.lua`.
 
 ### The shared types
 
-Other workstreams build on these, so they come first. The versions in `spike/shapes` compile, and have comments.
+Other workstreams build on these, so they come first. They are in the code now, with comments. This is the overview.
 
 | Package | Types |
 |:--|:--|
-| `edit` | `Text`, `Change { start, end, added }`, `Edit { changes }`, `Selection { anchor, head }`, `Selections { all, main }`, `Buffer` |
-| `vim` | `Mode`, `Key`, `State`, `Outcome`, and `State.press(key, mut buffer, mut selections) -> Outcome` |
-| `iv` | `Editor`, `Window`, `Request`, `Reply`, `service Plugins`, and the list of commands |
-| `view` | `Tone`, `Span`, `Row`, and `rows(editor, window, width, height, measure) -> Vec<Row>` |
-| `script` | `Engine.new()`, and `Engine.run(mut editor, source, name)`, which answers the message if something went wrong. No type of luna is visible |
-| `workers` | `start`, `submit(request)`, `next_reply()`, `stop` |
+| `edit` | `Text`, `Side`, `Change { start, end, added }`, `Edit { changes }`, `Selection { anchor, head }`, `Selections { all, main }`, `Buffer` |
+| `vim` | `Mode`, `Key`, `keys("dw<Esc>")`, `State`, `Outcome`, and `State.press(key, mut buffer, mut selections) -> Outcome` |
+| `iv` | `Editor`, `Window`, `Input`, `Request`, `Reply`, `Keymap`, `ScriptCall`, `service Plugins`, and the lists of commands and options |
+| `view` | `Tone`, `Span`, `Cursor`, `Row`, and `rows(editor, window, width, height, measure) -> Vec<Row>` |
+| `script` | `Engine.new()`, and `Engine.run(mut editor, source, name)`, which answers the message if something went wrong. `Engine.run_calls(mut editor)`. No type of luna is visible |
+| `workers` | Two channels, one for requests and one for replies. `work` runs on another thread, `submit` and `next_reply` in the main loop |
+
+`Editor` lends itself to nobody: `app` runs the loop, and carries requests to the workers and script calls to the engine. Read `app/run.blood`
+first. It shows in 80 lines how the parts work together.
 
 **Changing a shared type** is allowed. Do it in a small pull request of its own, with every use in it, and say so in the workstreams that
 use the type. Adding a variant to `Request` or `Reply`, or a field with a default, needs nobody's permission.

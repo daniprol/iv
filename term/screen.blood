@@ -1,0 +1,60 @@
+/// The terminal, from the moment when iv takes it over until it gives it back. Blood's package `tui` does the talking; the loop is in `app`.
+namespace term
+
+/// `linear` means that Blood insists on `close`, which gives the terminal back as it was.
+pub linear struct Screen {
+    priv host: terminal.Host
+    priv wake: terminal.WakeChannel
+    priv runtime: tui.Runtime<Message>
+}
+
+/// `tui` sends a message when somebody presses a button. We have no buttons yet.
+@derive(Copy)
+priv enum Message { Nothing }
+
+pub fn open() -> Screen needs {
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env
+} {
+    // Without `mouse: false`, the terminal couldn't select text with the mouse any more.
+    let config = tui.RunConfig { title: "iv", mouse: false }
+    let host = tui.open_host(config)
+    let size = host.size()
+    let runtime = tui.Runtime.new<Message>(
+        size.ws_col, size.ws_row, ui.tokens.Theme.Dark, terminal.caps_from_env(), config,
+    )
+    Screen { host: move host, wake: terminal.WakeChannel.open(), runtime: move runtime }
+}
+
+/// False if iv doesn't run in a terminal, or if the terminal is gone.
+pub fn Screen.is_open(screen: Screen) -> bool { screen.host.is_tty() }
+
+/// Other threads use this to end `wait`.
+pub fn Screen.waker(screen: Screen) -> terminal.Waker { screen.wake.waker() }
+
+/// Waits until somebody presses a key, the size changes, or another thread calls the waker. Answers what
+/// was typed, which can be nothing.
+pub fn Screen.wait(mut screen: Screen) -> Vec<iv.Input> needs {
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup
+} {
+    // After the byte of Escape we wait a little: it can also be the start of an arrow key.
+    let deadline = screen.runtime.keys.wait_deadline(0)
+    screen.runtime.compact_rx()
+    let received: [u8; 4096] = [0; 4096]
+    // If this fails, the terminal is gone, and `is_open` says so.
+    let _ = screen.runtime.poll_host(mut screen.host, screen.wake, deadline, mut received)
+    let events: Vec<terminal.Event> = []
+    screen.runtime.step_bytes([], screen.host.now(), mut events)
+    let inputs: Vec<iv.Input> = []
+    for event in events {
+        if to_input(event, screen.runtime.rx.view_of()) is .Some(input) { inputs.push(input.clone()) }
+    }
+    inputs
+}
+
+pub fn Screen.close(move screen: Screen) needs {
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup
+} {
+    let Screen { host, wake, .. } = move screen
+    terminal.WakeChannel.close(move wake)
+    let _ = terminal.Host.close(move host)
+}

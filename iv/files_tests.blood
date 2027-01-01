@@ -1,0 +1,94 @@
+namespace iv
+
+/// An editor that shows the file `a.txt` with the text `abc`.
+priv fn editor_with_file() -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.open("a.txt")
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("abc") })
+    editor.requests.clear()
+    editor
+}
+
+priv fn saved(revision: u64) -> Reply { .FileWritten { buffer: 2, revision, path: "a.txt" } }
+
+test ":w asks to save, and the text counts as saved when the reply is there" {
+    provide { Plugins.Last } {
+        let editor = editor_with_file()
+        editor.insert("x")
+        editor.run("w")
+        let assert .WriteFile { path, text, overwrite, .. } = editor.requests.pop()?
+        assert path == "a.txt" && text.to_str() == "xabc" && overwrite
+        assert editor.buffers[0].is_changed()
+        editor.receive(saved(1))
+        assert !editor.buffers[0].is_changed()
+    }
+}
+
+test ":q stays if something isn't saved, and :q! goes" {
+    provide { Plugins.Last } {
+        let editor = editor_with_file()
+        editor.insert("x")
+        editor.run("q")
+        assert editor.quitting == .No && editor.message.starts_with("a.txt isn't saved.")
+        editor.run("q!")
+        assert editor.quitting == .Now
+    }
+}
+
+test ":w and then :q quits when the file is saved, and not before" {
+    provide { Plugins.Last } {
+        let editor = editor_with_file()
+        editor.insert("x")
+        editor.run("w")
+        editor.run("q")
+        assert editor.quitting == .WhenSaved
+        editor.receive(saved(1))
+        assert editor.quitting == .Now
+    }
+}
+
+test "iv stays when saving fails, or when somebody has typed since" {
+    provide { Plugins.Last } {
+        let editor = editor_with_file()
+        editor.insert("x")
+        editor.run("wq")
+        editor.receive(.WriteFailed { buffer: 2, problem: "Can't save a.txt: the disk is full." })
+        assert editor.quitting == .No && editor.message.ends_with("full.")
+        editor.run("wq")
+        editor.insert("y")
+        editor.receive(saved(1))
+        assert editor.quitting == .No
+        assert editor.buffers[0].is_changed()
+    }
+}
+
+test "a file that could not be read can't be replaced by mistake" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("secret.txt")
+        editor.receive(.ReadFailed { buffer: 2, problem: "Can't open secret.txt: no permission." })
+        editor.requests.clear()
+        editor.run("w")
+        assert editor.requests.is_empty()
+        editor.run("w secret.txt")
+        let assert .WriteFile { overwrite, .. } = editor.requests.pop()?
+        assert !overwrite
+    }
+}
+
+test "saving under another name leaves the own file unsaved" {
+    provide { Plugins.Last } {
+        let editor = editor_with_file()
+        editor.insert("x")
+        editor.run("w copy.txt")
+        editor.receive(.FileWritten { buffer: 2, revision: 1, path: "copy.txt" })
+        assert editor.buffers[0].path == .Some("a.txt")
+        assert editor.buffers[0].is_changed()
+    }
+}
+
+test "an unknown command says so" {
+    let editor = Editor.new()
+    editor.run("frobnicate now")
+    assert editor.message == "There is no command frobnicate."
+}

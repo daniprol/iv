@@ -1,0 +1,175 @@
+/// A text that can be changed in the middle, however long it is.
+///
+/// It is a list of pieces of at most 16 KB. Typing changes one piece and leaves the others alone.
+/// To find a line or a position, we walk over the list and add up sizes. That takes a few
+/// microseconds, and less than 10 in a file of 100 MB.
+///
+/// A position is a number of bytes from the start. Lines count from 0.
+namespace edit
+
+pub struct Text { priv pieces: Vec<Piece> }
+
+/// Never ends in the middle of a character. `newlines` is how many there are in `text`.
+priv struct Piece { text: str, newlines: u64 }
+
+/// In which piece a position is, and how far into it.
+@derive(Copy)
+priv struct Place { piece: u64, offset: u64 }
+
+priv const MAX_PIECE: u64 = 16384
+
+pub fn Text.from_str(text: str) -> Text { Text { pieces: cut(text) } }
+
+pub fn Text.to_str(text: Text) -> str { text.slice(0, text.len()) }
+
+pub fn Text.len(text: Text) -> u64 {
+    let sum: u64 = 0
+    for piece in text.pieces { sum += piece.text.len() }
+    sum
+}
+
+/// The text from `start` up to `end`. Both have to be between two characters.
+pub fn Text.slice(text: Text, start: u64, end: u64) -> str {
+    let all = std.text.with_capacity(end - start)
+    let piece_start: u64 = 0
+    for piece in text.pieces {
+        if piece_start >= end { break }
+        let size = piece.text.len()
+        if piece_start + size > start {
+            let from = std.num.max(start, piece_start) - piece_start
+            let to = std.num.min(end - piece_start, size)
+            all.push(piece.text[from..to])
+        }
+        piece_start += size
+    }
+    all
+}
+
+/// Replaces the text from `start` up to `end`. Both have to be between two characters.
+pub fn Text.replace(mut text: Text, start: u64, end: u64, added: str) {
+    let first = text.place(start)
+    let last = text.place(end)
+    let before = text.pieces[first.piece].text[0..first.offset]
+    let after = text.pieces[last.piece].text
+    let new = std.text.with_capacity(before.len() + added.len() + after.len() - last.offset)
+    new.push(before)
+    new.push(added)
+    new.push(after[last.offset..after.len()])
+    if first.piece == last.piece && new.len() <= MAX_PIECE {
+        text.pieces[first.piece] = Piece.new(move new)
+    } else {
+        text.replace_pieces(first.piece, last.piece, new)
+    }
+}
+
+/// How many lines there are. A text that ends with a newline has an empty line after it.
+pub fn Text.line_count(text: Text) -> u64 {
+    let count: u64 = 1
+    for piece in text.pieces { count += piece.newlines }
+    count
+}
+
+/// The position where line `line` starts, or the end of the text if it has fewer lines.
+pub fn Text.line_start(text: Text, line: u64) -> u64 {
+    if line == 0 { return 0 }
+    let left = line
+    let position: u64 = 0
+    for piece in text.pieces {
+        if left <= piece.newlines { return position + after_newline(piece.text, left) }
+        left -= piece.newlines
+        position += piece.text.len()
+    }
+    position
+}
+
+/// The position where line `line` ends, which is where its newline is.
+pub fn Text.line_end(text: Text, line: u64) -> u64 {
+    if line + 1 >= text.line_count() { text.len() } else { text.line_start(line + 1) - 1 }
+}
+
+/// In which line a position is.
+pub fn Text.line_at(text: Text, position: u64) -> u64 {
+    let Place { piece, offset } = text.place(position)
+    let line: u64 = 0
+    for i in 0..piece { line += text.pieces[i].newlines }
+    line + std.bytes.count_byte(text.pieces[piece].text[0..offset], '\n')
+}
+
+/// Line `line` without its newline.
+pub fn Text.line(text: Text, line: u64) -> str { text.slice(text.line_start(line), text.line_end(line)) }
+
+/// The position after the character at `position`, or the end of the text.
+pub fn Text.next(text: Text, position: u64) -> u64 {
+    let size = text.len()
+    let next = position + 1
+    while next < size && !text.is_between_characters(next) { next += 1 }
+    std.num.min(next, size)
+}
+
+/// The position of the character before `position`, or 0.
+pub fn Text.previous(text: Text, position: u64) -> u64 {
+    if position == 0 { return 0 }
+    let previous = position - 1
+    while previous > 0 && !text.is_between_characters(previous) { previous -= 1 }
+    previous
+}
+
+/// Whether the text can be cut here. Positions inside a character, such as byte 1 of "é", can't.
+pub fn Text.is_between_characters(text: Text, position: u64) -> bool {
+    if position > text.len() { return false }
+    let Place { piece, offset } = text.place(position)
+    text.pieces[piece].text.is_char_boundary(offset)
+}
+
+/// Finds the piece of a position. Between two pieces, that is the end of the first one.
+priv fn Text.place(text: Text, position: u64) -> Place {
+    let offset = position
+    let last = text.pieces.len() - 1
+    for i in 0..last {
+        let size = text.pieces[i].text.len()
+        if offset <= size { return Place { piece: i, offset } }
+        offset -= size
+    }
+    Place { piece: last, offset: std.num.min(offset, text.pieces[last].text.len()) }
+}
+
+/// Puts `content` in the place of the pieces from `first` to `last`.
+priv fn Text.replace_pieces(mut text: Text, first: u64, last: u64, content: str) {
+    let old = std.mem.take(mut text.pieces)
+    let i: u64 = 0
+    for piece in move old {
+        if i == first { text.pieces.append_move(cut(content)) }
+        if i < first || i > last { text.pieces.push(piece) }
+        i += 1
+    }
+}
+
+priv fn Piece.new(move text: str) -> Piece {
+    let newlines = std.bytes.count_byte(text, '\n')
+    Piece { text: move text, newlines }
+}
+
+/// Cuts a text in pieces that are half full, so that there is room to type. There is always at least one.
+priv fn cut(text: str) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    let start: u64 = 0
+    while start < text.len() {
+        let end = text.floor_char_boundary(std.num.min(start + MAX_PIECE / 2, text.len()))
+        pieces.push(Piece.new(text[start..end].clone()))
+        start = end
+    }
+    if pieces.is_empty() { pieces.push(Piece.new("")) }
+    pieces
+}
+
+/// The position after newline number `count`.
+priv fn after_newline(text: [u8], count: u64) -> u64 {
+    let left = count
+    for i in 0..text.len() {
+        if text[i] == '\n' {
+            left -= 1
+            if left == 0 { return i + 1 }
+        }
+    }
+    text.len()
+}

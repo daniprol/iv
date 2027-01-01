@@ -1,0 +1,73 @@
+/// From what the terminal sends to what the editor understands.
+namespace term
+
+/// Nothing if the event is not for the editor, such as a key that is released.
+priv fn to_input(event: terminal.Event, received: [u8]) -> Option<iv.Input> {
+    match event {
+        .Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return .None }
+            if to_key(code, mods) is .Some(key) { .Some(.Key { key: key.clone() }) } else { .None }
+        }
+        .Paste { span } => .Some(.Paste { text: pasted_text(received[span.off.to_u64()..(span.off + span.len).to_u64()]) })
+        _ => .None
+    }
+}
+
+priv fn to_key(code: u32, mods: u8) -> Option<vim.Key> {
+    let is_shifted = mods & terminal.MOD_SHIFT != 0
+    let (name, has_shift) = if name_of(code) is .Some(name) { (name.clone(), is_shifted) } else { (character_of(code), false) }
+    if name.is_empty() { return .None }
+    .Some(vim.Key {
+        name
+        ctrl: mods & terminal.MOD_CTRL != 0
+        alt: mods & terminal.MOD_ALT != 0
+        shift: has_shift
+    })
+}
+
+/// A number that `tui` has for a key, and our name for it.
+priv struct NamedKey { code: u32, name: str }
+
+priv fn named_keys() -> Vec<NamedKey> {
+    [
+        NamedKey { code: terminal.KEY_TAB, name: "Tab" }
+        NamedKey { code: terminal.KEY_ENTER, name: "Enter" }
+        NamedKey { code: terminal.KEY_ESCAPE, name: "Escape" }
+        NamedKey { code: terminal.KEY_BACKSPACE, name: "Backspace" }
+        NamedKey { code: terminal.KEY_INSERT, name: "Insert" }
+        NamedKey { code: terminal.KEY_DELETE, name: "Delete" }
+        NamedKey { code: terminal.KEY_LEFT, name: "Left" }
+        NamedKey { code: terminal.KEY_RIGHT, name: "Right" }
+        NamedKey { code: terminal.KEY_UP, name: "Up" }
+        NamedKey { code: terminal.KEY_DOWN, name: "Down" }
+        NamedKey { code: terminal.KEY_PAGE_UP, name: "PageUp" }
+        NamedKey { code: terminal.KEY_PAGE_DOWN, name: "PageDown" }
+        NamedKey { code: terminal.KEY_HOME, name: "Home" }
+        NamedKey { code: terminal.KEY_END, name: "End" }
+    ]
+}
+
+/// The name of a key that types nothing.
+priv fn name_of(code: u32) -> Option<str> {
+    if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 35 { return .Some("F${code - terminal.KEY_F1 + 1}") }
+    for key in named_keys() {
+        if key.code == code { return .Some(key.name.clone()) }
+    }
+    .None
+}
+
+/// The character with this number, or "" for keys that we don't know, such as the one for louder music.
+/// Those have numbers from a range that Unicode leaves free.
+priv fn character_of(code: u32) -> str {
+    let is_free = code >= 0xE000 && code <= 0xF8FF
+    if code < 32 || is_free { return "" }
+    let .Some(character) = std.text.Char.check(code) else { return "" }
+    let text = ""
+    std.text.push_char(mut text, character)
+    text
+}
+
+/// Terminals send `\r` for the end of a line.
+priv fn pasted_text(bytes: [u8]) -> str {
+    std.text.from_utf8_lossy(bytes).replace("\r\n", "\n").replace("\r", "\n")
+}

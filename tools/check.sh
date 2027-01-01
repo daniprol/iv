@@ -1,0 +1,29 @@
+#!/bin/sh
+# Everything that has to pass before a change goes to main. CI runs the same.
+set -eu
+cd "$(dirname "$0")/.."
+
+echo "== types, style, tests"
+blood check
+blood lint
+blood test
+
+echo "== walls between the packages"
+fail() { echo "$1" >&2; exit 1; }
+manifests=$(git ls-files --cached --others --exclude-standard '*package.blood' | grep -v '^\.claude/')
+for manifest in $manifests; do
+    grep -q 'caps:' "$manifest" || fail "$manifest has no caps, so the package may touch everything."
+done
+for package in edit vim iv view script; do
+    grep -Eq '^ *caps: \[\]|^Package \{.* caps: \[\]' "$package/package.blood" || fail "The package $package must have caps: []."
+done
+# shellcheck disable=SC2086 # One word for each manifest.
+if grep -l 'name: "luna"' $manifests | grep -v '^script/'; then fail "Only script may use luna."; fi
+# shellcheck disable=SC2086
+if grep -l 'c_sources' $manifests | grep -v '^parser/'; then fail "Only parser may have C code."; fi
+if blood map --sig 'script.*' | grep 'pub .*luna\.'; then fail "Nobody outside script may see a type of luna."; fi
+if git grep --untracked -n 'std\.Unsafe' -- '*.blood' ':!.claude'; then fail "No std.Unsafe."; fi
+
+echo "== the whole program"
+blood build app.main --release -o target/iv
+python3 tests/whole/first_steps.py target/iv
