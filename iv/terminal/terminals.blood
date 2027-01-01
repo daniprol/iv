@@ -23,6 +23,8 @@ priv struct OpenTerminal {
     /// What the program calls itself.
     title: str = ""
     is_running: bool = true
+    /// It has ended while no window showed it, and nobody has read yet what it has written.
+    is_unread: bool = false
     /// How each line of the text looks.
     looks: Vec<Vec<LookPart>> = []
     /// The line of the text with the first row of the screen.
@@ -76,6 +78,11 @@ priv fn terminal_index(editor: Editor, buffer: u64) -> Option<u64> { editor.term
 /// Whether a buffer shows what a program writes, or has written before it ended.
 pub fn Editor.is_terminal(editor: Editor, buffer: u64) -> bool { terminal_index(editor, buffer) is .Some(_) }
 
+/// Whether a terminal without a window has to stay open.
+priv fn is_wanted_later(editor: Editor, buffer: u64) -> bool {
+    if terminal_index(editor, buffer) is .Some(at) { editor.terminals.open[at].is_running || editor.terminals.open[at].is_unread } else { false }
+}
+
 priv fn is_running(editor: Editor, buffer: u64) -> bool {
     if terminal_index(editor, buffer) is .Some(at) { editor.terminals.open[at].is_running } else { false }
 }
@@ -103,6 +110,7 @@ priv fn tell_sizes(mut editor: Editor) {
         let active = editor.windows[editor.active]
         let shown = if active.buffer == buffer { Option<u64>.Some(editor.active) } else { editor.windows.find_index { window => window.buffer == buffer } }
         let .Some(w) = shown else { continue }
+        editor.terminals.open[at].is_unread = false
         let Window { rows, columns, .. } = editor.windows[w]
         if !is_running || rows == 0 || columns == 0 || rows == old_rows && columns == old_columns { continue }
         editor.terminals.open[at].rows = rows
@@ -129,10 +137,19 @@ priv fn finish_terminal(mut editor: Editor, buffer: u64, end: ProgramEnd) {
             if code != 0 { editor.message = "The shell has ended with code $code." }
             close_terminal(mut editor, buffer)
         }
-        .WithCode { code } => add_last_line(mut editor, at, if code == 0 { "Ended" } else { "Ended with code $code" })
-        .BySignal { signal } => add_last_line(mut editor, at, "Stopped by signal $signal")
+        .WithCode { code } => say_end(mut editor, at, if code == 0 { "ended" } else { "ended with code $code" })
+        .BySignal { signal } => say_end(mut editor, at, "stopped by signal $signal")
     }
     close_unused_buffers(mut editor)
+}
+
+/// Says below the output how a program has ended. If no window shows it, such as a long build, there is a message too.
+priv fn say_end(mut editor: Editor, at: u64, end: str) {
+    add_last_line(mut editor, at, end)
+    let OpenTerminal { buffer, .. } = editor.terminals.open[at]
+    if editor.windows.any({ window => window.buffer == buffer }) { return }
+    editor.terminals.open[at].is_unread = true
+    editor.message = "${name_of_program(editor.terminals.open[at])} has $end. :pick buffers shows what it has written."
 }
 
 priv fn close_terminal(mut editor: Editor, buffer: u64) {

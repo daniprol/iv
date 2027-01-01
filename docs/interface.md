@@ -68,7 +68,7 @@ Call `editor.change_files`. It asks first, in a box called `file changes`:
 - A program has the whole window: no line numbers, no signs, and nothing wraps. Each character stands in its cell, also in the desktop window.
 - Its 16 colours are those of the theme, from `Theme.terminal_colour`. Without a theme, they are those of the terminal around iv.
 - While keys are for the program, the status line says `TERMINAL` and shows no position, and the cursor has the shape that the program wants.
-- What iv says below the output is dim and in brackets: `[Ended with code 2]`.
+- What iv says below the output is dim and in brackets: `[ended with code 2]`.
 
 ## Pages and prose
 
