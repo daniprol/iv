@@ -19,6 +19,8 @@ pub struct Search {
     pub typed: Option<str> = .None
     /// The match that the cursor is at while somebody types.
     pub found: Option<(u64, u64)> = .None
+    /// After a key that searches: which match this is, and how many there are.
+    pub count: Option<MatchCount> = .None
     /// Where the search at work starts, if `Ctrl-G` has gone on to another match.
     priv from: Option<u64> = .None
     /// For the motion that is at work.
@@ -44,12 +46,12 @@ priv struct SearchStep { pattern: patterns.Pattern, backward: bool, offset: Offs
 pub struct Notice { pub message: str, pub is_problem: bool = false }
 
 /// The pattern that was used last, by a search or by a command.
-priv fn Search.latest(search: Search) -> Option<LastSearch> {
+priv fn last_pattern(search: Search) -> Option<LastSearch> {
     if search.command_was_last { search.of_command.clone() } else { search.last.clone() }
 }
 
 /// What `/` with nothing behind it looks for.
-priv fn Search.for_motions(search: Search) -> Option<LastSearch> {
+priv fn last_search(search: Search) -> Option<LastSearch> {
     if search.last is .None { search.of_command.clone() } else { search.last.clone() }
 }
 
@@ -99,18 +101,19 @@ priv fn run_search(mut state: State, mut buffer: edit.Buffer, typed: Command) ->
     let command = prepare_search(mut state, buffer, typed) ?? { return .Failed }
     let from = state.search.from ?? state.cursors.head()
     let outcome = run_filled_in(mut state, mut buffer, command, command)
-    let last = state.search.now[state.search.now.len() - 1]
+    let last = state.search.now[state.search.now.len() - 1].clone()
     if outcome == .Failed {
         tell_problem(mut state, no_match_text(state, last.backward))
-    } else if command.operator is .None && state.search.now.len() == 1 && !(command.word.keys is "gn" | "gN") {
+    } else if command.operator is .None && !(command.word.keys is "gn" | "gN") {
         let to = state.cursors.head()
-        if if last.backward { to >= from } else { to <= from } { state.notice = .Some(Notice { message: went_round_text(last.backward) }) }
+        if if last.backward { to >= from } else { to <= from } && state.search.now.len() == 1 { state.notice = .Some(Notice { message: went_round_text(last.backward) }) }
+        count_matches(mut state, buffer.text, last.pattern, to)
     }
     outcome
 }
 
 priv fn no_match_text(state: State, backward: bool) -> str {
-    let pattern = (state.search.latest() ?? LastSearch { pattern: "" }).pattern
+    let pattern = (last_pattern(state.search) ?? LastSearch { pattern: "" }).pattern
     let place = if state.options.wrapscan { "in this text" } else if backward { "before the cursor" } else { "after the cursor" }
     "There is no $pattern $place."
 }
@@ -124,12 +127,12 @@ priv fn searches_of(mut state: State, buffer: edit.Buffer, command: Command) -> 
     let keys = command.word.keys.clone()
     if keys is "/" | "?" { return typed_searches(mut state, command.line ?? "", keys == "?") }
     if keys is "n" | "N" {
-        let last = state.search.for_motions() ?? { return no_search_yet(mut state) }
+        let last = last_search(state.search) ?? { return no_search_yet(mut state) }
         if keys == "N" { last.backward = !last.backward }
         return .Some([last])
     }
     if keys is "gn" | "gN" {
-        let last = state.search.latest() ?? { return no_search_yet(mut state) }
+        let last = last_pattern(state.search) ?? { return no_search_yet(mut state) }
         return .Some([last])
     }
     let word = word_to_search(buffer.text, cursor(state)) ?? {
@@ -147,7 +150,7 @@ priv fn searches_of(mut state: State, buffer: edit.Buffer, command: Command) -> 
 priv fn typed_searches(mut state: State, line: str, backward: bool) -> Option<Vec<LastSearch>> {
     let all: Vec<LastSearch> = []
     for typed in move read_searches(line, backward) {
-        let last = state.search.for_motions()
+        let last = last_search(state.search)
         if typed.pattern.is_empty() && last is .None { return no_search_yet(mut state) }
         let before = last ?? LastSearch { pattern: "" }
         let offset = typed.offset ?? (if typed.pattern.is_empty() { before.offset } else { Offset {} })
