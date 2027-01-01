@@ -40,6 +40,8 @@ iv shows the first lines at once and loads the rest. What you type in the meanti
 
 Then you have the old file or the new one, and never half of one. iv writes a new file next to the old one, waits until it is on the disk, and then gives it the old name. Permissions stay, and a link still leads to the file.
 
+Some files have to be overwritten where they are: those with several names (hard links), and those in a folder where you may not make files. A crash in that moment could leave half of the file. So iv keeps a copy of your text first, and offers it after the crash.
+
 ## If iv or the computer crashes
 
 Open the file again. iv says that there is a lost text, and `:recover` brings it back. All but the last two seconds is there. The file itself hasn't changed, and undo goes back to it. Save with `:w` if you want to keep the lost text. A text that never had a name comes back when you start `iv` without a file.

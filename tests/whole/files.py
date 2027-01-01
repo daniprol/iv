@@ -114,3 +114,24 @@ def test_leaves_no_recovery_files(iv, folder):
     session.type(":q\r")
     assert session.exit_code() == 0
     assert list((folder / "state/iv/recovery").iterdir()) == []
+
+
+def test_overwrites_files_that_have_to_stay(iv, folder):
+    """A file with two names keeps both, and a file in a folder where nobody may make files can be saved too."""
+    closed = folder / "closed"
+    closed.mkdir()
+    file = closed / "a.txt"
+    file.write_text("one, and a bit more")
+    other = folder / "other.txt"
+    os.link(file, other)
+    session = Session(iv, [str(file)], folder)
+    session.wait_for("one")
+    session.type("iTWO \x1b:w\r")
+    wait_until(lambda: other.read_text() == "TWO one, and a bit more")
+    other.unlink()
+    closed.chmod(0o555)
+    session.type("iNOW\x1b:wq\r")
+    assert session.exit_code() == 0
+    closed.chmod(0o755)
+    assert file.read_text() == "TWONOW one, and a bit more"
+    assert list((folder / "state/iv/recovery").iterdir()) == []
