@@ -1,0 +1,72 @@
+/// Which folders programs are in.
+///
+/// Somebody who starts iv in a terminal has told their shell where programs are, and we get that in the variable `PATH`. Started
+/// from the Dock or a list of apps, we only get what the system has: `gopls` from Homebrew isn't there. So we ask the shell, once,
+/// when a program should run for the first time. Nobody waits for it at the start.
+namespace workers
+
+/// What we start programs with.
+pub struct ProgramFolders {
+    /// The shell to ask. Nothing if we come from a terminal, or have asked already.
+    priv shell: Option<str> = .None
+    /// The variables for programs, such as `HOME=/Users/dani`. None means that they get ours as they are.
+    priv variables: Vec<str> = []
+}
+
+/// How long the shell may take. Some start slowly, because their settings load a lot.
+priv const SHELL_MS: u64 = 5_000
+
+/// The shell writes the `PATH` after this. What its settings print may come before.
+priv const MARK: str = "iv-path:"
+
+/// Reads the variables. A terminal always says with `TERM` which one it is.
+priv fn program_folders() -> ProgramFolders needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("TERM") is .Some(_) { return ProgramFolders {} }
+    let usual = if std.os.macos() { "/bin/zsh" } else { "/bin/sh" }
+    ProgramFolders {
+        shell: .Some(std.sys.Env.var_non_empty("SHELL") ?? usual.clone())
+        variables: std.sys.Env.vars().map { variable => "${variable.0}=${variable.1}" }
+    }
+}
+
+/// Takes the `PATH` from what the shell has written. Without one, everything stays as it was.
+priv fn take_path(mut folders: ProgramFolders, answer: iv.JobResult) {
+    folders.shell = .None
+    let .Ran { output, .. } = answer else { return }
+    for line in output.lines() {
+        if !line.starts_with(MARK) || line.len() == MARK.len() { continue }
+        let path = line[MARK.len()..line.len()].clone()
+        folders.variables.retain { variable => !variable.starts_with("PATH=") }
+        folders.variables.push("PATH=$path")
+    }
+}
+
+/// What we run to ask. It is a login shell for people, so it reads all settings. `sh` writes the answer, because every shell
+/// understands this line, also fish.
+priv fn question(shell: str) -> iv.Program {
+    iv.Program {
+        name: shell.clone(), arguments: ["-l", "-i", "-c", "/bin/sh -c 'echo; echo \"$MARK$$PATH\"'"]
+        time_limit_ms: SHELL_MS
+    }
+}
+
+/// A program with its whole path, as a shell finds it. If it isn't there, the name stays, and starting it says so.
+priv fn find_program(name: str, folders: ProgramFolders) -> str needs { std.sys.Fs } {
+    if name.contains("/") { return name.clone() }
+    for variable in folders.variables {
+        if !variable.starts_with("PATH=") { continue }
+        let path = variable[5..variable.len()].clone()
+        for folder in path.split(":") {
+            let file = "$folder/$name"
+            if !folder.is_empty() && is_executable(file) { return file }
+        }
+    }
+    name.clone()
+}
+
+priv fn is_executable(file: str) -> bool needs { std.sys.Fs } {
+    try {
+        let state = std.sys.Fs.stat(file)?
+        state.kind == .File && state.mode & 0o111 != 0
+    } catch { std.sys.IoError { .. } => false }
+}
