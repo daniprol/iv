@@ -44,7 +44,7 @@ The text in iv always has simple line ends. The file keeps what it had:
 
 ## Files that aren't text
 
-Bytes that are no characters show as �. Saving would lose them, so `:w` refuses, and `:w!` does it anyway.
+iv shows [images](images.md). In all other files, bytes that are no characters show as �. Saving would lose them, so `:w` refuses, and `:w!` does it anyway.
 
 ## Large files
 

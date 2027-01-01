@@ -1,0 +1,53 @@
+namespace workers
+
+/// Six pixels, numbered as people see them:
+///
+///     1 2 3
+///     4 5 6
+///
+/// These are the same pixels as a camera stores them for each of the numbers from 1 to 8.
+priv const STORED: [[u32; 6]; 8] = [
+    [1, 2, 3, 4, 5, 6], [3, 2, 1, 6, 5, 4], [6, 5, 4, 3, 2, 1], [4, 5, 6, 1, 2, 3]
+    [1, 4, 2, 5, 3, 6], [3, 6, 2, 5, 1, 4], [6, 3, 5, 2, 4, 1], [4, 1, 5, 2, 6, 3]
+]
+
+test "each way to hold a camera gives the same picture" {
+    for i in 0..8 {
+        let stored = Vec.with_capacity_u8(24)
+        for number in STORED[i] { stored.push_u32_le(number) }
+        let pixels = turned(TURNS[i], move stored, 3, 2)
+        let seen: Vec<u32> = []
+        for at in 0..6 { seen.push(std.bytes.load_u32_le(pixels, 4 * at)) }
+        assert (i, seen) == (i, [1, 2, 3, 4, 5, 6])
+    }
+}
+
+test "a part of the picture comes from the same part of the file" {
+    // The pixel 3, in the top right corner.
+    let corner = iv.ImageArea { x: 2, y: 0, width: 1, height: 1 }
+    for i in 0..8 {
+        let (width, height): (u32, u32) = if TURNS[i].is_lying { (2, 3) } else { (3, 2) }
+        let area = stored_area(TURNS[i], corner, width, height)
+        assert (i, STORED[i][(area.y * width + area.x).to_u64()]) == (i, 3)
+    }
+}
+
+/// The start of a photo, with the notes of a camera.
+priv fn photo(tiff: str) -> Vec<u8> {
+    let notes = "Exif\0\0$tiff"
+    let bytes: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE1, 0, (notes.len() + 2).to_u8()]
+    for byte in std.bytes.of_str(notes) { bytes.push(byte) }
+    for byte in std.bytes.of_str("the pixels come after this") { bytes.push(byte) }
+    bytes
+}
+
+test "the notes of a camera say how it was held, in both orders of bytes" {
+    assert turn_of(photo("MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0")) == TURNS[5]
+    assert turn_of(photo("II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x03\0\0\0")) == TURNS[2]
+}
+
+test "without these notes, or with broken ones, the photo stays as it is" {
+    for notes in ["", "MM", "MM\0*\0\0\0\x08\x7F\x7F", "II*\0\x7F\x7F\x7F\x7F", "II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x09\0\0\0"] {
+        assert turn_of(photo(notes)) == Turn {}
+    }
+}

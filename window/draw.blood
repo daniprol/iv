@@ -16,16 +16,19 @@ pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs { ui.WindowH
     send_copied(screen, mut editor)
     follow_font(mut screen, mut editor)
     screen.measure(mut editor)
+    prepare_images(mut screen, mut editor)
     let (picture, drawing) = screen.make_picture(mut editor)
     if find_missing_fonts(mut screen, drawing) {
         let (again, with_fonts) = screen.make_picture(mut editor)
         picture = move again
         drawing = move with_fonts
     }
+    let look = look_of(screen, editor)
+    let images = placed_images(picture, screen.uploaded, look, pixels_per_point(screen))
+    follow_theme(mut screen, look.theme)
+    screen.show(drawing, images, look.theme.background)
+    release_images(mut screen, picture)
     screen.picture = .Some(move picture)
-    let theme = theme_of(editor)
-    follow_theme(mut screen, theme)
-    screen.show(drawing, theme.background)
     if drawing.main_cursor is .Some(cursor) { screen.place_input_method(cursor) }
     screen.show_title(if editor.buffers[editor.current()].path is .Some(path) { editor.shown_path(path) } else { "iv" })
     if screen.got_focus {
@@ -85,7 +88,7 @@ priv fn read_clipboard(screen: Screen, mut editor: iv.Editor) needs { ui.WindowH
     if screen.window.clipboard_read() is .Some(text) { editor.vim.registers.clipboard = text.replace("\r\n", "\n") }
 }
 
-priv fn Screen.show(mut screen: Screen, drawing: Drawing, background_colour: u32) needs { ui.WindowHost } {
+priv fn Screen.show(mut screen: Screen, drawing: Drawing, images: Vec<PlacedImage>, background_colour: u32) needs { ui.WindowHost } {
     // `ui` can skip a picture when nothing has changed. What we draw is not its business, so we say that it has.
     screen.scene.invalidate()
     let font = screen.font
@@ -93,6 +96,7 @@ priv fn Screen.show(mut screen: Screen, drawing: Drawing, background_colour: u32
         let background = page.style(ui.Style { bg: .Some(to_ui_colour(background_colour)) })
         page.stack("window", ui.Box { h: .Fill, style: background }) { mut page =>
             paint(drawing.text, font, mut page)
+            paint_images(images, mut page)
             page.stack("cursors", ui.Box { h: .Fill }) { mut page => paint(drawing.cursors, font, mut page) }
             page.stack("bars", ui.Box { h: .Fill }) { mut page => paint(drawing.bars, font, mut page) }
             for i in 0..drawing.boxes.len() {

@@ -1,0 +1,208 @@
+/// Images in terminals that know the codes of kitty for them, such as kitty itself and Ghostty. In all others, `view` says in words
+/// what the image is.
+///
+/// The terminal gets a piece of an image once, and then each piece has a place on the screen. The pieces lie behind the letters
+/// and behind every coloured cell, so that a list in front of them covers them. https://sw.kovidgoyal.net/kitty/graphics-protocol
+namespace term
+
+priv struct Images {
+    /// Pieces that the terminal doesn't have yet, or only a part of the first one.
+    waiting: Vec<Sending> = []
+    /// Pieces that the terminal has.
+    there: Vec<Sent> = []
+    /// The codes for the places of now.
+    shown: Vec<Placed> = []
+    /// The colour of the image `BACKGROUND`.
+    background: Option<u32> = .None
+    /// Whether a piece has arrived that isn't in its place yet.
+    has_news: bool = false
+    /// As it was for the last picture.
+    size: Size = Size {}
+}
+
+/// How large the terminal is, in cells, and how large a cell is, in pixels.
+@derive(Copy, Eq)
+priv struct Size { columns: u64 = 0, rows: u64 = 0, cell_width: u64 = 0, cell_height: u64 = 0 }
+
+priv struct Sending { piece: u64, order: iv.ImageOrder, text: str, sent: u64 }
+
+@derive(Copy)
+priv struct Sent { piece: u64, width: u64, height: u64 }
+
+/// An image in a place. `name` tells several places of the same image apart.
+priv struct Placed { image: u64, name: u64, code: str }
+
+/// How much of an image goes out between two looks at the keyboard. To a computer far away, this takes a moment.
+priv const PORTION: u64 = 128 * 1024
+/// The most that one code may have.
+priv const CHUNK: u64 = 4096
+/// Our images count from here, because other programs may have left some with small numbers in the terminal.
+priv const FIRST_IMAGE: u64 = 0x69760000
+priv const BACKGROUND: u64 = 0x69750000
+/// Below -1073741824, an image is behind coloured cells too. This is the number of what is furthest away.
+priv const DEEPEST: u64 = 1_100_000_000
+
+/// Asks for the pixels that the next picture needs, and takes those that are ready.
+priv fn prepare_images(mut screen: Screen, mut editor: iv.Editor) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if !screen.runtime.caps.kitty_graphics { return }
+    let pixels = screen.host.size()
+    let (columns, rows) = (screen.runtime.cols.to_u64(), screen.runtime.rows.to_u64())
+    if columns == 0 || rows == 0 { return }
+    let size = Size { columns, rows, cell_width: pixels.ws_xpixel.to_u64() / columns, cell_height: pixels.ws_ypixel.to_u64() / rows }
+    // Some terminals don't know how many pixels they have.
+    if size.cell_width == 0 || size.cell_height == 0 { return }
+    if screen.images.size != size {
+        // Terminals may drop images when their size changes.
+        forget_images(mut screen)
+        editor.forget_pieces()
+        screen.images.size = size
+    }
+    editor.order_images(iv.PixelSize { width: size.cell_width.to_f64(), height: size.cell_height.to_f64() }, .Png)
+    for new in move std.mem.take(mut editor.viewing.new_pixels) {
+        // Of several pieces for the same place, only the last one matters, unless the first is on its way.
+        screen.images.waiting.retain { old => old.sent > 0 || old.order.window != new.order.window || old.order.layer != new.order.layer }
+        let text = std.enc.base64_str(new.bytes, .Standard)
+        screen.images.waiting.push(Sending { piece: new.piece, order: new.order.clone(), text: move text, sent: 0 })
+    }
+}
+
+/// Deletes all images in the terminal.
+priv fn forget_images(mut screen: Screen) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let codes = ""
+    // An image that is half there has to be ended first.
+    if is_half_sent(screen.images) { codes.push("\x1b_Gm=0,q=2;\x1b\\") }
+    for sent in screen.images.there { codes.push(delete_code(sent.piece)) }
+    if screen.images.background is .Some(_) { codes.push("\x1b_Ga=d,d=I,i=$BACKGROUND,q=2\x1b\\") }
+    if !codes.is_empty() { let _ = screen.host.write(codes) }
+    screen.images = Images {}
+}
+
+priv fn delete_code(piece: u64) -> str { "\x1b_Ga=d,d=I,i=${FIRST_IMAGE + piece},q=2\x1b\\" }
+
+/// Whether the terminal still lacks a part of an image. Then the next picture should come soon.
+pub fn Screen.is_sending(screen: Screen) -> bool { !screen.images.waiting.is_empty() || screen.images.has_news }
+
+priv fn is_half_sent(images: Images) -> bool { !images.waiting.is_empty() && images.waiting[0].sent > 0 }
+
+/// Puts the images of a picture in their places, and sends more of those that are on their way.
+priv fn send_images(mut screen: Screen, mut editor: iv.Editor, picture: view.Picture, background: Option<u32>, is_covered: bool) needs {
+    terminal.HostSys, std.os.Libc, std.os.ExitCleanup
+} {
+    if screen.images.waiting.is_empty() && screen.images.there.is_empty() { return }
+    // While one image is on its way, the terminal takes no other code for images.
+    let codes = if is_half_sent(screen.images) { "" } else { place_codes(mut screen.images, picture, background, is_covered) }
+    codes.push(next_portion(mut screen.images, mut editor))
+    // The cursor goes back to where it was. If this fails, the terminal is gone, and `is_open` says so.
+    if !codes.is_empty() { let _ = screen.host.write("\x1b7$codes\x1b8") }
+}
+
+/// The codes that are missing so that the terminal shows each piece where it belongs.
+priv fn place_codes(mut images: Images, picture: view.Picture, background: Option<u32>, is_covered: bool) -> str {
+    images.has_news = false
+    let wanted: Vec<Placed> = []
+    let needed: Vec<u64> = []
+    for window in picture.windows {
+        for i in 0..window.pieces.len() {
+            let piece = window.pieces[i]
+            needed.push(piece.piece)
+            let .Some(sent) = images.there.find({ sent => sent.piece == piece.piece }) else { continue }
+            if is_covered { continue }
+            if i == 0 && background is .Some(_) { wanted.push(behind_window(window)) }
+            let code = place_code(piece, sent, window.place, images.size, i)
+            if !code.is_empty() { wanted.push(Placed { image: FIRST_IMAGE + piece.piece, name: 1, code }) }
+        }
+    }
+    let codes = ""
+    if !wanted.is_empty() && background is .Some(colour) && images.background != background {
+        // A new image deletes the old one with this number, and with it its places.
+        codes.push(colour_code(colour))
+        images.background = background
+        images.shown.retain { old => old.image != BACKGROUND }
+    }
+    for new in wanted {
+        if images.shown.find({ old => old.image == new.image && old.code == new.code }) is .None { codes.push(new.code) }
+    }
+    // What goes away goes after the new ones are there, so nothing flickers.
+    for old in images.shown {
+        if wanted.find({ new => new.image == old.image && new.name == old.name }) is .None {
+            codes.push("\x1b_Ga=d,d=i,i=${old.image},p=${old.name},q=2\x1b\\")
+        }
+    }
+    for sent in images.there { if !needed.contains(sent.piece) { codes.push(delete_code(sent.piece)) } }
+    images.there.retain { sent => needed.contains(sent.piece) }
+    images.shown = move wanted
+    codes
+}
+
+/// An image in the background of the theme, which the terminal stretches behind a window. A picture rarely ends where a cell ends, and
+/// next to it, people would see the terminal's own background.
+priv fn colour_code(colour: u32) -> str {
+    let pixels: Vec<u8> = []
+    for _ in 0..8 * 8 {
+        pixels.push((colour >> 16).to_u8())
+        pixels.push((colour >> 8 & 0xFF).to_u8())
+        pixels.push((colour & 0xFF).to_u8())
+    }
+    "\x1b_Ga=t,f=24,s=8,v=8,i=$BACKGROUND,q=2;${std.enc.base64_str(pixels, .Standard)}\x1b\\"
+}
+
+/// Only the middle of the image is used, because terminals may smooth its edges.
+priv fn behind_window(window: view.WindowPicture) -> Placed {
+    let iv.Place { column, row, columns, rows, .. } = window.place
+    let go = "\x1b[${row + 1};${column + 1}H"
+    let code = "$go\x1b_Ga=p,i=$BACKGROUND,p=${window.id},x=2,y=2,w=4,h=4,c=$columns,r=${rows - 1},z=-$DEEPEST,C=1,q=2\x1b\\"
+    Placed { image: BACKGROUND, name: window.id, code }
+}
+
+/// The code that shows the visible part of a piece. `layer` says what is in front. Empty if nothing is visible.
+priv fn place_code(piece: iv.PlacedPiece, sent: Sent, place: iv.Place, size: Size, layer: u64) -> str {
+    let (cell_width, cell_height) = (size.cell_width.to_f64(), size.cell_height.to_f64())
+    let (window_width, window_height) = (place.columns.to_f64() * cell_width, (place.rows - 1).to_f64() * cell_height)
+    let (left, right) = (std.num.max(piece.x, 0.0), std.num.min(piece.x + piece.width, window_width))
+    let (top, bottom) = (std.num.max(piece.y, 0.0), std.num.min(piece.y + piece.height, window_height))
+    if right - left < 1.0 || bottom - top < 1.0 { return "" }
+    let is_exact = sent.width.to_f64() == piece.width && sent.height.to_f64() == piece.height
+    let (column, row) = ((left / cell_width).floor(), (top / cell_height).floor())
+    let scale_x = sent.width.to_f64() / piece.width
+    let scale_y = sent.height.to_f64() / piece.height
+    let from = "x=${((left - piece.x) * scale_x).to_u64()},y=${((top - piece.y) * scale_y).to_u64()}"
+    let part_width = std.num.max(((right - left) * scale_x).to_u64(), 1)
+    let part_height = std.num.max(((bottom - top) * scale_y).to_u64(), 1)
+    // While somebody zooms, a piece in another size fills in for a moment. The terminal can only stretch it to whole cells.
+    let to = if is_exact {
+        "X=${(left - column * cell_width).to_u64()},Y=${(top - row * cell_height).to_u64()}"
+    } else {
+        "c=${std.num.max(((right / cell_width).round() - column).to_u64(), 1)},r=${std.num.max(((bottom / cell_height).round() - row).to_u64(), 1)}"
+    }
+    let go = "\x1b[${place.row + row.to_u64() + 1};${place.column + column.to_u64() + 1}H"
+    // C=1 leaves the cursor alone.
+    "$go\x1b_Ga=p,i=${FIRST_IMAGE + sent.piece},p=1,$from,w=$part_width,h=$part_height,$to,z=-${DEEPEST - 1 - layer},C=1,q=2\x1b\\"
+}
+
+/// The next part of the first image that is waiting. When all of it is there, the editor uses it.
+priv fn next_portion(mut images: Images, mut editor: iv.Editor) -> str {
+    let codes = ""
+    if images.waiting.is_empty() { return codes }
+    let Sending { piece, sent, order, .. } = images.waiting[0]
+    let all = images.waiting[0].text.len()
+    let end = std.num.min(sent + PORTION, all)
+    let at = sent
+    while at < end {
+        let next = std.num.min(at + CHUNK, end)
+        // f=100 is a PNG file, and m=1 says that more of it follows.
+        let what = if at == 0 { "a=t,f=100,i=${FIRST_IMAGE + piece}," } else { "" }
+        codes.push("\x1b_G${what}q=2,m=${if next < all { "1" } else { "0" }};")
+        codes.push(images.waiting[0].text[at..next])
+        codes.push("\x1b\\")
+        at = next
+    }
+    if end < all {
+        images.waiting[0].sent = end
+        return codes
+    }
+    images.there.push(Sent { piece, width: order.width, height: order.height })
+    images.has_news = true
+    editor.use_piece(piece, order)
+    images.waiting.drop_front(1)
+    codes
+}
