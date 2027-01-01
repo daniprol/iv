@@ -1,0 +1,66 @@
+/// The three kinds of messages, in both directions: a question, its answer, and news that nobody answers.
+///
+/// Blood has a package `jsonrpc` for this format. We need little of it, and this is easier to read.
+namespace lsp
+
+pub enum Message {
+    /// The server asks us something, and waits. `id` is JSON, and goes back with our answer.
+    Question { id: str, method: str, params: str }
+    /// Something that the server tells us.
+    News { method: str, params: str }
+    /// `id` is the number of our question. `result` is JSON, and `null` if there is nothing.
+    Answer { id: u64, result: str }
+    /// Our question has failed. `code` can be one of those below.
+    Refused { id: u64, code: i64, problem: str }
+}
+
+/// The text has changed, and the question makes no sense any more.
+pub const CONTENT_MODIFIED: i64 = -32801
+/// We have taken the question back, or a newer one has taken its place.
+pub const REQUEST_CANCELLED: i64 = -32800
+pub const SERVER_CANCELLED: i64 = -32802
+
+/// Everything that can be in a message. Which of these are there says what kind it is.
+@derive(std.Json)
+priv struct Envelope {
+    @std.Json(raw: true) id: str = ""
+    method: str = ""
+    @std.Json(raw: true) params: str = "null"
+    @std.Json(raw: true) result: str = "null"
+    error: Option<ResponseError> = .None
+}
+
+@derive(std.Json)
+priv struct ResponseError { code: i64 = 0, message: str = "" }
+
+/// Nothing if this isn't a message that we understand.
+priv fn read_message(json: [u8]) -> Option<Message> {
+    let envelope = std.json.decode_bytes<Envelope>(json) catch { std.json.Bad { .. } => return .None }
+    let Envelope { id, method, params, result, error } = move envelope
+    if !method.is_empty() {
+        return .Some(if id.is_empty() { .News { method, params } } else { .Question { id, method, params } })
+    }
+    let number = std.text.parse_u64(id) ?? { return .None }
+    .Some(match error {
+        .Some(ResponseError { code, message }) => .Refused { id: number, code, problem: message.clone() }
+        .None => .Answer { id: number, result }
+    })
+}
+
+/// A question to a server, ready to send. `params` is JSON.
+pub fn question(id: u64, method: str, params: str) -> str {
+    with_length("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")
+}
+
+pub fn news(method: str, params: str) -> str {
+    with_length("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}")
+}
+
+/// Our answer to a question of a server. `id` is from its question.
+pub fn answer(id: str, result: str) -> str { with_length("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}") }
+
+/// For questions that we don't know.
+pub fn refusal(id: str, method: str) -> str {
+    let problem = std.json.encode("iv doesn't know $method.")
+    with_length("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":$problem}}")
+}

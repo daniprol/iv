@@ -1,0 +1,74 @@
+/// Inlay hints: small texts of a language server that stand between the letters, such as the type of a variable.
+///
+/// They aren't part of the text, but they take room in the line. So each window gives them to its `Ruler`, which says how wide
+/// everything is, and the cursor, the mouse and long lines that wrap are right without knowing of hints.
+///
+/// 1. `view` draws a window, and calls `want_hints` with what is visible.
+/// 2. That becomes a question for the server, unless it has been asked already. The worker passes it on when nobody has typed
+///    for a moment.
+/// 3. The answer goes into the window. While somebody types, the hints move along with the text.
+namespace iv
+
+/// The hints of a window.
+pub struct Hints {
+    /// In the order of the text.
+    priv all: Vec<vim.Hint> = []
+    /// What we have asked for last, and the number of the question.
+    priv asked: Option<AskedHints> = .None
+}
+
+@derive(Copy)
+priv struct AskedHints { question: u64, revision: u64, start: u64, end: u64 }
+
+/// Asks for the hints of a text from `start` to `end`, if they are wanted and nobody has asked yet.
+pub fn Editor.want_hints(mut editor: Editor, window: u64, start: u64, end: u64) {
+    if !editor.options.inlayhints {
+        // Somebody may have switched them off.
+        editor.windows[window].hints = Hints {}
+        return
+    }
+    let Window { buffer, rows, .. } = editor.windows[window]
+    let .Some(index) = editor.index_of(buffer) else { return }
+    if editor.buffers[index].loading || !editor.has_server(buffer) { return }
+    let revision = editor.buffers[index].revision
+    if editor.windows[window].hints.asked is .Some(asked) {
+        if asked.revision == revision && asked.start <= start && end <= asked.end { return }
+    }
+    // One after the other, since a server drops an older question of the same kind. Each answer leads to another picture, and
+    // that asks for the next window.
+    if editor.language.asked.any({ asked => asked.what is .Hints { .. } }) { return }
+    let wanted = with_room(editor.buffers[index].text, AskedColours { revision, start, end: std.num.min(end, start + MOST_COLOURED) }, rows)
+    let question = ask_about(mut editor, buffer, start, .Hints { start: wanted.start, end: wanted.end })
+    // A line that is longer than that gets no others, or we would ask for ever.
+    let asked_end = std.num.max(wanted.end, end)
+    editor.windows[window].hints.asked = .Some(AskedHints { question, revision, start: wanted.start, end: asked_end })
+}
+
+/// The server has answered. If it couldn't, the old hints are better than none.
+priv fn take_hints(mut editor: Editor, buffer: u64, question: u64, revision: u64, answer: Answer) {
+    let .Hints { hints } = answer else { return }
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let moved: Vec<vim.Hint> = []
+    for hint in hints {
+        let .Some(position) = editor.buffers[index].position_now(hint.position, revision, .After) else { return }
+        moved.push(vim.Hint { position, text: hint.text.replace("\n", " ") })
+    }
+    moved.sort_by { a, b => a.position.cmp(b.position) }
+    for window in mut editor.windows {
+        let .Some(asked) = window.hints.asked else { continue }
+        if asked.question != question { continue }
+        window.hints.all = moved.clone()
+        // The server may have seen edits that are newer than the question.
+        window.hints.asked = .Some(AskedHints { revision, ..asked })
+    }
+}
+
+/// Moves the hints along with an edit. A type stays after the name that somebody makes longer.
+priv fn move_hints(mut hints: Hints, moves: edit.Moves) {
+    for hint in mut hints.all { hint.position = moves.position(hint.position, .After) }
+}
+
+/// The server knows more now, for example because it has read the whole project. So the next picture asks again.
+priv fn ask_hints_again(mut editor: Editor) {
+    for window in mut editor.windows { window.hints.asked = .None }
+}

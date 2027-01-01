@@ -1,0 +1,173 @@
+/// Commands and keys for language servers. The keys are those of Neovim.
+namespace iv
+
+priv fn language_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "hover", short: "hover", run: hover_command
+            description: "Shows what the name at the cursor means. The language server tells it, and in your settings the help."
+        }
+        Command {
+            name: "definition", short: "def", run: { mut editor, _ => ask_places(mut editor, .Definition) }
+            description: "Goes to where the name at the cursor is defined."
+        }
+        Command {
+            name: "typedefinition", short: "typedef", run: { mut editor, _ => ask_places(mut editor, .TypeDefinition) }
+            description: "Goes to the type of what is at the cursor."
+        }
+        Command {
+            name: "implementation", short: "impl", run: { mut editor, _ => ask_places(mut editor, .Implementation) }
+            description: "Goes to what implements the interface or the function at the cursor. If there are several, you choose one."
+        }
+        Command {
+            name: "references", short: "ref", run: { mut editor, _ => ask_places(mut editor, .References) }
+            description: "Lists all places that use the name at the cursor."
+        }
+        Command {
+            name: "rename", short: "ren", run: rename_command
+            description: "Gives the name at the cursor another name in the whole project, as in :rename total. Without one, you can change the old one. Nothing is saved until you do it."
+        }
+        Command {
+            name: "action", short: "act", run: { mut editor, _ => ask_actions(mut editor) }
+            description: "Lists what the language server can repair or change at the cursor."
+        }
+        Command {
+            name: "format", short: "fmt", run: { mut editor, _ => ask_or_explain(mut editor, .Format) }
+            description: "Makes the whole text tidy, the way the language server does it."
+        }
+        Command {
+            name: "symbols", short: "sym", run: { mut editor, _ => ask_or_explain(mut editor, .Symbols) }
+            description: "Lists the functions, types and other names that this file defines."
+        }
+        Command {
+            name: "projectsymbols", short: "psym"
+            run: { mut editor, arguments => ask_or_explain(mut editor, .ProjectSymbols { query: arguments.text.clone() }) }
+            description: "Lists names that the whole project defines, as in :projectsymbols user. Some servers want a few letters."
+        }
+        Command {
+            name: "complete", short: "complete", run: { mut editor, _ => complete_command(mut editor) }
+            description: "Lists what could stand at the cursor. Only while you type, so it is for keys of Insert mode."
+        }
+        Command {
+            name: "parameters", short: "parameters", run: { mut editor, _ => parameters_command(mut editor) }
+            description: "Shows the parameters of the call around the cursor. Only while you type, so it is for keys of Insert mode."
+        }
+        Command {
+            name: "problem", short: "prob", run: { mut editor, _ => show_problems_here(mut editor) }
+            description: "Shows the whole message about what is wrong in this line."
+        }
+        Command {
+            name: "nextproblem", short: "np", run: { mut editor, _ => go_to_problem(mut editor, .Forward) }
+            description: "Goes to the next error or warning."
+        }
+        Command {
+            name: "previousproblem", short: "pp", run: { mut editor, _ => go_to_problem(mut editor, .Back) }
+            description: "Goes to the error or warning before the cursor."
+        }
+        Command {
+            name: "problems", short: "probs", run: { mut editor, _ => pick_problems(mut editor) }
+            description: "Lists everything that language servers have found wrong, in all files."
+        }
+        Command {
+            name: "servers", short: "servers", run: { mut editor, _ => show_servers(mut editor) }
+            description: "Says which language servers run, and what is wrong with the others."
+        }
+        Command {
+            name: "restartservers", short: "restartservers", run: { mut editor, _ => restart_servers(mut editor) }
+            description: "Ends the language servers of this text and starts them again."
+        }
+    ]
+}
+
+priv fn language_keymaps() -> Vec<Keymap> {
+    [
+        first_keymap("K", "hover", "Shows what the name at the cursor means.")
+        first_keymap("gd", "definition", "Goes to where a name is defined.")
+        first_keymap("<C-]>", "definition", "Goes to where a name is defined.")
+        first_keymap("grt", "typedefinition", "Goes to the type of a name.")
+        first_keymap("gri", "implementation", "Goes to what implements a name.")
+        first_keymap("grr", "references", "Lists who uses a name.")
+        first_keymap("grn", "rename", "Gives a name another name everywhere.")
+        first_keymap("gra", "action", "Lists repairs and changes.")
+        first_keymap("gO", "symbols", "Lists what this file defines.")
+        first_keymap("]d", "nextproblem", "Goes to the next problem.")
+        first_keymap("[d", "previousproblem", "Goes to the last problem.")
+        first_keymap("<C-w>d", "problem", "Shows what is wrong in this line.")
+        typing_keymap("<C-x><C-o>", "complete", "Lists what could stand here.")
+        typing_keymap("<C-Space>", "complete", "Lists what could stand here.")
+        typing_keymap("<C-s>", "parameters", "Shows the parameters of this call.")
+    ]
+}
+
+priv fn hover_command(mut editor: Editor, _: Arguments) {
+    if !editor.show_help_card() { ask_at_cursor(mut editor, { position => .Hover { position } }) }
+}
+
+priv fn ask_at_cursor(mut editor: Editor, what: u64 -> Question) {
+    let position = editor.windows[editor.active].selections.head()
+    ask_or_explain(mut editor, what(position))
+}
+
+priv fn ask_places(mut editor: Editor, kind: PlaceKind) {
+    ask_at_cursor(mut editor, { position => .Places { position, kind } })
+}
+
+priv fn rename_command(mut editor: Editor, arguments: Arguments) {
+    if arguments.text.is_empty() {
+        type_new_name(mut editor)
+        return
+    }
+    ask_at_cursor(mut editor, { position => .Rename { position, name: arguments.text.clone() } })
+}
+
+/// Starts a command line with the name as it is, so that somebody can change a part of it.
+priv fn type_new_name(mut editor: Editor) {
+    let text = editor.buffers[editor.current()].text
+    let (start, end) = name_around(text, editor.windows[editor.active].selections.head())
+    if start == end {
+        editor.message = "There is no name at the cursor."
+        return
+    }
+    editor.vim.command_line = "rename ${text.slice(start, end)}"
+    editor.vim.mode = .CommandLine
+}
+
+priv fn restart_servers(mut editor: Editor) {
+    let buffer = editor.buffers[editor.current()].id
+    if !editor.has_server(buffer) {
+        editor.show_problem(why_no_server(editor))
+        return
+    }
+    editor.requests.push(.RestartServers { buffer })
+    editor.message = "Starting the language servers again."
+}
+
+priv fn show_servers(mut editor: Editor) {
+    let lines: Vec<str> = []
+    for status in editor.language.servers {
+        let where = if status.folder == editor.folder { "" } else { " in ${editor.shown_path(status.folder)}" }
+        lines.push("${status.name}: ${describe_state(editor, status)}$where")
+    }
+    if lines.is_empty() {
+        let is_early = editor.has_server(editor.buffers[editor.current()].id)
+        if is_early { editor.message = "The language servers are just starting." } else { editor.show_problem(why_no_server(editor)) }
+        return
+    }
+    editor.show_box(FloatingBox { name: "card", title: "Language servers", lines, closes_on_key: true })
+}
+
+priv fn describe_state(editor: Editor, status: ServerStatus) -> str {
+    match status.state {
+        .Starting => "starting"
+        .Ready => "ready"
+        .Busy { percentage: .Some(percentage) } => "busy, $percentage%"
+        .Busy { percentage: .None } => "busy"
+        .Untrusted => "can run code of the project, so it waits for :trust"
+        .Missing => {
+            let known = editor.language_servers().find { server => server.name == status.name }
+            let install = if known is .Some(server) { server.install.clone() } else { "" }
+            if install.is_empty() { "not installed" } else { "not installed. Get it with: $install" }
+        }
+        .Failed { problem } => "has stopped. $problem"
+    }
+}

@@ -20,9 +20,17 @@ priv const COLUMN_GAP: u64 = 3
 /// of code.
 pub fn page_from_markdown(source: str, columns: u64) -> Page { page_of("", source, columns) }
 
+/// Makes a page for a box of an answer of a language server. A box wraps long lines itself, so here they stay as they are.
+pub fn card_from_markdown(source: str) -> Page {
+    write_page(Writer { page: Page {}, columns: 1_000, is_card: true }, source)
+}
+
 /// `path` is where the page is, because links are relative to it.
 priv fn page_of(path: str, source: str, columns: u64) -> Page {
-    let writer = Writer { page: Page { path: path.clone() }, columns: std.num.max(columns, 10) }
+    write_page(Writer { page: Page { path: path.clone() }, columns: std.num.max(columns, 10) }, source)
+}
+
+priv fn write_page(move writer: Writer, source: str) -> Page {
     md.parse_events(source, .Gfm) { batch, mut inlines =>
         for event in batch.events { add_block(mut writer, event, batch, mut inlines) }
     }
@@ -34,6 +42,8 @@ priv fn page_of(path: str, source: str, columns: u64) -> Page {
 priv struct Writer {
     page: Page
     columns: u64
+    /// In a small box, examples start at the left edge, and an empty line is enough between two parts.
+    is_card: bool = false
     /// How deep we are in quotes.
     quotes: u64 = 0
     /// The same for the block before this one.
@@ -74,6 +84,7 @@ priv fn add_block(mut writer: Writer, event: md.Block, batch: md.Batch, mut inli
         .Quote { count } => writer.quotes += count
         .EndQuote { count } => writer.quotes -= std.num.min(count, writer.quotes)
         .Rule => {
+            if writer.is_card { return }
             start_block(mut writer, true)
             add_styled(mut writer, "─".repeat(line_room(writer)), .LineNumber)
             end_line(mut writer)
@@ -246,8 +257,8 @@ priv fn add_inline(mut flow: Flow, mut reading: Reading, path: str, inline: md.I
                 flow.links.push(Link { start: reading.link_start, end: flow.text.len(), target: target.clone() })
             }
         }
-        // `wrap` decides where lines end.
-        .Break { .. } => flow.text.push(" ")
+        // `wrap` decides where other lines end.
+        .Break { kind } => flow.text.push(if kind is .Hard { "\n" } else { " " })
     }
 }
 
@@ -277,7 +288,7 @@ priv fn whole_target(path: str, target: str) -> str {
     "https://github.com/daniprol/iv/blob/main/$whole$hash"
 }
 
-/// Where each line starts and ends. Breaks at spaces, and inside a word only if it is longer than a whole line.
+/// Where each line starts and ends. Breaks where the writer wants it, at spaces, and inside a word only if it is longer than a whole line.
 priv fn wrap(flow: Flow, width: u64) -> Vec<(u64, u64)> {
     let lines: Vec<(u64, u64)> = []
     let start: u64 = 0
@@ -287,6 +298,14 @@ priv fn wrap(flow: Flow, width: u64) -> Vec<(u64, u64)> {
     let at: u64 = 0
     while at < flow.text.len() {
         let next = std.text.next_grapheme(flow.text, at)
+        if flow.text.byte(at) == '\n' {
+            lines.push((start, at))
+            start = next
+            at = next
+            columns = 0
+            space = .None
+            continue
+        }
         columns += columns_of(flow.text[at..next])
         if flow.text.byte(at) == ' ' && !is_in_short_code(flow, at, width) { space = .Some(at) }
         if columns <= width || space == .Some(at) { at = next; continue }
@@ -341,7 +360,7 @@ priv fn add_code(mut writer: Writer, language: str, code: str) {
     let lines = code.lines()
     for i in 0..lines.len() {
         add_quote_bars(mut writer, writer.quotes)
-        writer.gap += list_indent(writer) + EXAMPLE_INDENT
+        writer.gap += list_indent(writer) + if writer.is_card { 0 } else { EXAMPLE_INDENT }
         fill_gap(mut writer)
         let base = writer.page.text.len()
         writer.page.text.push(lines[i])

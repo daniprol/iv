@@ -1,0 +1,125 @@
+/// The programs of the servers: starting them, moving bytes, and ending them.
+namespace workers
+
+priv struct ServerProcess {
+    /// The server's place in `Servers.all`.
+    server: u64
+    child: std.sys.IoChild
+}
+
+/// A program that takes nothing from us while this many bytes wait hangs, and would only fill the memory.
+priv const MOST_UNSENT: u64 = 100_000_000
+/// We read at most this much at once, so that the other servers get their turn.
+priv const MOST_READ: u64 = 4_000_000
+priv const LAST_WORDS: u64 = 4_000
+
+/// Starts the programs of all servers that need one.
+priv fn start_processes(mut servers: Servers, mut processes: Vec<ServerProcess>) needs { std.sys.Fs, std.sys.Process } {
+    for server in 0..servers.all.len() {
+        while servers.all[server].stage == .Wanted {
+            let words = servers.all[server].setup.commands.get(servers.all[server].command) ?? []
+            if words.is_empty() {
+                servers.all[server].stage = .Missing
+                break
+            }
+            if needs_trust(servers, words[0], servers.all[server].folder) {
+                if is_installed(servers, words[0]) { servers.all[server].stage = .Untrusted } else { servers.all[server].command += 1 }
+                continue
+            }
+            match try start_process(words, servers.all[server].folder, servers.programs.clone() ?? ProgramFolders {}) {
+                .Ok(child) => {
+                    processes.push_linear(ServerProcess { server, child })
+                    greet(mut servers.all[server], servers.process, servers.now_ms)
+                }
+                .Err(std.sys.IoError { kind: .NotFound, .. }) => servers.all[server].command += 1
+                .Err(std.sys.IoError { kind, .. }) => {
+                    servers.all[server].stage = .Failed { problem: "Can't run ${words[0]}: ${reason(kind)}." }
+                }
+            }
+        }
+    }
+}
+
+priv fn start_process(words: Vec<str>, folder: str, programs: ProgramFolders) -> std.sys.IoChild
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command(find_program(words[0], programs))
+    if !programs.variables.is_empty() { command.env = .Some(programs.variables.clone()) }
+    command.args = words[1..words.len()].to_vec()
+    command.cwd = folder.clone()
+    let options = std.sys.SpawnOptions.piped()
+    // Programs that it starts end with it.
+    options.own_group = true
+    std.sys.spawn_io(command, options)?
+}
+
+/// Gives each program what we have for it, and takes what it has written. Ends those that are gone or shouldn't go on.
+priv fn move_bytes(mut servers: Servers, mut processes: Vec<ServerProcess>) needs { std.sys.Process } {
+    let gone: Vec<u64> = []
+    for process in mut processes {
+        let server = process.server
+        let is_wanted = servers.all[server].stage is .Starting | .Ready && servers.all[server].outbox.len() < MOST_UNSENT
+        let goes_on = is_wanted && move_bytes_of(mut process.child, mut servers.all[server], servers.now_ms)
+        if !goes_on { gone.push(server) }
+    }
+    for server in gone {
+        let .Some(place) = processes.find_index { process => process.server == server } else { continue }
+        let .Ok(process) = try processes.remove(place) else { continue }
+        let ServerProcess { child, .. } = move process
+        std.sys.IoChild.abort(move child)
+        // What it has said just before its end still counts.
+        take_end(mut servers, server)
+    }
+}
+
+/// Answers whether the program still runs.
+priv fn move_bytes_of(mut child: std.sys.IoChild, mut server: Server, now_ms: u64) -> bool needs { std.sys.Process } {
+    let before = server.outbox.len()
+    let can_write = write_to(mut child, mut server.outbox)
+    let output = std.bytes.Bytes.new()
+    let can_read = read_from(mut child, mut output)
+    server.inbox.add(output.view_of())
+    if before != server.outbox.len() || !output.is_empty() { server.active_ms = now_ms }
+    // Maybe it has closed its error output, which means nothing.
+    let _ = child.read_stderr_within(mut server.last_words, 0) ?? 0
+    if server.last_words.len() > 2 * LAST_WORDS { server.last_words.consume(server.last_words.len() - LAST_WORDS) }
+    can_write && can_read
+}
+
+/// Writes as much as the program takes now. Answers false if it takes nothing ever again.
+priv fn write_to(mut child: std.sys.IoChild, mut outbox: std.bytes.Bytes) -> bool needs { std.sys.Process } {
+    while !outbox.is_empty() {
+        let end = std.num.min(outbox.len(), 65_536)
+        let written = child.write_some(outbox.view_range(0, end)) catch {
+            std.sys.IoError { kind, .. } => return kind == .WouldBlock
+        }
+        outbox.consume(written)
+    }
+    true
+}
+
+/// Reads what is there. Answers false if nothing will ever come again.
+priv fn read_from(mut child: std.sys.IoChild, mut output: std.bytes.Bytes) -> bool needs { std.sys.Process } {
+    while output.len() < MOST_READ {
+        let read = child.read_stdout_within(mut output, 0) catch { std.sys.IoError { kind, .. } => return kind == .TimedOut }
+        if read == 0 { return false }
+    }
+    true
+}
+
+/// iv ends. Servers that end at once when we say goodbye may do so, and nobody waits for the others.
+priv fn end_servers(mut servers: Servers, move processes: Vec<ServerProcess>) needs { std.sys.Clock, std.sys.Process } {
+    let all = move processes
+    for server in mut servers.all { if server.stage == .Ready { send_message(mut server, lsp.goodbye(server.next_id)) } }
+    let started = std.time.Timer.start()
+    while !all.is_empty_linear() && started.elapsed_ms() < GOODBYE_MS {
+        move_bytes(mut servers, mut all)
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    all.drain_with { move process =>
+        let ServerProcess { child, .. } = move process
+        std.sys.IoChild.abort(move child)
+    }
+}
+
+/// Nobody notices this when they close iv.
+priv const GOODBYE_MS: u64 = 50

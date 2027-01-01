@@ -1,0 +1,64 @@
+/// What a server asks us or tells us while it works.
+namespace lsp
+
+/// How far a server is with something that takes long, such as reading a whole project.
+@derive(Eq, Show)
+pub struct Progress {
+    /// Several things can go on at the same time. This is the name of one, as JSON.
+    pub task: str
+    /// Nothing means that it is done.
+    pub percentage: Option<u64>
+    pub is_done: bool
+}
+
+@derive(std.Json)
+priv struct AnyProgress { token: Json, value: ProgressValue }
+
+@derive(std.Json)
+priv struct ProgressValue { kind: str = "", percentage: Option<u64> }
+
+pub fn read_progress(params: str) -> Progress fails { std.json.Bad } {
+    let progress = std.json.decode<AnyProgress>(params)?
+    Progress {
+        task: progress.token.text.clone(), percentage: progress.value.percentage, is_done: progress.value.kind == "end"
+    }
+}
+
+@derive(std.Json)
+priv struct ShownMessage { r#type: u64 = 4, message: str = "" }
+
+/// A message that the server wants people to see, if it is an error. Everything else would only disturb.
+pub fn read_error(params: str) -> Option<str> fails { std.json.Bad } {
+    let shown = std.json.decode<ShownMessage>(params)?
+    if shown.r#type == 1 { .Some(shown.message.clone()) } else { .None }
+}
+
+@derive(std.Json)
+priv struct ApplyEdit { edit: Json }
+
+/// The changes in `workspace/applyEdit`, as JSON for `read_project_edit`.
+pub fn read_wanted_edit(params: str) -> str fails { std.json.Bad } { std.json.decode<ApplyEdit>(params)?.edit.text.clone() }
+
+/// Our answer to it.
+pub fn edit_applied(id: str) -> str { answer(id, "{\"applied\":true}") }
+
+@derive(std.Json)
+priv struct WantedSettings { items: Vec<WantedSection> = [] }
+
+@derive(std.Json)
+priv struct WantedSection { section: Option<str> }
+
+/// Answers `workspace/configuration`. A section such as `python.analysis` is a part of `settings`, which is JSON.
+pub fn settings_answer(id: str, params: str, settings: str) -> str fails { std.json.Bad } {
+    let all = std.json.decode<std.json.Value>(if settings.is_empty() { "{}" } else { settings.clone() })?
+    let found: Vec<str> = []
+    for item in std.json.decode<WantedSettings>(params)?.items { found.push(section(all, item.section.clone() ?? "")) }
+    answer(id, "[${std.text.join(found, ",")}]")
+}
+
+priv fn section(settings: std.json.Value, name: str) -> str {
+    let part = settings.clone()
+    if name.is_empty() { return part.encode() }
+    for key in name.split(".") { part = part.get(key) ?? { return "null" } }
+    part.encode()
+}

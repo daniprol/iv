@@ -1,0 +1,177 @@
+/// Language servers as the editor sees them. What they say is made up here. `workers/servers` has the other half.
+namespace iv
+
+/// An editor with a file that a server knows. What iv asks goes nowhere.
+priv fn served_editor(text: str) -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.open("main.go")
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str(text) })
+    editor.announce()
+    editor.requests.clear()
+    editor
+}
+
+priv fn press_keys(mut editor: Editor, keys: str) needs { Plugins } {
+    for key in vim.keys(keys) { editor.handle(.Key { key: key.clone() }) }
+    editor.announce()
+}
+
+/// The server answers the last question.
+priv fn answer_last(mut editor: Editor, answer: Answer) needs { Plugins } {
+    let last: u64 = 0
+    for request in editor.requests { if request is .AskServers { question, .. } { last = question } }
+    editor.receive(.ServerAnswered { question: last, revision: editor.buffers[0].revision, answer: answer.clone() })
+}
+
+priv fn problem(start: u64, end: u64, message: str, severity: Severity = .Error) -> Problem {
+    Problem { start, end, line: 0, column: start, severity, message: message.clone(), source: "compiler" }
+}
+
+priv fn find_problems(mut editor: Editor, problems: Vec<Problem>) needs { Plugins } {
+    let revision = editor.buffers[0].revision
+    editor.receive(.ProblemsFound { server: "gopls", buffer: .Some(2), path: "main.go", revision, problems: problems.clone() })
+}
+
+test "starts servers once for each text" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("main.go")
+        editor.announce()
+        // The text isn't there yet.
+        assert !editor.requests.any { request => request is .StartServers { .. } }
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("package main\n") })
+        editor.announce()
+        let started = editor.requests.filter { request => request is .StartServers { .. } }
+        assert started.len() == 1
+        let .StartServers { language, servers, .. } = started[0] else { assert false }
+        assert language == "go" && servers.map({ server => server.name.clone() }) == ["gopls"]
+        editor.requests.clear()
+        press_keys(mut editor, "x")
+        assert !editor.requests.any { request => request is .StartServers { .. } }
+        // Another language, other servers.
+        editor.run("filetype python")
+        editor.announce()
+        assert editor.requests.any { request => request is .LeaveServers { buffer: 2 } }
+        assert editor.requests.any { request => request is .StartServers { language: "python", .. } }
+    }
+}
+
+test "says what to do without a server" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("text")
+        press_keys(mut editor, "K")
+        assert editor.message.starts_with("This text has no language.")
+    }
+}
+
+test "shows what a name means" {
+    provide { Plugins.Last } {
+        let editor = served_editor("sum := 1\n")
+        press_keys(mut editor, "K")
+        answer_last(mut editor, .Hover { text: "```go\nvar sum int\n```\n\n---\n# More\nSee [the docs](https://go.dev) for sum\\_all." })
+        assert std.text.join(editor.boxes[0].lines, "|") == "var sum int||More||See the docs for sum_all."
+        // Somebody who has gone on doesn't want it any more.
+        press_keys(mut editor, "K")
+        press_keys(mut editor, "l")
+        answer_last(mut editor, .Hover { text: "late" })
+        assert editor.boxes.is_empty()
+    }
+}
+
+test "goes to a definition, and lists several places" {
+    provide { Plugins.Last } {
+        let editor = served_editor("sum := 1\nsum = 2\n")
+        press_keys(mut editor, "jgd")
+        let first = FoundPlace { path: "main.go", line: 0, column: 4, content: "sum := 1" }
+        answer_last(mut editor, .Places { places: [first.clone()] })
+        assert editor.windows[0].selections.head() == 4
+        press_keys(mut editor, "grr")
+        answer_last(mut editor, .Places { places: [first.clone()] })
+        // Even if there is only one, since somebody has asked for the list.
+        assert editor.picker.is_open && editor.picker.results[0].text == "main.go:1"
+    }
+}
+
+test "keeps problems at their place while the text changes" {
+    provide { Plugins.Last } {
+        let editor = served_editor("one two three\n")
+        find_problems(mut editor, [problem(8, 13, "late", .Warning), problem(4, 7, "early")])
+        press_keys(mut editor, "ihey <Esc>")
+        let places = editor.problems(2).map { found => (found.start, found.end, found.message.clone()) }
+        assert places == [(8, 11, "early"), (12, 17, "late")]
+        assert editor.count_problems(2) == ProblemCount { errors: 1, warnings: 1 }
+        // A problem goes away with its text.
+        press_keys(mut editor, "w")
+        press_keys(mut editor, "wdw")
+        assert editor.problems(2).len() == 1
+        // And all of them with the buffer.
+        editor.open("other.txt")
+        close_buffer(mut editor, 2)
+        assert editor.language.problems.is_empty()
+    }
+}
+
+test "goes from problem to problem" {
+    provide { Plugins.Last } {
+        let editor = served_editor("one two three\n")
+        press_keys(mut editor, "]d")
+        assert editor.message == "There are no problems in this text."
+        find_problems(mut editor, [problem(4, 7, "first"), problem(8, 13, "second")])
+        press_keys(mut editor, "]d")
+        assert editor.windows[0].selections.head() == 4 && editor.boxes[0].lines[0] == "first"
+        press_keys(mut editor, "]d]d")
+        assert editor.windows[0].selections.head() == 4
+        press_keys(mut editor, "[d")
+        assert editor.windows[0].selections.head() == 8
+    }
+}
+
+test "renames in open files and in others" {
+    provide { Plugins.Last } {
+        let editor = served_editor("sum := 1\n")
+        press_keys(mut editor, "grn")
+        assert editor.vim.command_line == "rename sum"
+        press_keys(mut editor, "_all<CR>")
+        assert editor.requests.any { request => request is .AskServers { what: .Rename { name: "sum_all", .. }, .. } }
+        let text = edit.Text.from_str("sum = 2\n")
+        let edit = edit.Edit { changes: [edit.Change { start: 0, end: 3, added: "sum_all" }] }
+        answer_last(mut editor, .Edits { files: [
+            FileChange { path: "main.go", buffer: .Some(2), revision: 0, edit: edit.clone() }
+            FileChange { path: "other.go", buffer: .None, revision: 0, edit: edit.clone() }
+        ] })
+        assert editor.buffers[0].text.to_str() == "sum_all := 1\n"
+        // The other file isn't in a window. Its text comes later, and then it changes too.
+        assert editor.buffers.len() == 2
+        editor.receive(.FileRead { buffer: 3, text: text.clone() })
+        assert editor.buffers[1].text.to_str() == "sum_all = 2\n" && editor.buffers[1].is_changed()
+        assert editor.message == "Renamed 2 places in 2 files. Save them with :wa"
+    }
+}
+
+test "changes nothing if a text is another one than the server thought" {
+    provide { Plugins.Last } {
+        let editor = served_editor("sum := 1\n")
+        let edit = edit.Edit.insert(0, "x")
+        editor.receive(.EditsWanted { files: [
+            FileChange { path: "other.go", buffer: .None, revision: 0, edit: edit.clone() }
+            FileChange { path: "main.go", buffer: .Some(2), revision: 7, edit: edit.clone() }
+        ] })
+        assert editor.buffers.len() == 1 && !editor.buffers[0].is_changed()
+        assert editor.message == "main.go has changed in the meantime. Try again."
+    }
+}
+
+test "without line numbers, there is room for signs before the first problem comes" {
+    provide { Plugins.Last } {
+        let editor = served_editor("sum := 1\n")
+        assert editor.sign_columns(2) == 0
+        editor.receive(.ServerChanged { server: "gopls", folder: "", state: .Starting })
+        assert editor.sign_columns(2) == 2
+        // Nobody has installed it.
+        editor.receive(.ServerChanged { server: "gopls", folder: "", state: .Missing })
+        assert editor.sign_columns(2) == 0
+        // It knows another language.
+        editor.receive(.ServerChanged { server: "pyright", folder: "", state: .Ready })
+        assert editor.sign_columns(2) == 0
+    }
+}

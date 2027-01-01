@@ -1,0 +1,106 @@
+/// What servers write: answers to our questions, questions of their own, and news.
+namespace workers
+
+priv fn take_message(mut servers: Servers, server: u64, message: lsp.Message) needs { std.sys.Fs } {
+    match message {
+        .Question { id, method, params } => answer_server(mut servers, server, id, method, params)
+        .News { method, params } => {
+            // A server that writes something that we can't read has a fault, and nobody can do anything about it here.
+            take_news(mut servers, server, method, params) ?? ()
+        }
+        .Answer { id, result } => if take_question(mut servers.all[server], id) is .Some(asked) {
+            take_result(mut servers, server, asked, result)
+        }
+        .Refused { id, code, problem } => if take_question(mut servers.all[server], id) is .Some(asked) {
+            take_refusal(mut servers, server, asked, code, problem)
+        }
+    }
+}
+
+/// The question to an answer, which is no longer open then. Nothing if we have taken it back in the meantime.
+priv fn take_question(mut server: Server, id: u64) -> Option<AskedQuestion> {
+    let place = server.asked.find_index { asked => asked.id == id } ?? return .None
+    try { .Some(server.asked.remove(place)?) } catch { std.NotFound { .. } => .None }
+}
+
+priv fn take_result(mut servers: Servers, server: u64, asked: AskedQuestion, result: str) needs { std.sys.Fs } {
+    let bad: str = "${servers.all[server].setup.name} has sent an answer that iv doesn't understand."
+    match asked.purpose {
+        .Start => try { take_abilities(mut servers, server, result)? } catch {
+            std.json.Bad { .. } => servers.all[server].stage = .Failed { problem: bad }
+        }
+        .Problems { uri } => take_answered_problems(mut servers.all[server], uri, result) ?? ()
+        .Editor { question, buffer, what } => {
+            let answer = read_answer(mut servers, server, question, buffer, what, asked.edits, result) catch {
+                std.json.Bad { .. } => iv.Answer.Failed { problem: bad }
+            }
+            let revision = if text_of(servers, buffer) is .Some(text) { servers.texts[text].revision } else { 0 }
+            answer_editor(mut servers, question, answer, revision)
+        }
+        .ActionEdit { question } => try {
+            let action = lsp.read_action(result)?
+            finish_action(mut servers, server, question, action)?
+        } catch { std.json.Bad { .. } => answer_editor(mut servers, question, .Failed { problem: bad }) }
+        .Command { question } => answer_editor(mut servers, question, .Done)
+    }
+}
+
+priv fn take_refusal(mut servers: Servers, server: u64, asked: AskedQuestion, code: i64, problem: str) {
+    if asked.purpose is .Start { servers.all[server].stage = .Failed { problem: problem.clone() } }
+    if asked.purpose is .Problems { .. } && code == lsp.SERVER_CANCELLED { ask_again(mut servers.all[server]) }
+    let .Some(question) = question_number(asked.purpose) else { return }
+    let is_out_of_date = code == lsp.CONTENT_MODIFIED || code == lsp.REQUEST_CANCELLED || code == lsp.SERVER_CANCELLED
+    answer_editor(mut servers, question, if is_out_of_date { .Nothing } else { .Failed { problem: "${servers.all[server].setup.name}: $problem" } })
+}
+
+/// A server asks us. It always gets an answer, since some wait for it.
+priv fn answer_server(mut servers: Servers, server: u64, id: str, method: str, params: str) needs { std.sys.Fs } {
+    let message = match method {
+        "workspace/configuration" => {
+            lsp.settings_answer(id, params, servers.all[server].setup.settings) catch { std.json.Bad { .. } => lsp.answer(id, "null") }
+        }
+        "workspace/applyEdit" => {
+            change_texts(mut servers, server, params)
+            lsp.edit_applied(id)
+        }
+        "workspace/diagnostic/refresh" => {
+            ask_again(mut servers.all[server])
+            lsp.answer(id, "null")
+        }
+        "workspace/inlayHint/refresh" => {
+            // iv asks for hints again when it hears that a server is ready.
+            if servers.all[server].told is .Some(.Ready) { servers.all[server].told = .None }
+            lsp.answer(id, "null")
+        }
+        "window/workDoneProgress/create" | "window/showMessageRequest" => lsp.answer(id, "null")
+        "client/registerCapability" | "client/unregisterCapability" | "workspace/workspaceFolders" => lsp.answer(id, "null")
+        _ => lsp.refusal(id, method)
+    }
+    send_message(mut servers.all[server], message)
+}
+
+/// A server wants to change texts, mostly because somebody has run one of its commands.
+priv fn change_texts(mut servers: Servers, server: u64, params: str) needs { std.sys.Fs } {
+    let files = try { file_changes(servers, server, lsp.read_project_edit(lsp.read_wanted_edit(params)?)?) } catch {
+        std.json.Bad { .. } => return
+    }
+    if files is .Edits { files: all } { servers.replies.push(.EditsWanted { files: all.clone() }) }
+}
+
+priv fn take_news(mut servers: Servers, server: u64, method: str, params: str) fails { std.json.Bad } {
+    match method {
+        "textDocument/publishDiagnostics" => take_sent_problems(mut servers.all[server], params)?
+        "$/progress" => take_progress(mut servers.all[server], lsp.read_progress(params)?, servers.now_ms)
+        "window/showMessage" => if lsp.read_error(params)? is .Some(text) {
+            servers.replies.push(.ServerSays { server: servers.all[server].setup.name.clone(), text })
+        }
+        // There is much that we don't need, such as what a server writes into a log.
+        _ => {}
+    }
+}
+
+priv fn take_progress(mut server: Server, progress: lsp.Progress, now_ms: u64) {
+    if server.tasks.is_empty() { server.busy_since_ms = now_ms }
+    server.tasks.retain { task => task.task != progress.task }
+    if !progress.is_done { server.tasks.push(progress.clone()) }
+}

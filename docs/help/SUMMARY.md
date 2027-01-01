@@ -18,12 +18,17 @@
 - [Typing in many places at once](guides/many-cursors.md)
 - [Counting up, and breaking long lines](guides/small-changes.md)
 - [Mouse, pasting and the shell](guides/mouse.md)
+
+## Code
+
+- [Language servers](guides/language-servers.md)
+- [Completing names](guides/completion.md)
+- [Colours for code](guides/colours.md)
 - [Git signs](guides/git.md)
 
 ## How iv looks
 
 - [Themes](guides/themes.md)
-- [Colours for code](guides/colours.md)
 - [Long lines and scrolling](guides/scrolling.md)
 - [Several windows](guides/windows.md)
 - [iv in a window of its own](guides/window.md)

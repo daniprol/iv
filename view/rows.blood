@@ -4,7 +4,14 @@ namespace view
 /// A piece of a row that looks the same from start to end. `x` is the distance from the left of the window, in the
 /// unit of `measure`.
 @derive(Eq, Show)
-pub struct Span { pub x: f64, pub text: str, pub tone: iv.Tone, pub is_selected: bool = false }
+pub struct Span {
+    pub x: f64
+    pub text: str
+    pub tone: iv.Tone
+    pub is_selected: bool = false
+    /// There is a wavy line in this colour under the text, because something is wrong with it.
+    pub underline: Option<iv.Tone> = .None
+}
 
 /// `width` is that of the character under the cursor. The main cursor is the one that blinks.
 @derive(Copy, Eq, Show)
@@ -51,11 +58,14 @@ priv fn rows_with(
     let most = window.rows + extra_rows
     let rows: Vec<Row> = []
     let line = window.top_line
-    let code = editor.code_highlights(window, line, std.num.min(line + most, vim.shown_lines(text)))
+    let after_last = std.num.min(line + most, vim.shown_lines(text))
+    let code = editor.code_highlights(window, line, after_last)
+    let problems = editor.problem_parts(window.buffer, line, after_last)
     let first_row = window.top_row
     while rows.len() < most && line < vim.shown_lines(text) {
         let highlights = code.get_cloned(line - window.top_line) ?? []
-        let shown = Line.read(editor, window, text, line, move highlights, mut ruler, measure)
+        let wrong = problems.get_cloned(line - window.top_line) ?? []
+        let shown = Line.read(editor, window, text, line, move highlights, move wrong, mut ruler, measure)
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
@@ -72,25 +82,26 @@ priv struct Line {
     number: u64
     /// The position of its first character.
     position: u64
-    content: str
+    shown: vim.ShownLine
     starts: Vec<vim.RowStart>
     selected: Vec<Selected>
     /// What its parts mean, for the colours.
     highlights: Vec<iv.Highlight>
+    problems: Vec<iv.ProblemPart>
 }
 
 priv fn Line.read(
     editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, move highlights: Vec<iv.Highlight>,
-    mut ruler: vim.Ruler, measure: str -> f64,
+    move problems: Vec<iv.ProblemPart>, mut ruler: vim.Ruler, measure: str -> f64,
 ) -> Line {
-    let content = text.line(number)
+    let shown = ruler.line(text, number)
     let starts = window.row_starts(text, number, mut ruler, measure)
     let selected = if is_active(editor, window) {
-        selected_parts(window, text, editor.vim, number, content, ruler, measure)
+        selected_parts(window, text, editor.vim, number, shown.content, ruler, measure)
     } else {
         []
     }
-    Line { number, position: text.line_start(number), content, starts, selected, highlights }
+    Line { number, position: text.line_start(number), shown, starts, selected, highlights, problems }
 }
 
 /// Only the active window shows cursors and selections.
@@ -103,36 +114,40 @@ priv fn Line.row(
 ) -> Row {
     let start = line.starts[i]
     let is_last = i + 1 == line.starts.len()
-    let end = if is_last { line.content.len() } else { line.starts[i + 1].at }
+    let end = if is_last { line.shown.content.len() } else { line.starts[i + 1].at }
     let row = Row { line: line.number, start: line.position + start.at, spans: [], is_continued: i > 0 }
     let .Some(index) = editor.index_of(window.buffer) else { return row }
     let cursor_line = editor.buffers[index].text.line_at(window.selections.head())
     row.is_cursor_line = editor.options.cursorline && window.page_margin is .None && is_active(editor, window) && line.number == cursor_line
+    let problem: Option<iv.Severity> = if i == 0 { iv.worst_problem(line.problems) } else { .None }
     if window.sign_columns > 0 {
-        if editor.sign_at(window.buffer, line.position, line.position + line.content.len()) is .Some(sign) {
-            let is_here = match sign.rows { .First => i == 0, .Last => is_last, .All => true }
-            if is_here { row.spans.push(Span { x: 0.0, text: sign.text.clone(), tone: sign.tone }) }
-        }
+        if line.sign(editor, window.buffer, problem, i, is_last) is .Some(sign) { row.spans.push(move sign) }
     }
     let number_columns = window.number_columns(editor.options, editor.buffers[index].text)
     if number_columns > 0 {
         let x = window.sign_columns.to_f64() * ruler.column()
-        row.spans.push(line_number(
-            editor.options, line.number, cursor_line, is_active(editor, window), i > 0, number_columns, x,
-        ))
+        let number = line_number(editor.options, line.number, cursor_line, is_active(editor, window), i > 0, number_columns, x)
+        if problem is .Some(severity) { number.tone = severity.tone() }
+        row.spans.push(move number)
     }
     if editor.page_in(window.buffer) is .Some(page) && page.example_at(row.start) is .Some(_) {
         row.shade = .Some(Shade { x: side_width, width: iv.PAGE_COLUMNS.to_f64() * ruler.column() })
     }
-    let indent = if i == 0 { 0.0 } else { ruler.indent(line.content, measure) }
+    let indent = if i == 0 { 0.0 } else { ruler.indent(line.shown, measure) }
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
-    let characters = place_characters(line.content, start, end, hidden, edges, ruler, measure)
-    add_spans(mut row, line.content, line.selected, line.highlights, characters, ruler)
+    let characters = place_characters(line.shown, start, end, hidden, edges, ruler, measure)
+    add_spans(mut row, line.shown.content, line.selected, line.highlights, line.problems, characters, ruler)
+    add_hints(mut row, line, characters, measure)
     let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
     if is_last && is_selected(line.selected, end) && after < edges.right {
         // The newline is selected too.
         row.spans.push(Span { x: after, text: " ", tone: .Plain, is_selected: true })
+    }
+    if is_last && after < edges.right {
+        add_problem_at_end(mut row, line, after)
+        let has_message = line.number == cursor_line && is_active(editor, window) && !editor.vim.is_typing()
+        if has_message { add_message(mut row, editor, after, edges.right, ruler, measure) }
     }
     if is_active(editor, window) {
         let end_x: Option<f64> = if is_last { .Some(std.num.min(after, edges.right - ruler.column())) } else { .None }
@@ -141,19 +156,43 @@ priv fn Line.row(
     row
 }
 
+/// The sign of row number `i`. Line numbers show problems with their colour. Without numbers, a letter does, and that is more
+/// important than the sign of a plugin.
+priv fn Line.sign(
+    line: Line, editor: iv.Editor, buffer: u64, problem: Option<iv.Severity>, i: u64, is_last: bool,
+) -> Option<Span> {
+    if problem is .Some(severity) && !editor.options.has_numbers() {
+        if severity.sign() is .Some(letter) { return .Some(Span { x: 0.0, text: letter, tone: severity.tone() }) }
+    }
+    let .Some(sign) = editor.sign_at(buffer, line.position, line.position + line.shown.content.len()) else { return .None }
+    let is_here = match sign.rows { .First => i == 0, .Last => is_last, .All => true }
+    if is_here { .Some(Span { x: 0.0, text: sign.text.clone(), tone: sign.tone }) } else { .None }
+}
+
 /// Where the text of a row can be.
 @derive(Copy)
 priv struct Edges { left: f64, right: f64 }
 
-/// A character of a row. `at` is its first byte in the line.
+/// A character of a row, or the hints after one. `at` is its first byte in the line.
 @derive(Copy)
-priv struct Placed { at: u64, end: u64, x: f64, width: f64, kind: vim.CharacterKind }
+priv struct Placed { at: u64, end: u64, x: f64, width: f64, kind: PlacedKind }
+
+@derive(Copy, Eq)
+priv enum PlacedKind {
+    Letter
+    /// Empty: a tab, or something wide that is cut at an edge.
+    Space
+    /// Has no picture of its own.
+    Hidden
+    /// What a language server says here. It isn't part of the text, so it has no bytes.
+    Hint
+}
 
 priv fn Placed.end_x(placed: Placed) -> f64 { placed.x + placed.width }
 
 /// The visible characters of a row. The first `hidden` units of it are left of the window.
 priv fn place_characters(
-    line: str, start: vim.RowStart, end: u64, hidden: f64, edges: Edges, ruler: vim.Ruler, measure: str -> f64,
+    line: vim.ShownLine, start: vim.RowStart, end: u64, hidden: f64, edges: Edges, ruler: vim.Ruler, measure: str -> f64,
 ) -> Vec<Placed> {
     let all: Vec<Placed> = []
     let vim.RowStart { at, line_x } = start
@@ -168,42 +207,73 @@ priv fn place_characters(
             let first_x = std.num.max(x, edges.left)
             all.push(Placed {
                 at, end: character.end, x: first_x, width: std.num.min(end_x, edges.right) - first_x
-                kind: if is_cut { .Tab } else { character.kind }
+                kind: if is_cut { .Space } else { placed_kind(character.kind) }
             })
         }
         at = character.end
-        line_x += character.width
+        line_x += character.full_width()
+        if character.hints_width > 0.0 && end_x < edges.right {
+            let first_x = std.num.max(end_x, edges.left)
+            let hints_end = std.num.min(end_x + character.hints_width, edges.right)
+            // What is cut at the left edge is empty, and what is cut at the right edge has its start.
+            let kind = if end_x < edges.left { PlacedKind.Space } else { PlacedKind.Hint }
+            if hints_end > first_x { all.push(Placed { at, end: at, x: first_x, width: hints_end - first_x, kind }) }
+        }
     }
     all
 }
 
+priv fn placed_kind(kind: vim.CharacterKind) -> PlacedKind {
+    match kind {
+        .Plain => .Letter
+        .Tab => .Space
+        .Hidden => .Hidden
+    }
+}
+
+/// Adds the hints between the letters. They are selected if the text on both sides is.
+priv fn add_hints(mut row: Row, line: Line, characters: Vec<Placed>, measure: str -> f64) {
+    for placed in characters {
+        if placed.kind != .Hint { continue }
+        let text = ""
+        for hint in line.shown.hints { if hint.position == placed.at { text.push(hint.text) } }
+        let is_selected = is_selected(line.selected, placed.at - 1) && is_selected(line.selected, placed.at)
+        row.spans.push(Span { x: placed.x, text: start_of(text, placed.width, measure), tone: .Comment, is_selected })
+    }
+}
+
 /// Joins characters that look the same. The highlights are in the order of the line, and don't overlap.
 priv fn add_spans(
-    mut row: Row, line: str, selected: Vec<Selected>, highlights: Vec<iv.Highlight>, characters: Vec<Placed>,
-    ruler: vim.Ruler,
+    mut row: Row, line: str, selected: Vec<Selected>, highlights: Vec<iv.Highlight>, problems: Vec<iv.ProblemPart>,
+    characters: Vec<Placed>, ruler: vim.Ruler,
 ) {
     // Where the next character would be if it simply followed the text of the last span.
     let next_x: Option<f64> = .None
     // Both lists go from left to right, so the search for a tone goes on where it has stopped.
     let next_highlight: u64 = 0
+    let sweep = ProblemSweep {}
     for character in characters {
+        if character.kind == .Hint { continue }
         let original = line[character.at..character.end].clone()
         while next_highlight < highlights.len() && highlights[next_highlight].end <= character.at { next_highlight += 1 }
         let (text, tone) = match character.kind {
-            .Plain => (original, tone_of(highlights, next_highlight, character.at))
-            .Tab => (" ".repeat((character.width / ruler.column()).round().to_u64()), iv.Tone.Plain)
+            .Letter => (original, tone_of(highlights, next_highlight, character.at))
+            .Space | .Hint => (" ".repeat((character.width / ruler.column()).round().to_u64()), iv.Tone.Plain)
             .Hidden => (vim.hidden_text(original), iv.Tone.Control)
         }
+        let ProblemLook { underline, is_pale } = look_of_next(mut sweep, problems, character.at, character.end)
+        if is_pale { tone = .Hint }
         let is_selected = is_selected(selected, character.at)
         let last = row.spans.len()
         // With letters of different widths, a tab is not as wide as some number of spaces.
         let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
-        if follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected {
+        let looks_same = follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected
+        if looks_same && row.spans[last - 1].underline == underline {
             row.spans[last - 1].text.push(text)
         } else {
-            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected })
+            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, underline })
         }
-        let text_width = if character.kind == .Tab { text.len().to_f64() * ruler.column() } else { character.width }
+        let text_width = if character.kind == .Space { text.len().to_f64() * ruler.column() } else { character.width }
         next_x = .Some(character.x + text_width)
     }
 }
@@ -221,16 +291,16 @@ priv fn add_cursors(
     let is_typing = mode == .Insert || mode == .Replace
     for i in 0..selections.all.len() {
         let head = selections.all[i].head
-        if head < line.position || head > line.position + line.content.len() { continue }
+        if head < line.position || head > line.position + line.shown.content.len() { continue }
         let at = head - line.position
         let is_main = i == selections.main
-        if at == line.content.len() {
+        if at == line.shown.content.len() {
             if end_x is .Some(x) { row.cursors.push(Cursor { x, width: ruler.column(), is_main }) }
             continue
         }
         let .Some(under) = characters.find { character => character.at <= at && at < character.end } else { continue }
         let cursor = Cursor { x: under.x, width: under.width, is_main }
-        if under.kind == .Tab {
+        if under.kind == .Space {
             // As in Vim, a cursor is at the end of a tab, except while typing.
             if !is_typing { cursor.x = under.end_x() - ruler.column() }
             cursor.width = ruler.column()
