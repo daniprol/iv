@@ -13,19 +13,24 @@ pub fn Window.set_top(mut window: Window, top: TextRow) {
 }
 
 /// Where the rows of a line start, in this window.
-pub fn Window.row_starts(window: Window, text: edit.Text, line: u64, ruler: Ruler, measure: str -> f64) -> Vec<RowStart> {
+pub fn Window.row_starts(
+    window: Window, text: edit.Text, line: u64, mut ruler: Ruler, measure: str -> f64,
+) -> Vec<RowStart> {
     // Without wrapping, we don't have to read the line.
     if !ruler.options.wrap { return [RowStart { at: 0, line_x: 0.0 }] }
     let end = text.line_end(line)
-    let has_cursor_at_end = window.selections.all.find_index { selection => selection.head == end } is .Some(_)
-    ruler.row_starts(text.line(line), has_cursor_at_end, measure)
+    let room_at_end = window.selections.all.find_index { selection => selection.head == end } is .Some(_)
+    if ruler.known is .Some(known) && known.line == line && known.room_at_end == room_at_end { return known.starts.clone() }
+    let starts = ruler.row_starts(text.line(line), room_at_end, measure)
+    ruler.known = .Some(KnownLine { line, room_at_end, starts: starts.clone() })
+    starts
 }
 
 /// The row that shows `position`.
-pub fn Window.row_at(window: Window, text: edit.Text, position: u64, ruler: Ruler, measure: str -> f64) -> TextRow {
+pub fn Window.row_at(window: Window, text: edit.Text, position: u64, mut ruler: Ruler, measure: str -> f64) -> TextRow {
     let line = text.line_at(position)
     let at = position - text.line_start(line)
-    let starts = window.row_starts(text, line, ruler, measure)
+    let starts = window.row_starts(text, line, mut ruler, measure)
     let row = starts.len() - 1
     while row > 0 && starts[row].at > at { row -= 1 }
     TextRow { line, row }
@@ -33,7 +38,7 @@ pub fn Window.row_at(window: Window, text: edit.Text, position: u64, ruler: Rule
 
 /// The row that is `count` rows above `from`, or the first one.
 pub fn Window.rows_up(
-    window: Window, text: edit.Text, from: TextRow, count: u64, ruler: Ruler, measure: str -> f64,
+    window: Window, text: edit.Text, from: TextRow, count: u64, mut ruler: Ruler, measure: str -> f64,
 ) -> TextRow {
     let TextRow { line, row } = from
     let left = count
@@ -41,20 +46,20 @@ pub fn Window.rows_up(
         if line == 0 { return TextRow { line: 0, row: 0 } }
         left -= row + 1
         line -= 1
-        row = window.row_starts(text, line, ruler, measure).len() - 1
+        row = window.row_starts(text, line, mut ruler, measure).len() - 1
     }
     TextRow { line, row: row - left }
 }
 
 /// The row that is `count` rows below `from`, or the last one.
 pub fn Window.rows_down(
-    window: Window, text: edit.Text, from: TextRow, count: u64, ruler: Ruler, measure: str -> f64,
+    window: Window, text: edit.Text, from: TextRow, count: u64, mut ruler: Ruler, measure: str -> f64,
 ) -> TextRow {
     let last_line = vim.shown_lines(text) - 1
     let TextRow { line, row } = from
     let left = count
     while true {
-        let rows = window.row_starts(text, line, ruler, measure).len()
+        let rows = window.row_starts(text, line, mut ruler, measure).len()
         if row + left < rows { return TextRow { line, row: row + left } }
         if line >= last_line { return TextRow { line, row: rows - 1 } }
         left -= rows - row
@@ -66,78 +71,78 @@ pub fn Window.rows_down(
 
 /// Changes which part is visible, so that the main cursor is inside, with `scrolloff` rows around it. A frontend
 /// calls this before it draws.
-pub fn Window.follow_cursor(mut window: Window, text: edit.Text, ruler: Ruler, measure: str -> f64) {
+pub fn Window.follow_cursor(mut window: Window, text: edit.Text, mut ruler: Ruler, measure: str -> f64) {
     if window.rows == 0 { return }
-    window.stay_in_text(text, ruler, measure)
-    let cursor = window.row_at(text, window.selections.head(), ruler, measure)
+    window.stay_in_text(text, mut ruler, measure)
+    let cursor = window.row_at(text, window.selections.head(), mut ruler, measure)
     let margin = window.margin(ruler.options)
     // At the end of the text there are fewer rows below the cursor than `margin`.
-    let last_visible = window.rows_down(text, cursor, margin, ruler, measure)
-    let first_top = window.rows_up(text, last_visible, window.rows - 1, ruler, measure)
-    let last_top = window.rows_up(text, cursor, margin, ruler, measure)
+    let last_visible = window.rows_down(text, cursor, margin, mut ruler, measure)
+    let first_top = window.rows_up(text, last_visible, window.rows - 1, mut ruler, measure)
+    let last_top = window.rows_up(text, cursor, margin, mut ruler, measure)
     let top = window.top()
     // The limits for "far" are those of Neovim.
     if top < first_top {
-        let is_far = window.rows_up(text, first_top, (window.rows + 1) / 2, ruler, measure) > top
-        window.set_top(if is_far { window.middle_top(text, cursor, ruler, measure) } else { first_top })
+        let is_far = window.rows_up(text, first_top, (window.rows + 1) / 2, mut ruler, measure) > top
+        window.set_top(if is_far { window.middle_top(text, cursor, mut ruler, measure) } else { first_top })
     } else if top > last_top {
         let near = std.num.max(std.u64.saturating_sub(window.rows / 2, 2), 1)
-        let is_far = window.rows_down(text, last_top, near, ruler, measure) < top
-        window.set_top(if is_far { window.middle_top(text, cursor, ruler, measure) } else { last_top })
+        let is_far = window.rows_down(text, last_top, near, mut ruler, measure) < top
+        window.set_top(if is_far { window.middle_top(text, cursor, mut ruler, measure) } else { last_top })
     }
-    window.follow_sideways(text, ruler, measure)
+    window.follow_sideways(text, mut ruler, measure)
 }
 
 /// The top at which the cursor is in the middle. At the end of the text it is lower, so that no row stays empty.
-priv fn Window.middle_top(window: Window, text: edit.Text, cursor: TextRow, ruler: Ruler, measure: str -> f64) -> TextRow {
-    let middle = window.rows_up(text, cursor, (window.rows - 1) / 2, ruler, measure)
-    let last = window.rows_down(text, cursor, window.rows, ruler, measure)
-    std.num.min(middle, window.rows_up(text, last, window.rows - 1, ruler, measure))
+priv fn Window.middle_top(window: Window, text: edit.Text, cursor: TextRow, mut ruler: Ruler, measure: str -> f64) -> TextRow {
+    let middle = window.rows_up(text, cursor, (window.rows - 1) / 2, mut ruler, measure)
+    let last = window.rows_down(text, cursor, window.rows, mut ruler, measure)
+    std.num.min(middle, window.rows_up(text, last, window.rows - 1, mut ruler, measure))
 }
 
 /// Scrolls by rows. The cursor stays on its character, unless that would leave the window.
 pub fn Window.scroll(
-    mut window: Window, text: edit.Text, rows: u64, direction: Scrolling, mode: vim.Mode, ruler: Ruler, measure: str -> f64,
+    mut window: Window, text: edit.Text, rows: u64, direction: Scrolling, mode: vim.Mode, mut ruler: Ruler, measure: str -> f64,
 ) {
     if window.rows == 0 { return }
-    window.stay_in_text(text, ruler, measure)
+    window.stay_in_text(text, mut ruler, measure)
     window.set_top(match direction {
-        .Up => window.rows_up(text, window.top(), rows, ruler, measure)
-        .Down => window.rows_down(text, window.top(), rows, ruler, measure)
+        .Up => window.rows_up(text, window.top(), rows, mut ruler, measure)
+        .Down => window.rows_down(text, window.top(), rows, mut ruler, measure)
     })
-    window.pull_cursor(text, mode, ruler, measure)
+    window.pull_cursor(text, mode, mut ruler, measure)
 }
 
 @derive(Copy, Eq, Show)
 pub enum Scrolling { Up, Down }
 
 /// Moves the main cursor into the visible part, as far as it has to.
-priv fn Window.pull_cursor(mut window: Window, text: edit.Text, mode: vim.Mode, ruler: Ruler, measure: str -> f64) {
+priv fn Window.pull_cursor(mut window: Window, text: edit.Text, mode: vim.Mode, mut ruler: Ruler, measure: str -> f64) {
     let top = window.top()
-    let bottom = window.rows_down(text, top, window.rows - 1, ruler, measure)
+    let bottom = window.rows_down(text, top, window.rows - 1, mut ruler, measure)
     let margin = window.margin(ruler.options)
     // There is nothing above the first row or below the last one that would have to stay visible.
     let is_start = top == TextRow { line: 0, row: 0 }
-    let is_end = window.rows_down(text, bottom, 1, ruler, measure) == bottom
-    let first = if is_start { top } else { window.rows_down(text, top, margin, ruler, measure) }
-    let last = if is_end { bottom } else { window.rows_up(text, bottom, margin, ruler, measure) }
-    let cursor = window.row_at(text, window.selections.head(), ruler, measure)
+    let is_end = window.rows_down(text, bottom, 1, mut ruler, measure) == bottom
+    let first = if is_start { top } else { window.rows_down(text, top, margin, mut ruler, measure) }
+    let last = if is_end { bottom } else { window.rows_up(text, bottom, margin, mut ruler, measure) }
+    let cursor = window.row_at(text, window.selections.head(), mut ruler, measure)
     if cursor < first {
-        window.move_cursor_to(text, first, mode, ruler, measure)
+        window.move_cursor_to(text, first, mode, mut ruler, measure)
     } else if cursor > last {
-        window.move_cursor_to(text, last, mode, ruler, measure)
+        window.move_cursor_to(text, last, mode, mut ruler, measure)
     }
 }
 
 /// Moves the main cursor to another row, and keeps its distance from the left.
 pub fn Window.move_cursor_to(
-    mut window: Window, text: edit.Text, to: TextRow, mode: vim.Mode, ruler: Ruler, measure: str -> f64,
+    mut window: Window, text: edit.Text, to: TextRow, mode: vim.Mode, mut ruler: Ruler, measure: str -> f64,
 ) {
     let head = window.selections.head()
-    let from = window.row_at(text, head, ruler, measure)
+    let from = window.row_at(text, head, mut ruler, measure)
     let (line_x, _) = cursor_x(text, head, ruler, measure)
-    let x = line_x - window.row_starts(text, from.line, ruler, measure)[from.row].line_x
-    let starts = window.row_starts(text, to.line, ruler, measure)
+    let x = line_x - window.row_starts(text, from.line, mut ruler, measure)[from.row].line_x
+    let starts = window.row_starts(text, to.line, mut ruler, measure)
     let row = std.num.min(to.row, starts.len() - 1)
     let end = if row + 1 < starts.len() { starts[row + 1].at } else { text.line_end(to.line) - text.line_start(to.line) }
     let at = ruler.byte_at(text.line(to.line), starts[row], end, x, measure)
@@ -166,10 +171,10 @@ pub fn Window.move_cursor(mut window: Window, text: edit.Text, position: u64, mo
 pub fn is_visual(mode: vim.Mode) -> bool { mode == .Visual || mode == .VisualLine || mode == .VisualBlock }
 
 /// The text can have become shorter, or the window wider.
-priv fn Window.stay_in_text(mut window: Window, text: edit.Text, ruler: Ruler, measure: str -> f64) {
+priv fn Window.stay_in_text(mut window: Window, text: edit.Text, mut ruler: Ruler, measure: str -> f64) {
     let last_line = vim.shown_lines(text) - 1
     if window.top_line > last_line { window.set_top(TextRow { line: last_line, row: 0 }) }
-    let rows = window.row_starts(text, window.top_line, ruler, measure).len()
+    let rows = window.row_starts(text, window.top_line, mut ruler, measure).len()
     window.top_row = std.num.min(window.top_row, rows - 1)
 }
 
@@ -179,7 +184,7 @@ pub fn Window.margin(window: Window, options: Options) -> u64 {
 }
 
 /// The same for columns. Only matters without wrapping.
-priv fn Window.follow_sideways(mut window: Window, text: edit.Text, ruler: Ruler, measure: str -> f64) {
+priv fn Window.follow_sideways(mut window: Window, text: edit.Text, mut ruler: Ruler, measure: str -> f64) {
     if ruler.options.wrap {
         window.left = 0
         return

@@ -157,8 +157,8 @@ in the terminal, points on the desktop. That keeps proportional fonts possible.
 Only visible lines are ever worked on, so the cost depends on the size of the window and not on the file. We start without
 any cache. If a cache becomes necessary, it belongs in `view`.
 
-**Terminal.** Blood's `tui` draws the parts around the text (status line, pickers, prompts). The text itself goes on a canvas.
-We run our own loop around it **(tried)**, since it also has to deal with replies, scripts and plugins.
+**Terminal.** `view` says what is on the screen, also for status lines and boxes, so that both frontends show the same. Blood's `tui` knows
+the terminal: it reads keys, and sends only the cells that have changed. We run our own loop around it **(tried)**, since it also has to deal with replies, scripts and plugins.
 
 **Desktop.** Blood's `ui` draws with the graphics card. Its editor widget is not meant for a code editor, so we draw our own text
 surface. Nobody has measured how fast a `ui` window opens, and the whole promise "opens instantly" depends on it. So this is the

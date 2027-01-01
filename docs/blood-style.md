@@ -123,5 +123,7 @@ All of these are from Blood 0.0.30.
 | Start a `fork` for each thing that comes in | `linear_not_consumed` | Keep the tasks in a `Vec.new_linear<std.tasks.Task<..>>()`, and join them at the end. `workers/workers.blood` does |
 | Move a value into a `fork` | `view_escapes`: a `fork` only borrows | Put it in a channel, and let the fork take it out |
 | Call a closure that you have as a parameter, after a `fork` in a loop used it | `check` is fine and `build` says `UseUninit` | Use it only inside forks |
+| Call a method `copy` | `not_built_yet: ownership` | Say what it does: `send_copied` |
+| Cut a `str` inside a character, `text[0..n]` | The program stops there | Look for the boundary first, or work with `[u8]` |
 
 Found another one? Add a line.

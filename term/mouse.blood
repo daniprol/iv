@@ -1,0 +1,87 @@
+/// The mouse and the clipboard. Terminals have no buttons for them, only codes that they send and understand.
+namespace term
+
+/// How many times somebody has clicked in the same place, each time soon after the last one.
+@derive(Copy)
+priv struct Clicks { count: u64 = 0, column: u32 = 0, row: u32 = 0, time: u64 = 0 }
+
+/// The longest time between two clicks that belong together, in nanoseconds.
+priv const DOUBLE_CLICK: u64 = 500_000_000
+/// How far one step of the wheel scrolls, as in Neovim.
+priv const WHEEL_ROWS: u64 = 3
+
+/// What the mouse does, in the words of the editor. Nothing if it doesn't matter, such as a move without a button.
+priv fn mouse_input(mut screen: Screen, event: terminal.Event, editor: iv.Editor) -> Option<iv.Input> {
+    let .Mouse { kind, button, col: column, row, .. } = event else { return .None }
+    if kind == terminal.MOUSE_PRESS && button == LEFT {
+        screen.clicks = next_clicks(screen.clicks, column, row, screen.host.now())
+        let .Some((window, position)) = screen.under_mouse(editor, column, row, .None) else { return .None }
+        return .Some(.Mouse { action: .Press { clicks: screen.clicks.count }, window, position })
+    }
+    if kind == terminal.MOUSE_DRAG && button == LEFT {
+        // Selecting goes on in the same window, also if the mouse has left it.
+        let active = editor.windows[editor.active].id
+        let .Some((window, position)) = screen.under_mouse(editor, column, row, .Some(active)) else { return .None }
+        return .Some(.Mouse { action: .Drag, window, position })
+    }
+    let direction = if kind == terminal.MOUSE_SCROLL_UP {
+        iv.Scrolling.Up
+    } else if kind == terminal.MOUSE_SCROLL_DOWN {
+        iv.Scrolling.Down
+    } else {
+        return .None
+    }
+    let .Some((window, _)) = screen.under_mouse(editor, column, row, .None) else { return .None }
+    .Some(.Scroll { window, rows: WHEEL_ROWS, direction })
+}
+
+priv const LEFT: u8 = 0
+
+/// Counts one more click, or starts again if it is somewhere else or too late.
+priv fn next_clicks(clicks: Clicks, column: u32, row: u32, time: u64) -> Clicks {
+    let is_same = clicks.column == column && clicks.row == row && time < clicks.time + DOUBLE_CLICK
+    Clicks { count: if is_same { clicks.count + 1 } else { 1 }, column, row, time }
+}
+
+/// The window and the position under the mouse, or the nearest position in the window `only`.
+priv fn Screen.under_mouse(screen: Screen, editor: iv.Editor, column: u32, row: u32, only: Option<u64>) -> Option<(u64, u64)> {
+    let .Some(picture) = screen.picture else { return .None }
+    let index = if only is .Some(id) {
+        picture.windows.find_index { window => window.id == id }
+    } else {
+        picture.window_at(column.to_u64(), row.to_u64())
+    }
+    let .Some(i) = index else { return .None }
+    let window = picture.windows[i]
+    let x = std.u64.saturating_sub(column.to_u64(), window.place.column)
+    let y = std.u64.saturating_sub(row.to_u64(), window.place.row)
+    .Some((window.id, window.position_at(editor, y, x.to_f64(), 1.0, cells)))
+}
+
+/// Without the option `mouse`, the terminal selects text by itself.
+priv fn apply_mouse_option(mut screen: Screen, wanted: bool) needs {
+    terminal.HostSys, std.os.Libc, std.os.ExitCleanup
+} {
+    if screen.has_mouse == wanted { return }
+    // 1003 reports all moves, and 1006 is the form without a limit of 223 columns. `tui` switched both on, and
+    // switches them off at the end.
+    let codes = if wanted { "\u{1b}[?1003h\u{1b}[?1006h" } else { "\u{1b}[?1003l\u{1b}[?1006l" }
+    let _ = screen.host.write(codes)
+    screen.has_mouse = wanted
+}
+
+/// Puts text that somebody has copied in the clipboard of the system. The terminal does that for us, so it also works
+/// over SSH. Some terminals don't know how, and there is no answer that would tell.
+priv fn send_copied(mut screen: Screen, mut editor: iv.Editor) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if std.mem.take(mut editor.vim.registers.copied) is .Some(text) {
+        let codes = terminal.clip_seq(text)
+        if codes.is_empty() {
+            editor.message = "That is too much for the clipboard. The limit is 16 MB."
+            return
+        }
+        let _ = screen.host.write(codes)
+        // tmux keeps the text for itself unless we wrap the code for the terminal around it.
+        let mux = screen.runtime.caps.mux
+        if mux != .None { let _ = screen.host.write(terminal.clip_seq_for(text, mux)) }
+    }
+}
