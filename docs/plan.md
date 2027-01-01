@@ -104,6 +104,8 @@ in "later" for normal, insert and visual mode except what needs another workstre
 
 ### C. Terminal — owns `view/`, `term/`
 
+How everything looks, also what H, J and N will add, is in [interface.md](interface.md).
+
 Rows: tabs, wrapping, wide characters, control characters, horizontal scrolling, cursor line, selections, `scrolloff`. Splits, status line, command line,
 messages. Mouse, paste, clipboard, cursor shapes, resizing, `Ctrl-Z`.
 
@@ -166,7 +168,7 @@ build it on an old system, so that it runs on desktops from 2022 on.
 Later: packages for package managers, and Flatpak. The website (Q) shows the line, and can offer a shorter address for it.
 
 **Done when** the line installs, updates and deletes iv on a fresh macOS, a Debian from 2021 and Alpine, and the window opens a file and saves it on Ubuntu, Debian and Fedora. CI tests
-that before each release, and a release needs one click, by a person.
+that before each release, and a release is a merged pull request that changes one file.
 
 **Step 1 is done when** we write iv's own code in iv, with settings in Lua, and nobody lost a file.
 

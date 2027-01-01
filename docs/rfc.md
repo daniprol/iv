@@ -96,14 +96,14 @@ variable: a parameter called `editor` would hide a package called `editor` **(tr
 
 ## Text
 
-**A text is a list of pieces of at most 16 KB.** Typing changes one piece. To find a line, we walk over the list and add up
-sizes. **(tried)**
+**A text is a list of pieces of at most 16 KB.** Typing changes one piece. Each piece knows in which line it
+starts, so finding a line takes a few steps, however long the text is. **(tried)**
 
-| File | Load | Type one letter | Find a line | Copy everything |
+| File | Load | Type one letter, with undo and 1,000 marks | Find a line | Copy everything |
 |:--|--:|--:|--:|--:|
-| 1 MB | 0.3 ms | 0.6 µs | 3 µs | 0.5 ms |
-| 10 MB | 3 ms | 3 µs | 3 µs | 3 ms |
-| 100 MB | 32 ms | 9 µs | 8 µs | 42 ms |
+| 1 MB | 0.5 ms | 3 µs | 0.2 µs | 0.4 ms |
+| 10 MB | 4 ms | 3 µs | 0.4 µs | 2 ms |
+| 100 MB | 41 ms | 12 µs | 2 µs | 53 ms |
 
 Version 0.3 wanted a tree that shares its nodes between copies, as Zed has, because copies for workers then cost nothing. We
 tried that as well. Edits are about as fast. But Blood makes you release shared values by hand, and that spreads: the buffer,
@@ -195,7 +195,7 @@ local text = iv.fs.read("notes.txt")   -- looks like waiting, but the editor goe
   moves it out again, also after a mistake. The text isn't copied. So a Lua function changes the editor directly, and nobody else has to
   know that there is a Lua machine. What a script causes, such as events for plugins, happens after it is done.
 - **Nothing in Lua blocks.** Functions that take time pause the script, which is a coroutine, and make a request. The reply resumes
-  it. Every call has a step limit, and a script that hits it stops with a message and a line number.
+  it. Every call has a time limit of one second, and a script that hits it stops with a message and a line number.
 - **Settings run before the first picture,** so that colours and line numbers don't jump. In a program with the text, a Lua script,
   a plugin and a worker, the first text was on the screen after 3 ms, script included **(tried)**. If `init.lua` takes longer than
   its budget, iv draws first and goes on afterwards.

@@ -47,6 +47,7 @@ priv enum Next {
 priv const MAX_ROUNDS: u64 = 1000
 
 /// The settings that the workers are reading.
+@derive(Copy)
 pub struct SettingsJobs { priv yours: u64, priv project: u64 }
 
 /// Asks the workers for the settings. Do this before `Engine.start`: they can read while Lua gets ready.
@@ -91,7 +92,8 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
         let jobs = take_jobs(mut engine, mut editor)
         let key = editor.key_for_script.take()
         let has_motion = is_motion_over(engine, editor)
-        if calls.is_empty() && events.is_empty() && jobs.is_empty() && key is .None && !has_motion { return finish_reload(mut engine, mut editor) }
+        let has_choice = !editor.picker.is_open && engine.waiting.any({ waiting => waiting.wait is .Choice })
+        if calls.is_empty() && events.is_empty() && jobs.is_empty() && key is .None && !has_motion && !has_choice { return finish_reload(mut engine, mut editor) }
         for call in calls { do_call(mut engine, mut editor, call) }
         for event in events {
             for function in handlers_of(engine.machine, event) { call_function(mut engine, mut editor, function, .Event { event: event.clone() }) }
@@ -102,6 +104,10 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
             let all = std.mem.take(mut editor.vim.picked)
             finish_waiting(mut engine, mut editor, .Motion, .Picked { all })
         }
+        if has_choice {
+            let place = editor.chosen.take()
+            finish_waiting(mut engine, mut editor, .Choice, .Chosen { place })
+        }
     }
     editor.script_calls.clear()
     editor.script_events.clear()
@@ -109,7 +115,7 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
 }
 
 /// Cleans up, so that scripts don't have to stop for it later. Call this when there is nothing else to do.
-pub fn Engine.rest(mut engine: Engine) { tidy(mut engine.machine) }
+pub fn Engine.rest(mut engine: Engine) { engine.machine.vm.tidy() }
 
 priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) {
     match call {

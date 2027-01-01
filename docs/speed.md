@@ -1,17 +1,20 @@
 # How fast iv is
 
-Measured on 1 January 2027 on one of GitHub's computers, with 4 cores of an AMD EPYC 9V74 and Ubuntu 24.04. Each number is the middle one of many runs.
+Measured on 1 January 2027 on one of GitHub's computers, with 4 cores of an Intel Xeon 6975P-C and Ubuntu 24.04. Each number is the middle one of many runs.
 
-| | iv 0.1.0 | Neovim 0.13.0 | Helix 25.07.1 | Zed 1.33.0, in a window |
+| | iv 0.0.1 | Neovim 0.13.0 | Helix 25.07.1 | Zed 1.33.0, in a window |
 |:--|--:|--:|--:|--:|
-| Start, small file | **2.9 ms** | 18.9 ms | 17.3 ms | 239.9 ms |
-| Start, file of 100 MB | **3.3 ms** | 163.6 ms | 112.2 ms | 556.7 ms |
-| Start until a letter can be typed, file of 100 MB | **95.3 ms** | 163.1 ms | 114.5 ms | not measured |
-| Key to letter, file of 1 MB | 0.3 ms | **0.2 ms** | 0.3 ms | 14.5 ms |
-| Key to letter, the slowest of 100 | 0.4 ms | **0.3 ms** | 0.4 ms | 22.9 ms |
-| Memory, small file | **13.7 MB** | 16.7 MB | 18.2 MB | 303.1 MB |
+| Start, small file | **2.2 ms** | 14.8 ms | 13.9 ms | 208.0 ms |
+| Start, file of 100 MB | **2.9 ms** | 126.2 ms | 83.9 ms | 511.6 ms |
+| Start until a letter can be typed, file of 100 MB | **58.3 ms** | 125.2 ms | 84.8 ms | not measured |
+| Key to letter, file of 1 MB | **0.1 ms** | **0.1 ms** | 0.3 ms | 14.4 ms |
+| Key to letter, the slowest of 100 | **0.1 ms** | 0.3 ms | 0.3 ms | 33.2 ms |
+| Memory, small file | **13.7 MB** | 16.7 MB | 18.2 MB | 303.7 MB |
 
-iv starts about six times as fast as Neovim and Helix. While typing, Neovim is a little faster than iv, and nobody can feel the difference.
+iv starts about six times as fast as Neovim and Helix. About half of its time is what the system needs to start any program. While typing, iv and
+Neovim are equally fast, and nobody can feel the difference to Helix.
+
+GitHub has computers of different speeds, and on a slower one all numbers are up to twice as high. So only compare numbers from the same table.
 
 ## What we measure
 

@@ -66,14 +66,14 @@ def test_goes_to_changes_and_shows_them(iv, folder):
     session.wait_for("Change 2 of 3")
     session.wait_for("  7:1")
     session.type(":gitpreview\r")
-    session.wait_for("-line 7")
-    session.wait_for("+ine 7")
+    session.wait_for("- line 7")
+    session.wait_for("+ ine 7")
     # The next key closes the box and does what it always does.
     session.type("]c]c")
     session.wait_for("Change 1 of 3")
     session.type("[c")
     session.wait_for("Change 3 of 3")
-    assert "-line 7" not in session.screen.text()
+    assert "- line 7" not in session.screen.text()
     quit_without_saving(session)
 
 

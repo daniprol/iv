@@ -1,14 +1,18 @@
 # Builds the downloads that install.sh gets, and installs them once on each system.
 #
-# To release a version: put its number in app/package.blood, app/main.blood, app_window/package.blood, app_window/main.blood and
-# app_window/Info.plist, and merge that. Then press "Run workflow" on https://github.com/daniprol/iv/actions/workflows/release.yml. It publishes what is
-# on main, and everybody gets it with `iv update`. Only a person does this, since it can't be taken back.
+# To release a version, such as 0.0.2, merge a pull request that puts this number in
+#   app/package.blood, app/main.blood, app_window/package.blood, app_window/main.blood and app_window/Info.plist: what iv says about itself
+#   .github/published-version.txt: what everybody gets with `iv update`. Without this one, nothing is published.
+# The rest happens here. A release can't be taken back, so Dani decides when there is one.
 name: release
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [main]
+    # This file too, so that a release that failed starts again when somebody repairs it.
+    paths: [.github/published-version.txt, .github/workflows/release.yml]
   pull_request:
-    paths: [install.sh, tools/package.sh, tools/make_app.sh, tools/build_linux_window.sh, tools/install_blood.sh, workspace.blood, .github/workflows/release.yml, "app/*install*.blood", app/update.blood, tests/whole/install.py, "tests/desktop/**", "app_window/**"]
+    paths: [install.sh, tools/package.sh, tools/make_app.sh, tools/build_linux_window.sh, tools/install_blood.sh, workspace.blood, .github/workflows/release.yml, .github/published-version.txt, "app/*install*.blood", app/update.blood, tests/whole/install.py, "tests/desktop/**", "app_window/**"]
 
 permissions:
   contents: read
@@ -51,7 +55,6 @@ jobs:
           path: |
             target/release/*.tar.gz
             target/release/checksums.txt
-            target/release/install.sh
 
   old-linux:
     # People have older systems than our machines. The same download has to start there.
@@ -86,13 +89,14 @@ jobs:
       - run: docker run --rm -v "$PWD:/iv" ${{ matrix.image }} /iv/tests/desktop/try_window.sh
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push'
     needs: [build, old-linux, linux-desktops]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: { path: downloads }
       - name: Publish
@@ -102,15 +106,19 @@ jobs:
         run: |
           cat downloads/*/checksums.txt > checksums.txt
           cat checksums.txt
-          version=$(sed -n 's/.*  iv-\(.*\)-linux-x86_64\.tar\.gz$/\1/p' checksums.txt)
-          for system in linux-x86_64 linux-arm64 macos-arm64; do
-            test -f downloads/*/"iv-$version-$system.tar.gz"
-          done
-          if gh release view "v$version" >/dev/null 2>&1; then
-            echo "iv $version is out already. Put a new number in the files that this workflow names at its top."
-            exit 1
+          version=$(cat .github/published-version.txt)
+          is_draft=$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$is_draft" = false ]; then
+            echo "iv $version is out already, so there is nothing to do."
+            exit
           fi
+          # Left by a run that stopped halfway.
+          if [ "$is_draft" = true ]; then gh release delete "v$version" --yes; fi
+          for system in linux-x86_64 linux-arm64 macos-arm64; do
+            # Fails if published-version.txt has another number than iv itself.
+            ls downloads/*/"iv-$version-$system.tar.gz"
+          done
           # A draft first, so that nobody gets a release that is only half uploaded.
           gh release create "v$version" --draft --target "$GITHUB_SHA" --title "iv $version" --generate-notes \
-            downloads/*/*.tar.gz checksums.txt downloads/release-ubuntu-24.04/install.sh
+            downloads/*/*.tar.gz checksums.txt install.sh
           gh release edit "v$version" --draft=false --latest
