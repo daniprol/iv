@@ -135,3 +135,18 @@ def test_overwrites_files_that_have_to_stay(iv, folder):
     closed.chmod(0o755)
     assert file.read_text() == "TWONOW one, and a bit more"
     assert list((folder / "state/iv/recovery").iterdir()) == []
+
+
+def test_marks_of_capital_letters_stay(iv, folder):
+    """`'A` opens the file that had the mark the last time, where its line is now, and the next key waits for it."""
+    (folder / "a.txt").write_text("one\n  two\nthree\n")
+    (folder / "b.txt").write_text("other\n")
+    session = Session(iv, [str(folder / "a.txt")], folder)
+    session.wait_for("three")
+    session.type("jmAggOzero\x1b:wq\r")
+    assert session.exit_code() == 0
+    session = Session(iv, [str(folder / "b.txt")], folder)
+    session.wait_for("other")
+    session.type("'Ax:wq\r")
+    assert session.exit_code() == 0
+    assert (folder / "a.txt").read_text() == "zero\none\n  wo\nthree\n"
