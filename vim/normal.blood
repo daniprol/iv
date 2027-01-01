@@ -37,7 +37,16 @@ priv fn press_in_normal(mut state: State, key: Key, mut buffer: edit.Buffer) -> 
     }
     let typed = std.mem.take(mut state.pending)
     if state.mode == .OperatorPending { state.mode = .Normal }
+    if command.word.takes == .Line { return start_pattern(mut state, command, typed, was_visual) }
+    finish_command(mut state, mut buffer, command, typed, was_visual)
+}
+
+/// Runs a command, and remembers what later ones want to know about it. `typed` is all of its keys.
+priv fn finish_command(
+    mut state: State, mut buffer: edit.Buffer, command: Command, move typed: Vec<Key>, was_visual: bool,
+) -> Outcome {
     remember_command(mut state, command, typed, was_visual)
+    state.search.count = .None
     let selected: Option<Selected> = if was_visual { .Some(selected_now(state, buffer.text)) } else { .None }
     let outcome = run_command(mut state, mut buffer, command)
     // Only motions aim for a column. After everything else, `j` goes on from where the cursor is.
@@ -56,6 +65,11 @@ priv fn is_escape(key: Key) -> bool { key.written() is "<Esc>" | "<C-[>" | "<C-c
 priv fn run_command(mut state: State, mut buffer: edit.Buffer, typed: Command) -> Outcome {
     let .Some(command) = filled_in(state, buffer.text, typed) else { return .Failed }
     state.current = state.cursors.main
+    if is_search(command) { return run_search(mut state, mut buffer, command) }
+    run_filled_in(mut state, mut buffer, typed, command)
+}
+
+priv fn run_filled_in(mut state: State, mut buffer: edit.Buffer, typed: Command, command: Command) -> Outcome {
     if command.operator is .Some(operator) && operator.keys == "zq" { return place_cursors(mut state, mut buffer, command) }
     if command.word.means is .Action(action) && action.once {
         let run = action.run
@@ -153,6 +167,9 @@ priv fn ask(state: State, buffer: edit.Buffer, command: Command) -> Ask {
         folds: folds_now(state, buffer)
         mark: place_for(state, buffer, command)
         code: if command.word.means is .Object(_) { code_now(state, buffer) } else { [] }
+        searches: if is_search(command) { state.search.now.clone() } else { [] }
+        around: if is_search(command) { state.search.around.clone() } else { patterns.Around {} }
+        search_from: state.search.from
         cursors: if command.word.keys is "]C" | "[C" { cursors_to_visit(state, buffer) } else { [] }
         goes_round: has_many(state.cursors)
     }

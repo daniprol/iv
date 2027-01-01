@@ -1,0 +1,144 @@
+/// The keys that change the line at the bottom of the screen, while somebody types a command or a pattern.
+namespace vim
+
+/// `keys` is one key, or two or more of which the first ones have waited.
+priv fn change_line(mut state: State, buffer: edit.Buffer, move keys: Vec<Key>) -> Outcome {
+    if keys.len() == 1 && keys[0].character() is .Some(character) {
+        type_in_line(mut state.command_line, character)
+        return .Done
+    }
+    match keys[0].written() {
+        "<C-v>" | "<C-q>" | "<C-k>" => return type_special(mut state, keys.clone())
+        "<C-r>" => return insert_from(mut state, buffer, keys.clone())
+        "<Up>" => return go_through_history(mut state, true, true)
+        "<Down>" => return go_through_history(mut state, false, true)
+        "<C-p>" | "<S-Up>" | "<PageUp>" => return go_through_history(mut state, true, false)
+        "<C-n>" | "<S-Down>" | "<PageDown>" => return go_through_history(mut state, false, false)
+        written => if !edit_line(mut state.command_line, written) { return .Unknown }
+    }
+    .Done
+}
+
+/// Keys that need nothing but the line. Answers whether this is one.
+priv fn edit_line(mut line: CommandLine, key: str) -> bool {
+    let end = line.text.len()
+    match key {
+        "<Left>" => line.cursor = character_before(line)
+        "<Right>" => line.cursor = character_after(line)
+        "<Home>" | "<C-b>" => line.cursor = 0
+        "<End>" | "<C-e>" => line.cursor = end
+        "<S-Left>" | "<C-Left>" => line.cursor = blank_before(line.text, line.cursor)
+        "<S-Right>" | "<C-Right>" => line.cursor = blank_after(line.text, line.cursor)
+        "<BS>" => cut(mut line, character_before(line), line.cursor)
+        // At the end, there is nothing after the cursor, so it takes what is before it.
+        "<Del>" => if line.cursor == end { cut(mut line, character_before(line), end) } else { cut(mut line, line.cursor, character_after(line)) }
+        "<C-w>" => cut(mut line, word_start_before(line.text, line.cursor), line.cursor)
+        "<C-u>" => cut(mut line, 0, line.cursor)
+        "<Insert>" => line.replaces = !line.replaces
+        _ => return false
+    }
+    true
+}
+
+/// Types a text at the cursor. A paste comes here too.
+pub fn State.type_in_command_line(mut state: State, text: str) { type_in_line(mut state.command_line, text) }
+
+priv fn type_in_line(mut line: CommandLine, added: str) {
+    if line.replaces && line.cursor < line.text.len() { cut(mut line, line.cursor, character_after(line)) }
+    line.text = "${line.text[0..line.cursor]}$added${line.text[line.cursor..line.text.len()]}"
+    line.cursor += added.len()
+    // From here on, it is a line of its own, and not one from the history.
+    line.place = .None
+}
+
+/// Takes a part of the line away. The cursor goes to where it was.
+priv fn cut(mut line: CommandLine, start: u64, end: u64) {
+    line.text = "${line.text[0..start]}${line.text[end..line.text.len()]}"
+    line.cursor = start
+    line.place = .None
+}
+
+priv fn character_before(line: CommandLine) -> u64 { if line.cursor == 0 { 0 } else { std.text.prev_grapheme(line.text, line.cursor) } }
+
+priv fn character_after(line: CommandLine) -> u64 {
+    if line.cursor >= line.text.len() { line.cursor } else { std.text.next_grapheme(line.text, line.cursor) }
+}
+
+/// Where the word starts that ends before `position`, for keys that only know blanks as the end of a word.
+priv fn blank_before(text: str, position: u64) -> u64 {
+    let at = position
+    while at > 0 && text.byte(at - 1) == ' ' { at -= 1 }
+    while at > 0 && text.byte(at - 1) != ' ' { at -= 1 }
+    at
+}
+
+/// Where the word ends that comes next.
+priv fn blank_after(text: str, position: u64) -> u64 {
+    let at = position
+    while at < text.len() && text.byte(at) == ' ' { at += 1 }
+    while at < text.len() && text.byte(at) != ' ' { at += 1 }
+    at
+}
+
+/// Where the word starts before `position`, and the blanks after it count too. Other signs are words of their own.
+priv fn word_start_before(line: str, position: u64) -> u64 {
+    let text = edit.Text.from_str(line[0..position].clone())
+    word_before(text, position, false)
+}
+
+/// `Ctrl-V` and the number of a character, or a key as it is. `Ctrl-K` and two letters that make one.
+priv fn type_special(mut state: State, move keys: Vec<Key>) -> Outcome {
+    let reader = Reader { keys: keys.clone() }
+    let character = read_character(mut reader) catch {
+        Unfinished { .. } => {
+            state.command_line.pending = move keys
+            return .Pending
+        }
+        NoCommand { .. } => return .Done
+    }
+    type_in_line(mut state.command_line, character)
+    // The key after the number only shows where that ends.
+    if reader.at < keys.len() && keys[reader.at].character() is .Some(rest) { type_in_line(mut state.command_line, rest) }
+    .Done
+}
+
+/// `Ctrl-R`: the text of a register, or with one more key with Ctrl, the word at the cursor.
+priv fn insert_from(mut state: State, buffer: edit.Buffer, move keys: Vec<Key>) -> Outcome {
+    let last = keys[keys.len() - 1].written()
+    if keys.len() == 1 || last is "<C-r>" | "<C-o>" | "<C-p>" {
+        if keys.len() > 2 { return .Done }
+        state.command_line.pending = move keys
+        return .Pending
+    }
+    let found: Option<str> = match last {
+        "<C-w>" => word_at_cursor(state, buffer.text, false)
+        "<C-a>" | "<C-f>" => word_at_cursor(state, buffer.text, true)
+        "<C-l>" => .Some(buffer.text.line(buffer.text.line_at(position_before_line(state))))
+        name => state.registers.get(name).map { move register => std.text.join(register.texts, "\n") }
+    }
+    let text = found ?? { return .Done }
+    // The line is one line. A pattern can say what a newline is, and for a command, a blank is the best we can do.
+    type_in_line(mut state.command_line, text.replace("\n", if state.command_line.kind == .Command { " " } else { "\\n" }))
+    .Done
+}
+
+/// Where the cursor was before somebody has opened the line.
+priv fn position_before_line(state: State) -> u64 {
+    if state.command_line.cursors_before is .Some(cursors) { cursors.head() } else { state.cursors.head() }
+}
+
+priv fn word_at_cursor(state: State, text: edit.Text, big: bool) -> Option<str> {
+    let position = position_before_line(state)
+    if !big {
+        let (start, end) = word_to_search(text, position) ?? { return .None }
+        return .Some(text.slice(start, end))
+    }
+    let line_end = text.line_end(text.line_at(position))
+    let start = position
+    while start < line_end && kind_at(text, start, true) == .Blank { start = text.next(start) }
+    if start == line_end { return .None }
+    while is_not_blank(text, start) { start = text.previous(start) }
+    .Some(text.slice(start, end_of_kind(text, start, line_end, true)))
+}
+
+priv fn is_not_blank(text: edit.Text, position: u64) -> bool { position > 0 && kind_at(text, text.previous(position), true) == .Letter }

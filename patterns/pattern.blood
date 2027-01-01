@@ -1,0 +1,96 @@
+/// Vim's search patterns, such as `\<foo\d*`. Neovim's `:help pattern` describes them.
+///
+/// The way of a pattern through this package:
+///
+/// 1. `read.blood` turns what somebody wrote into a tree of `Node`s (`node.blood`).
+/// 2. `compile.blood` turns the tree into a list of small steps (`step.blood`).
+/// 3. `run.blood` follows the steps from one position in the text, and goes back when it is stuck.
+/// 4. `search.blood` does that from every position where a match could start, until there is one.
+namespace patterns
+
+/// How to read a pattern.
+pub struct Options {
+    pub ignorecase: bool = false
+    pub smartcase: bool = false
+    /// What `~` stands for.
+    pub last_replacement: str = ""
+}
+
+/// What is wrong with a pattern, for the user: ``\(` is never closed.``
+pub struct Problem { pub message: str }
+
+/// A pattern that is ready to search with.
+pub struct Pattern {
+    priv steps: Vec<Step>
+    priv facts: Facts
+}
+
+/// Where things are that `\%#`, `\%V`, `\%'m`, `\%.l` and the like ask for.
+pub struct Around {
+    pub cursor: u64 = 0
+    pub tabstop: u64 = 8
+    /// What is selected, or was last, from the start of the text to its end: for `\%V`.
+    pub selected: Vec<Selected> = []
+    /// Marks with their names, such as `a`: for `\%'a`.
+    pub marks: Vec<(str, u64)> = []
+}
+
+/// A selected part of the text, without the character at `end`. A block has one of these for each line.
+@derive(Copy, Eq, Show)
+pub struct Selected { pub start: u64, pub end: u64 }
+
+/// A match. All places are positions in the text.
+@derive(Eq, Show)
+pub struct Found {
+    /// Where it starts and ends. `\zs` and `\ze` can change both.
+    pub start: u64
+    pub end: u64
+    /// Where the first item of the pattern matched. Without `\zs`, that is `start`.
+    pub begin: u64
+    /// What each `\(..\)` matched. There are always nine, and the first is `\1`.
+    pub groups: Vec<Option<(u64, u64)>>
+}
+
+pub fn Pattern.new(written: str, options: Options) -> Pattern fails { Problem } {
+    let Tree { node, ignores_case, ignores_marks } = read(written, options)?
+    compile(node, Reading { ignores_case, ignores_marks })?
+}
+
+/// The first match that begins at `from` or later. It tries each position in turn, but none at or after `limit`.
+/// `^`, `\<`, `\@<=` and the like also see the text before `from`.
+///
+/// Begins means: where the first item of the pattern matches. With `\zs`, `Found.start` can be far behind that, also
+/// after `limit`.
+///
+/// Some patterns would take years on some texts. The search gives up then, and answers that there is no match. It takes at
+/// most about 50 ms at one place, and 10 s for 1 MB. Normal patterns need 1 s for 100 MB. To stop a search in between, call
+/// this for one part of the text after the other, with `limit`.
+pub fn Pattern.next(pattern: Pattern, text: edit.Text, from: u64, limit: u64, around: Around) -> Option<Found> {
+    if from > text.len() { return .None }
+    let search = Search.new(pattern, text, around, FIRST_CHUNK)
+    // If `from` is inside a character, the next one is the first that can match.
+    let before = text.boundary_before(from)
+    search.next(pattern, text, if before == from { from } else { text.next(before) }, limit)
+}
+
+/// All matches that begin in line `line`, as Vim's search counts them: each one starts after the end of the one before.
+/// A match that ends in a later line is the last one. A match at the very end of a line only counts if it is the first.
+pub fn Pattern.in_line(pattern: Pattern, text: edit.Text, line: u64, around: Around) -> Vec<Found> {
+    let all: Vec<Found> = []
+    if line >= text.line_count() { return all }
+    let start = text.line_start(line)
+    let end = text.line_end(line)
+    // With its newline and one byte more, which most patterns look at to see that the match is over.
+    let search = Search.new(pattern, text, around, end - start + 2)
+    let at = start
+    while search.next(pattern, text, at, end + 1) is .Some(found) {
+        let empty = found.start == found.end
+        at = if empty && found.end < end { text.next(found.end) } else { found.end }
+        all.push(found)
+        if at >= end { break }
+    }
+    all
+}
+
+/// Whether the pattern can look past the end of a line, such as with `\n` or `\_s`.
+pub fn Pattern.can_cross_lines(pattern: Pattern) -> bool { pattern.facts.crosses_lines }

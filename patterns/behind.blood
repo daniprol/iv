@@ -1,0 +1,69 @@
+/// Looks at the text before a place: `\@<=` and `\@<!`.
+///
+/// Nobody knows where such a part starts, only where it has to end. So this tries one start after the other. Like Vim,
+/// it goes no further than to the start of the line before.
+namespace patterns
+
+/// Whether the steps after `here` can match a text that ends at `here.at`.
+priv fn matches_behind(pattern: Pattern, places: Places, chunk: Chunk, mut progress: Progress, behind: Behind, here: Here) -> bool {
+    let back = Back { target: here.at, at: here.at, bytes: behind.bytes }
+    for i in 0..behind.shortest {
+        if i % 8 == 0 { let _ = progress.may_go_on(1) }
+        if progress.gave_up || !back.step(chunk) { return false }
+    }
+    // Usually the nearest start is the quickest to find. With groups, it has to be the one that is furthest away.
+    if behind.has_groups {
+        let most = (behind.longest ?? MOST) - behind.shortest
+        while most > 0 && back.step(chunk) { most -= 1 }
+        return matches_forward(pattern, places, chunk, mut progress, here, back.at)
+    }
+    let tries = (behind.longest ?? MOST) - behind.shortest
+    while !ends_at_target(pattern, places, chunk, mut progress, here, back.at) {
+        if tries == 0 || progress.gave_up || !back.step(chunk) { return false }
+        tries -= 1
+    }
+    true
+}
+
+/// Tries all starts from `first` on.
+priv fn matches_forward(pattern: Pattern, places: Places, chunk: Chunk, mut progress: Progress, here: Here, first: u64) -> bool {
+    let start = first
+    let _ = progress.may_go_on((here.at - first) / 4)
+    while !ends_at_target(pattern, places, chunk, mut progress, here, start) {
+        if start >= here.at || progress.gave_up { return false }
+        start = std.text.next_grapheme(chunk.text, start)
+    }
+    true
+}
+
+priv fn ends_at_target(pattern: Pattern, places: Places, chunk: Chunk, mut progress: Progress, here: Here, start: u64) -> bool {
+    run(pattern, places, chunk, mut progress, here.step + 1, start, .Some(here.at)).is_some()
+}
+
+/// Goes back from `target`, one character at a time.
+@derive(Copy)
+priv struct Back {
+    target: u64
+    at: u64
+    /// How many bytes it may go. In the line before, they count from the end of that line.
+    bytes: Option<u64>
+    /// Whether we are in the line before already.
+    in_line_before: bool = false
+}
+
+/// Goes one character back. False if that isn't allowed.
+pub fn Back.step(mut back: Back, chunk: Chunk) -> bool {
+    if back.at == 0 { return false }
+    let next = chunk.before(back.at)
+    if chunk.text.byte(next) == '\n' {
+        // Never further than one line. And with a limit in this line, there is nothing left for the one before.
+        if back.in_line_before || back.bytes is .Some(most) && back.target - back.at >= most { return false }
+        back.in_line_before = true
+        back.target = next
+        back.at = next
+        return true
+    }
+    if back.bytes is .Some(most) && back.target - back.at >= most { return false }
+    back.at = next
+    true
+}

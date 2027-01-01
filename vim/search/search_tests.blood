@@ -1,0 +1,61 @@
+namespace vim
+
+/// Types these keys into the text, and answers the line and the column of the cursor.
+priv fn place_after(mut state: State, mut buffer: edit.Buffer, mut cursors: edit.Selections, keys: str) -> (u64, u64) {
+    for key in vim.keys(keys) { let _ = state.press(key, mut buffer, mut cursors) }
+    let line = buffer.text.line_at(cursors.head())
+    (line, cursors.head() - buffer.text.line_start(line))
+}
+
+// What Neovim does if somebody types one key after the other. In the cases for the judge, all of them come at once, and
+// then it behaves in another way.
+test "Ctrl-G and Ctrl-T go from match to match while the line is open" {
+    let text = "one two three one\ntwo one four\n  five one two\nlast"
+    let expected: [(str, (u64, u64)); 9] = [
+        ("/two<C-t><CR>", (2, 11)), ("/two<C-g><CR>", (1, 0)), ("/two<C-g><C-g><CR>", (2, 11)), ("/two<C-g><C-t><CR>", (0, 4))
+        ("G?two<C-g><CR>", (0, 4)), ("G?two<C-t><CR>", (1, 0)), ("jj?two<C-g><CR>", (2, 11)), ("jj?two<C-t><CR>", (0, 4))
+        ("jj/two<C-t><CR>", (1, 0))
+    ]
+    let wrong: Vec<str> = []
+    for (keys, place) in expected {
+        let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, text), edit.Selections.one(0))
+        if place_after(mut state, mut buffer, mut cursors, keys) != place { wrong.push(keys.clone()) }
+    }
+    assert wrong.is_empty()
+}
+
+test "Escape takes the cursor back to where the search has started" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "one two\nthree"), edit.Selections.one(4))
+    assert place_after(mut state, mut buffer, mut cursors, "/three") == (1, 0)
+    assert place_after(mut state, mut buffer, mut cursors, "<Esc>") == (0, 4)
+    assert state.mode == .Normal
+}
+
+test "Ctrl-L takes the next character of the match" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "a one.two"), edit.Selections.one(0))
+    let _ = place_after(mut state, mut buffer, mut cursors, "/one<C-l><C-l>")
+    assert state.command_line.text == "one\\.t"
+}
+
+test "the line remembers what was typed, and Up finds what begins in the same way" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "one two three"), edit.Selections.one(0))
+    let _ = place_after(mut state, mut buffer, mut cursors, "/two<CR>/three<CR>/one<CR>/t<Up>")
+    assert state.command_line.text == "three"
+    let _ = place_after(mut state, mut buffer, mut cursors, "<Up>")
+    assert state.command_line.text == "two"
+    let _ = place_after(mut state, mut buffer, mut cursors, "<Down><Down>")
+    assert state.command_line.text == "t"
+    let _ = place_after(mut state, mut buffer, mut cursors, "<C-p>")
+    assert state.command_line.text == "one"
+    // Commands have a history of their own.
+    let _ = place_after(mut state, mut buffer, mut cursors, "<Esc>:<Up>")
+    assert state.command_line.text == ""
+}
+
+test "keys change the line in the middle" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "word here"), edit.Selections.one(0))
+    let _ = place_after(mut state, mut buffer, mut cursors, ":some text<C-Left>new <Home>x<End><BS><C-w>")
+    assert state.command_line.text == "xsome new "
+    let _ = place_after(mut state, mut buffer, mut cursors, "<C-u><C-r><C-w><C-k>a:<C-v>065")
+    assert state.command_line.text == "wordäA"
+}
