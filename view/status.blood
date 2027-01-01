@@ -116,19 +116,47 @@ priv fn mode_name(mode: vim.Mode) -> str {
     }
 }
 
-/// The last line of the screen. `cursor_x` is where somebody types, after a `:`.
+/// The last line of the screen.
 @derive(Eq, Show)
-pub struct LastLine { pub text: str, pub cursor_x: Option<f64> }
+pub struct LastLine {
+    pub text: str
+    pub tone: iv.Tone = iv.Tone.Plain
+    /// Stands at the right edge, less visible: keys that wait for more, or how much is selected.
+    pub aside: Option<StatusPart> = .None
+    /// Where somebody types, after a `:`.
+    pub cursor_x: Option<f64> = .None
+}
 
-/// What somebody types after `:`, or else a message. Of a long command, we show the end.
+/// What somebody types after `:`, or else a message. Of a long command, we show the end. A message that doesn't fit
+/// is in a box, and not here.
 pub fn last_line(editor: iv.Editor, column_width: f64, measure: str -> f64) -> LastLine {
     let width = editor.columns.to_f64() * column_width
     if editor.vim.mode == .CommandLine {
         // One column stays free for the cursor.
         let text = shortened(":${editor.vim.command_line}", width - column_width, measure)
-        return LastLine { cursor_x: .Some(measure(text)), text }
+        return LastLine { cursor_x: .Some(measure(text)), text: move text }
     }
-    LastLine { text: start_of(editor.message, width, measure), cursor_x: .None }
+    let fits = editor.message.lines().len() <= 1 && measure(without_hidden(editor.message)) <= width
+    let line = LastLine { text: if fits { start_of(editor.message, width, measure) } else { "" } }
+    if editor.has_problem() { line.tone = .Problem }
+    let aside = aside_text(editor)
+    let x = width - measure(aside) - column_width
+    if !aside.is_empty() && measure(line.text) + column_width <= x { line.aside = .Some(StatusPart { x, text: aside }) }
+    line
+}
+
+priv fn aside_text(editor: iv.Editor) -> str {
+    if !editor.vim.pending.is_empty() { return vim.written(editor.vim.pending) }
+    match editor.vim.mode {
+        .Visual | .VisualLine | .VisualBlock => {
+            let selections = editor.windows[editor.active].selections
+            let edit.Selection { anchor, head, .. } = selections.all[selections.main]
+            let text = editor.buffers[editor.current()].text
+            let (first, last) = (text.line_at(std.num.min(anchor, head)), text.line_at(std.num.max(anchor, head)))
+            if first == last { "" } else { "${last - first + 1} lines" }
+        }
+        .Normal | .Insert | .Replace | .OperatorPending | .CommandLine => ""
+    }
 }
 
 /// The start of a text, as much as fits in one line.
