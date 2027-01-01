@@ -296,7 +296,9 @@ themselves if you have no edits, and ask if you do.
 
 1. **First picture:** Blood's package `syntax` colours 13 languages line by line, without a tree and without waiting. That covers JSON,
    YAML, TOML and shell, so settings files have colours at once.
-2. **A moment later:** Tree-sitter, for exact colours, folds, indentation and text objects such as "this function".
+2. **A moment later:** Tree-sitter, for exact colours, folds, indentation and text objects such as "this function". A worker has its own
+   copy of the text and follows the edits. It only colours what a window shows, and some lines above and below.
+3. **While you type:** the colours move along with the text until the worker has answered, about 10 ms later in 1 MB of TypeScript.
 
 We bind the C library of Tree-sitter in the package `parser`. Blood's own `tree_sitter` has no full error recovery and only one of the
 external scanners, and code that you are typing is always full of errors. We ship 20 common languages inside iv. Others are downloaded

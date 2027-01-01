@@ -1,0 +1,140 @@
+/// The thread that finds out what the parts of code are.
+///
+/// It keeps its own text and tree for each buffer, and follows the edits. So the main loop copies a text once and not
+/// for every key, and Tree-sitter only reads again what has changed.
+namespace workers
+
+/// A text in some language.
+priv struct Code {
+    buffer: u64
+    language: str
+    revision: u64
+    text: edit.Text
+    /// Nothing until somebody asks, or if Tree-sitter can't read the text.
+    tree: Option<parser.Tree> = .None
+    /// The text that the tree belongs to, in one piece. It is a copy, but Tree-sitter needs it like that.
+    source: str = ""
+    /// Whether the text has changed since.
+    is_old: bool = true
+}
+
+/// What a window wants to know: the request `FindColours`.
+@derive(Copy)
+priv struct Wish { window: u64, buffer: u64, start: u64, end: u64 }
+
+/// Everything that this thread remembers.
+priv struct CodeReader {
+    all: Vec<Code> = []
+    /// At most one for each window.
+    wishes: Vec<Wish> = []
+    grammars: Vec<OpenLanguage> = []
+}
+
+/// Answers requests until the channel is closed and empty.
+priv fn read_code(requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ())
+    needs { parser.TreeSitter } {
+    let reader = CodeReader {}
+    while next_request(requests) is .Some(first) {
+        note(mut reader, first)
+        // Nobody needs the colours of a text that has changed again already.
+        while requests.try_recv().ok() is .Some(next) { note(mut reader, next) }
+        for wish in std.mem.take(mut reader.wishes) {
+            if find_colours(mut reader, wish) is .Some(answer) { reply(answer, from_workers, wake) }
+        }
+    }
+    let CodeReader { all, grammars, .. } = move reader
+    for code in move all { close_code(move code) }
+    for language in move grammars { close_language(move language) }
+}
+
+priv fn note(mut reader: CodeReader, request: iv.Request) needs { parser.TreeSitter } {
+    if request is .FollowCode { buffer, language, revision, text } {
+        forget_code(mut reader, buffer)
+        reader.all.push(Code { buffer, language: language.clone(), revision, text: text.clone() })
+    } else if request is .Closed { buffer } {
+        forget_code(mut reader, buffer)
+    } else if request is .Edited { buffer, revision, edit } {
+        for code in mut reader.all { if code.buffer == buffer { follow_edit(mut code, revision, edit) } }
+    } else if request is .FindColours { window, buffer, start, end } {
+        reader.wishes.retain { wish => wish.window != window }
+        reader.wishes.push(Wish { window, buffer, start, end })
+    }
+}
+
+priv fn forget_code(mut reader: CodeReader, buffer: u64) needs { parser.TreeSitter } {
+    let kept: Vec<Code> = []
+    for code in move std.mem.take(mut reader.all) {
+        if code.buffer == buffer { close_code(move code) } else { kept.push(move code) }
+    }
+    reader.all = move kept
+}
+
+priv fn close_code(move code: Code) needs { parser.TreeSitter } {
+    if move code.tree is .Some(tree) { parser.Tree.close(move tree) }
+}
+
+priv fn follow_edit(mut code: Code, revision: u64, edit: edit.Edit) needs { parser.TreeSitter } {
+    // The text may have come with this edit already.
+    if revision <= code.revision { return }
+    if code.tree is .Some(tree) {
+        // From the last one to the first, so that the positions of the others are still right.
+        for i in 0..edit.changes.len() { tree.edit(tree_edit(code.text, edit.changes[edit.changes.len() - 1 - i])) }
+    }
+    let _ = code.text.apply(edit)
+    code.revision = revision
+    code.is_old = true
+}
+
+/// A change as Tree-sitter wants to hear of it. `text` is the one before the change.
+priv fn tree_edit(text: edit.Text, change: edit.Change) -> parser.TreeEdit {
+    let start_point = point_at(text, change.start)
+    let added_lines = change.added.split("\n")
+    let last_length = added_lines[added_lines.len() - 1].len().to_u32()
+    let new_end_point = if added_lines.len() == 1 {
+        parser.Point { line: start_point.line, column: start_point.column + last_length }
+    } else {
+        parser.Point { line: start_point.line + added_lines.len().to_u32() - 1, column: last_length }
+    }
+    parser.TreeEdit {
+        start: change.start.to_u32(), old_end: change.end.to_u32()
+        new_end: (change.start + change.added.len()).to_u32()
+        start_point, old_end_point: point_at(text, change.end), new_end_point
+    }
+}
+
+priv fn point_at(text: edit.Text, position: u64) -> parser.Point {
+    let line = text.line_at(position)
+    parser.Point { line: line.to_u32(), column: (position - text.line_start(line)).to_u32() }
+}
+
+/// Reads the text again if it has changed. Answers whether there is a tree now.
+priv fn read_again(mut code: Code, grammar: parser.Grammar) -> bool needs { parser.TreeSitter } {
+    if !code.is_old { return code.tree is .Some(_) }
+    code.is_old = false
+    code.source = code.text.to_str()
+    if move std.mem.take(mut code.tree) is .Some(tree) {
+        if tree.read_again(code.source) {
+            code.tree = .Some(move tree)
+            return true
+        }
+        parser.Tree.close(move tree)
+    }
+    code.tree = parser.Tree.read(grammar, code.source)
+    code.tree is .Some(_)
+}
+
+/// Nothing if the language has no colours, or if the buffer is gone.
+priv fn find_colours(mut reader: CodeReader, wish: Wish) -> Option<iv.Reply> needs { parser.TreeSitter } {
+    let .Some(index) = reader.all.find_index { code => code.buffer == wish.buffer } else { return .None }
+    let .Some(language) = open_language(mut reader.grammars, reader.all[index].language) else { return .None }
+    if reader.grammars[language].colours is .None { return .None }
+    if !read_again(mut reader.all[index], reader.grammars[language].grammar) { return .None }
+    let Code { buffer, revision, source, text, .. } = reader.all[index]
+    let .Some(tree) = reader.all[index].tree else { return .None }
+    // The text may be shorter than when the editor has asked.
+    let end = std.num.min(wish.end, source.len())
+    let start = std.num.min(wish.start, end)
+    let paint = Paint { start, tones: Vec.filled(end - start, iv.Tone.Plain) }
+    paint_tree(mut paint, mut reader.grammars, language, tree, text, source, 0)
+    .Some(.ColoursFound { window: wish.window, buffer, revision, start, end, parts: parts_of(paint) })
+}
