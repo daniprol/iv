@@ -32,7 +32,7 @@ def test_types_faster_than_the_file_loads(iv, folder):
     session = Session(iv, [str(file)], folder)
     session.type("iabc\x1b:wq\r")
     assert session.exit_code() == 0
-    assert file.read_text() == "abcx"
+    assert file.read_text() == "abcx\n"
 
 
 def test_makes_a_new_file(iv, folder):
@@ -41,7 +41,7 @@ def test_makes_a_new_file(iv, folder):
     session.wait_for("new file")
     session.type("ié\x1b:wq\r")
     assert session.exit_code() == 0
-    assert file.read_text() == "é"
+    assert file.read_text() == "é\n"
 
 
 def test_runs_settings(iv, folder):

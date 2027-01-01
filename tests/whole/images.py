@@ -53,7 +53,7 @@ def test_follows_a_program_that_exports_an_image(iv, folder):
     session.wait_for("a text again")
     session.type("0x:wq\r")
     assert session.exit_code() == 0
-    assert file.read_text() == " text again"
+    assert file.read_text() == " text again\n"
 
 
 def in_kitty(iv, file, folder):

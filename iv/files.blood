@@ -122,14 +122,30 @@ priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
     }
     // Another file that exists may have a text that somebody still needs.
     let replace: Replace = if arguments.force { .Anything } else if is_own { .OwnFile } else { .Nothing }
+    let becomes_own = is_own || own_path is .None
+    let format = editor.buffers[current].format
+    let ends_last_line = editor.options.fixendofline || format.ends_last_line
+    // The buffer gets the new end too, so that it is the same as its file. A copy changes nothing in the buffer.
+    if ends_last_line && becomes_own { editor.buffers[current].end_last_line() }
     let buffer = editor.buffers[current].id
     let revision = editor.buffers[current].text_revision()
-    let text = editor.buffers[current].text.clone()
+    let text = with_last_line(editor.buffers[current].text, ends_last_line)
     send_edits(mut editor)
-    let format = editor.buffers[current].format
-    if is_own || own_path is .None { editor.buffers[current].saving_revision = .Some(revision) }
+    if becomes_own { editor.buffers[current].saving_revision = .Some(revision) }
     editor.requests.push(.WriteFile { buffer, revision, path, text, format, replace })
     true
+}
+
+/// A text as it goes to its file. An empty one has no line that could end.
+priv fn with_last_line(text: edit.Text, ends_last_line: bool) -> edit.Text {
+    let text = text.clone()
+    if ends_last_line && text.len() > 0 && !text.ends_with_newline() {
+        text.append("\n")
+    } else if !ends_last_line && text.ends_with_newline() {
+        // Keys such as `o` have put it there.
+        text.replace(text.len() - 1, text.len(), "")
+    }
+    text
 }
 
 /// What to do with the answer of a worker.

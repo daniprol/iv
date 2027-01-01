@@ -4,6 +4,8 @@ test("iv.opt reads and sets options", function()
   iv.opt.tabstop = 3
   equal(iv.opt.tabstop, 3)
   iv.opt.tabstop = 8
+  equal(iv.opt.fixendofline, true)
+  fails("The option fixendofline has to be true or false", function() iv.opt.fixendofline = "no" end)
   fails("There is no option tabstpo", function() iv.opt.tabstpo = 3 end)
   fails("There is no option tabstpo", function() return iv.opt.tabstpo end)
 end)

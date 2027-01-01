@@ -71,7 +71,7 @@ def test_pastes_text_and_not_keys(iv, folder):
     session.wait_for("NORMAL")
     session.type("i\x1b[200~one\r\n:q!\r\ttwo\x1b[201~\x1b:wq\r")
     assert session.exit_code() == 0
-    assert (folder / "new.txt").read_text() == "one\n:q!\n\ttwo"
+    assert (folder / "new.txt").read_text() == "one\n:q!\n\ttwo\n"
 
 
 def test_shows_windows_side_by_side(iv, folder):
