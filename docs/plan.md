@@ -152,6 +152,10 @@ limits hold for it all the same.
 
 After a change in `vim` or `iv`, `python3 tests/whole/random_keys.py target/iv` looks for a minute for keys that stop iv.
 
+GitHub gives us only a few Macs at a time. So Linux checks every push, and a Mac only checks pull requests with the label `ready`. `tools/merge.sh`
+sets it when somebody runs it for the first time, and stops. When all checks are green, run it again. Nothing merges without the Mac. If you have to
+push several times after that, take the label away until you are done.
+
 When several pull requests are ready at the same time, join them, because each would wait for the same Macs. One thread does it:
 
 1. Ask the others for the commit that is ready, and to stop pushing until the joined one is in.
@@ -160,7 +164,7 @@ When several pull requests are ready at the same time, join them, because each w
    `tools/help/make_pages.py` makes it again.
 3. Run `tools/check.sh` and the random keys. New features that have never met are where the crashes are.
 4. Leave out what breaks the others. It goes on the next round.
-5. When CI is green, `tools/merge.sh NUMBER --joined`. GitHub then shows all of them as merged.
+5. `tools/merge.sh NUMBER --joined`, and the same again when CI is green. GitHub then shows all of them as merged.
 
 Tests of the whole program through a pseudo-terminal. The speed limits of the RFC in CI, with room for noisy machines: compare with `main` on the same
 machine, several runs. The comparison with Neovim, Helix and Zed.
