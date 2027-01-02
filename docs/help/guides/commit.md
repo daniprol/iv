@@ -1,12 +1,16 @@
 <!-- search: git commit, commit message, amend, reword, COMMIT_EDITMSG, fugitive, :Git commit, lazygit, neogit, hook, pre-commit, husky, signing, gpg, save to git, check in, unstage -->
 # Committing
 
-Write a commit without leaving iv. First [stage](git.md#work-with-changes) what belongs in it, then press `Space g c c`.
+Write a commit without leaving iv. First stage what belongs in it, [in a text](git.md#work-with-changes) or on the [status page](git-status.md). Then press `Space g c c`, or only `c c` on that page.
 
 | Keys | Command | What it does |
 |:--|:--|:--|
 | `Space g c c` | `:gitcommit` | Commits what is staged |
 | `Space g c a` | `:gitcommit amend` | Changes the last commit: its message, and with what is staged now |
+| `Space g c r` | `:gitcommit reword` | Changes only its message. What is staged stays there |
+| `c f` on the status page, on a commit | `:gitcommit fixup COMMIT` | Commits what is staged as a repair of that commit. `git rebase --autosquash` puts it in there later |
+
+After `Space g c` and a short pause, a menu shows all of this. `-n` in it turns hooks off for this commit, as `--no-verify` does.
 
 A window opens for the message. Below it, Git lists what will be committed, and shows every change.
 
@@ -27,4 +31,4 @@ If your key for signing asks for a password in the terminal, it can't do that he
 
 Change the last commit only if you haven't pushed it. Otherwise, others may already have the old one.
 
-See also: [Git signs](git.md), [Reviewing changes before a commit](review.md)
+See also: [What has changed: the status of Git](git-status.md), [Git signs](git.md), [Reviewing changes before a commit](review.md)

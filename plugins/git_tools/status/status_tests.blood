@@ -1,0 +1,149 @@
+/// The status page without Git: what it asks, and what keys mean. tests/whole/git_status.py does it with real repositories.
+namespace git_tools
+
+priv const MANY: str = "# branch.oid 8baef1b4\0# branch.head main\01 .M N... 100644 100644 100644 1 1 src/a.ts\0? b.ts\01 A. N... 0 100644 100644 0 1 c.ts\0"
+priv const A_DIFF: str = "diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n@@ -9 +9 @@\n-x\n+y\n"
+
+/// Answers the last question to Git that has these words in it.
+priv fn answer_to(mut editor: iv.Editor, words: str, output: str) needs { iv.Plugins } {
+    let found: Option<u64> = .None
+    for request in editor.requests {
+        if request is .StartJob { job, work: .Run { program } } && " ${std.text.join(program.arguments, " ")} ".contains(" $words ") { found = .Some(job) }
+    }
+    let .Some(job) = found else { assert "nobody has asked for $words" == ""; return }
+    editor.receive(.JobEnded { job, result: .Ran { exit_code: 0, output: output.clone(), error_output: "" } })
+    editor.announce()
+}
+
+/// The page is open, and Git hasn't said anything about files yet.
+priv fn editor_before_answers() -> iv.Editor needs { iv.Plugins } {
+    let editor = iv.Editor.new()
+    editor.folder = "/work/harbor"
+    editor.resize(100, 30)
+    iv.Plugins.on_event(mut editor, .Started)
+    editor.run("gitstatus")
+    editor.announce()
+    answer_to(mut editor, "rev-parse", "/work/harbor/.git/index\n\n/work/harbor\n")
+    editor
+}
+
+priv fn editor_on_page() -> iv.Editor needs { iv.Plugins } {
+    let editor = editor_before_answers()
+    look(mut editor)
+    editor
+}
+
+/// Git answers everything of one look.
+priv fn look(mut editor: iv.Editor) needs { iv.Plugins } {
+    answer_to(mut editor, "status", MANY)
+    answer_to(mut editor, "--numstat --no-renames", "1\t1\tsrc/a.ts\0")
+    for words in ["--cached --numstat", "log", "rev-list", "for-each-ref", "stash", "worktree"] { answer_to(mut editor, words, "") }
+}
+
+priv fn type_keys(mut editor: iv.Editor, keys: str) needs { iv.Plugins } {
+    press(mut editor, keys)
+    editor.announce()
+}
+
+/// What the last step gives to Git: its command, and the names or the patch.
+priv fn last_step(editor: iv.Editor) -> str {
+    let last = ""
+    for request in editor.requests {
+        if request is .StartJob { work: .Run { program }, .. } && !program.input.is_empty() { last = "${program.arguments[4]} ${program.input.replace("\0", ",")}" }
+    }
+    last
+}
+
+test "the cursor or a selection says which files a key is for" {
+    for (keys, expected, message) in [
+        ("s", "add b.ts,", ""), ("js", "add src/a.ts,", ""), ("ks", "add b.ts,src/a.ts,", ""), ("Vjs", "add b.ts,src/a.ts,", "")
+        // What is staged already, and titles in a selection, stay out of it.
+        ("VGs", "add b.ts,src/a.ts,", ""), ("VGu", "reset c.ts,", ""), ("Gu", "reset c.ts,", "")
+        ("u", "", "This isn't staged."), ("Gs", "", "This is staged already. c commits it."), (":4,5gitstage<CR>", "add b.ts,src/a.ts,", "")
+    ] {
+        // Each time, the plugin starts without what it knew before.
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_on_page()
+            type_keys(mut editor, keys)
+            assert "$keys: ${last_step(editor)}" == "$keys: $expected"
+            assert message.is_empty() || editor.message == message
+        }
+    }
+}
+
+test "a line of a change means the whole change, and selected lines only themselves" {
+    for (keys, expected) in [
+        ("jj", "@@ -1,2 +1,2 @@\n same\n-old\n+new\n"), ("jjj", "@@ -1,2 +1,2 @@\n same\n-old\n+new\n")
+        ("jjjjV", "@@ -1,2 +1,3 @@\n same\n old\n+new\n"), ("jjjjVjjj", "@@ -1,2 +1,3 @@\n same\n old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y\n")
+    ] {
+        // Each time, the plugin starts without what it knew before.
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_on_page()
+            type_keys(mut editor, "j<Tab>")
+            answer_to(mut editor, "diff --no-color", A_DIFF)
+            type_keys(mut editor, "${keys}s")
+            assert "$keys: ${last_step(editor)}" == "$keys: apply --- a/src/a.ts\n+++ b/src/a.ts\n$expected"
+        }
+    }
+}
+
+test "keys wait until the page shows what the last one has done" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_on_page()
+        type_keys(mut editor, "ss")
+        assert last_step(editor) == "add b.ts,"
+        answer_to(mut editor, "add", "")
+        answer_to(mut editor, "status", "1 .M N... 100644 100644 100644 1 1 src/a.ts\0")
+        while editor.play_next_key() {}
+        editor.announce()
+        assert last_step(editor) == "add src/a.ts,"
+    }
+}
+
+test "if the index is locked, iv tries again before it says so" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_on_page()
+        type_keys(mut editor, "s")
+        for tries in 1..4u64 {
+            let (job, _) = last_job(editor)
+            editor.receive(.JobEnded { job, result: .Ran { exit_code: 128, output: "", error_output: "fatal: Unable to create '/work/harbor/.git/index.lock': File exists." } })
+            editor.announce()
+            if tries == 3 { break }
+            assert !editor.has_problem()
+            let timer: u64 = 0
+            for request in editor.requests { if request is .Pause { pause, .. } { timer = pause } }
+            editor.receive(.PauseEnded { pause: timer })
+            editor.announce()
+        }
+        assert editor.has_problem() && editor.message.contains("index.lock")
+    }
+}
+
+test "what the script for undoing says, in words" {
+    for (output, expected) in [
+        ("iv: done a.ts is as it was before.\n", "a.ts is as it was before."), ("noise\niv: file src/a b.ts\n", "src/a b.ts has changed since then, so nothing was undone.")
+        ("iv: done rebase\n", "The rebase is stopped, and everything is as it was before it. :gitundo goes back into it.")
+    ] { assert (words_of_script(output) ?? (false, "")).1 == expected }
+    assert words_of_script("HEAD is now at 1234\n") is .None
+}
+
+test "the page marks commits that no server has, whatever Git answers first" {
+    for words in [["HEAD --not", "log", "for-each-ref"], ["for-each-ref", "log", "HEAD --not"]] {
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_before_answers()
+            answer_to(mut editor, "status", MANY)
+            for asked in words {
+                answer_to(mut editor, asked, match asked {
+                    "log" => "aaa1\u{1f}aaa\u{1f}Ada\u{1f}2 hours ago\u{1f}New\nbbb1\u{1f}bbb\u{1f}Ada\u{1f}3 days ago\u{1f}Old\n"
+                    "for-each-ref" => " \u{1f}refs/remotes/origin/main\u{1f}\u{1f}\u{1f}\n"
+                    _ => "aaa1\n"
+                })
+            }
+            // The page shows everything at once, as soon as it has all answers.
+            for asked in ["--numstat --no-renames", "--cached --numstat", "stash", "worktree", "--count"] { answer_to(mut editor, asked, "") }
+            let .Some(page) = editor.own_page_in(editor.windows[editor.active].id) else { assert false; return }
+            let marked = page.lines.filter { line => line.parts.any({ part => part.text.contains("↑") }) }
+            assert marked.map({ line => line.id.clone() }) == ["commit:aaa1"]
+        }
+    }
+}

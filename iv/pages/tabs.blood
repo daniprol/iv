@@ -1,0 +1,90 @@
+/// The left edge shows the tree of files, or a page such as the changes that Git sees. A row above has a name for each, and the width is the
+/// same for all.
+namespace iv
+
+@derive(Eq, Show)
+pub struct SideTab {
+    /// That of the page.
+    pub name: str
+    pub title: str
+    /// What opens it there, such as `gitstatus side`.
+    pub command: str
+}
+
+/// The tree of files isn't a page, but has a tab.
+priv const FILES: str = "files"
+/// Vim goes to the next tab with it.
+priv const NEXT_TAB: str = "gt"
+
+/// Lets people find a page next to the tree of files.
+pub fn Editor.add_side_tab(mut editor: Editor, tab: SideTab) {
+    editor.pages.tabs.retain { old => old.name != tab.name }
+    editor.pages.tabs.push(tab.clone())
+}
+
+/// The window at the left edge, if there is one: the tree, or a page.
+priv fn left_window(editor: Editor) -> Option<u64> {
+    if editor.tree.window is .Some(tree) { return .Some(tree) }
+    editor.pages.all[left_page(editor)?].window
+}
+
+/// How many columns it takes on the screen, without the line next to it. 0 if it is closed.
+priv fn left_columns(editor: Editor) -> u64 {
+    if left_window(editor) is .None { return 0 }
+    std.num.min(editor.tree.columns ?? editor.options.treewidth, editor.columns / PARTS_OF_SCREEN)
+}
+
+/// Files and new windows never open at the left edge, but where somebody was before.
+priv fn leave_left_edge(mut editor: Editor) {
+    if left_window(editor) != .Some(editor.windows[editor.active].id) { return }
+    let others = editor.layout.windows()
+    let before = editor.previous_window
+    editor.go_to_window(if others.contains(before) { before } else { others[0] })
+}
+
+/// The row with the tabs takes one from the window below it. On a very low screen, there is none.
+priv fn left_top(editor: Editor) -> u64 { if editor.pages.tabs.is_empty() || editor.rows < LEAST_ROWS { 0 } else { 1 } }
+
+/// The tabs, and which one is open. Nothing if the left edge is closed.
+pub fn Editor.side_tabs(editor: Editor) -> Option<ShownTabs> {
+    if left_window(editor) is .None || left_top(editor) == 0 { return .None }
+    let tabs: Vec<SideTab> = [SideTab { name: FILES, title: "Files", command: "tree" }]
+    for tab in editor.pages.tabs { tabs.push(tab.clone()) }
+    let (active, note) = if left_page(editor) is .Some(p) {
+        (editor.pages.all[p].page.name.clone(), editor.pages.all[p].page.note.clone())
+    } else {
+        // The first line of the tree has the branch already.
+        (FILES.clone(), "")
+    }
+    .Some(ShownTabs { place: Place { window: 0, column: 0, row: 0, columns: left_columns(editor), rows: 1 }, tabs, active, note })
+}
+
+pub struct ShownTabs {
+    pub place: Place
+    pub tabs: Vec<SideTab>
+    /// The `name` of the open one.
+    pub active: str
+    pub note: str
+}
+
+priv fn go_to_tab(mut editor: Editor, name: str) {
+    let shown = editor.side_tabs() ?? return
+    let tab = shown.tabs.find({ tab => tab.name == name }) ?? return
+    if name != shown.active { return editor.run(tab.command) }
+    if left_window(editor) is .Some(window) { editor.go_to_window(window) }
+}
+
+/// Answers whether the keys go to another tab: `gt` and `gT`, in the tree and on a page next to it.
+priv fn press_on_tabs(mut editor: Editor, key: vim.Key) -> bool {
+    if left_window(editor) != .Some(editor.windows[editor.active].id) || editor.vim.mode != .Normal { return false }
+    // If a keymap starts with `g` too, that one has the first key.
+    if "${vim.written(editor.keymaps.pending)}${vim.written(editor.vim.pending)}" != "g" { return false }
+    let step: u64 = match key.written() { "t" => 1, "T" => 0, _ => return false }
+    let shown = editor.side_tabs() ?? return false
+    let now = shown.tabs.find_index({ tab => tab.name == shown.active }) ?? 0
+    let next = (now + (if step == 1 { 1 } else { shown.tabs.len() - 1 })) % shown.tabs.len()
+    editor.keymaps.pending.clear()
+    editor.vim.pending.clear()
+    go_to_tab(mut editor, shown.tabs[next].name)
+    true
+}

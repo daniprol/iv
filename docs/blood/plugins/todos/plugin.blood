@@ -1,0 +1,49 @@
+namespace todos
+
+pub layer Plugin: iv.Plugins needs { iv.Plugins } {
+    fn on_key(mut editor: iv.Editor, key: vim.Key) -> bool { iv.Plugins.on_key(mut editor, key) }
+
+    fn on_event(mut editor: iv.Editor, event: iv.Event) -> () {
+        match event {
+            .Started => {
+                editor.add_command("todos", "Shows the lines with TODO in all open files.")
+                editor.add_side_tab(iv.SideTab { name: "todos", title: "To do", command: "todos side" })
+            }
+            .Command { name: "todos", arguments } => editor.show_own_page(todo_page(editor), if arguments.text == "side" { .Left } else { .Whole })
+            // Nothing happens if the page is closed.
+            .Edited { .. } | .Opened { .. } => if editor.own_page_place("todos") is .Some(_) { editor.update_own_page(todo_page(editor)) }
+            .PageUsed { page: "todos", how: .Pressed { keys: "<CR>", lines } } => if !lines.is_empty() { open(mut editor, lines[0]) }
+            _ => {}
+        }
+        iv.Plugins.on_event(mut editor, event)
+    }
+}
+
+/// A section for each file, and its lines below it.
+priv fn todo_page(editor: iv.Editor) -> iv.OwnPage {
+    let lines: Vec<iv.PageLine> = []
+    for buffer in editor.open_files() {
+        let path = editor.path_of(buffer) ?? continue
+        let index = editor.index_of(buffer) ?? continue
+        let found: Vec<iv.PageLine> = []
+        let text = editor.buffers[index].text
+        for i in 0..text.line_count() {
+            let line = text.line(i)
+            if !line.contains("TODO") { continue }
+            let number = "${i + 1}"
+            found.push(iv.PageLine { id: "$number:$path", depth: 1, parts: [iv.PagePart { text: line.trim() }], right: [iv.PagePart { text: number, tone: .Quiet }] })
+        }
+        if found.is_empty() { continue }
+        lines.push(iv.PageLine { id: path.clone(), parts: [iv.PagePart { text: path, tone: .Heading }], fold: .Open })
+        lines.append_move(found)
+    }
+    if lines.is_empty() { lines.push(iv.PageLine { id: "nothing", parts: [iv.PagePart { text: "Nothing left to do.", tone: .Quiet }] }) }
+    iv.OwnPage { name: "todos", title: "To do", lines, keys: [iv.PageKey { keys: "<CR>", description: "goes to this line", hint: "go there" }] }
+}
+
+/// Goes to the line that has this `id`.
+priv fn open(mut editor: iv.Editor, id: str) {
+    let parts = id.splitn(":", 2)
+    if parts.len() < 2 { return }
+    if (try std.num.parse_u64(parts[0])).ok() is .Some(line) { editor.open_at(parts[1], line, 0) }
+}

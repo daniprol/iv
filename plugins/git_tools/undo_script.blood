@@ -1,0 +1,222 @@
+/// The program that saves everything before a step that could lose work, and brings it back. `undoing.blood` says how iv uses it.
+///
+/// It is for `sh`, because Git always brings one, also on Windows. And all of it runs at once: if iv ended in the middle, nothing would be half
+/// saved. tests/whole/git_status.py tries it with real repositories.
+namespace git_tools
+
+/// Before and after the step, it makes a commit that no branch has, with these things in its tree:
+///
+///     files ........ what was in the files. Git keeps a second index for a moment to find out
+///     index ........ the index itself, and in `staged` what is in it, in words
+///     branches ..... where each branch was
+///     under-way .... what Git remembers about a merge or a rebase that isn't done
+///
+/// For steps that only change some files, `files` is enough, and it has only those.
+///
+/// To undo, it looks first whether everything that the step has changed still is as it was after the step. Somebody else, such as an agent,
+/// may have gone on since then, and nobody wants to lose that.
+///
+/// A list in the folder of Git, `iv/undo`, has the last 50 of these commits. Git itself would throw them away two weeks later, which is
+/// long enough. They aren't at a ref, because `git log --all` would show them, and `git push --mirror` would send them to everybody: what
+/// people throw away can be a password.
+priv const UNDO_SCRIPT: str = r#"
+iv() {
+    how=$1
+    shift
+    home=$(git rev-parse --absolute-git-dir)/iv
+    index=$(git rev-parse --git-path index)
+    list=$home/undo
+    temporary=$home/undo.$$
+    mkdir -p "$home" || exit 1
+    trap 'rm -f "$temporary"*' EXIT
+    "$how" "$@"
+}
+
+# Everything that only this step can change: the files whose names are in the file "$1".
+files_named() {
+    rm -f "$temporary.index"
+    GIT_INDEX_FILE=$temporary.index git update-index --add --remove --replace -z --stdin < "$1" &&
+    GIT_INDEX_FILE=$temporary.index git write-tree
+}
+
+# All files that Git knows, and with them solved and unsolved conflicts.
+files_known() {
+    rm -f "$temporary.index"
+    [ ! -e "$index" ] || cp "$index" "$temporary.index" || return 1
+    GIT_INDEX_FILE=$temporary.index git add --update . 2> /dev/null
+    GIT_INDEX_FILE=$temporary.index git write-tree
+}
+
+# Where all branches are, and which one we are on.
+branches() {
+    echo "$(git symbolic-ref --quiet HEAD || echo none) on"
+    echo "$(git rev-parse --quiet --verify HEAD || echo none) HEAD"
+    git for-each-ref --format='%(objectname) %(refname)' refs/heads
+}
+
+UNDER_WAY='MERGE_HEAD MERGE_MSG MERGE_MODE AUTO_MERGE CHERRY_PICK_HEAD REVERT_HEAD REBASE_HEAD rebase-merge rebase-apply sequencer'
+
+# What Git remembers about a merge or a rebase that isn't done.
+under_way() {
+    rm -f "$temporary.index"
+    (cd "$home/.." && find $UNDER_WAY -type f 2> /dev/null) | while read -r name; do
+        printf '100644 %s\t%s\n' "$(git hash-object -w --no-filters "$home/../$name")" "$name"
+    done | GIT_INDEX_FILE=$temporary.index git update-index --add --index-info &&
+    GIT_INDEX_FILE=$temporary.index git write-tree
+}
+
+staged() { git ls-files --stage | git hash-object -w --stdin; }
+
+everything() {
+    files=$(files_known) && state=$(under_way) && staged=$(staged) && branches=$(branches | git hash-object -w --stdin) &&
+    index_now=$(if [ -e "$index" ]; then git hash-object -w --no-filters "$index"; else git hash-object -w --stdin < /dev/null; fi) &&
+    printf '100644 blob %s\tbranches\n040000 tree %s\tfiles\n100644 blob %s\tindex\n100644 blob %s\tstaged\n040000 tree %s\tunder-way\n' \
+        "$branches" "$files" "$index_now" "$staged" "$state" | git mktree
+}
+
+only_files() { files=$(files_named "$1") && printf '040000 tree %s\tfiles\n' "$files" | git mktree; }
+
+commit() {
+    GIT_AUTHOR_NAME=iv GIT_AUTHOR_EMAIL=iv@localhost GIT_COMMITTER_NAME=iv GIT_COMMITTER_EMAIL=iv@localhost \
+        git commit-tree -m 'Saved by iv for :gitundo' "$@"
+}
+
+# Writes down what was there before and after a step: the trees "$1" and "$2". "$3" is what to say when it is undone.
+remember() {
+    [ "$1" != "$2" ] || return 0
+    set -- "$1" "$2" "$3" $(git rev-parse --quiet --verify HEAD)
+    before=$(commit ${4:+-p "$4"} "$1") && after=$(commit -p "$before" "$2") &&
+    { tail -n 49 "$list" 2> /dev/null; echo "$after $3"; } > "$temporary" && mv "$temporary" "$list"
+}
+
+# change_all WORDS COMMAND...: runs a command of Git that can change files, branches and everything else.
+change_all() {
+    words=$1
+    shift
+    before=$(everything) || exit 1
+    "$@"
+    code=$?
+    after=$(everything) && remember "$before" "$after" "$words"
+    return $code
+}
+
+# Ends a merge, a rebase and the like, and goes back to where it began.
+stop() {
+    here=$home/..
+    if [ -d "$here/rebase-merge" ] || [ -d "$here/rebase-apply" ] && [ ! -e "$here/rebase-apply/applying" ]; then what=rebase
+    elif [ -d "$here/rebase-apply" ]; then what=am
+    elif [ -e "$here/CHERRY_PICK_HEAD" ]; then what=cherry-pick
+    elif [ -e "$here/REVERT_HEAD" ]; then what=revert
+    elif [ -e "$here/MERGE_HEAD" ]; then what=merge
+    else refuse nothing-under-way
+    fi
+    change_all "The $what goes on where you have stopped it." git "$what" --abort && echo "iv: done $what"
+}
+
+# throw_away WORDS LENGTH: throws away what is in files. Their names come as the input. The first LENGTH bytes are about files that the index has.
+throw_away() {
+    cat > "$temporary.names"
+    before=$(only_files "$temporary.names") || exit 1
+    head -c "$2" "$temporary.names" | git checkout-index --force --index -z --stdin &&
+    tail -c "+$(($2 + 1))" "$temporary.names" | xargs -0 sh -c '[ $# = 0 ] || git clean --force --quiet -- "$@"' sh
+    code=$?
+    after=$(only_files "$temporary.names") && remember "$before" "$after" "$1"
+    exit $code
+}
+
+# take_back WORDS FILE: takes lines of a file back. The input is a patch.
+take_back() {
+    cat > "$temporary.patch"
+    printf '%s\0' "$2" > "$temporary.names"
+    before=$(only_files "$temporary.names") || exit 1
+    git apply --reverse --whitespace=nowarn "$temporary.patch"
+    code=$?
+    after=$(only_files "$temporary.names") && remember "$before" "$after" "$1"
+    exit $code
+}
+
+# Tells iv why nothing has happened.
+refuse() {
+    echo "iv: $*"
+    exit 3
+}
+
+undo() {
+    last=$(tail -n 1 "$list" 2> /dev/null)
+    [ -n "$last" ] || refuse nothing
+    after=${last%% *}
+    if ! git cat-file -e "$after^:files" 2> /dev/null; then
+        forget
+        refuse old
+    fi
+    if git cat-file -e "$after:branches" 2> /dev/null; then undo_all; else undo_files; fi || exit 1
+    forget
+    echo "iv: done ${last#* }"
+}
+
+forget() { sed '$d' "$list" > "$temporary" && mv "$temporary" "$list"; }
+
+# The files must be as the step has left them.
+check_files() {
+    export GIT_INDEX_FILE="$temporary.index"
+    git update-index -q --refresh > /dev/null
+    git diff-tree -r --name-only "$after:files" "$after^:files" | sort > "$temporary.touched"
+    changed=$({
+        git diff-files --name-only
+        git diff-tree -r --name-only --diff-filter=A "$after:files" "$after^:files" | while read -r name; do [ ! -e "$name" ] || echo "$name"; done
+    } | sort | comm -12 - "$temporary.touched" | head -n 1)
+    unset GIT_INDEX_FILE
+    [ -z "$changed" ] || refuse "file $changed"
+}
+
+bring_files_back() { GIT_INDEX_FILE=$temporary.index git read-tree -m -u "$after:files" "$after^:files"; }
+
+undo_files() {
+    rm -f "$temporary.index"
+    GIT_INDEX_FILE=$temporary.index git read-tree "$after:files"
+    check_files
+    bring_files_back
+}
+
+undo_all() {
+    git cat-file blob "$after^:branches" > "$temporary.before"
+    git cat-file blob "$after:branches" > "$temporary.after"
+    branches > "$temporary.now"
+    awk -v other="$temporary.other" '
+        FNR == 1 { file++ }
+        file == 1 { before[$2] = $1; all[$2] }
+        file == 2 { after[$2] = $1; all[$2] }
+        file == 3 { now[$2] = $1 }
+        END {
+            for (name in all) {
+                if (before[name] == after[name]) continue
+                if (now[name] != after[name]) print name > other
+                if (name == "on" || name == "HEAD") continue
+                if (!(name in before)) print "delete " name " " after[name]
+                else if (!(name in after)) print "create " name " " before[name]
+                else print "update " name " " before[name] " " after[name]
+            }
+        }' "$temporary.before" "$temporary.after" "$temporary.now" > "$temporary.changes"
+    [ ! -s "$temporary.other" ] || refuse "branch $(sed 's|^refs/heads/||; s/^on$/HEAD/' "$temporary.other" | head -n 1)"
+    [ "$(staged)" = "$(git rev-parse "$after:staged")" ] || refuse index
+    [ "$(under_way)" = "$(git rev-parse "$after:under-way")" ] || refuse under-way
+    rm -f "$temporary.index"
+    [ ! -e "$index" ] || cp "$index" "$temporary.index"
+    GIT_INDEX_FILE=$temporary.index git read-tree --reset "$after:files"
+    check_files
+    (set -C; git cat-file blob "$after^:index" > "$index.lock") 2> /dev/null || refuse locked
+    bring_files_back || { rm -f "$index.lock"; return 1; }
+    if [ -s "$index.lock" ]; then mv -f "$index.lock" "$index"; else rm -f "$index.lock" "$index"; fi
+    git update-ref -m 'iv: undo' --stdin < "$temporary.changes"
+    on=$(sed -n '1s/ .*//p' "$temporary.before")
+    if [ "$on" = none ]; then
+        git update-ref --no-deref -m 'iv: undo' HEAD "$(sed -n '2s/ .*//p' "$temporary.before")"
+    elif [ "$on" != "$(git symbolic-ref --quiet HEAD)" ]; then
+        git symbolic-ref -m 'iv: undo' HEAD "$on"
+    fi
+    (cd "$home/.." && rm -rf $UNDER_WAY)
+    git ls-tree -r --name-only "$after^:under-way" | while read -r name; do
+        mkdir -p "$(dirname "$home/../$name")" && git cat-file blob "$after^:under-way/$name" > "$home/../$name"
+    done
+}
+"#

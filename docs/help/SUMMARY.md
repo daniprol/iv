@@ -48,6 +48,7 @@
 - [Tabs, spaces and indentation](guides/indentation.md)
 - [Colours for code](guides/colours.md)
 - [Git signs](guides/git.md)
+- [What has changed: the status of Git](guides/git-status.md)
 - [Reviewing changes before a commit](guides/review.md)
 - [Notes for a coding agent](guides/notes.md)
 - [Committing](guides/commit.md)
@@ -66,4 +67,5 @@
 - [Writing a Lua plugin](guides/lua-plugin.md)
 - [Writing a plugin in Blood](guides/blood-plugins.md)
 - [Building your own picker](guides/own-picker.md)
+- [Building your own page](guides/own-page.md)
 - [Learn Blood with iv](inside/learn-blood.md)

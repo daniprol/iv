@@ -32,13 +32,16 @@ There are two kinds of places, and they have different keys. This is the most im
 | Letter | Does | |
 |:--|:--|:--|
 | `g` | The status page | `Space g g` |
+| `e` | The status page beside the code, and back | `:gitstatus side` |
 | `s`, `u` | Stages, and takes out of the commit again | The change, the selected lines, or the file |
 | `x` | Throws a change away | Asks if it can't be undone with `u` |
 | `v` | Shows what a change has replaced | |
 | `d` | Reviews all changes as one text | `:gitreview` |
 | `D` | Compares with a branch or commit that you pick | `:gitcompare` |
 | `t` | One column, or side by side | |
-| `c` | Commit menu: commit, amend, fix up an older one | |
+| `c` | Commit menu: commit, amend, another message, fix up an older one | `:gitmenu commit` |
+| `U` | Undoes the last step that could lose work | `:gitundo` |
+| `A` | Stops a merge or a rebase | `:gitabort` |
 | `p`, `F` | Push menu; fetch and pull menu | |
 | `b`, `z` | Branches; stash | |
 | `r`, `w` | Rebase; worktrees | |
@@ -114,97 +117,7 @@ A file with conflict markers gets a row above each conflict:
 
 ```text
 Conflict 1 of 3  Space g  1 main  2 feat/auth: Add tokens  3 both  0 none  m side by side
-<<<<<<< HEAD
-```
-
-- **The choices have the names of the branches,** and never only "ours" and "theirs". Those change sides during a rebase. Git's markers often say `HEAD`, so iv asks Git which branch that is, and in a
-  rebase it adds the message of the commit that Git is at.
-- `Space g 1` takes the first side, and so on, also for all selected conflicts. The row can be clicked. If it is too narrow, the names get shorter and the keys stay.
-- Each side has a colour, the markers are pale, and language servers say nothing about the lines in between.
-- `m` opens three windows: one side, the result, the other side. Only the result can be edited.
-- **The row always says what comes next.** After the last conflict it offers to stage the file, then `]x` to the next file, and then `C` to go on with the merge or rebase. A rebase that stops again shows
-  its next conflict right away.
-- **If one side has deleted the file,** the row offers to keep or to delete it. An image is taken as a whole.
-- **`C` refuses** while a file has conflicts or isn't saved, and if a rebase has steps left that ask for a message, because it can't show those yet (G7).
-
-`iv/conflicts/` finds conflicts and changes the text, and knows nothing of Git. `plugins/git_tools/` knows the names, the files that are left, and how to go on. The rows are `Editor.set_own_rows`, for any plugin.
-
-### Push, pull, branches, stash
-
-Menus and lists on the status page. A push never uses `--force`, only `--force-with-lease`, and asks.
-
-Git can't ask for a password in the background. If it has to, iv says so and offers to run the command in [a terminal](help/guides/terminal.md) in a window, where it can.
-
-### Rebase
-
-`r i` on a commit shows the steps from there as a page: `p` pick, `r` other message, `s` into the one above, `f` the same without its message, `d` drop, and `Ctrl-J` and `Ctrl-K` move a step. `Enter` starts.
-The status page then says where the rebase stands, and how to go on or stop. Git does the work, and gets the list from iv.
-
-### History
-
-`l` lists the commits of the project, with lines for the branches. In a text, it lists those that changed the file, and with selected lines, those that changed these lines. `Enter` shows the commit as a review that
-can only be read.
-
-### Worktrees, for several agents
-
-An agent that works in a folder of its own doesn't get in your way. `w` lists these folders, each with its branch and **how many changes wait for you to look at them**. `Enter` opens one: iv then
-works in that folder, with its own language servers. `n` makes one, with a new branch. `d` removes one, but not while it has something that isn't committed.
-
-### Notes for an agent
-
-You read a review and see three things that an agent should do better. `n` on a line, or on selected lines, writes a note there. It stays at its line, as a row below it that isn't in the text.
-`a`, or `:gitnotes send`, gives all of them to the agent at once, as text with file, line and the code:
-
-- to the terminal in iv where an agent runs, if there is one. iv pastes the text, and you press `Enter`. If iv can't tell which program is the agent, it asks.
-- or to the clipboard, if no program in iv takes pastes.
-- `iv ctl notes` prints them, for agents that ask.
-
-A note that an agent has is pale, and goes away when its lines change. What is left is what you still have to look at.
-
-Nothing of this is in the files, and Git doesn't see it. The notes are in `iv-notes.json` next to the index, such as `.git/iv-notes.json`, so that they are still there tomorrow and each worktree has its own.
-
-### Undo
-
-- **A change that you throw away in a text** is an ordinary edit. `u` brings it back.
-- **Before anything else that can lose work,** such as throwing away a whole file, a reset, a rebase or deleting a branch, iv saves everything in a commit that no branch shows, at
-  `refs/worktree/iv/`: what is in the files, what is staged, new files, and where the branches stood. `:gitundo` goes back to it.
-- **If something has changed since then,** such as a commit by an agent, `:gitundo` doesn't overwrite it. It says what is different and stops.
-- **A push can't be taken back,** and the question before a forced one says so.
-
-Git's own list of past positions, the reflog, isn't enough for this. It knows where branches were, and nothing about lines that were never committed.
-
-## How it is built
-
-**Git is a plugin that comes with iv, and is always on.** It is written in Blood, in `plugins/git_tools/`, and it has no more rights than the plugins of other people. It grew out of the Git signs.
-Nobody has to install or combine anything. But GitHub, GitLab or Jujutsu can be added by others with the same functions, and with the same look.
-
-| Where | What |
-|:--|:--|
-| `plugins/git_tools/` | Everything that knows Git: what to ask it, how to read its answers, what a key does |
-| `iv/excerpts/` | Texts from several files, with old lines in between. Knows nothing of Git |
-| `iv/pages/` (new) | A page made of lines with sections, for any plugin |
-| `workers/changes/` | Compares texts, with Blood's package `diff` |
-| `view/` | Draws it |
-
-What iv has to offer to plugins for this, each built by the first part that needs it:
-
-- **Variables for programs,** such as `GIT_EDITOR`.
-- **An event when a text leaves the last window that showed it.** A commit message needs it.
-- **Pages:** lines with colours and sections, letters as keys, a line of hints, and menus with switches.
-- **Rows above a line** that aren't in the text, for conflicts and notes. The review has them already.
-
-### Rules for the code
-
-- **iv never waits for Git.** Each question is a job. There is only one of each kind at a time, and if something changes meanwhile, iv asks again after it.
-- **Ask without writing:** `--no-optional-locks` for everything that only reads. Agents use the same repository.
-- **If the index is locked,** another program is staging. Try again three times within a second, and then say so.
-- **Names of files end with a zero byte** (`-z`), and go to Git with `--literal-pathspecs`. Names come from others, and can look like options.
-- **Settings of a repository must not start programs** just because somebody looks at it. `core.fsmonitor=false` in `git.blood` is for that. Hooks run only for what somebody has asked for.
-- **Show what Git says** if it fails, word for word.
-
-## The pieces
-
-**G1, G5 and G8b are done.** G2 to G4 can be built at the same time. G6, G7 and G8a stand on G2, and G7 also on G3. The phases are those of the proposal.
+**G1, G2, G5 and G8b are done.** G3, G4, G6 and G8a can be built at the same time. G7 stands on G3. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|

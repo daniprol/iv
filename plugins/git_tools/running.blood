@@ -1,0 +1,68 @@
+/// Steps that change a repository: one at a time, and again if another program was faster.
+namespace git_tools
+
+priv struct Step {
+    job: Option<u64> = .None
+    /// Where they run.
+    folder: str = ""
+    /// The one that runs now, and those after it.
+    programs: Vec<iv.Program> = []
+    /// What to say at the end. The script for `:gitundo` says it itself.
+    words: str = ""
+    /// How often we have tried the same program.
+    tries: u64 = 0
+    /// After it, we try again.
+    timer: u64 = 0
+}
+
+/// Another program that stages something is done within a moment, most of the time.
+priv const TRIES: u64 = 3
+priv const PAUSE_BEFORE_TRY_MS: u64 = 300
+
+/// Answers whether the step has begun.
+priv fn run_step(mut step: Step, mut editor: iv.Editor, folder: str, programs: Vec<iv.Program>, words: str) -> bool {
+    if step.job is .Some(_) || step.timer != 0 {
+        editor.show_problem("Git still works on the last step.")
+        return false
+    }
+    step = Step { folder: folder.clone(), programs: programs.clone(), words: words.clone(), ..Step {} }
+    // Half of a step is worse than none.
+    editor.hold_open(STEP)
+    start_program(mut step, mut editor)
+    true
+}
+
+priv const STEP: str = "git_tools step"
+
+priv fn start_program(mut step: Step, mut editor: iv.Editor) {
+    step.timer = 0
+    step.tries += 1
+    step.job = .Some(editor.start_job(.Run { program: step.programs[0].clone() }))
+}
+
+/// Answers whether the job was the last one of a step. Then everything can be different.
+priv fn continue_step(mut step: Step, mut editor: iv.Editor, job: u64, result: iv.JobResult) -> bool {
+    if step.job != .Some(job) { return false }
+    step.job = .None
+    let said: Option<(bool, str)> = if result is .Ran { output, .. } { words_of_script(output) } else { .None }
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    if !has_worked && said is .None && what_went_wrong(result).contains("index.lock") && step.tries < TRIES {
+        step.timer = editor.start_timer(PAUSE_BEFORE_TRY_MS)
+        return false
+    }
+    if has_worked && step.programs.len() > 1 {
+        step.programs = step.programs.slice(1, step.programs.len())
+        step.tries = 0
+        start_program(mut step, mut editor)
+        return false
+    }
+    match said {
+        .Some((true, words)) => editor.message = words
+        .Some((false, words)) => editor.show_problem(words)
+        .None => if has_worked { editor.message = step.words.clone() } else { editor.show_problem("Git says: ${what_went_wrong(result)}") }
+    }
+    editor.let_go(STEP, has_worked)
+    true
+}
+
+priv fn try_again(mut step: Step, mut editor: iv.Editor, timer: u64) { if timer == step.timer && timer != 0 { start_program(mut step, mut editor) } }

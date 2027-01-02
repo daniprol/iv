@@ -1,0 +1,216 @@
+/// Pages of plugins: lists with sections, where a letter is enough to do something, such as the status of Git.
+///
+/// A plugin says which lines there are and which keys work on them. Everything else is the same on all pages: how they open and close,
+/// folding, clicks, the line with hints, and `?` for all keys.
+///
+///     editor.show_own_page(iv.OwnPage { name: "git", lines, keys, .. }, .Whole)
+///         <- Event.Command ...... a key that runs a command. `editor.chosen_on_page("git")` says for which lines.
+///         <- Event.PageUsed ..... a key without a command, or somebody has unfolded a line
+///     editor.update_own_page(page), whenever something is different
+///
+/// A page is a window with a text that nobody can change, as the tree of files is. So every motion of Vim works, and `/` finds what
+/// is visible.
+///
+/// - `lines.blood` makes the text, and knows which lines are folded.
+/// - `keys.blood` says what keys and clicks do.
+/// - `key_menu.blood` is for keys that lead to more keys, such as `c` for everything about commits.
+/// - `tabs.blood` lets pages and the tree share the left edge.
+///
+/// `view/pages.blood` says how it looks.
+namespace iv
+
+/// What a plugin says about its page.
+pub struct OwnPage {
+    /// Only for the code: `git`. Two open pages can't have the same.
+    pub name: str
+    /// For the status line, such as `Git › harbor`.
+    pub title: str
+    pub lines: Vec<PageLine> = []
+    /// Those with a `hint` are also in the line at the bottom, in this order.
+    pub keys: Vec<PageKey> = []
+    /// Stands at the right of the tabs, such as the branch.
+    pub note: str = ""
+}
+
+/// Where a page is.
+@derive(Copy, Eq, Show)
+pub enum PagePlace {
+    /// At the left edge, in the place of the tree of files.
+    Left
+    /// Over all other windows, until somebody closes it or opens a file.
+    Whole
+}
+
+/// What somebody does on a page.
+@derive(Eq, Show)
+pub enum PageUse {
+    /// A key of the page that has no command. `lines` are the `id`s of the lines that it is for.
+    Pressed { keys: str, lines: Vec<str> }
+    /// Somebody sees what belongs to this line now. So a plugin only has to find that out when somebody wants to know it.
+    Unfolded { line: str }
+    /// It is the same page, but in the other place now, or it was closed before.
+    Opened { place: PagePlace }
+    Closed
+}
+
+pub struct Pages {
+    priv all: Vec<KnownPage> = []
+    /// What the left edge can show next to the files.
+    priv tabs: Vec<SideTab> = []
+    /// Keys that lead to more keys.
+    priv open_menu: OpenKeyMenu = OpenKeyMenu {}
+}
+
+/// A page that is open, or was. It looks the same when it opens again.
+priv struct KnownPage {
+    page: OwnPage
+    /// The `id` of its window. Nothing means that it is closed.
+    window: Option<u64> = .None
+    place: PagePlace
+    /// The windows that it covers.
+    covered: Option<Layout> = .None
+    /// Which of `page.lines` each line of the text shows.
+    shown: Vec<u64> = []
+    /// Lines that somebody has folded or unfolded, by their `id`.
+    unfolded: Map<str, bool> = Map.new()
+    /// Where the cursor was after the last key, to know which way it goes.
+    cursor_line: u64 = 0
+    /// The line that it was on.
+    cursor_id: str = ""
+    /// Keys wait until the plugin has finished what the last one has started.
+    is_held: bool = false
+}
+
+/// Shows a page, and goes there. If it is open already, it moves to this place.
+pub fn Editor.show_own_page(mut editor: Editor, move page: OwnPage, place: PagePlace) {
+    if editor.vim.mode != .Normal { editor.vim.leave_mode() }
+    let name = page.name.clone()
+    let old = known_page(editor, name)
+    if old is .Some(p) && editor.pages.all[p].window is .Some(window) {
+        if editor.pages.all[p].place == place {
+            editor.update_own_page(page)
+            return editor.go_to_window(window)
+        }
+        close_page_window(mut editor, p)
+    }
+    let p = old ?? editor.pages.all.len()
+    if old is .None { editor.pages.all.push(KnownPage { page: OwnPage { name: name.clone(), title: "" }, place }) }
+    let cursor_line = editor.pages.all[p].cursor_line
+    open_page_window(mut editor, p, place)
+    editor.pages.all[p].page = move page
+    write_own_page(mut editor, p)
+    select_page_line(mut editor, p, cursor_line)
+    arrange(mut editor)
+    editor.events.push(.PageUsed { page: name, how: .Opened { place } })
+}
+
+/// Gives an open page new lines. The cursor stays on its line, also if that is somewhere else now. Nothing happens if the page is closed.
+pub fn Editor.update_own_page(mut editor: Editor, move page: OwnPage) {
+    let p = known_page(editor, page.name) ?? return
+    if editor.pages.all[p].window is .None { return }
+    editor.pages.all[p].page = move page
+    write_own_page(mut editor, p)
+    arrange(mut editor)
+}
+
+/// Where a page is, if it is open.
+pub fn Editor.own_page_place(editor: Editor, name: str) -> Option<PagePlace> {
+    let p = known_page(editor, name)?
+    if editor.pages.all[p].window is .None { .None } else { .Some(editor.pages.all[p].place) }
+}
+
+/// Whether keys are for this page.
+pub fn Editor.is_on_page(editor: Editor, name: str) -> bool {
+    active_page(editor) is .Some(p) && editor.pages.all[p].page.name == name
+}
+
+/// Closes a page, and puts the windows back as they were.
+pub fn Editor.close_own_page(mut editor: Editor, name: str) {
+    let p = known_page(editor, name) ?? return
+    if editor.pages.all[p].window is .None { return }
+    close_page_window(mut editor, p)
+    editor.events.push(.PageUsed { page: name.clone(), how: .Closed })
+}
+
+/// Keys wait from now on, because the last one has changed something, and the page doesn't show it yet. So `s` and a fast `s` after it
+/// stage two files, and not the same one twice. Ctrl-C ends the wait.
+pub fn Editor.hold_page(mut editor: Editor, name: str) { if known_page(editor, name) is .Some(p) { editor.pages.all[p].is_held = true } }
+
+pub fn Editor.release_page(mut editor: Editor, name: str) { if known_page(editor, name) is .Some(p) { editor.pages.all[p].is_held = false } }
+
+priv fn waits_for_page(editor: Editor) -> bool { active_page(editor) is .Some(p) && editor.pages.all[p].is_held }
+
+priv fn stop_waiting_for_page(mut editor: Editor) { if active_page(editor) is .Some(p) { editor.pages.all[p].is_held = false } }
+
+priv fn known_page(editor: Editor, name: str) -> Option<u64> { editor.pages.all.find_index { known => known.page.name == name } }
+
+/// The page that a window shows: its place in `editor.pages.all`.
+priv fn page_in_window(editor: Editor, window: u64) -> Option<u64> { editor.pages.all.find_index { known => known.window == .Some(window) } }
+
+priv fn active_page(editor: Editor) -> Option<u64> { page_in_window(editor, editor.windows[editor.active].id) }
+
+/// What a window shows, if it is a page of a plugin.
+pub fn Editor.own_page_in(editor: Editor, window: u64) -> Option<view OwnPage> from { editor } {
+    for p in 0..editor.pages.all.len() {
+        if editor.pages.all[p].window == .Some(window) { return .Some(editor.pages.all[p].page) }
+    }
+    .None
+}
+
+priv fn is_own_page(editor: Editor, buffer: u64) -> bool {
+    editor.windows.any { window => window.buffer == buffer && window.is_own_page }
+}
+
+/// The page at the left edge.
+priv fn left_page(editor: Editor) -> Option<u64> {
+    editor.pages.all.find_index { known => known.place == .Left && known.window is .Some(_) }
+}
+
+priv fn open_page_window(mut editor: Editor, p: u64, place: PagePlace) {
+    leave_help(mut editor)
+    let id = editor.next_window
+    editor.next_window += 1
+    let covered: Option<Layout> = .None
+    match place {
+        .Left => {
+            close_tree(mut editor)
+            if left_page(editor) is .Some(other) { close_page_window(mut editor, other) }
+        }
+        .Whole => {
+            covered = .Some(editor.layout.clone())
+            editor.layout = .Window { id }
+        }
+    }
+    let buffer = new_empty_buffer(mut editor)
+    if editor.index_of(buffer) is .Some(index) { editor.buffers[index].locked = true }
+    editor.windows.push(Window { is_own_page: true, ..Window.new(id, buffer) })
+    editor.pages.all[p].window = .Some(id)
+    editor.pages.all[p].place = place
+    editor.pages.all[p].covered = covered
+    editor.pages.all[p].is_held = false
+    editor.is_untouched = false
+    arrange(mut editor)
+    editor.go_to_window(id)
+}
+
+priv fn close_page_window(mut editor: Editor, p: u64) {
+    let id = editor.pages.all[p].window ?? return
+    if editor.windows[editor.active].id == id { editor.vim.leave_mode() }
+    close_key_menu(mut editor)
+    let covered = std.mem.replace(mut editor.pages.all[p].covered, .None)
+    let next_active = window_after_closing(editor, id)
+    editor.pages.all[p].window = .None
+    editor.pages.all[p].is_held = false
+    if editor.pages.all[p].place == .Whole { share_equally(mut editor, layout_without_cover(editor, id, covered) ?? .Window { id: next_active }) }
+    editor.windows.retain { window => window.id != id }
+    editor.active = editor.window_index(next_active) ?? 0
+    close_unused_buffers(mut editor)
+    arrange(mut editor)
+}
+
+/// Files don't open in a page. They open where somebody was before, as with the tree and the help.
+priv fn leave_own_page(mut editor: Editor) {
+    let p = active_page(editor) ?? return
+    if editor.pages.all[p].place == .Left { return leave_left_edge(mut editor) }
+    editor.close_own_page(editor.pages.all[p].page.name.clone())
+}
