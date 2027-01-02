@@ -1,0 +1,95 @@
+/// One undo for all files of the joint text.
+///
+/// Each file keeps its own steps, as always. We only write down which files went from which step to which one. That is also done for what
+/// somebody changes in a window of such a file, because it happened after the other changes, and has to go back before them.
+namespace iv
+
+/// Files that have changed together.
+priv struct JointStep { files: Vec<StepOfFile> }
+
+/// A file went from one step to another.
+@derive(Copy, Eq, Show)
+priv struct StepOfFile { buffer: u64, before: u64, after: u64 }
+
+/// Ends the step in all files. Call it after each command, but not while somebody is typing.
+priv fn end_joint_step(mut editor: Editor) {
+    if editor.excerpts.buffer is .None { return }
+    let files: Vec<StepOfFile> = []
+    let is_new = false
+    for f in 0..editor.excerpts.files.len() {
+        let index = editor.index_of(editor.excerpts.files[f].buffer) ?? { continue }
+        editor.buffers[index].end_step()
+        let now = editor.buffers[index].step()
+        // The excerpts are those of this text, because changes go both ways at once. Saving can change the end of the text without a step.
+        if has_latest(editor, editor.excerpts.files[f]) { remember_excerpts(mut editor.excerpts.files[f], editor.buffers[index]) }
+        let before = editor.excerpts.files[f].step
+        if now == before { continue }
+        // A lower number is one that somebody has gone back to in a window of the file. Then there is less to take back, and nothing more.
+        if now > before { files.push(StepOfFile { buffer: editor.buffers[index].id, before, after: now }) }
+        // Somebody can also have done it again there, and then it isn't new.
+        if now > editor.excerpts.files[f].newest_step { is_new = true }
+        editor.excerpts.files[f].step = now
+        editor.excerpts.files[f].newest_step = editor.buffers[index].last_step()
+    }
+    if joint_index(editor) is .Some(joint) {
+        editor.excerpts.step = editor.buffers[joint].step()
+    }
+    if files.is_empty() { return }
+    editor.excerpts.done.push(JointStep { files })
+    if is_new { editor.excerpts.undone = [] }
+}
+
+/// `u` in the joint text: takes back what was done last, in all files that it was in.
+priv fn take_back(mut editor: Editor, count: u64) {
+    end_joint_step(mut editor)
+    for i in 0..count {
+        loop {
+            let step = editor.excerpts.done.pop() ?? {
+                if i == 0 { editor.message = "There is nothing to undo." }
+                return
+            }
+            let moved = go_to_steps(mut editor, step.files.map { file => (file.buffer, file.after, file.before) })
+            editor.excerpts.undone.push(step)
+            // Somebody may have done that already in windows of the files. Then nothing would happen here, so the step before counts.
+            if moved { break }
+        }
+    }
+}
+
+/// `Ctrl-R` in the joint text.
+priv fn do_again(mut editor: Editor, count: u64) {
+    end_joint_step(mut editor)
+    for i in 0..count {
+        loop {
+            let step = editor.excerpts.undone.pop() ?? {
+                if i == 0 { editor.message = "There is nothing to do again." }
+                return
+            }
+            let moved = go_to_steps(mut editor, step.files.map { file => (file.buffer, file.before, file.after) })
+            editor.excerpts.done.push(step)
+            if moved { break }
+        }
+    }
+}
+
+/// Takes each file that is at one step to another one: the buffer, from where, and to where. Files that are elsewhere stay there. The cursor goes
+/// to the first change. Answers whether anything has happened.
+priv fn go_to_steps(mut editor: Editor, ways: Vec<(u64, u64, u64)>) -> bool {
+    let first_change: Option<FilePlace> = .None
+    let has_moved = false
+    for (buffer, from, to) in ways {
+        let index = editor.index_of(buffer) ?? { continue }
+        if editor.buffers[index].step() != from || editor.buffers[index].loading { continue }
+        let edits_before = editor.buffers[index].new_edits.len()
+        let restored = editor.buffers[index].go_to_step(to) ?? { continue }
+        follow_edits_in(mut editor, index, edits_before, .None)
+        has_moved = true
+        if first_change is .None && !restored.changed.is_empty() { first_change = .Some(FilePlace { buffer, position: restored.changed[0] }) }
+        for file in mut editor.excerpts.files { if file.buffer == buffer { file.step = to } }
+    }
+    follow_files_of_excerpts(mut editor)
+    if first_change is .Some(place) && place_in_joint_text(editor, place) is .Some(position) {
+        put_cursor(mut editor, position)
+    }
+    has_moved
+}

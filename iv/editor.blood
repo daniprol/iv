@@ -2,7 +2,7 @@
 namespace iv
 
 pub struct Editor {
-    /// Never empty.
+    /// Never empty. New ones go to the end, so their numbers only go up.
     pub buffers: Vec<edit.Buffer>
     /// Never empty.
     pub windows: Vec<Window>
@@ -86,8 +86,12 @@ pub struct Editor {
     /// Open files that are images, and how the windows show them.
     pub viewing: Viewing = Viewing {}
     pub programs: Programs = Programs {}
+    /// What has another colour because somebody has just copied it.
+    priv copied: CopiedPlaces = CopiedPlaces {}
     /// What searches and compilers have found.
     pub places: PlaceLists = PlaceLists {}
+    /// Text from several files in one buffer.
+    priv excerpts: Excerpts = Excerpts {}
     /// Texts in windows along the bottom.
     priv bottom_texts: Vec<BottomText> = []
     pub line_completion: LineCompletion = LineCompletion {}
@@ -143,7 +147,7 @@ pub struct Editor {
     pub quitting: Quitting = Quitting.No
     /// What the program tells its shell at the end. Everything but 0 means that something went wrong.
     pub exit_code: u8 = 0
-    /// The time, for undo. It only has to grow from one second to the next. The main loop sets it before each key.
+    /// The time, for undo, in seconds since 1970. The main loop sets it before each key.
     pub seconds: u64 = 0
     /// Files that get another name as soon as they are saved.
     priv new_names: Vec<NewName> = []
@@ -240,6 +244,7 @@ priv fn show_buffer(mut editor: Editor, buffer: u64) {
 priv fn change_buffer(mut editor: Editor, buffer: u64) {
     if !belongs_to_iv(editor, buffer) { leave_help(mut editor) }
     remember_cursor(mut editor, editor.active)
+    see_file(mut editor, buffer)
     let Window { id, columns, rows, buffer: old, .. } = editor.windows[editor.active]
     editor.is_untouched = false
     // "3 of 7" was about the other text.
@@ -291,6 +296,7 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     if editor.saves.any({ save => save.buffer == buffer }) { save_unprepared(mut editor) }
     move_places(mut editor, .Some(buffer))
     editor.vim.forget_file_marks(buffer)
+    if editor.has_excerpts(buffer) { editor.excerpts = Excerpts {} }
     editor.requests.push(.Closed { buffer })
     editor.events.push(.Closed { buffer })
     editor.sign_lists.retain { list => list.buffer != buffer }
@@ -301,19 +307,28 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     editor.typed_indentations.retain { typed => typed.buffer != buffer }
     editor.bottom_texts.retain { text => text.buffer != buffer }
     editor.buffers.retain { open => open.id != buffer }
+    follow_files_of_excerpts(mut editor)
 }
 
 /// It is a page of the help or the like, and no text of the user.
 priv fn belongs_to_iv(editor: Editor, buffer: u64) -> bool { editor.is_page(buffer) || bottom_text(editor, buffer) is .Some(_) }
 
 priv fn is_needed(editor: Editor, buffer: edit.Buffer, shown: Vec<u64>) -> bool {
-    shown.contains(buffer.id) || editor.is_page(buffer.id) || is_wanted_later(editor, buffer.id) || buffer.path is .Some(_) || buffer.is_changed()
-        || is_being_saved(editor, buffer)
+    shown.contains(buffer.id) || editor.has_excerpts(buffer.id) || editor.is_page(buffer.id) || is_wanted_later(editor, buffer.id) || buffer.path is .Some(_)
+        || buffer.is_changed() || is_being_saved(editor, buffer)
 }
 
 /// Where a buffer is in `editor.buffers`, if it is still open.
 pub fn Editor.index_of(editor: Editor, buffer: u64) -> Option<u64> {
-    editor.buffers.find_index { open => open.id == buffer }
+    // Halves what is left each time, because a search can open a thousand files.
+    let (first, end) = (0u64, editor.buffers.len())
+    while first < end {
+        let middle = (first + end) / 2
+        let id = editor.buffers[middle].id
+        if id == buffer { return .Some(middle) }
+        if id < buffer { first = middle + 1 } else { end = middle }
+    }
+    .None
 }
 
 /// Where the buffer of the active window is in `editor.buffers`.
@@ -327,8 +342,10 @@ pub fn Editor.insert(mut editor: Editor, added: str) {
     let current = editor.current()
     if editor.buffers[current].loading || editor.is_on_image() || is_locked(mut editor) { return }
     let edits_before = editor.buffers[current].new_edits.len()
+    let before = before_change(editor)
     editor.vim.type_text(added, mut editor.buffers[current], mut editor.windows[editor.active].selections)
     follow_new_edits(mut editor, edits_before)
+    follow_excerpts(mut editor, before)
 }
 
 /// Whether the text of the active window can't be changed. Then there is a message too.
@@ -349,9 +366,15 @@ pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> b
     if editor.buffers[index].loading || editor.buffers[index].locked || editor.image_of(buffer) is .Some(_) { return false }
     if !edit.fits(editor.buffers[index].text) { return false }
     let cursors = cursors_in(editor, buffer)
+    let before: Option<BeforeChange> = if editor.has_excerpts(buffer) {
+        .Some(BeforeChange { cursors: cursors.clone(), was_typing: editor.vim.is_typing(), edits: editor.buffers[index].new_edits.len() })
+    } else {
+        .None
+    }
     move_windows(mut editor, buffer, edit)
     editor.buffers[index].apply(move edit, mut cursors)
     settle_windows(mut editor, index)
+    follow_excerpts(mut editor, before)
     true
 }
 
@@ -392,17 +415,21 @@ priv fn cursors_in(editor: Editor, buffer: u64) -> edit.Selections {
 /// Vim has moved the cursors of the active window itself. This moves those of other windows with the same
 /// buffer, and the folds of all. `edits_before` is how many new edits there were before.
 priv fn follow_new_edits(mut editor: Editor, edits_before: u64) {
-    let current = editor.current()
+    follow_edits_in(mut editor, editor.current(), edits_before, .Some(editor.active))
+}
+
+/// The same for any buffer: its place in `editor.buffers`. `done` is the window whose cursors are right already, if there is one.
+priv fn follow_edits_in(mut editor: Editor, index: u64, edits_before: u64, done: Option<u64>) {
     for i in 0..editor.windows.len() {
-        let new_edits = editor.buffers[current].new_edits.len()
-        if editor.windows[i].buffer != editor.buffers[current].id || edits_before == new_edits { continue }
+        let new_edits = editor.buffers[index].new_edits.len()
+        if editor.windows[i].buffer != editor.buffers[index].id || edits_before == new_edits { continue }
         for e in edits_before..new_edits {
-            move_folds(mut editor.windows[i], editor.buffers[current].new_edits[e])
-            if i != editor.active { editor.windows[i].selections.follow(editor.buffers[current].new_edits[e]) }
+            move_folds(mut editor.windows[i], editor.buffers[index].new_edits[e])
+            if done != .Some(i) { editor.windows[i].selections.follow(editor.buffers[index].new_edits[e]) }
         }
-        find_hidden_lines(mut editor.windows[i], editor.buffers[current])
-        if i == editor.active { continue }
-        editor.windows[i].keep_cursors_in_text(editor.buffers[current].text)
+        find_hidden_lines(mut editor.windows[i], editor.buffers[index])
+        if done == .Some(i) { continue }
+        editor.windows[i].keep_cursors_in_text(editor.buffers[index].text)
         editor.windows[i].selections.merge()
     }
 }
@@ -411,6 +438,7 @@ priv fn follow_new_edits(mut editor: Editor, edits_before: u64) {
 priv fn end_steps(mut editor: Editor) {
     if editor.vim.is_typing() || editor.vim.is_in_global() { return }
     for buffer in mut editor.buffers { buffer.end_step() }
+    end_joint_step(mut editor)
 }
 
 /// Makes requests of all new edits, and remembers which buffers had some.

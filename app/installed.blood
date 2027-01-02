@@ -1,4 +1,4 @@
-/// What the installer `install.sh` has put on this computer.
+/// What the installer has put on this computer: `install.sh`, or `install.ps1` on Windows.
 namespace app
 
 /// For an iv that came in another way, such as from a package manager or built by hand.
@@ -6,6 +6,7 @@ priv const ANOTHER_WAY: str = "Use what you have installed it with."
 
 /// The files of this iv, with their full paths. None if it didn't come from the installer.
 priv fn installed_files() -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if own_folder() is .Some(folder) { return [folder] }
     let .Some(list) = list_of_installed_files() else { return [] }
     try {
         let files = std.sys.Fs.read_text(list)?.lines()
@@ -18,11 +19,29 @@ priv fn installed_files() -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.P
     }
 }
 
+/// On Windows, the installer gives iv a folder of its own, with a script in it that deletes everything again. Nothing if this iv isn't
+/// in such a folder.
+priv fn own_folder() -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if !std.os.windows() { return .None }
+    let folder = iv.parent_folder(iv.with_slashes(std.sys.Process.self_path() ?? "")) ?? return .None
+    if std.sys.Fs.exists("$folder/uninstall.ps1") ?? false { .Some(folder) } else { .None }
+}
+
+/// Runs a script for PowerShell, which every Windows has. Answers the exit code. By itself, Windows refuses scripts that it doesn't know.
+priv fn run_powershell(script: str, arguments: [str]) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let shell = std.sys.command("powershell")
+    shell.stdout = .Inherit
+    shell.stderr = .Inherit
+    for argument in ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.clone()] { std.sys.arg(mut shell, argument) }
+    for argument in arguments { std.sys.arg(mut shell, argument) }
+    if std.sys.Process.run_status(shell)?.status == .Code(0) { 0 } else { 1 }
+}
+
 /// The installer writes this file, one path per line. It knows the same place, so change it in both or not at all.
 priv fn list_of_installed_files() -> Option<str> needs { std.sys.Env } { data_folder().map { move folder => "$folder/installed-files" } }
 
 /// Also where plugins are, and where `iv build` works.
 priv fn data_folder() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(folder) { return .Some("$folder/iv") }
-    if std.sys.Env.var_non_empty("HOME") is .Some(home) { .Some("$home/.local/share/iv") } else { .None }
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(folder) { return .Some(iv.with_slashes("$folder/iv")) }
+    std.sys.home_dir().map { move home => iv.with_slashes("$home/.local/share/iv") }
 }

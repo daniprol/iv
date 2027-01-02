@@ -250,6 +250,39 @@ def test_files_of_this_computer(iv, folder):
     assert session.exit_code() == 0
 
 
+def test_undo_goes_on_after_closing(iv, folder):
+    """The steps are kept on this computer, and not on the other one."""
+    computer = computer_with_project(folder, iv)
+    session = open_there(iv, computer, "~/app/notes.txt")
+    session.wait_for("remember the milk")
+    session.type("dd:wq\r")
+    assert session.exit_code() == 0
+    session = open_there(iv, computer, "~/app/notes.txt")
+    session.wait_for("web:notes.txt")
+    session.type("u")
+    session.wait_for("remember the milk")
+    session.type(":q!\r")
+    assert session.exit_code() == 0
+    assert list((computer.here / "state/iv/undo").iterdir())
+    assert not (computer.home / ".local/state/iv/undo").exists()
+
+
+def test_edits_many_files_as_one_text(iv, folder):
+    """`:cedit` with what `:grep` has found there."""
+    computer = computer_with_project(folder, iv)
+    (computer.home / "app/src/other.py").write_text("print('hello again')\n")
+    session = open_there(iv, computer, "~/app/notes.txt", rows=30, columns=120)
+    session.wait_for("remember the milk")
+    session.type(":grep hello\r")
+    session.wait_for("other.py")
+    session.type(":cedit\r")
+    session.wait_for("hello again")
+    session.type(":%s/hello/good morning/\r:w\r")
+    for name in ["main.py", "other.py"]:
+        wait_until(lambda: "good morning" in (computer.home / "app/src" / name).read_text())
+    quit_without_saving(session)
+
+
 def test_settings_are_from_here(iv, folder):
     computer = computer_with_project(folder, iv)
     (computer.here / "iv").mkdir()

@@ -1,4 +1,4 @@
-<!-- search: terminal, shell, bash, zsh, fish, program, run, build, tui, htop, lazygit, escape, leave terminal, ctrl-\, tmux, output, scrollback, exit code -->
+<!-- search: terminal, shell, powershell, bash, zsh, fish, program, run, build, tui, htop, lazygit, escape, leave terminal, ctrl-\, tmux, output, scrollback, exit code -->
 # Programs in a window
 
 `:terminal` runs your shell in the window, and every other program that works in a terminal too. So a build, a log or a tool such as `htop` can stay next to your text.
@@ -8,6 +8,8 @@
 | `:terminal` | Your shell |
 | `:terminal make test` | One command |
 | `:split`, then `:terminal` | Your shell and your text, one above the other |
+
+On Windows, your shell is PowerShell. For another one, set the variable `SHELL` to its whole path, such as `C:\Program Files\Git\bin\bash.exe`.
 
 It starts in the folder of your project. `:te` is the short name.
 
@@ -43,4 +45,4 @@ Clicks and the wheel go to programs that want them. Hold `Shift` to select text 
 Leave the shell with `exit` or `Ctrl-D`, and its window goes with it, or shows your text again. After a single command, the window stays, so that you can read it. The last line says how it has ended, such
 as `[ended with code 2]`.
 
-`:q` only closes the window, and the program goes on. So a long build can run while you do something else. iv tells you when it ends, and `:pick buffers` shows it again at any time. `:qa` refuses while a program runs, and `:qa!` ends it.
+`:q` only closes the window, and the program goes on. So a long build can run while you do something else. iv tells you when it ends, and `:pick buffers` shows it again at any time. `:bd` and `:qa` refuse while a program runs. `:bd!` and `:qa!` end it.

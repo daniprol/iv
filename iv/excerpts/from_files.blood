@@ -1,0 +1,166 @@
+/// From the files to the joint text: somebody has typed in a window of a file, has undone something, or another program has written it.
+namespace iv
+
+/// The excerpts of a file as they were when its text was at a revision.
+priv struct RememberedExcerpts { text_revision: u64, ranges: Vec<ExcerptRange> }
+
+@derive(Copy)
+priv struct ExcerptRange { number: u64, start: u64, end: u64 }
+
+/// More than anybody undoes. Files with many excerpts remember fewer states.
+priv const MOST_REMEMBERED_STATES: u64 = 1000
+priv const MOST_REMEMBERED_RANGES: u64 = 100_000
+
+/// Brings the joint text up to date with its files. Does nothing if nothing has changed.
+priv fn follow_files_of_excerpts(mut editor: Editor) {
+    let joint = joint_index(editor) ?? { return }
+    if editor.excerpts.files.all({ file => has_latest(editor, file) }) { return }
+    // It is nothing but the files that change until the end, so this is the old text.
+    let old_text = editor.buffers[joint].text.clone()
+    let edits = edit.Edit { changes: [] }
+    for f in 0..editor.excerpts.files.len() {
+        if has_latest(editor, editor.excerpts.files[f]) { continue }
+        let index = editor.index_of(editor.excerpts.files[f].buffer)
+        let old = editor.excerpts.files[f].excerpts.map { excerpt => OldExcerpt { number: excerpt.number, position: excerpt.position, length: length_of_excerpt(excerpt) } }
+        // A file that is closed has nothing to show any more.
+        if index is .Some(open) { move_excerpts(mut editor.excerpts.files[f], editor.buffers[open], old_text) } else { editor.excerpts.files[f].excerpts = [] }
+        add_differences(mut edits, editor, f, old)
+    }
+    change_joint_text(mut editor, edits)
+    editor.excerpts.files.retain { file => editor.buffers.any { buffer => buffer.id == file.buffer } }
+    count_excerpts(mut editor.excerpts)
+    note_agreement(mut editor)
+}
+
+/// Whether the joint text has the lines of a file as they are now.
+priv fn has_latest(editor: Editor, file: ExcerptFile) -> bool {
+    if editor.index_of(file.buffer) is .Some(index) { editor.buffers[index].revision == file.revision } else { false }
+}
+
+/// Where an excerpt was in the joint text.
+@derive(Copy)
+priv struct OldExcerpt { number: u64, position: u64, length: u64 }
+
+/// Finds the excerpts in the new text of their file: those that we remember for this text, or else the same lines, wherever they are now.
+/// `joint_text` still has the old lines.
+priv fn move_excerpts(mut file: ExcerptFile, buffer: edit.Buffer, joint_text: edit.Text) {
+    let text = buffer.text
+    let moved: Vec<Excerpt> = []
+    if file.remembered.find({ state => state.text_revision == buffer.text_revision() }) is .Some(state) {
+        for range in state.ranges {
+            let colours = if file.excerpts.find({ excerpt => excerpt.number == range.number }) is .Some(known) { known.colours.clone() } else { Colours {} }
+            moved.push(Excerpt { number: range.number, start: range.start, end: range.end, colours })
+        }
+    } else {
+        for excerpt in file.excerpts {
+            let (start, end) = lines_now(excerpt, file.revision, buffer, joint_text)
+            let last = moved.len()
+            if start == end { continue }
+            // They touch or overlap, for example because the lines between them are gone.
+            if last > 0 && start <= moved[last - 1].end {
+                moved[last - 1].end = std.num.max(end, moved[last - 1].end)
+            } else {
+                moved.push(Excerpt { start, end, ..excerpt.clone() })
+            }
+        }
+    }
+    for excerpt in mut moved { measure_excerpt(mut excerpt, text) }
+    file.excerpts = moved
+    for place in mut file.places { place = std.num.min(buffer.position_now(place, file.revision, .Before) ?? place, text.len()) }
+    file.revision = buffer.revision
+}
+
+/// The whole lines that an excerpt has after the changes since `revision`.
+priv fn lines_now(excerpt: Excerpt, revision: u64, buffer: edit.Buffer, joint_text: edit.Text) -> (u64, u64) {
+    let text = buffer.text
+    // A line that somebody types above or below an excerpt doesn't belong to it.
+    let start = buffer.position_now(excerpt.start, revision, .After) ?? text.len()
+    let end = buffer.position_now(excerpt.end, revision, .Before) ?? 0
+    let first_new = buffer.position_now(excerpt.start, revision, .Before) ?? 0
+    let last_new = buffer.position_now(excerpt.end, revision, .After) ?? text.len()
+    // Something new is at one of its ends. That can be a whole new version of the file, which has the same lines somewhere.
+    if start != first_new || end != last_new {
+        let old_lines = joint_text.slice(excerpt.position, excerpt.position + length_of_excerpt(excerpt))
+        if find_lines(text, old_lines, first_new, last_new) is .Some(found) { return (found, found + old_lines.len()) }
+    }
+    if start < end {
+        let last = text.line_at(end)
+        return (text.line_start(text.line_at(start)), if text.line_start(last) == end || excerpt.lacks_newline && end == text.len() { end } else { after_line(text, last) })
+    }
+    // The text is gone. If there is another one in its place, as in a new version of the file, we show the lines with the same numbers.
+    if first_new >= last_new { return (0, 0) }
+    let first = std.num.clamp(excerpt.first_line, text.line_at(first_new), text.line_at(last_new))
+    let last = std.num.min(first + excerpt.lines, text.line_at(last_new) + 1)
+    (text.line_start(first), if last > first { after_line(text, last - 1) } else { text.line_start(first) })
+}
+
+/// Where whole lines are in a text, between two positions. If they are there several times, we can't know which ones they are.
+priv fn find_lines(text: edit.Text, lines: str, start: u64, end: u64) -> Option<u64> {
+    let from = text.line_start(text.line_at(start))
+    let place = "\n${text.slice(from, after_line(text, text.line_at(end)))}"
+    let wanted = "\n$lines"
+    let found = place.find(wanted) ?? { return .None }
+    if (place.rfind(wanted) ?? found) == found { .Some(from + found) } else { .None }
+}
+
+/// The start of the next line, or the end of the text.
+priv fn after_line(text: edit.Text, line: u64) -> u64 { if line + 1 >= text.line_count() { text.len() } else { text.line_start(line + 1) } }
+
+/// Adds what has to change in the joint text, so that it has the excerpts of a file as they are now. Each excerpt on its own, so that cursors
+/// and folds in the others stay where they are. Numbers go up in both lists.
+priv fn add_differences(mut edits: edit.Edit, editor: Editor, f: u64, old: Vec<OldExcerpt>) {
+    let index = joint_index(editor) ?? { return }
+    let file = editor.excerpts.files[f]
+    let text = if editor.index_of(file.buffer) is .Some(open) { editor.buffers[open].text.clone() } else { edit.Text.from_str("") }
+    let position = start_of_file(editor.excerpts, f, old)
+    let next: u64 = 0
+    for excerpt in file.excerpts {
+        while next < old.len() && old[next].number < excerpt.number {
+            edits.changes.push(edit.Change { start: old[next].position, end: old[next].position + old[next].length, added: "" })
+            position = old[next].position + old[next].length
+            next += 1
+        }
+        let new_text = text_of_excerpt(excerpt, text)
+        if next < old.len() && old[next].number == excerpt.number {
+            let end = old[next].position + old[next].length
+            for change in difference(editor.buffers[index].text.slice(old[next].position, end), new_text).changes {
+                edits.changes.push(edit.Change { start: old[next].position + change.start, end: old[next].position + change.end, added: change.added.clone() })
+            }
+            position = end
+            next += 1
+        } else {
+            edits.changes.push(edit.Change { start: position, end: position, added: new_text })
+        }
+    }
+    for gone in old.slice(next, old.len()) { edits.changes.push(edit.Change { start: gone.position, end: gone.position + gone.length, added: "" }) }
+}
+
+/// Where the part of a file starts in the joint text, also if nothing is left of it. Files after it haven't been counted again yet.
+priv fn start_of_file(excerpts: Excerpts, f: u64, old: Vec<OldExcerpt>) -> u64 {
+    if !old.is_empty() { return old[0].position }
+    excerpts.files[f].position
+}
+
+/// Changes the joint text alone, and the cursors in it.
+priv fn change_joint_text(mut editor: Editor, move change: edit.Edit) {
+    let index = joint_index(editor) ?? { return }
+    if change.changes.is_empty() { return }
+    let buffer = editor.buffers[index].id
+    let cursors = edit.Selections.one(change.changes[0].start)
+    move_windows(mut editor, buffer, change)
+    editor.buffers[index].apply(move change, mut cursors)
+    editor.buffers[index].end_step()
+    settle_windows(mut editor, index)
+}
+
+/// Remembers the excerpts of a file for the text that it has now, unless we have done so.
+priv fn remember_excerpts(mut file: ExcerptFile, buffer: edit.Buffer) {
+    let text_revision = buffer.text_revision()
+    if file.remembered.len() > 0 && file.remembered[file.remembered.len() - 1].text_revision == text_revision { return }
+    file.remembered.retain { state => state.text_revision != text_revision }
+    let most = std.num.clamp(MOST_REMEMBERED_RANGES / std.num.max(file.excerpts.len(), 1), 10, MOST_REMEMBERED_STATES)
+    if file.remembered.len() >= most { file.remembered.drop_front(most / 10 + 1) }
+    file.remembered.push(RememberedExcerpts {
+        text_revision, ranges: file.excerpts.map { excerpt => ExcerptRange { number: excerpt.number, start: excerpt.start, end: excerpt.end } }
+    })
+}

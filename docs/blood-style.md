@@ -141,6 +141,10 @@ All of these are from Blood 0.0.30.
 | Start a child of a `ui` view left of its parent, with negative padding | Nothing happens: `ui` takes 0 instead | A `col` with `align: .End, justify: .End` that ends where the child ends. `window/image.blood` does |
 | Ask `pixel_size()` of a `ui` window how many pixels it has | 0, because that is only for windows that nobody sees | `window_display()`, which has the `scale` |
 | Align the children of a `ui` `stack` | `align` does nothing there, only in a `row` and a `col` | A `col` around the child |
+| Call a C function that only one system has after `if std.os.windows() { return }` | The linker on other systems misses it | Ask `std.os.target()` in the very `if` or `match` around the call. Then Blood leaves it out elsewhere |
+| Use `std.path` for a path on Windows | It only knows `/`, on every system | `iv/paths.blood` |
+| Start a `.cmd` file on Windows | Blood refuses, since `cmd.exe` reads arguments in its own way | `command_for` in `workers/programs.blood` |
+| Write to a program on Windows with `write_some` | It waits until the program reads | `write_some` in `workers/programs.blood`, which gives up when it should |
 | Wait for files and for a channel at the same time | `select` only knows channels | `std.sync.IoSlot` waits for both. `workers/terminals/terminals.blood` does |
 | Call a function with names, `draw(width: 3)` | `extra_struct_field` | A struct with defaults as the last parameter: `draw(Size { width: 3 })` |
 | Use a `fails` result in a `catch` with one last arm for the rest | `name: Type =>` is a `syntax_error` | A name alone: `other => ..` |

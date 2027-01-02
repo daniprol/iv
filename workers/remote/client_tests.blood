@@ -96,6 +96,38 @@ test "recovery files stay here, and go after a save" {
     assert client.for_here.len() == 1 && client.for_here[0] is .ForgetKeptText { buffer: 1 }
 }
 
+test "steps of undo stay here, and are kept once their text has arrived" {
+    let client = client_with_file()
+    let text = edit.Text.from_str("two")
+    let past = edit.Past { steps: [], current: 0 }
+    request_there(mut client, .WriteFile {
+        buffer: 1, revision: 2, path: "/srv/a.txt", text, format: edit.FileFormat {}, replace: .OwnFile, past: .Some(past)
+    })
+    let heard = heard_there(mut client)
+    assert heard.any { request => request is .WriteFile { past: .None, .. } }
+    assert client.for_here.is_empty()
+    take_reply_of_remote(mut client, .FileWritten { buffer: 1, revision: 2, path: "/srv/a.txt", format: edit.FileFormat {} })
+    let assert .KeepPast { path, .. } = client.for_here[0]
+    assert path == "ssh://web/srv/a.txt"
+}
+
+test "only the first text of a file brings its steps of undo" {
+    let client = Client { address: Address { computer: "web" } }
+    for is_first in [true, false] {
+        request_there(mut client, .ReadFile { buffer: 1, path: "/srv/a.txt" })
+        take_reply_of_remote(mut client, .FileRead { buffer: 1, text: edit.Text.from_str("one") })
+        assert client.replies[client.replies.len() - 1] is .FileRead { past_follows, .. } && past_follows == is_first
+        assert client.for_here.any({ request => request is .FindPast { buffer: 1, .. } }) == is_first
+        client.for_here.clear()
+    }
+}
+
+test "files that programs make for a moment on the other computer get no undo file" {
+    for (path, is_passing) in [("/tmp/secret", true), ("/srv/.git/COMMIT_EDITMSG", true), ("/srv/a.txt", false), ("/tmp/ada/a.txt", false)] {
+        assert is_passing_there(path, "/tmp/ada") == is_passing
+    }
+}
+
 test "closing without a connection keeps the recovery file" {
     let client = client_with_file()
     break_off(mut client)

@@ -6,6 +6,8 @@ namespace workers
 
 priv struct Client {
     address: Address
+    /// The home folder over there.
+    home: str = ""
     talk: Talk = Talk {}
     is_connected: bool = true
     /// The files of open buffers, as we know them. After a break, this tells whether somebody else has changed one in the meantime.
@@ -27,14 +29,18 @@ priv struct RemoteFile {
     hash: Option<u64> = .None
     /// The number of the latest edit.
     revision: u64 = 0
+    /// We have asked for its steps of undo. They only fit the first text.
+    has_past: bool = false
     /// Texts on their way to the file.
     saves: Vec<SentSave> = []
 }
 
-@derive(Copy)
 priv struct SentSave {
     revision: u64
     hash: u64
+    /// The text and the steps of undo that go to the undo file when the text has arrived. Undo files are on this computer.
+    text: edit.Text
+    past: Option<edit.Past>
     format: edit.FileFormat
     /// The connection broke before we heard whether this has worked.
     is_in_doubt: bool = false
@@ -64,7 +70,15 @@ priv fn ask_there(mut client: Client, move request: iv.Request) {
         if client.is_connected { client.unanswered.push(unanswered) } else { client.replies.push(unanswered.otherwise.clone()) }
     }
     // What nobody waits for can be forgotten, or is in `watched` and the like.
-    if client.is_connected { send_to(mut client.talk, .Ask { request: move request }) }
+    if client.is_connected { send_to(mut client.talk, .Ask { request: without_past(move request) }) }
+}
+
+/// The steps of undo stay here, so the line doesn't have to carry them.
+priv fn without_past(move request: iv.Request) -> iv.Request {
+    match move request {
+        .WriteFile { buffer, revision, path, text, format, replace, .. } => .WriteFile { buffer, revision, path, text, format, replace }
+        other => other
+    }
 }
 
 /// Keeps what we need if the connection breaks.
@@ -75,13 +89,13 @@ priv fn note_request(mut client: Client, request: iv.Request) {
             client.files.retain { file => file.buffer != buffer }
             client.files.push(RemoteFile { buffer, path: path.clone() })
         }
-        .WriteFile { buffer, revision, path, text, format, .. } => {
+        .WriteFile { buffer, revision, path, text, format, past, .. } => {
             // A new text gets its file with the first save. A copy under another name isn't the file of the buffer.
             if buffer != 0 && !client.files.any({ file => file.buffer == buffer }) {
-                client.files.push(RemoteFile { buffer, path: path.clone(), revision })
+                client.files.push(RemoteFile { buffer, path: path.clone(), revision, has_past: true })
             }
-            let save = SentSave { revision, hash: hash_of(text.to_str()), format }
-            for file in mut client.files { if client_owns(file, buffer, path) { file.saves.push(save) } }
+            let save = SentSave { revision, hash: hash_of(text.to_str()), text: text.clone(), past: past.clone(), format }
+            for file in mut client.files { if client_owns(file, buffer, path) { file.saves.push(save.clone()) } }
         }
         .FileMoved { buffer, path } => for file in mut client.files { if file.buffer == buffer { file.path = path.clone() } }
         .Closed { buffer } => {
@@ -113,7 +127,10 @@ priv fn take_reply_of_remote(mut client: Client, move reply: iv.Reply) {
         let _ = client.unanswered.remove(place) catch { std.NotFound { .. } => return }
     }
     match reply {
-        .FileRead { buffer, text, .. } => note_text(mut client, buffer, .Some(text.clone()))
+        .FileRead { buffer, text, .. } => {
+            note_text(mut client, buffer, .Some(text.clone()))
+            if ask_for_past(mut client, buffer, text) { return client.replies.push(announcing_past(reply)) }
+        }
         .FileMissing { buffer } => note_text(mut client, buffer, .None)
         .FileWritten { buffer, revision, .. } => note_saved(mut client, buffer, revision)
         .WriteFailed { buffer, .. } => for file in mut client.files {
@@ -136,16 +153,46 @@ priv fn note_text(mut client: Client, buffer: u64, text: Option<edit.Text>) {
     }
 }
 
-priv fn note_saved(mut client: Client, buffer: u64, revision: u64) {
-    let is_all_saved = false
+/// Asks this computer for the steps of undo, if this is the first text of a buffer.
+priv fn ask_for_past(mut client: Client, buffer: u64, text: edit.Text) -> bool {
+    let asks = false
     for file in mut client.files {
-        if file.buffer != buffer { continue }
-        for save in file.saves { if save.revision == revision { file.hash = .Some(save.hash) } }
-        file.saves.retain { other => other.revision != revision }
-        is_all_saved = file.revision <= revision
+        if file.buffer != buffer || file.has_past { continue }
+        file.has_past = true
+        asks = true
+        client.for_here.push(.FindPast { buffer, path: with_computer(client.address, file.path), text: text.clone() })
     }
-    // If somebody has typed since then, the recovery file has to stay.
-    if is_all_saved { client.for_here.push(.ForgetKeptText { buffer }) }
+    asks
+}
+
+/// Programs make such files for a moment, and they may have a secret. See `is_passing`, which can't look at the other computer.
+priv fn is_passing_there(path: str, home: str) -> bool {
+    let is_at_home = !home.is_empty() && path.starts_with("$home/")
+    path.contains("/.git/") || (!is_at_home && ["/tmp/", "/var/tmp/", "/dev/shm/", "/private/", "/var/folders/"].any { folder => path.starts_with(folder) })
+}
+
+/// The text of this revision is in the file now.
+priv fn note_saved(mut client: Client, buffer: u64, revision: u64) {
+    let hash: Option<u64> = .None
+    let for_here: Vec<iv.Request> = []
+    for file in client.files {
+        if file.buffer != buffer { continue }
+        for save in file.saves {
+            if save.revision != revision { continue }
+            hash = .Some(save.hash)
+            if save.past is .Some(past) && !is_passing_there(file.path, client.home) {
+                for_here.push(.KeepPast { path: with_computer(client.address, file.path), text: save.text.clone(), past: past.clone() })
+            }
+        }
+        // If somebody has typed since then, the recovery file has to stay.
+        if hash is .Some(_) && file.revision <= revision { for_here.push(.ForgetKeptText { buffer }) }
+    }
+    for file in mut client.files {
+        if file.buffer != buffer || hash is .None { continue }
+        file.hash = hash
+        file.saves.retain { save => save.revision != revision }
+    }
+    for request in for_here { client.for_here.push(request.clone()) }
 }
 
 /// The connection is gone. Everybody who waits for an answer gets one.

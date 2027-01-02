@@ -3,11 +3,15 @@
 import signal
 
 from session import Session
+from terminals import WINDOWS
 
 
 def test_gives_the_terminal_back(iv, folder):
-    """Also if somebody ends iv from outside."""
-    for end in [lambda session: session.type(":q\r"), lambda session: session.signal(signal.SIGTERM)]:
+    """Also if somebody ends iv from outside. Windows gives a program no chance to do anything then."""
+    ends = [lambda session: session.type(":q\r"), lambda session: session.signal(signal.SIGTERM)]
+    # Windows asks for these two itself, for the time that the terminal is open.
+    others = {"1004", "9001"} if WINDOWS else set()
+    for end in ends[:1] if WINDOWS else ends:
         session = Session(iv, [], folder)
         session.wait_for("NORMAL")
         assert session.screen.is_alternate
@@ -16,7 +20,7 @@ def test_gives_the_terminal_back(iv, folder):
         assert not session.screen.is_alternate
         assert session.screen.is_cursor_visible
         # Nothing is left switched on, such as messages about the mouse, that a shell wouldn't understand.
-        assert session.screen.modes == {"25"}, session.screen.modes
+        assert session.screen.modes - others == {"25"}, session.screen.modes
 
 
 def test_fits_every_size(iv, folder):

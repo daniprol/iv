@@ -42,7 +42,8 @@ row is what we give up. See [what comes later](#later).
 
 - **The other computer:** reading and saving files, the picker and its previews, `:!` and other programs, `:terminal`, language servers, Git
   signs, the file tree, the lists of recent files and projects, and which projects somebody trusts for language servers.
-- **This computer:** everything that only needs the text, such as colours, folds and comparing. Settings, plugins and the theme. The clipboard. Recovery files.
+- **This computer:** everything that only needs the text, such as colours, folds and comparing. Settings, plugins and the theme. The clipboard. Recovery files
+  and undo files, so what you type and undo is only kept here.
 - **Every path belongs to the other computer,** unless it starts with `here:`. `:w here:~/notes.txt` saves a copy on this one. In your
   settings, paths are on this computer, because that is where your settings are.
 

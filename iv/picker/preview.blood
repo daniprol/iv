@@ -8,6 +8,8 @@ pub struct Preview {
     pub first_line: u64 = 0
     /// A page of the help has none, because nobody needs them there.
     pub has_numbers: bool = true
+    /// The language of the lines, as in `:filetype`. With one, iv finds the highlights itself.
+    pub language: str = ""
     /// Their `line` is a place in `lines`.
     pub highlights: Vec<Highlight> = []
     /// Where the letters stand, if this is prose on the desktop.
@@ -26,7 +28,8 @@ pub enum PreviewSource {
     OfChoice
     /// With a line, counted from 0, that one is in the middle and stands out.
     File { path: str, line: Option<u64> }
-    Text { text: str }
+    /// `language` is as in `:filetype`, for the colours.
+    Text { text: str, language: str = "" }
     /// The plugin or the script that has opened the picker is asked when somebody selects the item: `PickerUse.PreviewWanted`.
     Asked
 }
@@ -47,13 +50,13 @@ priv fn show_preview(mut editor: Editor) {
     editor.picker.previewed = .Some(item.clone())
     if file_to_preview(editor, item) is .Some(file) { return preview_file(mut editor, file.path, file.line) }
     match item.preview {
-        .Text { text } => editor.picker.preview = .Some(preview_of_text(text))
+        .Text { text, language } => show_in_colour(mut editor, preview_of_text(text, language))
         // As with a file, the old preview stays until then.
         .Asked => tell_user(mut editor, .PreviewWanted { item })
         .File { .. } => {}
         .OfChoice => match item.choice {
             .OpenProject { path } => editor.picker.preview = .Some(preview_of_project(editor, path))
-            .ShowBuffer { buffer } => editor.picker.preview = preview_of_buffer(editor, buffer, .None)
+            .ShowBuffer { buffer } => show_buffer_in_preview(mut editor, buffer, .None)
             .OpenHelp { target } => editor.picker.preview = preview_of_help(editor, target)
             .Open { .. } | .OpenRecent { .. } | .GoTo { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => {
                 editor.picker.preview = .None
@@ -76,38 +79,44 @@ priv fn file_to_preview(editor: Editor, item: PickerItem) -> Option<FileToPrevie
     }
 }
 
-/// The start of a text, without line numbers.
-pub fn preview_of_text(text: str) -> Preview {
+/// The start of a text, without line numbers. `language` is as in `:filetype`, for the colours.
+pub fn preview_of_text(text: str, language: str = "") -> Preview {
     let lines = text.lines()
     lines.truncate(2 * PREVIEW_LINES)
-    Preview { title: "", lines, has_numbers: false }
+    Preview { title: "", lines, language: language.clone(), has_numbers: false }
 }
 
 /// What is typed but not saved shows too, if the file is open.
 priv fn preview_file(mut editor: Editor, path: str, line: Option<u64>) {
     if editor.buffers.find({ buffer => buffer.path == .Some(path.clone()) && !buffer.loading }) is .Some(open) {
-        editor.picker.preview = preview_of_buffer(editor, open.id, line)
+        show_buffer_in_preview(mut editor, open.id, line)
     } else {
         // Until the reply is here, the old preview stays. An empty one would flicker.
         editor.requests.push(.ReadPreview { path: path.clone(), line })
     }
 }
 
-priv fn preview_of_buffer(editor: Editor, buffer: u64, line: Option<u64>) -> Option<Preview> {
-    let .Some(index) = editor.index_of(buffer) else { return .None }
+priv fn show_buffer_in_preview(mut editor: Editor, buffer: u64, line: Option<u64>) {
+    let .Some(index) = editor.index_of(buffer) else {
+        editor.picker.preview = .None
+        return
+    }
     let text = editor.buffers[index].text
     let count = vim.shown_lines(text)
     let wanted = std.num.min(line ?? 0, count - 1)
     let first_line = std.u64.saturating_sub(wanted, PREVIEW_LINES)
-    .Some(Preview {
+    let preview = Preview {
         title: if editor.buffers[index].path is .Some(path) { editor.shown_path(path) } else { "[no name]" }
         lines: text.lines(first_line, std.num.min(wanted + PREVIEW_LINES, count)), first_line
-        line: line.map { move _line => wanted - first_line }
-    })
+        line: line.map { move _line => wanted - first_line }, language: editor.filetype(buffer) ?? ""
+    }
+    show_in_colour(mut editor, preview, .Some(text.clone()))
 }
 
 /// The reply of the workers. By now, somebody may have selected another item.
-priv fn take_preview(mut editor: Editor, path: str, line: Option<u64>, move lines: Vec<str>, first_line: u64) {
+priv fn take_preview(
+    mut editor: Editor, path: str, line: Option<u64>, move lines: Vec<str>, first_line: u64, move text: Option<edit.Text>,
+) {
     let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else { return }
     if file_to_preview(editor, item) != .Some(FileToPreview { path: path.clone(), line }) { return }
     let place: Option<u64> = if line is .Some(number) && number >= first_line && number - first_line < lines.len() {
@@ -115,7 +124,9 @@ priv fn take_preview(mut editor: Editor, path: str, line: Option<u64>, move line
     } else {
         .None
     }
-    editor.picker.preview = .Some(Preview { title: editor.shown_path(path), lines: move lines, first_line, line: place })
+    let preview = Preview { title: editor.shown_path(path), lines: move lines, first_line, line: place }
+    if text is .Some(all) { preview.language = filetype_of(path, all.line(0)) ?? "" }
+    show_in_colour(mut editor, preview, text)
 }
 
 priv fn scroll_preview(mut editor: Editor, rows: u64, direction: Scrolling) {

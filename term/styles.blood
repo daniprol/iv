@@ -19,7 +19,9 @@ pub fn Styles.of(styles: Styles, tone: iv.Tone) -> terminal.Style {
         .Link => terminal.ATTR_UNDERLINE
         _ => terminal.ATTR_NONE
     }
-    let .Some(theme) = styles.theme else { return terminal.Style { attr, ..plain(own_colour(tone)) } }
+    let .Some(theme) = styles.theme else {
+        return terminal.Style { attr, ..plain(if tone == .Blank { styles.shade(FRAME) ?? GREY } else { own_colour(tone) }) }
+    }
     terminal.Style { attr, ..themed(theme.colour_of(tone), theme.background) }
 }
 
@@ -56,7 +58,7 @@ priv fn own_colour(tone: iv.Tone) -> terminal.Color {
         .Plain | .Parameter | .Property | .Operator | .Punctuation | .Bold | .Italic => .Default
         .Keyword | .Heading => .Ansi { idx: 5 }
         .Text | .Added => .Ansi { idx: 2 }
-        .Comment | .Quote | .Hint | .LineNumber => GREY
+        .Comment | .Quote | .Hint | .LineNumber | .Blank => GREY
         .Number | .Constant | .Label | .Escape | .CurrentLineNumber | .Matched | .Warning => .Ansi { idx: 3 }
         .Type | .Module | .Builtin | .Attribute => .Ansi { idx: 6 }
         .Function | .Link | .Tag | .Control | .Changed => .Ansi { idx: 4 }
@@ -70,7 +72,9 @@ priv const CURSOR_LINE: u64 = 5
 priv const BOX: u64 = 4
 priv const BAR: u64 = 9
 priv const ACTIVE_BAR: u64 = 17
+/// Also the signs for blanks.
 priv const FRAME: u64 = 30
+priv const MARKED_COLUMN: u64 = 9
 /// The letters of a status line in a window that isn't active.
 priv const QUIET_LETTERS: u64 = 60
 /// Letters that are grey elsewhere, in a selection.
@@ -97,7 +101,10 @@ priv fn Styles.is_light(styles: Styles) -> bool { if styles.ground.rgb is .Some(
 /// Without a theme, comments and the like have the terminal's grey, which is hard to read on a selection.
 pub fn Styles.selected_text(styles: Styles, tone: iv.Tone) -> terminal.Style {
     let style = styles.of(tone)
-    if styles.theme is .None && own_colour(tone) == GREY { style.fg = styles.shade(SELECTED_GREY) ?? GREY }
+    match styles.theme {
+        .Some(theme) => style.fg = rgb(theme.selected_colour_of(tone))
+        .None => if own_colour(tone) == GREY { style.fg = styles.shade(SELECTED_GREY) ?? GREY }
+    }
     styles.selected(style)
 }
 
@@ -133,6 +140,19 @@ pub fn Styles.found(styles: Styles, is_current: bool) -> terminal.Style {
     // Among 256 colours, the one that is nearest to such a dark yellow is a grey.
     if styles.depth == .C256 { shade = .Palette { idx: if styles.is_light() { 229 } else { 58 } } }
     terminal.Style { bg: shade, ..plain(.Default) }
+}
+
+/// What was just copied. Letters keep their colours, since it is only for a moment.
+pub fn Styles.copied(styles: Styles, tone: iv.Tone) -> terminal.Style {
+    if styles.theme is .Some(theme) { return terminal.Style { bg: rgb(theme.copied_background()), ..styles.of(tone) } }
+    let found = styles.found(false)
+    // With too few colours for a shade, it looks as if it were still selected.
+    if found.bg == .Default { styles.selected_text(tone) } else { terminal.Style { bg: found.bg, ..styles.of(tone) } }
+}
+
+/// Behind a column that `colorcolumn` marks. Nothing if the terminal has no shade for that.
+pub fn Styles.marked_column(styles: Styles) -> Option<terminal.Color> {
+    if styles.theme is .Some(theme) { .Some(rgb(theme.marked_column())) } else { styles.shade(MARKED_COLUMN) }
 }
 
 /// Between windows.

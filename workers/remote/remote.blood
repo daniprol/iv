@@ -64,7 +64,7 @@ priv fn next_from(mut talk: Talk) -> Option<FromRemote> fails { NotConnected } {
 pub fn work_remotely(
     connections: std.sync.Channel<Connection>, version: str,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys } {
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
     let for_here = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_here)
     let from_here = std.sync.Channel.unbounded<iv.Reply>()
@@ -96,8 +96,8 @@ priv fn look_after_connection(
     move connection: Connection, version: str, to_workers: std.sync.Channel<iv.Request>, for_here: std.sync.Channel<iv.Request>,
     from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
 ) needs { std.sys.Clock, std.sys.Process } {
-    let Connection { child, talk, address, .. } = move connection
-    let client = Client { address, talk }
+    let Connection { child, talk, address, welcome } = move connection
+    let client = Client { address, home: welcome.home.clone(), talk }
     // One while there is a connection or we try to get one, and none in between.
     let running = Vec.new_linear<std.sys.IoChild>()
     running.push_linear(child)
@@ -133,8 +133,9 @@ priv fn take_from_editor(mut client: Client, move request: iv.Request) {
 }
 
 priv fn hand_out(mut client: Client, for_here: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ()) {
-    for request in move std.mem.take(mut client.for_here) { let _ = for_here.try_send(move request) }
+    // The workers here may answer at once, for example with the steps of undo for a text. The editor needs the text first.
     for answer in move std.mem.take(mut client.replies) { reply(move answer, from_workers, wake) }
+    for request in move std.mem.take(mut client.for_here) { let _ = for_here.try_send(move request) }
 }
 
 /// When to try again. The pauses get longer, so that a computer that is gone for the night isn't asked every second.

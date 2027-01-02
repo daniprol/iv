@@ -1,0 +1,45 @@
+/// The commands and keys for editing places in many files.
+namespace iv
+
+priv fn excerpt_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "cedit", short: "ced", takes_count: true, run: edit_places_command
+            description: "Shows the places of the list as one text, each with the lines around it. What you change there is changed in the files, `:w` saves all of them, and `u` takes back a change in all of them. `:cedit 5` shows 5 lines above and below. In the list, `i` does the same."
+        }
+    ]
+}
+
+priv fn edit_places_command(mut editor: Editor, arguments: Arguments) {
+    let typed: Option<u64> = if number_at(arguments.text, 0) is .Some((number, _)) { .Some(number) } else { arguments.count }
+    if typed is .None && !arguments.text.is_empty() { return editor.show_problem("Type how many lines you want to see around each place, such as :cedit 5") }
+    open_excerpts(mut editor, typed ?? LINES_AROUND_PLACE)
+}
+
+/// Answers whether the key was for the joint text, and not for Vim.
+priv fn press_in_excerpts(mut editor: Editor, key: vim.Key) -> bool {
+    if !editor.has_excerpts(editor.windows[editor.active].buffer) || editor.vim.mode != .Normal || !editor.vim.pending.is_empty() { return false }
+    if key.written() != "<CR>" { return false }
+    go_to_file_of_excerpt(mut editor)
+    true
+}
+
+/// `]q` and the like, while the joint text is in the window. Answers false if the place isn't there, because its lines are gone.
+priv fn jump_to_excerpt(mut editor: Editor, place: ListedPlace) -> bool {
+    let id = editor.windows[editor.active].id
+    let cursor = editor.windows[editor.active].selections.head()
+    if !go_to_excerpt(mut editor, place) { return false }
+    editor.vim.add_jump(id, mut editor.buffers[editor.current()], cursor)
+    true
+}
+
+/// Opens the file at the cursor, at the same place. `Ctrl-O` comes back.
+priv fn go_to_file_of_excerpt(mut editor: Editor) {
+    let window = editor.windows[editor.active]
+    let place = editor.place_in_file(window.buffer, window.selections.head()) ?? { return editor.show_problem("There are no lines here. Take the last change back with u.") }
+    let index = editor.index_of(place.buffer) ?? { return }
+    let path = editor.buffers[index].path.clone() ?? { return }
+    let text = editor.buffers[index].text
+    let line = text.line_at(place.position)
+    editor.open_at(path, line, place.position - text.line_start(line))
+}

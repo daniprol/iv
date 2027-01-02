@@ -4,6 +4,7 @@ import os
 import subprocess
 
 from session import Session
+from terminals import WINDOWS
 
 TEXT = "".join(f"line {number}\n" for number in range(1, 21))
 
@@ -132,7 +133,7 @@ def test_works_with_windows_line_ends(iv, folder):
     """And without a newline at the end, and with a name that Git could take for something else."""
     (folder / "iv").mkdir()
     (folder / "iv/init.lua").write_text("iv.opt.fixendofline = false")
-    session, _ = open_committed(iv, folder, "öne\r\ntwo\r\nthree", "ö *.txt")
+    session, _ = open_committed(iv, folder, "öne\r\ntwo\r\nthree", "ö [a].txt" if WINDOWS else "ö *.txt")
     session.type("jxGAend\x1b")
     wait_for_signs(session, " ┇┇")
     session.type(":gitblame\r")

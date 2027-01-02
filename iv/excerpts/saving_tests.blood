@@ -1,0 +1,107 @@
+namespace iv
+
+test ":w saves the files that have changed, and says it once" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_excerpts(mut disk, "a3 b2 c3", 0)
+        type_and_work(mut editor, mut disk, ":w<CR>")
+        assert editor.message.starts_with("Nothing has changed here")
+        type_and_work(mut editor, mut disk, "xGxx")
+        assert editor.has_unsaved_excerpts(editor.windows[editor.active].buffer)
+        type_and_work(mut editor, mut disk, ":w<CR>")
+        assert editor.message == "Saved 2 files." && !editor.has_problem()
+        assert disk.get_cloned("/p/a.txt") == .Some("a1\na2\n3\na4\na5\na6\na7\na8\na9\n") && disk.get_cloned("/p/b.txt") == .Some("b1\nb2\nb3\n")
+        assert disk.get_cloned("/p/c.txt") == .Some("c1\nc2\n\n")
+        type_and_work(mut editor, mut disk, ":w copy.txt<CR>")
+        assert editor.message.starts_with("This text has parts of several files")
+    }
+}
+
+test "if a file can't be saved, the others are, and the message says which one" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        disk.insert("/p/locked.txt", "one\ntwo\n")
+        let editor = Editor.new("")
+        editor.folder = "/p"
+        editor.show_places("grep x", [ListedPlace { path: "a.txt" }, ListedPlace { path: "locked.txt" }, ListedPlace { path: "b.txt" }])
+        type_and_work(mut editor, mut disk, "i:%s/^/x/<CR>:wq<CR>")
+        assert editor.message == "Saved 2 files. But: Can't save locked.txt: you may not change it."
+        // `:wq` has closed the joint text, and the file that isn't saved is still open.
+        assert editor.excerpts.buffer is .None && file_lines(editor, disk, "/p/locked.txt") == "xone xtwo "
+        assert editor.buffers.filter({ buffer => buffer.is_changed() }).len() == 1
+    }
+}
+
+test ":q goes back to the text before, but only if nothing would get lost" {
+    provide { Plugins.Last } {
+        for (keys, title, is_open, a) in [
+            (":q<CR>", "start.txt", false, "a1 a2 a3 a4 a5 a6 a7 a8 a9 "),
+            ("x:q<CR>", "", true, "a1 a2 3 a4 a5 a6 a7 a8 a9 "),
+            ("x:q!<CR>", "start.txt", false, "a1 a2 a3 a4 a5 a6 a7 a8 a9 "),
+            ("x:w<CR>x:q!<CR>", "start.txt", false, "a1 a2 3 a4 a5 a6 a7 a8 a9 "),
+            ("x:wq<CR>", "start.txt", false, "a1 a2 3 a4 a5 a6 a7 a8 a9 "),
+            ("xZZ", "start.txt", false, "a1 a2 3 a4 a5 a6 a7 a8 a9 "),
+            ("x:bd<CR>", "", true, "a1 a2 3 a4 a5 a6 a7 a8 a9 "),
+            ("xZQ", "start.txt", false, "a1 a2 a3 a4 a5 a6 a7 a8 a9 "),
+            // The file is in a window, so nothing is lost.
+            ("x:split a.txt<CR><C-w>p:q<CR>", "start.txt", false, "a1 a2 3 a4 a5 a6 a7 a8 a9 ")
+        ] {
+            let disk = files_to_edit()
+            disk.insert("/p/start.txt", "start\n")
+            let editor = Editor.new("")
+            editor.folder = "/p"
+            editor.resize(80, 24)
+            type_and_work(mut editor, mut disk, ":e start.txt<CR>")
+            editor.show_places("grep x", places_from("a3 b2"))
+            type_and_work(mut editor, mut disk, ":cedit 0<CR>$keys")
+            assert editor.quitting == .No && (editor.excerpts.buffer is .Some(_)) == is_open
+            if !is_open { assert editor.file_title(editor.windows[editor.active].buffer) == title }
+            assert file_lines(editor, disk, "/p/a.txt") == a
+            // Files that nobody has changed or looked at don't stay open.
+            if !is_open { assert !editor.buffers.any { buffer => buffer.path == .Some("/p/b.txt") } }
+        }
+    }
+}
+
+test ":q! keeps what was typed before the joint text was opened" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = Editor.new("")
+        editor.folder = "/p"
+        type_and_work(mut editor, mut disk, ":e a.txt<CR>ix<Esc>:enew<CR>")
+        editor.show_places("grep x", places_from("a3 b2"))
+        type_and_work(mut editor, mut disk, "ix<Esc>:q!<CR>")
+        assert file_lines(editor, disk, "/p/a.txt") == "xa1 a2 a3 a4 a5 a6 a7 a8 a9 "
+    }
+}
+
+priv fn unseen(editor: Editor) -> u64 { editor.buffers.filter({ buffer => buffer.unseen }).len() }
+
+test "plugins only hear of files that somebody sees, and of those that change" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_excerpts(mut disk, "a3 b2 c3", 0)
+        assert unseen(editor) == 3
+        type_and_work(mut editor, mut disk, "x")
+        assert unseen(editor) == 2
+        // A window shows the last two lines.
+        editor.want_colours(editor.active, 2, 8)
+        assert unseen(editor) == 0
+        assert !editor.recent_files.contains("/p/b.txt")
+    }
+}
+
+test "Enter goes to the file, Ctrl-O comes back, and ]q goes from place to place" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_excerpts(mut disk, "a3 a8 b2", 1)
+        for (keys, place) in [
+            ("", "list 1:0"), ("]q", "list 4:0"), ("]q", "list 7:0"), ("[q", "list 4:0"), ("jl<CR>", "a.txt 8:1"), ("<C-o>", "list 5:1"), (":cfirst<CR>", "list 1:0"),
+            (":cdo s/$/x/<CR>", "list 7:0"), ("ggdG", "list 0:0"), ("<CR>", "list 0:0"), ("u", "list 0:0")
+        ] {
+            type_and_work(mut editor, mut disk, keys)
+            assert where_now(editor) == place
+        }
+        assert joint_lines(editor) == "a2 a3x a4 a7 a8x a9 b1 b2x b3"
+    }
+}

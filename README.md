@@ -19,6 +19,12 @@ This line installs iv on macOS and Linux, after asking. It is an early preview, 
 curl -fsSL https://github.com/daniprol/iv/releases/latest/download/install.sh | sh
 ```
 
+And this one on Windows 11, in PowerShell:
+
+```powershell
+irm https://github.com/daniprol/iv/releases/latest/download/install.ps1 | iex
+```
+
 `iv update` gets the newest version, and `iv uninstall` deletes it. [More about installing](docs/help/guides/install.md).
 
 ## Try it
@@ -31,6 +37,8 @@ tools/install_blood.sh
 ```
 
 The first command installs Blood, in the version that iv needs, in the folder `~/.blood`.
+
+On Windows, install "Desktop development with C++" of Visual Studio and LLVM first, and then run `tools\install_blood.ps1` instead.
 
 For a window of its own, build the second program, and put `iv-window` in a folder of your `PATH`. Then `iv --window` works too.
 

@@ -1,0 +1,206 @@
+/// Opens the places of the list as one text. Their files can take a while, so the text grows from the top to the bottom as they come.
+namespace iv
+
+/// What we look for in a file that may still be loading. Lines count from 0.
+priv struct PlacesInFile { buffer: u64, was_closed: bool, places: Vec<WantedLine> }
+
+@derive(Copy)
+priv struct WantedLine { line: u64, column: u64 }
+
+/// So many are more than anybody reads, and iv stays fast with them.
+priv const MOST_FILES: u64 = 1000
+priv const MOST_PLACES: u64 = 10_000
+
+/// Shows the list of places in the window where somebody was, with so many lines around each. If it's open already, nothing of what somebody
+/// has done gets lost.
+priv fn open_excerpts(mut editor: Editor, lines_around: u64) {
+    let places = places_now(editor)
+    if places.is_empty() { return editor.show_problem("There is no list of places yet. :grep makes one, and so does Ctrl-Q in the picker.") }
+    let current: u64 = if place_list(editor) is .Some(list) { list.current ?? 0 } else { 0 }
+    if editor.vim.mode != .Normal { editor.vim.leave_mode() }
+    if editor.has_excerpts(editor.windows[editor.active].buffer) { end_joint_step(mut editor) }
+    // The list itself has nothing to say any more.
+    leave_bottom(mut editor)
+    close_places(mut editor)
+    let old = std.mem.take(mut editor.excerpts)
+    let wanted = places[std.num.min(current, places.len() - 1)].clone()
+    // `]q` goes on from there.
+    if !editor.places.all.is_empty() { editor.places.all[editor.places.shown].current = .Some(current) }
+    let (waiting, left_out) = files_of_places(mut editor, places)
+    let buffer = new_empty_buffer(mut editor)
+    let title: str = if place_list(editor) is .Some(list) { list.title.clone() } else { "Places" }
+    editor.excerpts = Excerpts { buffer: .Some(buffer), waiting, wanted: .Some(wanted), lines_around, left_out, title }
+    show_buffer(mut editor, buffer)
+    keep_from_before(mut editor, old)
+    add_arrived_files(mut editor)
+    tell_excerpts(mut editor)
+}
+
+/// The files of the places, each once, in the order of the list. Opens those that aren't open yet. Also answers how many places were too many.
+priv fn files_of_places(mut editor: Editor, places: Vec<ListedPlace>) -> (Vec<PlacesInFile>, u64) {
+    let files: Vec<PlacesInFile> = []
+    let known: Map<str, u64> = Map.new()
+    let taken: u64 = 0
+    for place in places {
+        if taken == MOST_PLACES { break }
+        let f = known.get_cloned(place.path) ?? {
+            if files.len() == MOST_FILES { continue }
+            known.insert(place.path.clone(), files.len())
+            let open = editor.buffers.find_index { buffer => buffer.path == .Some(place.path.clone()) }
+            let buffer: u64 = if open is .Some(index) { editor.buffers[index].id } else { open_unseen(mut editor, place.path) }
+            files.push(PlacesInFile { buffer, was_closed: open is .None, places: [] })
+            files.len() - 1
+        }
+        files[f].places.push(WantedLine { line: place.line ?? 0, column: place.column })
+        taken += 1
+    }
+    (files, places.len() - taken)
+}
+
+/// Opens a file for this alone. Plugins and language servers don't hear of it until somebody sees or changes it.
+priv fn open_unseen(mut editor: Editor, path: str) -> u64 {
+    let buffer = open_hidden(mut editor, path)
+    if editor.index_of(buffer) is .Some(index) { editor.buffers[index].unseen = true }
+    buffer
+}
+
+/// Somebody opens the same places in another way, or other ones. Undo goes on if all files are still here.
+priv fn keep_from_before(mut editor: Editor, move old: Excerpts) {
+    for file in mut editor.excerpts.waiting {
+        if old.files.find({ known => known.buffer == file.buffer }) is .Some(known) { file.was_closed = known.before.was_closed }
+    }
+    let has_all = old.files.all { known => editor.excerpts.waiting.any { file => file.buffer == known.buffer } }
+    if has_all {
+        editor.excerpts.before = old.files.map { file => (file.buffer, file.before) }
+        editor.excerpts.done = old.done
+        editor.excerpts.undone = old.undone
+    }
+    let gone = old.files.filter { known => !editor.excerpts.waiting.any { file => file.buffer == known.buffer } }
+    close_files_of_list(mut editor, gone)
+    if old.buffer is .Some(buffer) { close_old_joint_text(mut editor, buffer) }
+}
+
+/// The text before this one. Another window may still show it.
+priv fn close_old_joint_text(mut editor: Editor, buffer: u64) {
+    let new = editor.excerpts.buffer ?? { return }
+    for window in mut editor.windows {
+        if window.buffer == buffer { window = Window { columns: window.columns, rows: window.rows, ..Window.new(window.id, new) } }
+        if window.previous_buffer == .Some(buffer) { window.previous_buffer = .None }
+    }
+    close_buffer(mut editor, buffer)
+}
+
+/// Adds the files whose text is there, up to the first one that is still loading. So nothing that somebody reads moves down.
+priv fn add_arrived_files(mut editor: Editor) {
+    if editor.excerpts.waiting.is_empty() { return }
+    // A change that is on its way would stand at another place afterwards.
+    follow_files_of_excerpts(mut editor)
+    let waiting = std.mem.take(mut editor.excerpts.waiting)
+    let arrived: u64 = 0
+    for file in waiting {
+        if editor.index_of(file.buffer) is .Some(index) {
+            if editor.buffers[index].loading { break }
+            add_file(mut editor, file, index)
+        }
+        arrived += 1
+    }
+    waiting.drop_front(arrived)
+    editor.excerpts.waiting = waiting
+    count_excerpts(mut editor.excerpts)
+    note_agreement(mut editor)
+    go_to_wanted_excerpt(mut editor)
+}
+
+priv fn add_file(mut editor: Editor, arrived: PlacesInFile, index: u64) {
+    let buffer = editor.buffers[index]
+    // There is no such file, or it can't be read. If somebody has emptied it, undo still has to find it here.
+    let is_missing = buffer.path is .None || buffer.text.len() == 0 && buffer.last_step() == 0
+    if is_missing || editor.image_of(buffer.id) is .Some(_) {
+        editor.excerpts.missing += 1
+        return
+    }
+    let text = buffer.text.clone()
+    let places = arrived.places.map { place => position_of(text, place.line, place.column) }
+    places.sort()
+    let before = FileBefore { was_closed: arrived.was_closed, step: buffer.step(), saved_revision: buffer.saved_revision }
+    if editor.excerpts.before.find({ known => known.0 == arrived.buffer }) is .Some(known) { before = known.1 }
+    let file = ExcerptFile { buffer: arrived.buffer, revision: buffer.revision, step: buffer.step(), newest_step: buffer.last_step(), before, places }
+    let added = ""
+    for (start, end) in ranges_around(text, file.places, editor.excerpts.lines_around) {
+        let excerpt = Excerpt { number: editor.excerpts.next_number, start, end }
+        editor.excerpts.next_number += 1
+        measure_excerpt(mut excerpt, text)
+        added.push(text_of_excerpt(excerpt, text))
+        file.excerpts.push(excerpt)
+    }
+    remember_excerpts(mut file, buffer)
+    editor.excerpts.files.push(file)
+    append_to_joint_text(mut editor, added)
+}
+
+/// The whole lines around these positions, which are sorted. What touches becomes one, and so does what has a single line between it: `⋯` would
+/// take as much room as that line.
+priv fn ranges_around(text: edit.Text, positions: Vec<u64>, lines_around: u64) -> Vec<(u64, u64)> {
+    if text.len() == 0 { return [] }
+    let ranges: Vec<(u64, u64)> = []
+    let last_line = vim.shown_lines(text) - 1
+    for position in positions {
+        let line = text.line_at(position)
+        let first = std.u64.saturating_sub(line, lines_around)
+        let last = std.num.min(std.u64.saturating_add(line, lines_around), last_line)
+        let i = ranges.len()
+        if i > 0 && first <= ranges[i - 1].1 + 2 { ranges[i - 1].1 = last } else { ranges.push((first, last)) }
+    }
+    ranges.map { range => (text.line_start(range.0), after_line(text, range.1)) }
+}
+
+/// No cursor is at the end of the text, except in an empty one.
+priv fn append_to_joint_text(mut editor: Editor, added: str) {
+    let index = joint_index(editor) ?? { return }
+    let end = editor.buffers[index].text.len()
+    change_joint_text(mut editor, edit.Edit.insert(end, added))
+    if end > 0 { return }
+    for window in mut editor.windows { if window.buffer == editor.buffers[index].id { window.selections = edit.Selections.one(0) } }
+}
+
+/// Goes to the place of the list where somebody was, as soon as it is there.
+priv fn go_to_wanted_excerpt(mut editor: Editor) {
+    let place = editor.excerpts.wanted.clone() ?? { return }
+    if go_to_excerpt(mut editor, place) || editor.excerpts.waiting.is_empty() { editor.excerpts.wanted = .None }
+}
+
+/// Goes to a place in the joint text, which is in the active window. Answers false if it isn't there.
+priv fn go_to_excerpt(mut editor: Editor, place: ListedPlace) -> bool {
+    for file in editor.excerpts.files {
+        let index = editor.index_of(file.buffer) ?? { continue }
+        if editor.buffers[index].path != .Some(place.path.clone()) { continue }
+        let position = position_of(editor.buffers[index].text, place.line ?? 0, place.column)
+        let found = place_in_joint_text(editor, FilePlace { buffer: file.buffer, position }) ?? { return false }
+        put_cursor(mut editor, found)
+        return true
+    }
+    false
+}
+
+priv fn put_cursor(mut editor: Editor, position: u64) {
+    let text = editor.buffers[editor.current()].text
+    let window = editor.active
+    editor.windows[window].selections = edit.Selections.one(0)
+    editor.windows[window].move_cursor(text, position, .Normal)
+}
+
+/// Keys wait until the place is there, as they do for a file that is loading.
+priv fn waits_for_excerpts(editor: Editor) -> bool {
+    editor.excerpts.wanted is .Some(_) && editor.has_excerpts(editor.windows[editor.active].buffer)
+}
+
+priv fn tell_excerpts(mut editor: Editor) {
+    if editor.excerpts.left_out > 0 {
+        return editor.show_problem("These are the first $MOST_PLACES places, in $MOST_FILES files at most. ${editor.excerpts.left_out} more are only in the list.")
+    }
+    if editor.excerpts.missing > 0 {
+        let files = if editor.excerpts.missing == 1 { "One file of the list is" } else { "${editor.excerpts.missing} files of the list are" }
+        return editor.show_problem("$files missing here. Nobody can edit a file that is gone, or that has no text.")
+    }
+    editor.message = "Changes here go to the files. :w saves them all, and Enter goes to one."
+}

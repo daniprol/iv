@@ -14,6 +14,7 @@ priv fn yank_command(mut state: State, mut buffer: edit.Buffer, typed: TypedComm
     let (register, lines) = register_and_count(typed, buffer)?
     let area = area_of_lines(buffer.text, lines)
     store_copied(mut state.registers, register, content_of(buffer.text, area, state.options.tabstop))
+    remember_copied(mut state, buffer.text, area)
     mark_range(mut buffer, area.start, area.end, false)
     .Done
 }
@@ -139,19 +140,25 @@ priv fn delete_marks_command(mut state: State, mut buffer: edit.Buffer, typed: T
     .Done
 }
 
+/// For commands that go to a change by its number or its time.
+priv fn needs_own_steps(state: State) fails { CommandProblem } {
+    if state.undo_is_elsewhere { fail CommandProblem { message: "Changes of several files have no numbers. Take them back one by one with u." } }
+}
+
 priv fn undo_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
     stop_before_undo(mut state, buffer)
-    if typed.text.trim().is_empty() && typed.given == 0 { return go_over_steps(mut state, mut buffer, 1) { mut buffer => buffer.undo() } }
+    if typed.text.trim().is_empty() && typed.given == 0 { return go_over_steps(mut state, mut buffer, 1, .Back) { mut buffer => buffer.undo() } }
+    needs_own_steps(state)?
     let step = if typed.given > 0 { typed.lines.last } else { read_count(typed.text)? }
     if step > buffer.last_step() { fail CommandProblem { message: "There are only ${buffer.last_step()} changes." } }
     // It is there already, and that is no mistake.
     if step == buffer.step() { return .Done }
-    go_over_steps(mut state, mut buffer, 1) { mut buffer => buffer.go_to_step(step) }
+    go_over_steps(mut state, mut buffer, 1, .Back) { mut buffer => buffer.go_to_step(step) }
 }
 
 priv fn redo_command(mut state: State, mut buffer: edit.Buffer) -> Outcome {
     stop_before_undo(mut state, buffer)
-    go_over_steps(mut state, mut buffer, 1) { mut buffer => buffer.redo() }
+    go_over_steps(mut state, mut buffer, 1, .On) { mut buffer => buffer.redo() }
 }
 
 /// A key such as Cmd-Z can come while something is selected, or in the middle of `2d`. Nothing of that makes sense in another text.

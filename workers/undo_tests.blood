@@ -1,0 +1,138 @@
+namespace workers
+
+priv fn undo_places() -> Folders { Folders { undo: .Some("/state/iv/undo"), temporary: ["/tmp"], home: "/home/ada" } }
+
+/// What one iv answers to these requests, until it ends.
+priv fn one_iv(move requests: Vec<iv.Request>) -> Vec<iv.Reply> needs { std.sys.Fs, std.sys.Clock } {
+    let to_workers = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(to_workers)
+    let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(from_workers)
+    submit(mut requests, to_workers)
+    std.sync.Channel.close(to_workers)
+    look_after_files(to_workers, from_workers, undo_places(), { => })
+    let replies: Vec<iv.Reply> = []
+    while next_reply(from_workers) is .Some(answer) { replies.push(answer) }
+    replies
+}
+
+/// A buffer in which somebody has typed `one`, and then `new` in front of it.
+priv fn typed_text() -> edit.Buffer {
+    let buffer = edit.Buffer.new(1, "")
+    let selections = edit.Selections.one(0)
+    for added in ["one\n", "né \"w\"\n"] {
+        buffer.apply(edit.Edit.insert(0, added), mut selections)
+        buffer.end_step()
+    }
+    buffer
+}
+
+priv fn save_request(buffer: edit.Buffer, path: str, format: edit.FileFormat) -> iv.Request {
+    .WriteFile {
+        buffer: buffer.id, revision: 2, path: path.clone(), text: buffer.text.clone(), format, replace: .Anything, past: buffer.past()
+    }
+}
+
+/// The steps that come back when somebody opens this file.
+priv fn past_of(path: str) -> Option<edit.Past> needs { std.sys.Fs, std.sys.Clock } {
+    for answer in one_iv([.ReadFile { buffer: 7, path: path.clone() }]) {
+        if answer is .PastFound { buffer: 7, past } { return past.clone() }
+    }
+    .None
+}
+
+test "the steps come back with the text, after it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("/home/ada")?
+        let buffer = typed_text()
+        let replies = one_iv([save_request(buffer, "/home/ada/a.txt", edit.FileFormat {}), .ReadFile { buffer: 2, path: "/home/ada/a.txt" }])
+        assert replies.len() == 3
+        assert replies[0] is .FileWritten { .. } && replies[1] is .FileRead { .. } && replies[2] is .PastFound { buffer: 2, .. }
+        assert past_of("/home/ada/a.txt") == buffer.past()
+        // Loading the same buffer again keeps the steps that it has.
+        let again: iv.Request = .ReadFile { buffer: 3, path: "/home/ada/a.txt" }
+        assert one_iv([.ReadFile { buffer: 3, path: "/home/ada/a.txt" }, move again]).len() == 3
+    }
+}
+
+test "after another program has changed the file there are no steps, until the old text is back" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let buffer = typed_text()
+        let _ = one_iv([save_request(buffer, "/a.txt", edit.FileFormat {})])
+        // As long as before.
+        std.sys.write_text("/a.txt", "né \"w\"\ntwo\n")?
+        assert past_of("/a.txt") is .None
+        std.sys.write_text("/a.txt", buffer.text.to_str())?
+        assert past_of("/a.txt") is .Some(_)
+        // The same text in another file isn't the same file.
+        std.sys.write_text("/b.txt", buffer.text.to_str())?
+        assert past_of("/b.txt") is .None
+    }
+}
+
+test "files in other encodings have steps too, but only if their text is the same again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let buffer = typed_text()
+        let windows = edit.FileFormat { encoding: .Utf16Little, byte_order_mark: true, line_ends: .Windows }
+        let _ = one_iv([save_request(buffer, "/a.txt", windows)])
+        assert past_of("/a.txt") == buffer.past()
+        // Somebody pastes two lines of Windows, and iv takes them for the line ends of the file the next time.
+        let strange = edit.Buffer.new(1, "")
+        let selections = edit.Selections.one(0)
+        strange.apply(edit.Edit.insert(0, "a\r\nb\r\n"), mut selections)
+        let _ = one_iv([save_request(strange, "/b.txt", edit.FileFormat {})])
+        assert past_of("/b.txt") is .None
+    }
+}
+
+test "a damaged undo file is as good as none" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let _ = one_iv([save_request(typed_text(), "/a.txt", edit.FileFormat {})])
+        let file = undo_file("/state/iv/undo", "/a.txt")
+        let whole = std.sys.Fs.read_text(file)?
+        let lines = whole.split("\n")
+        for damaged in ["", "x", whole[0..whole.len() - 9].clone(), whole.replace("one", "two"), "${lines[0]}\n${checked_line("{}")}", "${checked_line("[]")}${lines[1]}"] {
+            std.sys.write_text(file, damaged)?
+            assert past_of("/a.txt") is .None
+        }
+        std.sys.write_text(file, whole)?
+        assert past_of("/a.txt") is .Some(_)
+    }
+}
+
+test "files that programs make for a moment get no undo file" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let files = new_undo_files(undo_places())
+        assert is_passing(files, "/tmp/secret.txt") && is_passing(files, "/p/.git/COMMIT_EDITMSG")
+        assert !is_passing(files, "/tmpfiles/a") && !is_passing(files, "/home/ada/a.txt")
+        files.home = "/tmp/ada"
+        assert !is_passing(files, "/tmp/ada/a.txt") && is_passing(files, "/tmp/b.txt")
+        std.sys.Fs.make_dir_all("/tmp")?
+        let _ = one_iv([save_request(typed_text(), "/tmp/a.txt", edit.FileFormat {})])
+        assert !std.sys.Fs.exists("/state")?
+        let _ = one_iv([save_request(typed_text(), "/a.txt", edit.FileFormat {})])
+    }
+}
+
+test "if undo files can't be written, the user hears of it once, and the file is saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.write_text("/state", "no folder")?
+        let save = save_request(typed_text(), "/a.txt", edit.FileFormat {})
+        let replies = one_iv([move save, save_request(typed_text(), "/a.txt", edit.FileFormat {})])
+        assert replies.len() == 3 && replies[0] is .FileWritten { .. } && replies[2] is .FileWritten { .. }
+        let assert .UndoFailed { problem } = replies[1]
+        assert problem.starts_with("Undo ends when you close this file, because iv can't write to /state/iv/undo: ")
+    }
+}
+
+test "undo files that nobody has needed for a long time go away" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let _ = one_iv([save_request(typed_text(), "/a.txt", edit.FileFormat {})])
+        let written = std.sys.Fs.stat(undo_file("/state/iv/undo", "/a.txt"))?.modified
+        let day: i64 = 24 * 3600
+        delete_old("/state/iv/undo", std.time.add(written, std.time.seconds(MOST_DAYS * day))?)?
+        assert past_of("/a.txt") is .Some(_)
+        delete_old("/state/iv/undo", std.time.add(written, std.time.seconds(MOST_DAYS * day + 1))?)?
+        assert std.sys.Fs.list("/state/iv/undo")?.is_empty()
+    }
+}

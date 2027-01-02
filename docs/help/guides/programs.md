@@ -46,7 +46,11 @@ A `%` that stands alone is the whole name of the file: `:!python %`.
 | `:r notes.txt` | Puts a file below this line |
 | `:2,4w part.txt` | Saves only the lines 2 to 4, in another file |
 
-Programs that want to talk to you, such as `:!vim`, don't work here. Press `Ctrl-Z` to go back to your shell, and type `fg` there to come back.
+Programs that want to talk to you, such as `:!vim`, don't work here. [`:terminal vim`](terminal.md) does.
+
+## On Windows
+
+`sh` runs your line if it is in your `PATH`. Git for Windows can put it there. Otherwise `cmd` does, which knows `dir`, `sort` and `|` too.
 
 To go through what a compiler finds, one by one, use [`:make`](places.md).
 

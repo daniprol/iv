@@ -1,8 +1,8 @@
 /// What the system tells iv: somebody has chosen something in the menu, or wants to open a file.
 namespace desktop
 
-/// The functions of mac/desktop.m. Ask `std.os.target_os() == 1` in the same function that calls one: then Blood leaves the call
-/// out on other systems, which don't have these functions.
+/// The functions of mac/desktop.m and windows/desktop.c. Each belongs to one system. Ask `std.os.target()` in the same function that
+/// calls one: then Blood leaves the call out on other systems, which don't have these functions.
 pub extern service System {
     @target(os: "macos")
     priv fn start() = "iv_desktop_start";
@@ -24,9 +24,20 @@ pub extern service System {
     priv fn show_menus(window_title: [u8], help_title: [u8]) = "iv_desktop_show_menus";
     @target(os: "macos")
     priv fn process_id() -> i32 = "getpid";
+    @target(os: "windows")
+    priv fn start_on_windows() = "iv_desktop_start";
+    @target(os: "windows")
+    priv fn next_event_on_windows(mut event: RawEvent) -> u32 = "iv_desktop_next_event";
+    @target(os: "windows")
+    priv fn path_on_windows(mut path: [u8]) = "iv_desktop_path";
+    @target(os: "windows")
+    priv fn notify_on_windows(number: u32, title: [u8], text: [u8]) = "iv_desktop_notify";
+    /// 0 if nobody has clicked.
+    @target(os: "windows")
+    priv fn clicked_on_windows() -> u32 = "iv_desktop_clicked";
 }
 
-/// The same as `Event` in mac/desktop.m.
+/// The same as `Event` in mac/desktop.m and windows/desktop.c.
 @repr(C) @derive(Copy)
 priv struct RawEvent { kind: u32, item: u32, x: f64, y: f64, path_length: u64 }
 
@@ -43,13 +54,23 @@ pub enum Event {
 }
 
 /// Call this once, when the window is open and before you wait for its events. Without it, no events come.
-pub fn start() needs { System } { if std.os.target_os() == 1 { System.start() } }
+pub fn start() needs { System } {
+    match std.os.target() {
+        .MacOs => System.start()
+        .Windows => System.start_on_windows()
+        _ => {}
+    }
+}
 
 /// What has happened next, if something has. This never waits.
 pub fn next_event() -> Option<Event> needs { System } {
-    if std.os.target_os() != 1 { return .None }
     let event = RawEvent { kind: 0, item: 0, x: 0.0, y: 0.0, path_length: 0 }
-    match System.next_event(mut event) {
+    let kind = match std.os.target() {
+        .MacOs => System.next_event(mut event)
+        .Windows => System.next_event_on_windows(mut event)
+        _ => 0
+    }
+    match kind {
         MENU_ITEM => .Some(.MenuItem { number: event.item.to_u64() })
         FILE_OPENED => .Some(.FileOpened {
             path: path_of(event), place: if event.x < 0.0 { .None } else { .Some((event.x, event.y)) }
@@ -61,7 +82,11 @@ pub fn next_event() -> Option<Event> needs { System } {
 priv fn path_of(event: RawEvent) -> str needs { System } {
     let path = std.bytes.Bytes.zeroed(event.path_length)
     let bytes: [u8] = path.slice_mut(0, event.path_length)
-    if std.os.target_os() == 1 { System.path(mut bytes) }
+    match std.os.target() {
+        .MacOs => System.path(mut bytes)
+        .Windows => System.path_on_windows(mut bytes)
+        _ => {}
+    }
     std.text.from_utf8_lossy(path)
 }
 

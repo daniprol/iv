@@ -159,9 +159,8 @@ def test_lists_commits_with_a_picker_of_a_plugin(iv, folder):
     session.wait_for("+Plant a tree")
     session.wait_for("Check out")
     session.type("\x0f")
-    # Git is still busy when the picker is gone, and iv stops it if we leave now.
-    last_title = [*git, "log", "-1", "--format=%s"]
-    session.wait_until(lambda _: subprocess.run(last_title, check=True, capture_output=True, text=True).stdout == "Plant a tree\n", "the older commit")
+    # Git is another program, and takes as long as it wants.
+    session.wait_until(lambda _: (folder / "garden.txt").read_text() == "Plant a tree", "the old commit")
     session.type(":q!\r")
     assert session.exit_code() == 0
 

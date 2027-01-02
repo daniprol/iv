@@ -120,28 +120,42 @@ pub struct Completion {
 @derive(Eq, Show, bind.Pack)
 pub struct Parameters { pub text: str, pub start: u64, pub end: u64 }
 
-/// A question that waits for its answer. `position` is where the cursor was.
+/// A question that waits for its answer. `buffer` and `position` are where the cursor was. In the joint text, the question is about
+/// the file at that place.
 priv struct AskedServer { question: u64, buffer: u64, position: u64, what: Question }
 
-/// Asks the servers of the active buffer. Answers false if it has none.
+/// Asks the servers of the file at the cursor. Answers false if it has none.
 pub fn Editor.ask_servers(mut editor: Editor, what: Question) -> bool { ask_question(mut editor, what) is .Some(_) }
 
 /// The same, but answers the number of the question, for those who only want the answer to the last one.
 priv fn ask_question(mut editor: Editor, what: Question) -> Option<u64> {
-    let index = editor.current()
-    let buffer = editor.buffers[index].id
+    let window = editor.windows[editor.active]
+    let (shown, cursor) = (window.buffer, window.selections.head())
+    let buffer = place_at_cursor(editor).buffer
+    if buffer != shown {
+        // What servers offer while somebody types would be for other positions.
+        if !what.is_wanted() { return .None }
+        // No server knows a file that only a search has opened.
+        see_file(mut editor, buffer)
+        follow_new_texts(mut editor)
+    }
     if !editor.has_server(buffer) { return .None }
     // The server has to know the text that the positions are for.
     send_edits(mut editor)
-    .Some(ask_about(mut editor, buffer, editor.windows[editor.active].selections.head(), what))
+    .Some(ask_from(mut editor, move AskedServer { question: 0, buffer: shown, position: cursor, what: what.clone() }, buffer))
 }
 
 /// Asks about any buffer. Answers the number of the question.
 priv fn ask_about(mut editor: Editor, buffer: u64, position: u64, what: Question) -> u64 {
+    ask_from(mut editor, move AskedServer { question: 0, buffer, position, what: what.clone() }, buffer)
+}
+
+/// Gives the question a number, and sends it to the servers of `buffer`.
+priv fn ask_from(mut editor: Editor, move asked: AskedServer, buffer: u64) -> u64 {
     let question = editor.language.next_question
     editor.language.next_question += 1
-    editor.language.asked.push(AskedServer { question, buffer, position, what: what.clone() })
-    editor.requests.push(.AskServers { question, buffer, what: what.clone() })
+    editor.requests.push(.AskServers { question, buffer, what: asked.what.clone() })
+    editor.language.asked.push(AskedServer { question, ..asked })
     question
 }
 
@@ -153,7 +167,8 @@ priv fn ask_or_explain(mut editor: Editor, what: Question) {
 /// Says what to do so that there is a server for this text.
 priv fn why_no_server(editor: Editor) -> str {
     if editor.is_headless { return "iv doesn't start language servers without a screen." }
-    let buffer = editor.buffers[editor.current()].id
+    let buffer = place_at_cursor(editor).buffer
+    if editor.has_server(buffer) { return "This only works in a window of the file itself. In Normal mode, Enter goes there." }
     let .Some(language) = editor.filetype(buffer) else { return "This text has no language. Set one as in :filetype yaml" }
     "iv has no language server for $language. :help language servers says how to add one."
 }
