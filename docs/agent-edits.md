@@ -122,7 +122,6 @@ After step 1 we should use it for some weeks. If everybody is happy with agents 
 ## Limits
 
 - A deleted file, one with a conflict and one that isn't text have only a name. Nobody can stage or restore them there.
-- There is no review of what is staged. `:gitunstage` takes a whole file out of the index again, and not one change.
 - New files of other programs aren't noticed by themselves. Typing `:gitreview` again finds them.
 - At most 1,000 files, as in every joint text. A new file of 10,000 lines is there as a whole.
 - A screen reader doesn't say the old lines.

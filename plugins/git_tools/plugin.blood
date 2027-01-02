@@ -8,7 +8,9 @@ pub layer Plugin: iv.Plugins needs { iv.Plugins } {
     // What a layer remembers has to be in a mutex. There is only one thread here, so nobody ever waits for it.
     let state: std.sync.Mutex<State> = std.sync.Mutex.new(State {})
 
-    fn on_key(mut editor: iv.Editor, key: vim.Key) -> bool { iv.Plugins.on_key(mut editor, key) }
+    fn on_key(mut editor: iv.Editor, key: vim.Key) -> bool {
+        state.with({ mut state => press_in_review(mut state, mut editor, key) }) || iv.Plugins.on_key(mut editor, key)
+    }
 
     fn on_event(mut editor: iv.Editor, event: iv.Event) -> () {
         state.with { mut state => hear(mut state, mut editor, event) }
@@ -61,6 +63,9 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
         .JobEnded { job, result } => {
             continue_looking_up(mut state, mut editor, job, result)
             finish_action(mut state, mut editor, job, result)
+            continue_unstaging(mut state, mut editor, job, result)
+            end_points(mut state.points, mut editor, job, result)
+            end_history(mut state.history, mut editor, job, result)
             take_project(mut state.project, mut editor, job, result)
             continue_review(mut state.review, mut editor, job, result)
             continue_status(mut state.status, mut editor, job, result)
@@ -72,13 +77,25 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             take_note_file(mut state.notes, mut editor, job, result)
             let has_ended = continue_step(mut state.step, mut editor, job, result) || was_busy && state.commit.job is .None
             if has_ended { look_everywhere(mut state, mut editor, state.status.index) }
+            // Last, because it waits until all of these are done.
+            unstage_next(mut state, mut editor)
+        }
+        .Compared { buffer, name, differences } if name == LINES => find_old_lines(mut state.history, mut editor, buffer, differences)
+        .Compared { name, .. } if name == iv.REVIEW => unstage_next(mut state, mut editor)
+        .JobWrote { job, lines } => {
+            take_points(mut state.points, mut editor, job, lines)
+            take_history(mut state.history, mut editor, job, lines)
+        }
+        .PickerUsed { picker, how } => {
+            use_points(mut state, mut editor, picker, how)
+            use_history(mut state, mut editor, picker, how)
+            use_picker(mut state.notes, mut editor, picker, how)
         }
         .TimerEnded { timer } => {
             hear_timer(mut state.status, mut editor, timer)
             try_again(mut state.step, mut editor, timer)
         }
         .PageUsed { page: "git", how } => use_status(mut state, mut editor, how)
-        .PickerUsed { picker, how } => use_picker(mut state.notes, mut editor, picker, how)
         .NotesAsked { question } => answer_agent(mut state.notes, mut editor, question)
         .Command { name, arguments } => run_command(mut state, mut editor, name, arguments)
         _ => {}
@@ -99,12 +116,15 @@ priv fn look_everywhere(mut state: State, mut editor: iv.Editor, index: str) {
 
 /// Adds our commands and suggests keys.
 priv fn introduce(mut editor: iv.Editor) {
-    editor.add_command("gitreview", "Shows all changes of the project that aren't staged as one text that you can change, with the old lines in between. There, `:gitstage` keeps the change at the cursor, and `:gitrestore` takes it back. Both leave the text, until nothing is left.")
+    editor.add_command("gitreview", "Shows all changes of the project that aren't staged as one text that you can change, with the old lines in between. There, `:gitstage` keeps the change at the cursor, and `:gitrestore` takes it back. Both leave the text, until nothing is left. `:gitreview staged` shows what the next commit has, and `:gitreview main` everything since this branch has left `main`.")
+    editor.add_command("gitcompare", "Lists branches, tags, stashes and commits, to compare your files with the one that you choose. With a name, compares at once, and with two names, compares those: `:gitcompare main feature`.")
+    editor.add_command("gitshow", "Shows a commit as one text, with its message and the old lines: `:gitshow a1b2c3d`. Without a name, the last one. It can only be read.")
+    editor.add_command_for_lines("gitlog", "Lists the commits that have changed this file. With selected lines, only those that have changed these lines. With !, all commits of the project. Enter shows one.")
     editor.add_command("gitnext", "Goes to the next change in this file. After the last one comes the first.")
     editor.add_command("gitprevious", "Goes to the change before the cursor. Before the first one comes the last.")
     editor.add_command("gitpreview", "Shows what the change at the cursor has replaced, in a box.")
     editor.add_command_for_lines("gitstage", "Stages the change at the cursor, for the next commit. With selected lines, only those. With !, all changes of the file. A new file is staged as a whole.")
-    editor.add_command("gitunstage", "Takes this file out of the next commit. The file itself stays as it is.")
+    editor.add_command_for_lines("gitunstage", "Takes this file out of the next commit. The file itself stays as it is. In `:gitreview staged`, takes out the change at the cursor or the selected lines, and with !, all of the file.")
     editor.add_command_for_lines("gitrestore", "Takes the change at the cursor back. With selected lines, only those. With !, all changes of the file. Undo brings them back.")
     editor.add_command_for_lines("gitnote", "Writes a note about this line, for a coding agent. With selected lines, about those. On a line that has one, you can change it, and with !, it goes away.")
     editor.add_command("gitnotes", "Lists your notes about the code. With send, they go to your agent in a terminal of iv, or to the clipboard. With copy, always to the clipboard. With clear, all of them go away.")
@@ -148,6 +168,7 @@ priv fn suggest_letters(mut editor: iv.Editor) {
         ("n", "gitnote", "Write a note about this line"), ("N", "gitnotes", "List your notes"), ("a", "gitnotes send", "Give your notes to an agent")
         ("U", "gitundo", "Undo the last Git step"), ("A", "gitabort", "Stop a merge or a rebase")
         ("t", "gitcolumns", "See old and new lines side by side, or in one column")
+        ("D", "gitcompare", "Compare with a branch or commit"), ("l", "gitlog", "See the history of this file")
     ] {
         suggest_key(mut editor, .Normal, "$start$letters", command, description)
     }
@@ -155,6 +176,7 @@ priv fn suggest_letters(mut editor: iv.Editor) {
         suggest_key(mut editor, mode, "${start}s", "gitstage", "Stage the selected lines")
         suggest_key(mut editor, mode, "${start}x", "gitrestore", "Throw the selected lines away")
         suggest_key(mut editor, mode, "${start}n", "gitnote", "Write a note about the selected lines")
+        suggest_key(mut editor, mode, "${start}l", "gitlog", "See the history of the selected lines")
     }
 }
 
@@ -171,7 +193,17 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
     if name is "gitcolumns" | "gitpreview" | "gitstage" | "gitrestore" | "gitunstage" | "gitblame" { editor.leave_side_text() }
     match name {
         "gitcolumns" => change_columns(mut state, mut editor)
-        "gitreview" => start_review(mut state.review, mut editor)
+        "gitreview" => review_command(mut state.review, mut editor, arguments.text)
+        "gitcompare" => {
+            if arguments.text.trim().is_empty() { return open_points(mut state.points, mut editor, .Compare) }
+            let of = comparison_of(arguments.text) ?? return editor.show_problem(ONE_OR_TWO)
+            start_review(mut state.review, mut editor, of, editor.folder)
+        }
+        "gitshow" => {
+            let typed = arguments.text.trim()
+            start_review(mut state.review, mut editor, .Commit { point: point(if typed.is_empty() { "HEAD" } else { typed }) }, editor.folder)
+        }
+        "gitlog" => history_command(mut state, mut editor, arguments)
         "gitnext" => act(mut state, mut editor, .Go { direction: .Next })
         "gitprevious" => act(mut state, mut editor, .Go { direction: .Previous })
         "gitpreview" => act(mut state, mut editor, .Preview)
@@ -185,7 +217,7 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
         "gittake" => take(mut state, mut editor, arguments)
         "gitcontinue" => start_continuing(mut state, mut editor)
         "gitrestore" => act(mut state, mut editor, .Restore { what: which })
-        "gitunstage" => act(mut state, mut editor, .Unstage)
+        "gitunstage" => act(mut state, mut editor, .Unstage { what: which })
         "gitcommit" => start_commit(mut state.commit, mut editor, folder_of_commit(state.status, editor), arguments.text)
         "gitstatus" => open_status(mut state.status, mut editor, arguments.text)
         "gitmenu" => open_menu(state, mut editor, arguments.text)

@@ -1,0 +1,185 @@
+/// The picker for a branch, a tag, a stash or a commit: `:gitcompare`, and `:gitlog!` for commits alone.
+///
+/// Git lists them in several answers, one after the other, and the picker grows with each. So nobody waits for 10,000 commits to find `main`.
+namespace git_tools
+
+/// A picker that somebody has open, or that `:pick last` can open again.
+priv struct PointPicker {
+    picker: u64 = 0
+    list: u64 = 0
+    purpose: Purpose = Purpose.Compare
+    folder: str = ""
+    /// What the picker has, by the numbers of the items.
+    points: Vec<FoundPoint> = []
+    /// The question that Git is working on, and those after it.
+    job: u64 = 0
+    asking: Option<PointQuestion> = .None
+    next: Vec<PointQuestion> = []
+    /// What the preview waits for.
+    preview_job: u64 = 0
+    previewed: Option<iv.PickerItem> = .None
+}
+
+@derive(Copy, Eq)
+priv enum Purpose {
+    Compare
+    /// Shows the commit.
+    Show
+}
+
+@derive(Copy, Eq)
+priv enum PointKind { Branch, Stash, Tag, Commit }
+
+@derive(Copy, Eq)
+priv enum PointQuestion { Branches, Stashes, Tags, Commits }
+
+priv struct FoundPoint { kind: PointKind, point: Point }
+
+/// More than anybody looks through. The names of older ones work after `:gitcompare`.
+priv const MOST_COMMITS: str = "--max-count=20000"
+
+priv const COMPARE_HINT: str = "Enter: with your files   Tab, then Enter: two of these"
+
+priv fn open_points(mut points: PointPicker, mut editor: iv.Editor, purpose: Purpose) {
+    editor.stop_job(points.job)
+    let (title, hint) = match purpose { .Compare => ("Compare with", COMPARE_HINT), .Show => ("History", "") }
+    let keys: Vec<iv.PickerKey> = if purpose == .Show { [iv.PickerKey { keys: COMPARE_KEY, description: "compare your files with it" }] } else { [] }
+    let picker = editor.open_own_picker(title, .Brought { has_preview: true }, keys, "", false, hint)
+    points = PointPicker { picker, purpose, folder: editor.folder.clone() }
+}
+
+/// In the history, Enter shows a commit, and this key compares with it.
+priv const COMPARE_KEY: str = "<C-d>"
+
+/// What people do with the picker. All others are for somebody else.
+priv fn use_points(mut state: State, mut editor: iv.Editor, picker: u64, how: iv.PickerUse) {
+    if picker != state.points.picker { return }
+    match how {
+        .ItemsWanted { list, .. } => {
+            state.points.list = list
+            state.points.points = []
+            state.points.next = if state.points.purpose == .Show { [.Commits] } else { [.Branches, .Stashes, .Tags, .Commits] }
+            ask_for_points(mut state.points, mut editor)
+        }
+        .PreviewWanted { item } => preview_point(mut state.points, mut editor, item)
+        .Chosen { items, selected, keys, .. } => {
+            editor.stop_job(state.points.job)
+            let chosen = items.clone()
+            // Somebody has marked the first one, and presses Enter on the second one.
+            if chosen.len() == 1 && selected is .Some(last) && !last.is_same(chosen[0]) { chosen.push(last.clone()) }
+            compare_points(mut state, mut editor, chosen.map { item => item.number }, keys)
+        }
+        .Closed => editor.stop_job(state.points.job)
+    }
+}
+
+priv fn compare_points(mut state: State, mut editor: iv.Editor, numbers: Vec<u64>, keys: str) {
+    let all = state.points.points
+    let chosen: Vec<FoundPoint> = []
+    for number in numbers { if number < all.len() { chosen.push(all[number].clone()) } }
+    if chosen.is_empty() { return }
+    if chosen.len() > 2 { return editor.show_problem("Mark one, and press Enter on another one. Comparing more than two isn't possible.") }
+    let folder = state.points.folder.clone()
+    let first = chosen[0].point.clone()
+    let of: Comparison = if chosen.len() == 2 {
+        .Between { from: first, to: chosen[1].point.clone() }
+    } else if chosen[0].kind == .Stash || state.points.purpose == .Show && keys != COMPARE_KEY {
+        // People want to know what is in a stash. It parted from the branch where somebody made it, so comparing wouldn't say that.
+        .Commit { point: first }
+    } else {
+        .Since { point: first }
+    }
+    start_review(mut state.review, mut editor, of, folder)
+}
+
+priv fn ask_for_points(mut points: PointPicker, mut editor: iv.Editor) {
+    if points.next.is_empty() {
+        points.asking = .None
+        return editor.finish_items(points.list)
+    }
+    let question = points.next[0]
+    points.next.drop_front(1)
+    let arguments: Vec<str> = match question {
+        // People look for these first, whatever is newer.
+        .Branches => ["for-each-ref", "--sort=-creatordate", "--format=$REF_FORMAT", "refs/heads", "refs/remotes"]
+        .Tags => ["for-each-ref", "--sort=-creatordate", "--format=$REF_FORMAT", "refs/tags"]
+        .Stashes => ["log", "--walk-reflogs", "--no-show-signature", "--format=%gd%x1f%cr%x1f%gs", "refs/stash", "--"]
+        .Commits => ["log", "--no-show-signature", MOST_COMMITS, "--format=%H%x1f%h%x1f%aN%x1f%ar%x1f%s", "HEAD", "--"]
+    }
+    let program = git_in(points.folder, arguments)
+    program.tells_lines = true
+    program.time_limit_ms = 60_000
+    points.asking = .Some(question)
+    points.job = editor.start_job(.Run { program })
+}
+
+/// The last one has something only for a branch that stands for another one, such as `origin/HEAD`. `%(HEAD)` is `*` for the branch where we are.
+priv const REF_FORMAT: str = "%(refname)%1f%(refname:short)%1f%(creatordate:relative)%1f%(authorname)%1f%(subject)%1f%(HEAD)%1f%(symref)"
+
+priv fn take_points(mut points: PointPicker, mut editor: iv.Editor, job: u64, lines: Vec<str>) {
+    if job != points.job { return }
+    let question = points.asking ?? return
+    let items: Vec<iv.PickerItem> = []
+    for line in lines { add_point(mut points, mut items, question, line) }
+    if !editor.add_items(points.list, items) { points.next = [] }
+}
+
+priv fn add_point(mut points: PointPicker, mut items: Vec<iv.PickerItem>, question: PointQuestion, line: str) {
+    let parts = line.split("\u{1f}")
+    let found = match question { .Branches | .Tags => read_ref(parts), .Stashes => read_stash(parts), .Commits => read_commit_line(parts) }
+    let (kind, point, detail) = found ?? return
+    items.push(iv.PickerItem { text: if kind == .Commit { parts[4].clone() } else { point.title.clone() }, detail, choice: .Tell, preview: .Asked, number: points.points.len() })
+    points.points.push(FoundPoint { kind, point })
+}
+
+priv fn read_ref(parts: Vec<str>) -> Option<(PointKind, Point, str)> {
+    if parts.len() != 7 || !parts[6].is_empty() { return .None }
+    let point = Point { name: parts[0].clone(), title: parts[1].clone() }
+    if parts[0].starts_with("refs/tags/") { return .Some((.Tag, point, "tag, ${parts[2]}")) }
+    let here = if parts[5] == "*" { "you are here, " } else { "" }
+    .Some((.Branch, point, "$here${parts[2]}, ${parts[3]}: ${parts[4]}"))
+}
+
+priv fn read_stash(parts: Vec<str>) -> Option<(PointKind, Point, str)> {
+    if parts.len() != 3 { return .None }
+    .Some((.Stash, point(parts[0]), "${parts[1]}: ${parts[2]}"))
+}
+
+priv fn read_commit_line(parts: Vec<str>) -> Option<(PointKind, Point, str)> {
+    if parts.len() != 5 { return .None }
+    .Some((.Commit, Point { name: parts[0].clone(), title: parts[1].clone() }, "${parts[1]} ${parts[2]}, ${parts[3]}"))
+}
+
+priv fn end_points(mut points: PointPicker, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    if job == points.preview_job { return show_point(mut points, mut editor, result) }
+    if job != points.job { return }
+    // Only the first question always has an answer. There may be no stash, and no commit yet.
+    let has_failed = result is .Failed { .. } || points.points.is_empty() && result is .Ran { exit_code: 128, .. } && points.asking is .Some(.Branches)
+    if has_failed && !points.next.is_empty() {
+        editor.close_picker()
+        return editor.show_problem("Git says: ${what_went_wrong(result)}")
+    }
+    ask_for_points(mut points, mut editor)
+}
+
+/// A commit with its changes, or the last commits of a branch or tag.
+priv fn preview_point(mut points: PointPicker, mut editor: iv.Editor, item: iv.PickerItem) {
+    if item.number >= points.points.len() { return }
+    let FoundPoint { kind, point } = points.points[item.number].clone()
+    let arguments: Vec<str> = if kind is .Branch | .Tag {
+        ["log", "--no-show-signature", "--no-color", "--max-count=100", "--format=%h %s%n        %aN, %ar%n", point.name, "--"]
+    } else {
+        ["show", "-m", "--first-parent", "--no-show-signature", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--stat", "--patch", "--format=%h %aN, %ar (%ad)%n%n%B", "--date=short", point.name, "--"]
+    }
+    editor.stop_job(points.preview_job)
+    points.preview_job = editor.start_job(.Run { program: git_in(points.folder, arguments) })
+    points.previewed = .Some(item.clone())
+}
+
+priv fn show_point(mut points: PointPicker, mut editor: iv.Editor, result: iv.JobResult) {
+    let item = std.mem.take(mut points.previewed) ?? return
+    // Somebody has gone on to another one, or Git took too long. Then the title says enough.
+    let .Ran { exit_code: 0, output, .. } = result else { return }
+    let language = if item.number < points.points.len() && points.points[item.number].kind is .Commit | .Stash { "diff" } else { "" }
+    editor.show_in_preview(points.picker, item, iv.preview_of_text(output, language))
+}

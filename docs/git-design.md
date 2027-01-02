@@ -37,7 +37,7 @@ There are two kinds of places, and they have different keys. This is the most im
 | `x` | Throws a change away | Asks if it can't be undone with `u` |
 | `v` | Shows what a change has replaced | |
 | `d` | Reviews all changes as one text | `:gitreview` |
-| `D` | Compares with a branch or commit that you pick | `:gitcompare` |
+| `D` | Compares with a branch or commit that you pick | `:gitcompare`, `:gitreview main` |
 | `t` | One column, or side by side | |
 | `c` | Commit menu: commit, amend, another message, fix up an older one | `:gitmenu commit` |
 | `U` | Undoes the last step that could lose work | `:gitundo` |
@@ -45,7 +45,7 @@ There are two kinds of places, and they have different keys. This is the most im
 | `p`, `F` | Push menu; fetch and pull menu | |
 | `b`, `z` | Branches; stash | |
 | `r`, `w` | Rebase; worktrees | |
-| `l` | History of the project, the file or the selected lines | |
+| `l` | History of the project, the file or the selected lines | `:gitlog`, and `:gitshow` for one commit |
 | `B` | Who wrote this line | |
 | `n`, `N` | A note on this line, for an agent; all notes | `:gitnote`, `:gitnotes` |
 | `a` | Gives the notes to an agent | `:gitnotes send` |
@@ -55,6 +55,9 @@ There are two kinds of places, and they have different keys. This is the most im
 | `?` | All keys that work here | |
 
 `]c` and `[c` go from change to change, `]x` and `[x` from conflict to conflict, in texts and in pages.
+
+**Some reviews can only be read,** such as `:gitreview staged` or a commit. They are still texts: `w`, `b`, `l`, `n`, `/` and `y` work as in every file, because people read, search and copy there. So
+Git's keys start with `Space g` there too. Only letters that would change a text in Vim are free, and `u` takes a change out of the next commit.
 
 Each letter runs a command that has a name, such as `:gitstage`. So `:` completes them, the help finds them, and people can choose other keys. A keymap of the user always wins. `Space` is the
 leader key from the start, so whoever has another leader gets these keys there.
@@ -210,14 +213,14 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1, G2, G4, G5 and G8b are done.** G3, G6 and G8a can be built at the same time. G7 stands on G3. The phases are those of the proposal.
+**G1 to G5 and G8b are done.** G6, G7 and G8a can be built at the same time. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|
 | G1 | **The daily loop.** Commit and amend, staging and restoring selected lines, unstaging a file, the keys under `Space g` | 1 | `plugins/git_tools/` | Somebody changes a file, stages two of five lines, commits with a hook that says no at first, and never leaves iv |
 | G2 | **Pages and the status.** `iv/pages/`, the status in both sizes, menus, hints, `:gitundo` | 3, 4 | `iv/pages/`, `view/pages.blood`, `plugins/git_tools/status/` | A repository with 2,000 changed files opens in 100 ms after Git has answered, and somebody who knows no Git keys makes a commit with what the screen says |
 | G3 | **Comparing and history.** The picker for branches and commits, `:gitreview main` and `staged`, commits as a review, history of a file and of lines | 3 | `plugins/git_tools/comparing/`, `iv/excerpts/` | A branch shows the same lines as its pull request on GitHub |
-| G4 | **Side by side.** `:diffsplit` and friends, and the review in two columns. **Done** | 2 | `iv/differences/`, `view/` | Both sides stay in step while somebody types, scrolls and folds, also with long lines |
+| G4 | **Side by side.** `:diffsplit` and friends, and the review in two columns. | 2 | `iv/differences/`, `view/` | Both sides stay in step while somebody types, scrolls and folds, also with long lines |
 | G5 | **Conflicts.** Colours, choices, silence of language servers, the three windows | 2 | `iv/conflicts/` | A rebase with five conflicts is done without a wrong side |
 | G6 | **Push, pull, branches, stash** | 4 | `plugins/git_tools/status/` | A rejected push and a missing password say what to do next |
 | G7 | **Rebase, and lines of the history** | 4 | `plugins/git_tools/rebase/`, `plugins/git_tools/history/` | Reordering, joining and renaming five commits, with a conflict in between |
@@ -225,6 +228,21 @@ What iv has to offer to plugins for this, each built by the first part that need
 | G8b | **Notes for an agent,** to a terminal, to the clipboard and through `iv ctl notes` | 4 | `plugins/git_tools/notes/` | An agent gets three notes in one go, and each still names the right line after edits above it |
 
 Each piece has a page in the help, or a part of one, and tests in `tests/whole/` with a real repository.
+
+### How a comparison works
+
+`plugins/git_tools/review.blood` knows five of them: with the index, the index itself, since a commit, between two, and one commit. All take the same steps, and some are left out:
+
+```text
+find the top of the repository -> find the commits -> list the files -> list new files -> read the versions -> show
+```
+
+`start_review` opens one, with a `Comparison`. That is all that another piece needs to show a commit: `.Commit { point }`.
+
+- **Each file of a commit is a text in iv's memory,** that can only be read and has no path. `iv/excerpts/versions.blood` keeps them, and closes them with the review. So language servers and signs don't see them.
+- **New and deleted lines can often stand in several places.** `workers/changes/sliding.blood` chooses one as Git does. We compared 483 files from six pull requests of iv with GitHub: one showed
+  other lines. There, a part was written anew, and both ways to read it are right.
+- **Selected lines have a history only in the last commit.** Git can't look up lines of a text that isn't saved. So iv compares the text with the last commit first, and asks for the lines as they were there.
 
 ## What we changed in the proposal
 
