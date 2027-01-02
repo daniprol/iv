@@ -8,7 +8,7 @@ This page says how iv does that, and why. The code is in `iv/excerpts/`, and the
 `:grep total` fills [the list of places](help/guides/places.md), as in Vim. `i` in that list, or `:cedit` anywhere, opens the same places as one text:
 
 ```text
-── src/cart.ts ────────────────────────────────────────
+─ src/cart.ts ─────────────────────────────────────────
   11  const items = load()
   12  let total = 0
   13  for (const item of items) total += item.price
@@ -16,7 +16,7 @@ This page says how iv does that, and why. The code is in `iv/excerpts/`, and the
   40  function show() {
   41    print(total)
   42  }
-── src/mail.ts ────────────────────────────────────────
+─ src/mail.ts ─────────────────────────────────────────
    7    const text = `You owe ${total}`
 ```
 
@@ -68,11 +68,11 @@ once in the joint text, and no change has to be made twice.
 ### Undo
 
 Each file has its own undo, and keeps it. The joint text has none. Instead, iv notes for each change which files went from which step to which one. `u` in the joint text goes back
-in all of them, and `Ctrl-R` forward. Three cases:
+in all of them, and `Ctrl-R` forward. Two cases:
 
 - **You changed the file in its own window after that.** That counts as a change like any other, and `u` takes it back first. It's the same as with two windows of one file.
+  A new version from the disk counts too.
 - **You have taken it back there already.** Then `u` only does the rest.
-- **Something else came after it,** such as a new version from the disk. Then this file stays as it is, and iv says so. The others go back.
 
 After undo, the joint text shows the same lines of the file as before the change, and not only those that were left.
 
@@ -90,9 +90,11 @@ new and some old, each of them complete. `:q` refuses while there is something t
 
 - At most 1,000 files and 10,000 places. The list keeps the others, and iv says how many are missing.
 - Opening hundreds of files must not start hundreds of `git` processes, or tell a language server about each. So plugins and servers only hear of a file when it
-  is visible or changed. Until then, its buffer is `unseen`.
-- Colours, problems and Git signs are those of the files. Completions and text objects such as `if` aren't there yet.
-- A key costs more than in an ordinary text, because the places of all excerpts are counted again. With 10,000 excerpts it has to stay below 2 ms.
+  is opened or changed, or when somebody asks a server about it. Until then, its buffer is `unseen`.
+- Colours, problems and Git signs are those of the files. So are `K`, `gd`, `:rename` and the indentation. Completions, folds and text objects such as `if` aren't there yet.
+- A screen reader doesn't say when the cursor comes into another file.
+- A key costs more than in an ordinary text, because the places of all excerpts are counted again. With 10,000 places in 1,000 files it takes about 2 ms, and with 1,000
+  places in 100 files 1 ms.
 
 ## Later
 

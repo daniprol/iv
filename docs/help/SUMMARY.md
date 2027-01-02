@@ -21,6 +21,7 @@
 - [Previewing Markdown](guides/markdown.md)
 - [Finding files and text](guides/picker.md)
 - [Going through a list of places](guides/places.md)
+- [Editing many files at once](guides/many-files.md)
 - [Projects and recent files](guides/projects.md)
 - [Going back to a place](guides/going-back.md)
 - [Recording keys](guides/macros.md)

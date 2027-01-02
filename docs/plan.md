@@ -218,7 +218,8 @@ says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a
 
 ## Step 4: beyond
 
-- **Text from several files in one buffer:** results of a search, references, renames before they happen.
+- **Text from several files in one buffer** is done for the list of places, so for searches, compilers and references: `:cedit`, and [how it works](many-files.md). Renames
+  before they happen are missing.
 - **Agents:** `iv ctl`, then review of an agent's edits in such a buffer, through the Agent Client Protocol.
 - **`iv --headless`** is done: iv without a screen, which runs keys, commands and Lua on files. `app/headless.blood` is its main loop. The server for the next point
   would be another loop around the same `main_loop.Session`.

@@ -351,8 +351,8 @@ or file type is used for the first time. The table with those triggers is in Blo
 
 We keep these in mind, but don't build for them yet.
 
-- **Text from several files in one buffer.** You edit the results of a search or an agent's proposal and save ten files at once. Room for
-  it: a window shows a buffer through a list of excerpts, which has one entry until then. Narrowing to one function is the same thing.
+- **An agent's proposal as one text.** Editing the results of a search in ten files at once is done, see [many-files.md](many-files.md). It's a buffer with
+  copies of lines that follow their files. Windows still show one buffer each.
 - **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. Agents that speak the Agent Client
   Protocol send their edits, which you review as such a buffer and accept with Vim keys.
 - **Remote.** First `iv ssh://host/path`: iv runs there without a screen and talks through the SSH connection, which already is encrypted and
