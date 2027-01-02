@@ -28,6 +28,7 @@ NOT_ON_WINDOWS = ["install", "own_plugins", "ctl", "remote"]
 # notes is a script for Unix, and the other one uses `iv ctl`.
 TESTS_NOT_ON_WINDOWS = [
     "test_a_file_can_look_like_a_place", "test_goes_back_to_the_shell", "test_an_agent_gets_three_notes_in_one_go", "test_an_agent_asks_for_notes",
+    "test_each_agent_gets_the_notes_about_its_files",
 ]
 # iv uses more than one thread, and so does the test next to it.
 AT_THE_SAME_TIME = max(os.cpu_count() // 2, 1)

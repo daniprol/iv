@@ -1,0 +1,166 @@
+/// What the page with the worktrees asks Git, and when:
+///
+///     find the repository -> list the worktrees and the branches -> for each one: its changes, and the commits that the main branch doesn't have
+namespace git_tools
+
+priv struct AskedAboutWorktree { job: u64, about: WorktreeQuestion }
+
+@derive(Eq, Show)
+priv enum WorktreeQuestion {
+    /// Is there a repository in this folder?
+    List { folder: str }
+    /// In which one iv works.
+    Here
+    Refs
+    Changes { path: str }
+    Commits { path: str }
+}
+
+/// The branches, as far as we need them.
+@derive(Eq, Show)
+priv struct Refs {
+    /// The one that all others start from and go back to, such as `origin/main`. Empty if there is none.
+    main_branch: str = ""
+    main_commit: str = ""
+    /// When each branch got its last commit, such as `2 hours ago`.
+    ages: Map<str, str> = Map.new()
+}
+
+/// Each one is a program that reads the whole folder.
+priv const AT_ONCE: u64 = 4
+/// More than anybody reads one by one.
+priv const MOST_COMMITS_TO_REVIEW: str = "200"
+
+priv fn ask_about_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor, move about: WorktreeQuestion, folder: str, arguments: Vec<str>) {
+    // Without the option at the start, Git may write the index, and an agent works there.
+    let all: Vec<str> = ["--no-optional-locks"]
+    for argument in arguments { all.push(argument.clone()) }
+    let program = git_in(folder, all)
+    program.time_limit_ms = 60_000
+    worktrees.questions.push(AskedAboutWorktree { job: editor.start_job(.Run { program }), about })
+}
+
+priv fn find_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor) {
+    if worktrees.folders.is_empty() { return editor.show_problem("${iv.short_name(editor.folder)} isn't in a repository of Git. :terminal git init makes it one.") }
+    let folder = worktrees.folders[worktrees.folders.len() - 1].clone()
+    worktrees.folders.truncate(worktrees.folders.len() - 1)
+    list_worktrees(mut worktrees, mut editor, folder)
+}
+
+priv fn list_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor, folder: str) {
+    ask_about_worktrees(mut worktrees, mut editor, .List { folder: folder.clone() }, folder, ["worktree", "list", "--porcelain"])
+}
+
+/// Asks what is different now, or as soon as Git is done with the last questions.
+priv fn look_at_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor) {
+    if editor.own_page_place(WORKTREES_PAGE) is .None { return }
+    if !worktrees.questions.is_empty() {
+        worktrees.is_late = true
+        return
+    }
+    worktrees.timer = 0
+    worktrees.is_slow = false
+    worktrees.patience = editor.start_timer(PATIENCE_MS)
+    list_worktrees(mut worktrees, mut editor, worktrees.folder)
+}
+
+priv fn continue_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let question = worktrees.questions.find({ question => question.job == job }) ?? return
+    let about = question.about.clone()
+    worktrees.questions.retain { question => question.job != job }
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    let output = if result is .Ran { output, .. } { output.clone() } else { "" }
+    match about {
+        .List { folder } => {
+            if !has_worked { return if editor.own_page_place(WORKTREES_PAGE) is .None { find_worktrees(mut worktrees, mut editor) } }
+            take_list(mut worktrees, mut editor, folder, read_worktrees(output))
+        }
+        .Here => worktrees.here = if has_worked { output.trim() } else { "" }
+        .Refs => {
+            worktrees.refs = read_refs(output)
+            worktrees.waiting = worktrees.all.filter({ worktree => !worktree.listed.is_bare && !worktree.listed.is_gone }).map { worktree => worktree.listed.path.clone() }
+        }
+        .Changes { path } => if has_worked { take_changes_of_worktree(mut worktrees, mut editor, path, read_all_changes(output)) }
+        .Commits { path } => for worktree in mut worktrees.all { if worktree.listed.path == path { worktree.commits = read_commits(output) } }
+    }
+    ask_next_worktrees(mut worktrees, mut editor)
+    // The list fills from the top, and nobody waits for the slowest one.
+    if !(about is .List { .. } | .Here) || worktrees.questions.is_empty() { draw_worktrees(mut worktrees, mut editor) }
+    if !worktrees.questions.is_empty() { return }
+    worktrees.patience = 0
+    if std.mem.replace(mut worktrees.is_late, false) { return look_at_worktrees(mut worktrees, mut editor) }
+    worktrees.timer = editor.start_timer(if worktrees.is_slow { LONG_PAUSE_MS } else { PAUSE_MS })
+}
+
+/// We know which ones there are. What we know of each from the last look stays until Git has answered.
+priv fn take_list(mut worktrees: Worktrees, mut editor: iv.Editor, folder: str, listed: Vec<ListedWorktree>) {
+    worktrees.folder = folder.clone()
+    let before = std.mem.take(mut worktrees.all)
+    for one in listed {
+        let known = before.find({ worktree => worktree.listed.path == one.path }) ?? Worktree { listed: one.clone() }
+        worktrees.all.push(Worktree { listed: one.clone(), ..known })
+    }
+    ask_about_worktrees(mut worktrees, mut editor, .Here, editor.folder, ["rev-parse", "--path-format=absolute", "--show-toplevel"])
+    ask_about_worktrees(mut worktrees, mut editor, .Refs, folder, ["for-each-ref", REFS_FORMAT, "refs/heads", "refs/remotes"])
+    if editor.own_page_place(WORKTREES_PAGE) is .None { show_worktrees(mut worktrees, mut editor) }
+}
+
+priv fn ask_next_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor) {
+    while !worktrees.waiting.is_empty() && worktrees.questions.len() < AT_ONCE {
+        let path = worktrees.waiting[0].clone()
+        worktrees.waiting.drop_front(1)
+        ask_about_worktrees(mut worktrees, mut editor, .Changes { path: path.clone() }, path, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--find-renames"])
+    }
+}
+
+priv fn take_changes_of_worktree(mut worktrees: Worktrees, mut editor: iv.Editor, path: str, move changes: Changes) {
+    let w = worktrees.all.find_index({ worktree => worktree.listed.path == path }) ?? return
+    let main_branch = worktrees.refs.main_branch.clone()
+    let between = if has_own_commits(changes, main_branch) { "${changes.commit} ${worktrees.refs.main_commit}" } else { "" }
+    worktrees.all[w].changes = .Some(move changes)
+    if worktrees.all[w].between == between { return }
+    worktrees.all[w].between = between.clone()
+    if between.is_empty() {
+        worktrees.all[w].commits = []
+        return
+    }
+    let arguments: Vec<str> = ["log", "--max-count=$MOST_COMMITS_TO_REVIEW", "--no-show-signature", COMMIT_FORMAT, "HEAD", "--not", main_branch, "--"]
+    ask_about_worktrees(mut worktrees, mut editor, .Commits { path: path.clone() }, path, arguments)
+}
+
+/// What is new on `main` itself waits for a push, and not for a review. And without a main branch, we can't know what is new.
+priv fn has_own_commits(changes: Changes, main_branch: str) -> bool {
+    !changes.commit.is_empty() && !main_branch.is_empty() && !is_branch(main_branch, changes.branch)
+}
+
+/// Whether `origin/main` is the branch `main` on a server, or the branch itself.
+priv fn is_branch(main_branch: str, branch: str) -> bool { main_branch == branch || main_branch == "origin/$branch" || main_branch == "upstream/$branch" }
+
+/// `refs/heads/main`, its commit, and when that was made.
+priv const REFS_FORMAT: str = "--format=%(refname)%1f%(objectname)%1f%(committerdate:relative)"
+
+priv fn read_refs(answer: str) -> Refs {
+    let (here, there): (Vec<str>, Vec<str>) = ([], [])
+    let commits: Map<str, str> = Map.new()
+    let refs = Refs {}
+    for line in answer.lines() {
+        let words = line.split(FIELD)
+        if words.len() < 3 { continue }
+        if (try words[0].strip_prefix("refs/heads/")).ok() is .Some(name) {
+            here.push(name.clone())
+            commits.insert(name.clone(), words[1].clone())
+            refs.ages.insert(name.clone(), words[2].clone())
+        } else if (try words[0].strip_prefix("refs/remotes/")).ok() is .Some(name) {
+            there.push(name.clone())
+            commits.insert(name.clone(), words[1].clone())
+        }
+    }
+    refs.main_branch = main_of(here, there)
+    refs.main_commit = commits.get_cloned(refs.main_branch) ?? ""
+    refs
+}
+
+priv fn hear_timer_of_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor, timer: u64) {
+    if timer == worktrees.patience { worktrees.is_slow = true }
+    if timer == worktrees.timer { look_at_worktrees(mut worktrees, mut editor) }
+}

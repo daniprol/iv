@@ -44,7 +44,9 @@ There are two kinds of places, and they have different keys. This is the most im
 | `A` | Stops a merge or a rebase | `:gitabort` |
 | `p`, `F` | Push menu; fetch and pull menu | |
 | `b`, `z` | Branches; stash | |
-| `r`, `w` | Rebase; worktrees | |
+| `r` | Rebase | |
+| `w` | Worktrees, and what there is to review in each | `:gitworktrees` |
+| `T` | On the page with the worktrees: the terminal there | |
 | `l` | History of the project, the file or the selected lines | `:gitlog`, and `:gitshow` for one commit |
 | `B` | Who wrote this line | |
 | `n`, `N` | A note on this line, for an agent; all notes | `:gitnote`, `:gitnotes` |
@@ -154,7 +156,15 @@ can only be read.
 ### Worktrees, for several agents
 
 An agent that works in a folder of its own doesn't get in your way. `w` lists these folders, each with its branch and **how many changes wait for you to look at them**. `Enter` opens one: iv then
-works in that folder, with its own language servers. `n` makes one, with a new branch. `d` removes one, but not while it has something that isn't committed.
+works in that folder, with its own language servers, and shows the same file there. `n` makes one, with a new branch. `T` goes to its terminal. `x` removes one, but not while it has something that
+isn't committed.
+
+- **What waits** is what isn't staged, because staging means "I have seen this", and the commits that the main branch doesn't have. On the main branch itself, commits wait for a push and not for a review.
+- **`d` reviews it from where you are,** so your own work stays as it is. If everything is committed, it shows the commits: with `:gitreview` alone, there would be nothing to see. `d` doesn't remove, because
+  it reviews everywhere else.
+- **The folder is next to the first one,** `harbor-feat-refunds`. Inside the repository, searching and the tree would find every file twice.
+- **A branch is deleted only at the commit that we have seen in the main branch** (`git update-ref -d` with that commit). An agent may have made another one in the last second.
+- **Notes go to the agent whose folder has the file.** iv knows in which folder each terminal was started.
 
 ### Notes for an agent
 
@@ -213,7 +223,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 to G5 and G8b are done.** G6, G7 and G8a can be built at the same time. The phases are those of the proposal.
+**G1 to G5, G8a and G8b are done.** G6 and G7 can be built at the same time. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|

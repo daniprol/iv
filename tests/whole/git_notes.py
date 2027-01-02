@@ -2,7 +2,7 @@
 
 import json
 
-from ctl import ctl, sockets
+from ctl import ctl, sockets, start as start_listening
 from git_review import make_repository, quit_without_saving, start
 from git_signs import git
 from session import Session
@@ -101,7 +101,7 @@ def test_an_agent_asks_for_notes(iv, folder):
     work = make_repository(folder)
     with sockets() as variables:
         variables = {"HOME": str(folder), "XDG_STATE_HOME": str(folder / "state"), **variables}
-        session = Session(iv, ["src/cart.txt"], work, variables=variables)
+        session = start_listening(iv, work, ["src/cart.txt"], variables)
         session.wait_for("value5")
         assert ctl(iv, work, variables, "notes") == (0, "", "There are no notes.\n")
         session.type("5G:gitnote Why 55?\r")
