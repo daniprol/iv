@@ -1,0 +1,170 @@
+namespace iv
+
+/// What is on the disk in these tests. `c.txt` has no newline at its end.
+priv fn files_to_edit() -> Map<str, str> {
+    let files: Map<str, str> = Map.new()
+    files.insert("/p/a.txt", "a1\na2\na3\na4\na5\na6\na7\na8\na9\n")
+    files.insert("/p/b.txt", "b1\nb2\nb3\n")
+    files.insert("/p/c.txt", "c1\nc2\nc3")
+    files
+}
+
+/// `a5 b1` is line 5 of `a.txt`, and line 1 of `b.txt`.
+priv fn places_from(written: str) -> Vec<ListedPlace> {
+    written.split(" ").map { place =>
+        let line = (try std.num.parse_u64(place[1..place.len()])).ok() ?? 1
+        ListedPlace { path: "${place[0..1]}.txt", line: .Some(line - 1) }
+    }
+}
+
+/// Does what the workers would do, until nobody wants anything any more. Files are in `disk`.
+priv fn work_on(mut editor: Editor, mut disk: Map<str, str>) needs { Plugins } {
+    loop {
+        while editor.play_next_key() {}
+        editor.announce()
+        editor.save_prepared([])
+        let has_answered = false
+        for request in move std.mem.take(mut editor.requests) {
+            match request {
+                .ReadFile { buffer, path } => {
+                    has_answered = true
+                    if disk.get_cloned(path) is .Some(text) { editor.receive(.FileRead { buffer, text: edit.Text.from_str(text) }) } else { editor.receive(.FileMissing { buffer }) }
+                }
+                .WriteFile { buffer, revision, path, text, .. } => {
+                    has_answered = true
+                    if path.contains("locked") {
+                        editor.receive(.WriteFailed { buffer, problem: "Can't save ${short_name(path)}: you may not change it." })
+                    } else {
+                        disk.insert(path.clone(), text.to_str())
+                        editor.receive(.FileWritten { buffer, revision, path })
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !has_answered { return }
+    }
+}
+
+priv fn type_and_work(mut editor: Editor, mut disk: Map<str, str>, keys: str) needs { Plugins } {
+    for key in move vim.keys(keys) {
+        editor.handle(.Key { key })
+        work_on(mut editor, mut disk)
+        check_excerpts(editor)
+    }
+}
+
+/// An editor that shows these places as one text, with `around` lines above and below.
+priv fn editor_with_excerpts(mut disk: Map<str, str>, places: str, around: u64) -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.folder = "/p"
+    editor.resize(80, 24)
+    editor.show_places("grep x", places_from(places))
+    editor.run("cedit $around")
+    work_on(mut editor, mut disk)
+    check_excerpts(editor)
+    editor
+}
+
+/// The joint text has to be what the files have, whatever has happened.
+priv fn check_excerpts(editor: Editor) {
+    let index = joint_index(editor) ?? { return }
+    let expected = ""
+    let position: u64 = 0
+    let line: u64 = 0
+    for file in editor.excerpts.files {
+        let open = editor.buffers[editor.index_of(file.buffer) ?? 0]
+        let last_end: Option<u64> = .None
+        for excerpt in file.excerpts {
+            assert last_end is .None || excerpt.start > (last_end ?? 0)
+            last_end = .Some(excerpt.end)
+            assert excerpt.start == open.text.line_start(excerpt.first_line)
+            assert excerpt.position == position && excerpt.line == line
+            let text = text_of_excerpt(excerpt, open.text)
+            assert text.ends_with("\n") && excerpt.lines == count_newlines(text)
+            position += text.len()
+            line += excerpt.lines
+            expected.push(text)
+        }
+    }
+    assert editor.buffers[index].text.to_str() == expected
+    assert !editor.buffers[index].is_changed()
+}
+
+/// The lines of the joint text, in one line.
+priv fn joint_lines(editor: Editor) -> str {
+    let index = joint_index(editor) ?? { return "none" }
+    editor.buffers[index].text.to_str().trim_end().replace("\n", " ")
+}
+
+/// The text of a file, in one line, whether it is open or not.
+priv fn file_lines(editor: Editor, disk: Map<str, str>, path: str) -> str {
+    for buffer in editor.buffers { if buffer.path == .Some(path.clone()) { return buffer.text.to_str().replace("\n", " ") } }
+    (disk.get_cloned(path) ?? "none").replace("\n", " ")
+}
+
+test "places near each other share their lines, and each file comes once" {
+    provide { Plugins.Last } {
+        for (places, around, expected) in [
+            ("a5", 0u64, "a5"),
+            ("a5", 1, "a4 a5 a6"),
+            ("a1 a9", 2, "a1 a2 a3 a7 a8 a9"),
+            // They overlap, they touch, and one line is between them.
+            ("a4 a5", 1, "a3 a4 a5 a6"),
+            ("a2 a5", 1, "a1 a2 a3 a4 a5 a6"),
+            ("a2 a6", 1, "a1 a2 a3 a4 a5 a6 a7"),
+            ("a2 a7", 1, "a1 a2 a3 a6 a7 a8"),
+            // The list isn't sorted, and a place is in it twice.
+            ("b1 a5 b3 a2 b1", 0, "b1 b2 b3 a2 a5"),
+            ("n1 c3 b99", 0, "c3 b3")
+        ] {
+            let disk = files_to_edit()
+            let editor = editor_with_excerpts(mut disk, places, around)
+            assert joint_lines(editor) == expected
+        }
+    }
+}
+
+test "what somebody does in the joint text is done in the files" {
+    provide { Plugins.Last } {
+        for (keys, joint, a, b, c) in [
+            ("x", "2 a3 a7 a8 b2 b3 c2 c3", "a1 2 a3 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            (":%s/[bc]/X/<CR>", "a2 a3 a7 a8 X2 X3 X2 X3", "a1 a2 a3 a4 a5 a6 a7 a8 a9 ", "b1 X2 X3 ", "c1 X2 X3 "),
+            ("dd", "a3 a7 a8 b2 b3 c2 c3", "a1 a3 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            ("jp", "a2 a3 a7 a8 b2 b3 c2 c3", "a1 a2 a3 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            // Below the last line of an excerpt, and above the first line of the next one.
+            ("yyjp", "a2 a3 a2 a7 a8 b2 b3 c2 c3", "a1 a2 a3 a2 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            ("yyjjP", "a2 a3 a2 a7 a8 b2 b3 c2 c3", "a1 a2 a3 a4 a5 a6 a2 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            ("jonew<Esc>", "a2 a3 new a7 a8 b2 b3 c2 c3", "a1 a2 a3 new a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            ("jjOnew<Esc>", "a2 a3 new a7 a8 b2 b3 c2 c3", "a1 a2 a3 a4 a5 a6 new a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            // Over several files: deleted, replaced, and with other text in place of whole lines.
+            ("3jd2j", "a2 a3 a7 c2 c3", "a1 a2 a3 a4 a5 a6 a7 a9 ", "b1 ", "c1 c2 c3"),
+            ("3jVjjcnew<Esc>", "a2 a3 a7 new c2 c3", "a1 a2 a3 a4 a5 a6 a7 a9 ", "b1 new ", "c1 c2 c3"),
+            (":%norm Ax<CR>", "a2x a3x a7x a8x b2x b3x c2x c3x", "a1 a2x a3x a4 a5 a6 a7x a8x a9 ", "b1 b2x b3x ", "c1 c2x c3x "),
+            (":g/3/d<CR>", "a2 a7 a8 b2 c2", "a1 a2 a4 a5 a6 a7 a8 a9 ", "b1 b2 ", "c1 c2 "),
+            ("ggdG", "", "a1 a4 a5 a6 a9 ", "b1 ", "c1 "),
+            (":1m$<CR>", "a3 a7 a8 b2 b3 c2 c3 a2", "a1 a3 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3 a2 "),
+            ("Gonew<Esc>", "a2 a3 a7 a8 b2 b3 c2 c3 new", "a1 a2 a3 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3 new "),
+            // From within a line to the end of another one.
+            ("3jlvjd", "a2 a3 a7 a b3 c2 c3", "a1 a2 a3 a4 a5 a6 a7 a a9 ", "b1 b3 ", "c1 c2 c3"),
+            // These would join lines that aren't neighbours in a file.
+            ("jJ", "a2 a3 a7 a8 b2 b3 c2 c3", "a1 a2 a3 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            ("3jlvjhc", "a2 a3 a7 a8 b2 b3 c2 c3", "a1 a2 a3 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3"),
+            ("jji<BS>", "a2 a3 a7 a8 b2 b3 c2 c3", "a1 a2 a3 a4 a5 a6 a7 a8 a9 ", "b1 b2 b3 ", "c1 c2 c3")
+        ] {
+            let disk = files_to_edit()
+            let editor = editor_with_excerpts(mut disk, "a2 a3 a7 a8 b2 b3 c2 c3", 0)
+            type_and_work(mut editor, mut disk, keys)
+            assert joint_lines(editor) == joint
+            assert file_lines(editor, disk, "/p/a.txt") == a
+            assert file_lines(editor, disk, "/p/b.txt") == b
+            assert file_lines(editor, disk, "/p/c.txt") == c
+            // Nothing that is refused or deleted is gone for ever.
+            type_and_work(mut editor, mut disk, "<Esc>100u")
+            assert joint_lines(editor) == "a2 a3 a7 a8 b2 b3 c2 c3"
+            assert file_lines(editor, disk, "/p/c.txt") == "c1 c2 c3"
+            type_and_work(mut editor, mut disk, "100<C-r>")
+            assert joint_lines(editor) == joint
+        }
+    }
+}

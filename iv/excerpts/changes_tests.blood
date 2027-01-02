@@ -1,0 +1,151 @@
+namespace iv
+
+/// Opens the file at the cursor in a window of its own, and types there.
+priv fn type_in_file(mut editor: Editor, mut disk: Map<str, str>, path: str, keys: str) needs { Plugins } {
+    type_and_work(mut editor, mut disk, ":split $path<CR>$keys")
+}
+
+/// Another program writes a file.
+priv fn write_from_outside(mut editor: Editor, mut disk: Map<str, str>, path: str, lines: str) needs { Plugins } {
+    disk.insert(path.clone(), "${lines.replace(" ", "\n")}\n")
+    let open = editor.buffers.find { buffer => buffer.path == .Some(path.clone()) }
+    if open is .Some(known) { editor.receive(.FileChanged { buffer: known.id }) }
+    work_on(mut editor, mut disk)
+    check_excerpts(editor)
+}
+
+test "the joint text follows what somebody does in a window of the file" {
+    provide { Plugins.Last } {
+        for (keys, joint) in [
+            (":4s/$/x/<CR>", "a3 a4x a5 b2"),
+            // Lines around the excerpt don't belong to it, and lines in it do.
+            (":2<CR>onew<Esc>", "a3 a4 a5 b2"),
+            (":5<CR>onew<Esc>", "a3 a4 a5 b2"),
+            (":4<CR>onew<Esc>", "a3 a4 new a5 b2"),
+            (":4d<CR>", "a3 a5 b2"),
+            (":2,4d<CR>", "a5 b2"),
+            (":2,7d<CR>", "b2"),
+            (":2,7d<CR>u", "a3 a4 a5 b2"),
+            (":%d<CR>", "b2"),
+            (":2,7d<CR>:%s/a/x/<CR>uu", "a3 a4 a5 b2"),
+            // The end of the excerpt joins with the line after it.
+            (":5<CR>J", "a3 a4 a5 a6 b2"),
+            (":2<CR>J", "a2 a3 a4 a5 b2")
+        ] {
+            let disk = files_to_edit()
+            let editor = editor_with_excerpts(mut disk, "a3 a4 a5 b2", 0)
+            type_in_file(mut editor, mut disk, "a.txt", keys)
+            assert joint_lines(editor) == joint
+        }
+    }
+}
+
+test "undo goes through the changes of all files, in the order in which they happened" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_excerpts(mut disk, "a3 b2 c3", 0)
+        type_and_work(mut editor, mut disk, ":%s/$/x/<CR>ggjdd")
+        assert joint_lines(editor) == "a3x c3x"
+        type_in_file(mut editor, mut disk, "a.txt", ":3s/x/y/<CR>:q<CR>")
+        assert joint_lines(editor) == "a3y c3x"
+        for (keys, joint) in [("u", "a3x c3x"), ("u", "a3x b2x c3x"), ("u", "a3 b2 c3"), ("u", "a3 b2 c3"), ("2<C-r>", "a3x c3x"), ("<C-r>", "a3y c3x"), ("2u", "a3x b2x c3x")] {
+            type_and_work(mut editor, mut disk, keys)
+            assert "$keys: ${joint_lines(editor)}" == "$keys: $joint"
+        }
+        // Somebody has done half of it already in a window of a file.
+        type_in_file(mut editor, mut disk, "c.txt", "u:q<CR>")
+        assert joint_lines(editor) == "a3x b2x c3"
+        type_and_work(mut editor, mut disk, "u")
+        assert joint_lines(editor) == "a3 b2 c3"
+        type_and_work(mut editor, mut disk, "u")
+        assert editor.message == "There is nothing to undo."
+        type_and_work(mut editor, mut disk, "<C-r>")
+        assert joint_lines(editor) == "a3x b2x c3x"
+        type_and_work(mut editor, mut disk, "uddu:undo 1<CR>")
+        assert joint_lines(editor) == "a3 b2 c3" && editor.message.starts_with("Changes of several files have no numbers.")
+    }
+}
+
+test "what somebody types until Escape is one step" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_excerpts(mut disk, "a3 b2", 0)
+        type_and_work(mut editor, mut disk, "ione two<CR>three<Esc>j0cwfour<Esc>")
+        assert joint_lines(editor) == "one two threea3 four"
+        type_and_work(mut editor, mut disk, "u")
+        assert joint_lines(editor) == "one two threea3 b2"
+        type_and_work(mut editor, mut disk, "u")
+        assert joint_lines(editor) == "a3 b2"
+        // The cursor goes to what has changed.
+        type_and_work(mut editor, mut disk, "j<C-r><C-r>u")
+        assert editor.windows[editor.active].selections.head() == editor.buffers[editor.current()].text.line_start(2)
+    }
+}
+
+test "a new version from another program arrives, unless the file has changes" {
+    provide { Plugins.Last } {
+        for (keys, lines, joint, problem) in [
+            ("", "a1 a2 a3 a4x a5", "a3 a4x b2", ""),
+            ("", "new a1 a2 a3 a4 a5", "a3 a4 b2", ""),
+            // Everything is another text. Then the lines with the same numbers are the best that we have.
+            ("", "x1 x2 x3 x4 x5", "x3 x4 b2", ""),
+            ("", "x1 x2 x3", "x3 b2", ""),
+            ("", "x1", "x1 b2", ""),
+            ("x", "x1 x2 x3", "3 a4 b2", "Another program has changed a.txt."),
+            // The file in which somebody has typed is another one.
+            ("Gx", "x1 x2 x3 x4", "x3 x4 2", "")
+        ] {
+            let disk = files_to_edit()
+            let editor = editor_with_excerpts(mut disk, "a3 a4 b2", 0)
+            type_and_work(mut editor, mut disk, keys)
+            write_from_outside(mut editor, mut disk, "/p/a.txt", lines)
+            assert joint_lines(editor) == joint
+            assert editor.message.starts_with(problem)
+            type_and_work(mut editor, mut disk, "9u")
+            assert joint_lines(editor) == "a3 a4 b2"
+        }
+    }
+}
+
+test "a closed file takes its lines along" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_excerpts(mut disk, "a3 b2 c3", 0)
+        type_and_work(mut editor, mut disk, "jx:bd b.txt<CR>")
+        assert joint_lines(editor) == "a3 2 c3" && editor.has_problem()
+        type_and_work(mut editor, mut disk, ":bd! b.txt<CR>u")
+        assert joint_lines(editor) == "a3 c3"
+    }
+}
+
+test "more lines around the places, without losing anything" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_excerpts(mut disk, "a3 b2", 0)
+        type_and_work(mut editor, mut disk, "xjyyp:cedit 1<CR>")
+        assert joint_lines(editor) == "a2 3 a4 b1 b2 b2"
+        type_and_work(mut editor, mut disk, "uu")
+        assert joint_lines(editor) == "a2 a3 a4 b1 b2"
+        type_and_work(mut editor, mut disk, ":cedit x<CR>")
+        assert editor.message.starts_with("Type how many lines")
+    }
+}
+
+test "text can be pasted and changed by a program" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_excerpts(mut disk, "a3 b2 b3", 0)
+        editor.handle(.Paste { text: "new\n" })
+        check_excerpts(editor)
+        assert joint_lines(editor) == "new a3 b2 b3"
+        let buffer = editor.excerpts.buffer ?? 0
+        // As many lines as before, in another order.
+        assert editor.change(buffer, edit.Edit { changes: [edit.Change { start: 4, end: 13, added: "b3\nb2\na3\n" }] })
+        check_excerpts(editor)
+        assert joint_lines(editor) == "new b3 b2 a3" && file_lines(editor, disk, "/p/b.txt") == "b1 b2 a3 "
+        // Fewer lines: nobody knows which file they belong to.
+        let _ = editor.change(buffer, edit.Edit { changes: [edit.Change { start: 5, end: 11, added: "x\ny" }] })
+        check_excerpts(editor)
+        assert joint_lines(editor) == "new b3 b2 a3" && editor.has_problem()
+    }
+}

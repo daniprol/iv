@@ -66,6 +66,7 @@ priv fn write_all_command(mut editor: Editor, arguments: Arguments) {
 }
 
 priv fn quit_command(mut editor: Editor, arguments: Arguments) {
+    if editor.has_excerpts(editor.windows[editor.active].buffer) { return close_excerpts(mut editor, arguments.force) }
     // A preview without its text makes no sense.
     close_preview_with(mut editor, editor.windows[editor.active].id)
     if editor.layout.windows().len() == 1 && !is_in_tree(editor) || is_last_text(editor) {
@@ -96,7 +97,7 @@ priv fn write_and_quit_command(mut editor: Editor, arguments: Arguments) {
 }
 
 priv fn exit_command(mut editor: Editor, arguments: Arguments) {
-    let is_changed = editor.buffers[editor.current()].is_changed()
+    let is_changed = editor.buffers[editor.current()].is_changed() || editor.has_unsaved_excerpts(editor.windows[editor.active].buffer)
     if is_changed { write_and_quit_command(mut editor, arguments) } else { quit_command(mut editor, Arguments {}) }
 }
 
@@ -114,6 +115,7 @@ priv fn about_file(editor: Editor) -> str {
 
 /// The name of a buffer if closing it would lose something.
 priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
+    if editor.has_excerpts(buffer) { return unsaved_in_excerpts(editor) }
     let .Some(index) = editor.index_of(buffer) else { return .None }
     let open = editor.buffers[index]
     // What is being saved right now will be safe in a moment.
@@ -123,6 +125,7 @@ priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
 
 /// Saves a buffer: its place in `editor.buffers`. Answers whether there was a name to save it under.
 priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
+    if editor.has_excerpts(editor.buffers[current].id) { return write_files_of_excerpts(mut editor, arguments) }
     if editor.is_tree(editor.buffers[current].id) {
         editor.message = "There is nothing to save in the tree of files."
         return false
@@ -192,6 +195,7 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
             stay_open(mut editor)
             leave_new_name(mut editor, buffer)
             editor.show_problem(problem)
+            note_saved(mut editor, buffer, .Some(problem))
         }
         .SearchFound { search, items, matching, total, is_done, problem } => {
             if search == editor.picker.search { editor.picker.problem = problem }
@@ -205,8 +209,8 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
             if pause == editor.keymaps.pause { stop_waiting_for_key(mut editor) }
         }
         .PreviewRead { path, line, lines, first_line } => take_preview(mut editor, path, line, lines, first_line)
-        .ColoursFound { window, buffer, revision, start, end, parts } => {
-            take_colours(mut editor, window, buffer, revision, start, end, parts)
+        .ColoursFound { viewer, buffer, revision, start, end, parts } => {
+            take_colours(mut editor, viewer, buffer, revision, start, end, parts)
         }
         .Compared { buffer, name, revision, differences } => finish_comparing(mut editor, buffer, name, revision, differences)
         .ServerAnswered { question, revision, answer } => take_answer(mut editor, question, revision, answer)
@@ -273,6 +277,7 @@ priv fn finish_writing(
     remember_marks(mut editor, editor.vim.file_marks_in(buffer))
     editor.events.push(.Saved { buffer })
     if editor.has_server(buffer) { editor.requests.push(.TellSaved { buffer }) }
+    note_saved(mut editor, buffer, .None)
     quit_if_saved(mut editor)
 }
 

@@ -129,7 +129,12 @@ priv struct Line {
     has_short_colours: bool = false
     /// What a program says about its parts.
     looks: Vec<iv.LookPart> = []
+    /// If the text has parts of several files: where the line is in its own. What others say about the line is about that one.
+    of_file: Option<iv.LineOfFile> = .None
 }
+
+/// How many rows stand above the text of the line: the name of a file, or a sign that lines are left out.
+priv fn Line.header_rows(line: Line) -> u64 { if line.of_file is .Some(place) && place.header is .Some(_) { 1 } else { 0 } }
 
 priv fn Line.read(
     editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, move highlights: Vec<iv.Highlight>,
@@ -142,7 +147,8 @@ priv fn Line.read(
     } else {
         []
     }
-    Line { number, position: text.line_start(number), length: shown.content.len(), shown, starts, selected, highlights, problems, matches }
+    let of_file = editor.line_of_file(window.buffer, number)
+    Line { number, position: text.line_start(number), length: shown.content.len(), shown, starts, selected, highlights, problems, matches, of_file }
 }
 
 /// Shows what the command that somebody is typing will do with the line.
@@ -151,7 +157,8 @@ priv fn Line.change_to(mut line: Line, previewed: vim.PreviewedLine, ruler: vim.
         vim.ShownMatch { start: line.position + found.start, end: line.position + found.end, is_current: found.is_current }
     }
     let content = previewed.content ?? { return }
-    line.starts = rows_of_preview(content, ruler, measure)
+    line.starts = line.starts.slice(0, line.header_rows())
+    line.starts.append_move(rows_of_preview(content, ruler, measure))
     line.shown = vim.ShownLine { content: content.clone() }
     line.highlights = moved_highlights(line.highlights, previewed.moves)
     line.moves = .Some(previewed.moves.clone())
@@ -168,28 +175,33 @@ priv fn Line.row(
     line: Line, editor: iv.Editor, window: iv.Window, i: u64, side_width: f64, ruler: vim.Ruler, measure: str -> f64,
 ) -> Row {
     let start = line.starts[i]
+    if i == 0 && line.of_file is .Some(place) && place.header is .Some(header) {
+        return header_row(header, line.number, line.position, side_width, side_width + ruler.width, ruler.column(), measure)
+    }
+    let is_first = i == line.header_rows()
     let is_last = i + 1 == line.starts.len()
     let end = if is_last { line.shown.content.len() } else { line.starts[i + 1].at }
     if is_after_newline(line.shown.content, end) { end -= 1 }
-    let row = Row { line: line.number, start: line.position + start.at, spans: [], is_continued: i > 0 }
+    let row = Row { line: line.number, start: line.position + start.at, spans: [], is_continued: !is_first }
     let .Some(index) = editor.index_of(window.buffer) else { return row }
     let cursor_line = editor.buffers[index].text.line_at(window.selections.head())
     row.is_cursor_line = editor.options.cursorline && window.page_margin is .None && is_active(editor, window) && line.number == cursor_line
-    let problem: Option<iv.Severity> = if i == 0 { iv.worst_problem(line.problems) } else { .None }
+    let problem: Option<iv.Severity> = if is_first { iv.worst_problem(line.problems) } else { .None }
     if window.sign_columns > 0 {
-        if line.sign(editor, window.buffer, problem, i, is_last) is .Some(sign) { row.spans.push(move sign) }
+        if line.sign(editor, window.buffer, problem, is_first, is_last) is .Some(sign) { row.spans.push(move sign) }
     }
     let number_columns = window.number_columns(editor.options, editor.buffers[index].text)
     if number_columns > 0 {
         let x = window.sign_columns.to_f64() * ruler.column()
-        let number = line_number(editor.options, line.number, cursor_line, is_active(editor, window), i > 0, number_columns, x)
+        let number = line_number(editor.options, line, cursor_line, is_active(editor, window), !is_first, number_columns, x)
+        if line.of_file is .Some(place) && place.has_place && is_first && number.tone == .LineNumber { number.tone = .Matched }
         if problem is .Some(severity) { number.tone = severity.tone() }
         row.spans.push(move number)
     }
     if editor.page_in(window.buffer) is .Some(page) && page.example_at(row.start) is .Some(_) {
         row.shade = .Some(Shade { x: side_width, width: iv.PAGE_COLUMNS.to_f64() * ruler.column() })
     }
-    let indent = if i == 0 || is_after_newline(line.shown.content, start.at) { 0.0 } else { ruler.indent(line.shown, measure) }
+    let indent = if is_first || is_after_newline(line.shown.content, start.at) { 0.0 } else { ruler.indent(line.shown, measure) }
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
     let characters = place_characters(line.shown, start, end, hidden, edges, ruler, measure)
@@ -233,13 +245,19 @@ priv fn add_fold_note(mut row: Row, hidden_lines: u64, x: f64, right: f64, measu
 /// The sign of row number `i`. Line numbers show problems with their colour. Without numbers, a letter does, and that is more
 /// important than the sign of a plugin.
 priv fn Line.sign(
-    line: Line, editor: iv.Editor, buffer: u64, problem: Option<iv.Severity>, i: u64, is_last: bool,
+    line: Line, editor: iv.Editor, buffer: u64, problem: Option<iv.Severity>, is_first: bool, is_last: bool,
 ) -> Option<Span> {
     if problem is .Some(severity) && !editor.options.has_numbers() {
         if severity.sign() is .Some(letter) { return .Some(Span { x: 0.0, text: letter, tone: severity.tone() }) }
     }
-    let .Some(sign) = editor.sign_at(buffer, line.position, line.position + line.length) else { return .None }
-    let is_here = match sign.rows { .First => i == 0, .Last => is_last, .All => true }
+    let owner = buffer
+    let position = line.position
+    if line.of_file is .Some(place) {
+        owner = place.buffer
+        position = place.position
+    }
+    let .Some(sign) = editor.sign_at(owner, position, position + line.length) else { return .None }
+    let is_here = match sign.rows { .First => is_first, .Last => is_last, .All => true }
     if is_here { .Some(Span { x: 0.0, text: sign.text.clone(), tone: sign.tone }) } else { .None }
 }
 
@@ -409,16 +427,17 @@ priv fn add_cursors(
 /// The number of a line, as in `  12 `, or how far it is from the cursor. `columns` is how wide that is, and `x` where
 /// it starts. Only in the active window, the number of the current line stands out.
 priv fn line_number(
-    options: iv.Options, line: u64, cursor_line: u64, is_active: bool, is_continued: bool, columns: u64, x: f64,
+    options: iv.Options, line: Line, cursor_line: u64, is_active: bool, is_continued: bool, columns: u64, x: f64,
 ) -> Span {
     if is_continued { return Span { x, text: " ".repeat(columns), tone: .LineNumber } }
-    let is_current = line == cursor_line
-    let distance = if line > cursor_line { line - cursor_line } else { cursor_line - line }
-    let number = if options.relativenumber && !(is_current && options.number) { distance } else { line + 1 }
+    let is_current = line.number == cursor_line
+    let distance = if line.number > cursor_line { line.number - cursor_line } else { cursor_line - line.number }
+    let own_number = (if line.of_file is .Some(place) { place.line } else { line.number }) + 1
+    let number = if options.relativenumber && !(is_current && options.number) { distance } else { own_number }
     let digits = "$number"
     // With both options, Neovim moves the number of the current line to the left.
     let is_left = is_current && options.number && options.relativenumber
-    let padding = " ".repeat(columns - 1 - digits.len())
+    let padding = " ".repeat(std.u64.saturating_sub(columns, digits.len() + 1))
     Span {
         x
         text: if is_left { "$digits$padding " } else { "$padding$digits " }

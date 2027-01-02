@@ -141,7 +141,7 @@ priv fn Editor.has_to_wait(editor: Editor) -> bool { editor.waits_for_worker() |
 
 priv fn Editor.waits_for_worker(editor: Editor) -> bool {
     editor.buffers[editor.current()].loading || editor.wanted_file is .Some(_) || editor.question is .Some(_) || is_loading_for_key(editor)
-        || editor.wanted_mark is .Some(_) || waits_for_tree(editor)
+        || editor.wanted_mark is .Some(_) || waits_for_tree(editor) || waits_for_excerpts(editor)
 }
 
 /// A key that isn't new has been here before. Plugins have seen it then, and it was for a keymap.
@@ -292,7 +292,8 @@ priv fn stop_waiting_for_key(mut editor: Editor) {
 }
 
 priv fn press_without_keymap(mut editor: Editor, key: vim.Key) {
-    if press_in_places(mut editor, key) || press_in_typed_lines(mut editor, key) || press_in_line_completion(mut editor, key) { return }
+    if press_in_places(mut editor, key) || press_in_excerpts(mut editor, key) { return }
+    if press_in_typed_lines(mut editor, key) || press_in_line_completion(mut editor, key) { return }
     if press_in_completion(mut editor, key) || press_in_snippet(mut editor, key) { return }
     if run_system_key(mut editor, key) { return }
     if press_on_start_screen(mut editor, key) { return }
@@ -331,6 +332,8 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
     editor.vim.options = editor.options.vim
     choose_indentation(mut editor)
     editor.buffers[current].seconds = editor.seconds
+    let before = before_change(editor)
+    editor.vim.undo_is_elsewhere = before is .Some(_)
     let was_in_line = editor.vim.mode == .CommandLine
     let outcome = match input {
         .Key { key } => editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
@@ -338,6 +341,7 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
         .Line { line } => editor.vim.run_line(line, mut editor.buffers[current], mut editor.windows[editor.active].selections)
     }
     follow_new_edits(mut editor, edits_before)
+    follow_excerpts(mut editor, before)
     if was_in_line {
         if editor.before_line is .Some(view) { go_back_to_view(mut editor, view) }
     } else if editor.vim.mode == .CommandLine {
@@ -356,6 +360,8 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
         .OtherBuffer { buffer, mark } => go_to_mark(mut editor, buffer, mark)
         .ShowHistory { kind, line, cursor } => open_typed_lines(mut editor, kind, line, cursor)
         .RememberedMark { mark, goes_to_line } => find_mark(mut editor, mark, goes_to_line)
+        .TakeBack { count } => take_back(mut editor, count)
+        .DoAgain { count } => do_again(mut editor, count)
         .Say { message } => editor.message = message.clone()
         .Done | .Pending | .Unknown | .Failed => {}
     }

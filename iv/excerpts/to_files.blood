@@ -1,0 +1,160 @@
+/// From the joint text to the files: what somebody does there is done in the files at once.
+namespace iv
+
+/// How things were before a key or a script changed the joint text.
+priv struct BeforeChange {
+    cursors: edit.Selections
+    was_typing: bool
+    /// How many new edits the buffer had.
+    edits: u64
+}
+
+/// Nothing if the active window shows something else. That is all that the joint text costs when there is none.
+priv fn before_change(editor: Editor) -> Option<BeforeChange> {
+    if editor.excerpts.buffer is .None || !editor.has_excerpts(editor.windows[editor.active].buffer) { return .None }
+    .Some(BeforeChange {
+        cursors: editor.windows[editor.active].selections.clone(), was_typing: editor.vim.is_typing()
+        edits: editor.buffers[editor.current()].new_edits.len()
+    })
+}
+
+/// Brings the joint text and its files together after either of them has changed. Call it after everything that changes a text. `before` is the
+/// answer of `before_change`.
+priv fn follow_excerpts(mut editor: Editor, before: Option<BeforeChange>) {
+    if before is .Some(known) { change_files_of_excerpts(mut editor, known) }
+    follow_files_of_excerpts(mut editor)
+}
+
+/// Passes on what has happened in the joint text since then. If the files can't be changed like that, the joint text gets its old text back,
+/// and there is a message.
+priv fn change_files_of_excerpts(mut editor: Editor, before: BeforeChange) {
+    let index = joint_index(editor) ?? { return }
+    if editor.buffers[index].revision == editor.excerpts.revision { return }
+    // Vim has begun a new step, so the files do too.
+    if editor.buffers[index].step() != editor.excerpts.step { end_joint_step(mut editor) }
+    let whole = edit.Edit { changes: [] }
+    for i in before.edits..editor.buffers[index].new_edits.len() { whole = (move whole).then(editor.buffers[index].new_edits[i].clone()) }
+    let cursors = before.cursors.all.map { selection => selection.head }
+    let changes = split_edit(excerpt_spans(editor.excerpts), { start, end => old_joint_text(editor, start, end) }, whole, cursors) ?? {
+        return refuse_change(mut editor, before, "These lines don't follow each other in a file, so iv can't join or replace them like that.")
+    }
+    let edits = edits_of_files(editor, changes)
+    for (f, _) in edits {
+        let open = editor.index_of(editor.excerpts.files[f].buffer) ?? { return refuse_change(mut editor, before, "The file of this line isn't open any more.") }
+        if editor.buffers[open].loading { return refuse_change(mut editor, before, "${shown_name(editor.buffers[open])} is loading. Try again in a moment.") }
+        if editor.buffers[open].locked { return refuse_change(mut editor, before, "${shown_name(editor.buffers[open])} can't be changed.") }
+    }
+    for (f, edit) in move edits { change_excerpt_file(mut editor, f, edit) }
+    count_excerpts(mut editor.excerpts)
+    note_agreement(mut editor)
+}
+
+priv fn excerpt_spans(excerpts: Excerpts) -> Vec<ExcerptSpan> {
+    let all: Vec<ExcerptSpan> = []
+    for file in excerpts.files {
+        for excerpt in file.excerpts { all.push(ExcerptSpan { start: excerpt.position, end: excerpt.position + length_of_excerpt(excerpt) }) }
+    }
+    all
+}
+
+/// A part of the joint text before the key. The files still have it.
+priv fn old_joint_text(editor: Editor, start: u64, end: u64) -> str {
+    let found = ""
+    for file in editor.excerpts.files {
+        for excerpt in file.excerpts {
+            if excerpt.position + length_of_excerpt(excerpt) <= start { continue }
+            if excerpt.position >= end { return found }
+            let index = editor.index_of(file.buffer) ?? { continue }
+            let from = excerpt.start + std.u64.saturating_sub(start, excerpt.position)
+            let to = excerpt.start + end - excerpt.position
+            found.push(editor.buffers[index].text.slice(std.num.min(from, excerpt.end), std.num.min(to, excerpt.end)))
+            if excerpt.lacks_newline && to > excerpt.end { found.push("\n") }
+        }
+    }
+    found
+}
+
+/// One edit for each file that changes, with its place in `excerpts.files`.
+priv fn edits_of_files(editor: Editor, changes: Vec<ExcerptChange>) -> Vec<(u64, edit.Edit)> {
+    let all: Vec<(u64, edit.Edit)> = []
+    let first: u64 = 0
+    let next: u64 = 0
+    for f in 0..editor.excerpts.files.len() {
+        let in_file = edit.Edit { changes: [] }
+        for e in 0..editor.excerpts.files[f].excerpts.len() {
+            let excerpt = editor.excerpts.files[f].excerpts[e]
+            while next < changes.len() && changes[next].excerpt == first + e {
+                in_file.changes.push(change_in_file(excerpt, changes[next].change))
+                next += 1
+            }
+            // From now on, the file ends with a newline too. Otherwise `o` in the last line would be hard to tell from nothing.
+            let last = in_file.changes.len()
+            let is_changed = last > 0 && in_file.changes[last - 1].start >= excerpt.start
+            if excerpt.lacks_newline && is_changed && !deletes_end(excerpt, changes[next - 1].change) {
+                if in_file.changes[last - 1].end == excerpt.end {
+                    in_file.changes[last - 1].added.push("\n")
+                } else {
+                    in_file.changes.push(edit.Change { start: excerpt.end, end: excerpt.end, added: "\n" })
+                }
+            }
+        }
+        first += editor.excerpts.files[f].excerpts.len()
+        if !in_file.changes.is_empty() { all.push((f, in_file)) }
+        if next == changes.len() { break }
+    }
+    all
+}
+
+/// A change of the joint text, as one of the file.
+priv fn change_in_file(excerpt: Excerpt, change: edit.Change) -> edit.Change {
+    let start = excerpt.start + change.start - excerpt.position
+    let end = excerpt.start + change.end - excerpt.position
+    // Behind a newline that the file doesn't have.
+    let added = if start > excerpt.end { "\n${change.added}" } else { change.added.clone() }
+    edit.Change { start: std.num.min(start, excerpt.end), end: std.num.min(end, excerpt.end), added }
+}
+
+/// Whether the last change of an excerpt has replaced the newline that the file doesn't have, or stands behind it.
+priv fn deletes_end(excerpt: Excerpt, change: edit.Change) -> bool { change.end == excerpt.position + length_of_excerpt(excerpt) }
+
+/// Changes a file, and the cursors of other windows that show it. Its excerpts move along.
+priv fn change_excerpt_file(mut editor: Editor, f: u64, move change: edit.Edit) {
+    let buffer = editor.excerpts.files[f].buffer
+    let index = editor.index_of(buffer) ?? { return }
+    let moves = change.moves()
+    let first = change.changes[0].start
+    let last = change.changes[change.changes.len() - 1].end
+    let lines_before = editor.buffers[index].text.line_count()
+    // Undo in the file itself goes to the first change.
+    let cursors = edit.Selections.one(first)
+    move_windows(mut editor, buffer, change)
+    editor.buffers[index].apply(move change, mut cursors)
+    settle_windows(mut editor, index)
+    see_file(mut editor, buffer)
+    let text = editor.buffers[index].text
+    editor.excerpts.files[f].revision = editor.buffers[index].revision
+    for excerpt in mut editor.excerpts.files[f].excerpts {
+        if excerpt.end < first { continue }
+        let is_after = excerpt.start > last
+        // What is new at an edge belongs to the excerpt. Two of them never touch.
+        excerpt.start = moves.position(excerpt.start, .Before)
+        excerpt.end = moves.position(excerpt.end, .After)
+        if is_after {
+            excerpt.first_line = excerpt.first_line + text.line_count() - lines_before
+        } else {
+            measure_excerpt(mut excerpt, text)
+        }
+    }
+    editor.excerpts.files[f].excerpts.retain { excerpt => excerpt.start < excerpt.end }
+    for place in mut editor.excerpts.files[f].places { place = moves.position(place, .Before) }
+}
+
+/// Gives the joint text back what the files have.
+priv fn refuse_change(mut editor: Editor, before: BeforeChange, problem: str) {
+    let index = joint_index(editor) ?? { return }
+    if editor.vim.is_typing() && !before.was_typing { editor.vim.leave_mode() }
+    change_joint_text(mut editor, difference(editor.buffers[index].text.to_str(), old_joint_text(editor, 0, std.u64.MAX / 2)))
+    editor.windows[editor.active].selections = before.cursors.clone()
+    note_agreement(mut editor)
+    editor.show_problem(problem)
+}

@@ -1,0 +1,48 @@
+/// Names of files and left out lines are drawn between the lines of a text from several files, and aren't in it.
+namespace view
+
+/// Two places in `a.txt` and one in `b.txt`, as one text.
+priv fn editor_with_parts(columns: u64, rows: u64) -> iv.Editor needs { iv.Plugins } {
+    let editor = iv.Editor.new("")
+    editor.resize(columns, rows)
+    let places: Vec<iv.ListedPlace> = []
+    for (path, line) in [("a.txt", 1u64), ("a.txt", 5), ("b.txt", 0)] { places.push(iv.ListedPlace { path: path.clone(), line: .Some(line) }) }
+    editor.show_places("grep", places)
+    editor.run("cedit 0")
+    for request in move std.mem.take(mut editor.requests) {
+        let .ReadFile { buffer, path } = request else { continue }
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str(if path.ends_with("a.txt") { "1\n2\n3\n4\n5\n6\n" } else { "one\n" }) })
+    }
+    editor
+}
+
+/// All that is drawn of the only window, line by line.
+priv fn drawn_rows(mut editor: iv.Editor) -> Vec<str> { texts(picture(mut editor, 1.0, 0, vim.cells).windows[0].rows) }
+
+test "the name of the file stands above its first part, and a sign where lines are left out" {
+    provide { iv.Plugins.Last } {
+        let editor = editor_with_parts(30, 12)
+        editor.run("set number")
+        // Gaps between the parts of a row aren't in these texts.
+        let rows = drawn_rows(mut editor)
+        assert std.text.join(rows.map { row => row.replace("─", "") }, "|") == "a.txt| 2 2|⋯| 6 6|b.txt| 1 one"
+        // A row with a name is as wide as the window, and no wider.
+        let spans = picture(mut editor, 1.0, 0, vim.cells).windows[0].rows[0].spans.clone()
+        let last = spans[spans.len() - 1].clone()
+        assert last.x + vim.cells(last.text) == 30.0
+    }
+}
+
+test "a window of any size can show the parts" {
+    provide { iv.Plugins.Last } {
+        for columns in 1..14u64 {
+            for rows in 1..8u64 {
+                let editor = editor_with_parts(columns, rows)
+                for key in move vim.keys("Ggg:set nowrap<CR>G:set nu<CR>gg") {
+                    editor.handle(.Key { key })
+                    assert drawn_rows(mut editor).len() <= rows
+                }
+            }
+        }
+    }
+}

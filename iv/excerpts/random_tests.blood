@@ -1,0 +1,62 @@
+/// Random keys in the joint text, in the files and from other programs. `check_excerpts` says after each of them whether both agree.
+namespace iv
+
+test "whatever somebody does, the files and the joint text agree, and undo gives back every byte" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        let disk: Map<str, str> = Map.new()
+        let names = ["a", "b", "c", "d"]
+        for name in names {
+            let text = ""
+            for i in 1..3 + random.below(20) { text.push("$name$i\n") }
+            // Some have no newline at the end.
+            if random.below(3) == 0 { text = text[0..text.len() - 1].clone() }
+            disk.insert("/p/$name.txt", text)
+        }
+        let places = ""
+        for _ in 0..1 + random.below(12) { places.push(" ${names[random.below(4)]}${1 + random.below(22)}") }
+        let editor = editor_with_excerpts(mut disk, places.trim(), random.below(3))
+        let start = joint_lines(editor)
+        let before = names.map { name => file_lines(editor, disk, "/p/$name.txt") }
+        let keys = [
+            "j", "j", "k", "G", "gg", "w", "$", "x", "dd", "2dd", "J", "gJ", "yyp", "yyP", "p", "P", "dw", "D", "ofoo<Esc>", "Obar<Esc>", "ione<CR>two<Esc>"
+            "cwnew<Esc>", "ccall<Esc>", "S<BS><BS>x<Esc>", "i<BS><Del><CR><Esc>", "Vjd", "vjd", "vjjcx<Esc>", "Vjjcx<CR>y<Esc>", "V3jp", ">>", "gUU", "~", "."
+            "u", "u", "3u", "<C-r>", "9<C-r>", ":%s/1/22/<CR>", ":%s/2/\\r/<CR>", ":g/1/d<CR>", ":g/2/normal dd<CR>", ":2m$<CR>", ":1t2<CR>", "d}", "dG", "<C-v>jIz<Esc>"
+            "qqxjq", "@q", "gl", "gl", "<C-l>", "<C-w>w", "<C-w>w", "<C-w>o"
+            ":cedit 1<CR>", ":cedit 0<CR>"
+        ]
+        let typed = ""
+        for _ in 0..30u64 {
+            let next = match random.below(20) {
+                0 => ":split ${names[random.below(4)]}.txt<CR>"
+                1 => ":w<CR>"
+                _ => keys[random.below(keys.len())].clone()
+            }
+            typed.push(" $next")
+            if random.below(20) == 0 {
+                // Another program changes a line, takes some away, or writes something above them.
+                let path = "/p/${names[random.below(4)]}.txt"
+                let lines = (disk.get_cloned(path) ?? "").split("\n")
+                let first = random.below(lines.len())
+                let end = std.num.min(first + random.below(4), lines.len())
+                let new = lines.slice(0, first)
+                new.push("new")
+                new.append_move(lines.slice(end, lines.len()))
+                typed.push(" ($path $first-$end)")
+                write_from_outside(mut editor, mut disk, path, std.text.join(new, " "))
+            }
+            type_and_work(mut editor, mut disk, next)
+        }
+        // Back in the joint text, everything goes back to the start.
+        show_buffer(mut editor, editor.excerpts.buffer ?? 0)
+        type_and_work(mut editor, mut disk, "<Esc><Esc>999u")
+        for i in 0..4u64 {
+            // Other files aren't a part of this.
+            if !places.contains(names[i]) { continue }
+            // Saving has ended the last line.
+            assert "$places: $typed: ${file_lines(editor, disk, "/p/${names[i]}.txt").trim_end()}" == "$places: $typed: ${before[i].trim_end()}"
+        }
+        // With other lines around the places, it isn't the same text.
+        if !typed.contains("cedit") { assert "$typed: ${joint_lines(editor)}" == "$typed: $start" }
+    }
+}
