@@ -104,3 +104,35 @@ jobs:
           echo "$line"
           sh -c "$line -s -- --yes --no-window"
           ~/.local/bin/iv --version
+
+  try-on-windows:
+    needs: try
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Install iv with the line on the page
+        # `powershell` is the one that every Windows has, and the one that most people use. `pwsh` is newer, and hides some problems.
+        shell: powershell
+        run: |
+          $page = (Invoke-WebRequest -UseBasicParsing $env:ADDRESS).Content
+          if ($page -notmatch 'irm (https://\S+/install\.ps1) \| iex') { throw "The page has no line for Windows." }
+          $line, $address = $Matches[0], $Matches[1]
+          $line
+          # Just as it stands there. It asks a question, and nobody can answer here.
+          $ErrorActionPreference = "Continue"
+          $said = $null | powershell -NoProfile -Command $line 2>&1 | Out-String
+          $ErrorActionPreference = "Stop"
+          if ($said -notmatch "Nobody can answer here") { throw "The line doesn't get as far as its question. It says: $said" }
+          # And this time without a question.
+          & ([scriptblock]::Create((Invoke-RestMethod $address))) -Yes
+          $version = & "$env:LOCALAPPDATA\Programs\iv\iv.exe" --version
+          if ($version -notmatch "^iv \d") { throw "iv doesn't start. It says: $version" }
+          $version
+          "ADDRESS_OF_INSTALLER=$address" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+      - name: The same in a Windows where nothing else is installed
+        shell: powershell
+        run: |
+          Start-Service docker
+          $commands = "& ([scriptblock]::Create((Invoke-RestMethod $env:ADDRESS_OF_INSTALLER))) -Yes; & `$env:LOCALAPPDATA\Programs\iv\iv.exe --version; exit `$LASTEXITCODE"
+          docker run --rm mcr.microsoft.com/windows/servercore:ltsc2025 powershell -Command $commands
+          exit $LASTEXITCODE
