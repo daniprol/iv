@@ -10,6 +10,7 @@ layer OnPages: Plugins needs { Plugins } {
             .PageUsed { how: .Unfolded { line }, .. } => "unfolds $line"
             .PageUsed { how: .Opened { place }, .. } => if place == .Left { "opens left" } else { "opens" }
             .PageUsed { how: .Closed, .. } => "closes"
+            .TimerEnded { timer } => "timer $timer"
             .Command { name: "heard", .. } => {
                 editor.message = heard.with { mut heard => std.text.join(std.mem.take(mut heard), ", ") }
                 ""
@@ -215,5 +216,48 @@ test "the box of a menu opens after a moment, and a click works there" {
         assert box.details == ["", "", "on"]
         editor.handle(.ChooseInMenu { place: 0 })
         assert heard_on_pages(mut editor) == "opens, fruitpick --ripe red"
+    }
+}
+
+test "a page says what is visible and what somebody has unfolded" {
+    provide { Plugins.Last } {
+        let editor = with_page(.Whole)
+        press_all(mut editor, "jj<Tab>gg<Tab>")
+        assert std.text.join(editor.shown_on_page("fruit"), " ") == "red yellow lemon"
+        assert std.text.join(editor.unfolded_on_page("fruit"), " ") == "cherry"
+        assert editor.shown_on_page("vegetables").is_empty()
+    }
+}
+
+test "after a key for selected lines, the cursor is on the first one" {
+    provide { OnPages, Plugins.Last } {
+        let editor = with_page(.Whole)
+        press_all(mut editor, "jVjjj")
+        press_all(mut editor, "s")
+        editor.announce()
+        assert page_text(editor) == "red >apple cherry . yellow lemon" && editor.vim.mode == .Normal
+    }
+}
+
+test "a page can change a key that all pages have, or only give it a hint" {
+    provide { OnPages, Plugins.Last } {
+        for (command, expected) in [("", "opens, unfolds cherry"), ("fruitpick", "opens, fruitpick cherry")] {
+            let editor = with_page(.Whole)
+            let page = fruit_page(FRUIT)
+            page.keys.push(PageKey { keys: "<Tab>", command: command.clone(), description: "looks inside", hint: "look" })
+            editor.update_own_page(page)
+            press_all(mut editor, "jj<Tab>")
+            assert heard_on_pages(mut editor) == expected
+        }
+    }
+}
+
+test "a plugin hears when its own timer ends, and not of others" {
+    provide { OnPages, Plugins.Last } {
+        let editor = with_page(.Whole)
+        let others = start_pause(mut editor, 10)
+        let own = editor.start_timer(10)
+        for pause in [others, own, own] { editor.receive(.PauseEnded { pause }) }
+        assert heard_on_pages(mut editor) == "opens, timer $own"
     }
 }

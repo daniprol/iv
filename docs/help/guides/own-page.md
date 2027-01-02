@@ -50,13 +50,13 @@ priv fn todo_page(editor: iv.Editor) -> iv.OwnPage {
             let line = text.line(i)
             if !line.contains("TODO") { continue }
             let number = "${i + 1}"
-            found.push(iv.PageLine { id: "$number:$path", depth: 1, parts: [iv.PagePart { text: line.trim() }], right: [iv.PagePart { text: number, tone: .Comment }] })
+            found.push(iv.PageLine { id: "$number:$path", depth: 1, parts: [iv.PagePart { text: line.trim() }], right: [iv.PagePart { text: number, tone: .Quiet }] })
         }
         if found.is_empty() { continue }
         lines.push(iv.PageLine { id: path.clone(), parts: [iv.PagePart { text: path, tone: .Heading }], fold: .Open })
         lines.append_move(found)
     }
-    if lines.is_empty() { lines.push(iv.PageLine { id: "nothing", parts: [iv.PagePart { text: "Nothing left to do.", tone: .Comment }] }) }
+    if lines.is_empty() { lines.push(iv.PageLine { id: "nothing", parts: [iv.PagePart { text: "Nothing left to do.", tone: .Quiet }] }) }
     iv.OwnPage { name: "todos", title: "To do", lines, keys: [iv.PageKey { keys: "<CR>", description: "goes to this line", hint: "go there" }] }
 }
 

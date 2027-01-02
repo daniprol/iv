@@ -15,7 +15,8 @@ priv fn answer_to(mut editor: iv.Editor, words: str, output: str) needs { iv.Plu
     editor.announce()
 }
 
-priv fn editor_on_page() -> iv.Editor needs { iv.Plugins } {
+/// The page is open, and Git hasn't said anything about files yet.
+priv fn editor_before_answers() -> iv.Editor needs { iv.Plugins } {
     let editor = iv.Editor.new()
     editor.folder = "/work/harbor"
     editor.resize(100, 30)
@@ -23,6 +24,11 @@ priv fn editor_on_page() -> iv.Editor needs { iv.Plugins } {
     editor.run("gitstatus")
     editor.announce()
     answer_to(mut editor, "rev-parse", "/work/harbor/.git/index\n\n/work/harbor\n")
+    editor
+}
+
+priv fn editor_on_page() -> iv.Editor needs { iv.Plugins } {
+    let editor = editor_before_answers()
     look(mut editor)
     editor
 }
@@ -119,4 +125,23 @@ test "what the script for undoing says, in words" {
         ("iv: done rebase\n", "The rebase is stopped, and everything is as it was before it. :gitundo goes back into it.")
     ] { assert (words_of_script(output) ?? (false, "")).1 == expected }
     assert words_of_script("HEAD is now at 1234\n") is .None
+}
+
+test "the page marks commits that no server has, whatever Git answers first" {
+    for words in [["rev-list HEAD", "log", "for-each-ref"], ["for-each-ref", "log", "rev-list HEAD"]] {
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_before_answers()
+            answer_to(mut editor, "status", MANY)
+            for asked in words {
+                answer_to(mut editor, asked, match asked {
+                    "log" => "aaa1\u{1f}aaa\u{1f}Ada\u{1f}2 hours ago\u{1f}New\nbbb1\u{1f}bbb\u{1f}Ada\u{1f}3 days ago\u{1f}Old\n"
+                    "for-each-ref" => " \u{1f}refs/remotes/origin/main\u{1f}\u{1f}\u{1f}\n"
+                    _ => "aaa1\n"
+                })
+            }
+            let .Some(page) = editor.own_page_in(editor.windows[editor.active].id) else { assert false; return }
+            let marked = page.lines.filter { line => line.parts.any({ part => part.text.contains("↑") }) }
+            assert marked.map({ line => line.id.clone() }) == ["commit:aaa1"]
+        }
+    }
 }

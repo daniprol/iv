@@ -100,8 +100,8 @@ def test_stages_and_unstages_single_lines(iv, folder):
     session = open_status(iv, folder, project, ["src/main.ts"])
     wait_for_page(session, "Not staged  4 files", "src/main.ts  changed, not staged, 2 lines added and 1 removed")
     session.type("\t")
-    session.wait_for("+four")
-    session.type("/+four\rVs")
+    session.wait_for("+ four")
+    session.type("/+ four\rVs")
     session.wait_for("Staged a part of main.ts.")
     assert git(project, "show", ":src/main.ts") == "one\ntwo\nthree\nfour\n"
     wait_for_page(session, "Staged  2 files")
@@ -110,8 +110,8 @@ def test_stages_and_unstages_single_lines(iv, folder):
     assert git(project, "show", ":src/main.ts") == "one\nTWO\nthree\nfour\n"
     # Two of the lines go back.
     session.type("/goes into\r/main.ts\r\t")
-    session.wait_for("+TWO")
-    session.type("/-two\rVju")
+    session.wait_for("+ TWO")
+    session.type("/- two\rVju")
     session.wait_for("A part of main.ts won't be in the next commit.")
     assert git(project, "show", ":src/main.ts") == "one\ntwo\nthree\nfour\n"
     quit(session)
@@ -133,8 +133,8 @@ def test_throws_away_and_brings_back(iv, folder):
     session.type("/new.ts\rx")
     session.wait_for("new.ts is deleted")
     session.type("/main.ts\r\t")
-    session.wait_for("+four")
-    session.type("/+four\rVx")
+    session.wait_for("+ four")
+    session.type("/+ four\rVx")
     session.wait_for("The changes in a part of main.ts are gone")
     assert (project / "src/main.ts").read_bytes() == b"one\nTWO\nthree\n"
     session.type("U")
