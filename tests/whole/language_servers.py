@@ -117,10 +117,14 @@ def test_shows_problems_and_repairs(iv, folder):
     session.type("]d")
     session.wait_for("Really.")
     session.type("\x1b")
-    session.wait_until(lambda screen: "● This is bad." in screen.lines()[1] and "Really" not in screen.text(), "the message in the line")
+    # All of it opens when the cursor has rested.
+    session.wait_until(lambda screen: "✗ This is bad." in screen.lines()[1] and "Really." in screen.lines()[2], "the message beside the code")
+    # While the cursor is elsewhere, the line says less.
+    session.type("gg")
+    session.wait_until(lambda screen: "✗ This is bad." in screen.lines()[1] and "Really" not in screen.text(), "the short message")
     # Nothing is wrong any more.
-    session.type("xxx")
-    session.wait_until(lambda screen: "error" not in screen.text() and "●" not in screen.text(), "no problems")
+    session.type("jxxx")
+    session.wait_until(lambda screen: "error" not in screen.text() and "✗" not in screen.text(), "no problems")
     quit_without_saving(session)
 
 

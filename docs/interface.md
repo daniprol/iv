@@ -8,7 +8,7 @@ For everybody who adds something that people see. The code is in `view/` (what i
 **The text is the brightest thing on the screen.** Everything around it is quieter, and gets louder only when somebody needs it.
 
 1. **At home in every terminal.** Without a theme, surfaces are shades of the terminal's own background, and letters have its own 16 colours.
-2. **Only symbols that every font has:** lines `│ ─ ╭ ╮ ╰ ╯`, blocks `┃ ┇ ▔ ▁ ▐`, and `● … ·`. In the tree of files also `▶ ▼ + − → ! ✗ ▲ *`. No icons of a Nerd Font, unless somebody sets the option `nerdfont`, and no emoji. A word says
+2. **Only symbols that every font has:** lines `│ ─ ╭ ╮ ╰ ╯`, blocks `┃ ┇ ▔ ▁ ▐`, and `● … ·`. In the tree of files also `▶ ▼ + − → ! *`. Problems have `✗ ▲ ●`. No icons of a Nerd Font, unless somebody sets the option `nerdfont`, and no emoji. A word says
    more than an icon: `function`, not `ƒ`.
 3. **A colour never stands alone.** Next to it there is a word, a symbol, or a line under the text. People who can't tell red from green read the same.
 4. **Nothing jumps.** Make room before something arrives, and keep the width of numbers that change.
@@ -172,9 +172,12 @@ Its code is in `iv/menu.blood`.
 ## Problems in the code
 
 ```
-  11
-  12 const port: number = "3000"   ● A text doesn't fit a number.
-     ~~~~
+  11 function check(p: Promise<Cart>) {
+  12   if (p.paid = 1) return   ✗ Property 'paid' does not exist on
+  13   db.save(c)                 type 'Promise<Cart>'.
+  14   send(c)                  ▲ Expected { after 'if' condition.
+  15 }
+  16 const port: number = "3000"  ✗ A text doesn't fit a number. +1
 ```
 
 - **The line number** has the colour of the worst problem that starts in the line.
@@ -182,17 +185,25 @@ Its code is in `iv/menu.blood`.
   only has it in its first one, or it would paint half of the screen. One between two characters has the second of them, and one at the end of a line
   a space after it, for example where a `;` is missing.
 - **Code that nobody uses** is pale, in all its lines. It only has a line under it if it is an error.
-- **After the end of the line**, two columns away, `●` and the first line of the message: only for the line with the cursor, and not while typing. It never wraps, and ends with
-  `…` if it is too long. Messages next to every line turn a file with ten errors into a wall.
-- **The whole message** is in a box, with the name of the tool that says so, such as `gopls`, at the end in `.Comment`.
+- **Next to the code** are messages, two columns away from it. They only use room where no code is, and never move a line. `view/messages.blood` draws them.
+  - **Each other line** has its worst error, and no warnings, or a file would turn into a wall: one row, at most 70 columns, in `.Comment` with a red sign. `+2` says that
+    there are more. If the line above says the same, the sign is enough.
+  - **The line of the cursor** has all its messages below each other, the worst one first. The one at the cursor has the colour of its kind, and others are pale. Three
+    messages and 8 rows are the most, and then `+4 more`. They stand on a surface like that of a box, right of the longest line next to them. If a long line below leaves no room, they end at the line of the cursor instead of starting there.
+  - **They open when the cursor has rested** for 0.2 seconds, or the whole screen would flicker while somebody holds `j`. Until then the line looks as it did before.
+  - **Without room,** there is as much as fits, or only the sign. Then the last line of the screen has the message, unless it has something else to say.
+  - **While somebody types,** the line of the cursor has none.
+  - In the window they have proportional letters, as all prose, so nobody takes them for code.
+  - The option `inlineproblems` chooses: `off`, `cursor`, `errors`, `all`.
+- **The whole messages** are in a box (`Ctrl-W d`), each with its sign and the name of the tool that says so, such as `gopls`, in `.Comment`. The one at the cursor comes first, and behind it stands what `gra` would repair: `ts   gra: Add 'await'`.
 - **The status line** counts: `2 errors  1 warning`, left of the position. In a narrow window `2E 1W`, and then nothing.
 - Without line numbers, signs take over: `E` and `W`. They stand in front of the signs of Git, and there is room for them as soon as the server starts.
 
-| Kind | Tone | Without a theme |
-|:--|:--|:--|
-| Error | `.Problem` | red |
-| Warning | `.Warning` | yellow |
-| Hint, information | `.Hint` | the colour of comments, also with a theme |
+| Kind | Sign | Tone | Without a theme |
+|:--|:--|:--|:--|
+| Error | `✗` | `.Problem` | red |
+| Warning | `▲` | `.Warning` | yellow |
+| Hint, information | `●` | `.Hint` | the colour of comments, also with a theme |
 
 Problems wait until somebody stops typing. A red line under a word that isn't finished is noise.
 

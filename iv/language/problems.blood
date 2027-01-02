@@ -35,9 +35,9 @@ priv struct ProblemList {
     count: ProblemCount = ProblemCount { errors: 0, warnings: 0 }
 }
 
-/// How many errors and warnings there are in a text, for the status line.
+/// How many errors, warnings and hints there are in a text. The status line shows the first two.
 @derive(Copy, Eq, Show)
-pub struct ProblemCount { pub errors: u64, pub warnings: u64 }
+pub struct ProblemCount { pub errors: u64, pub warnings: u64, pub others: u64 = 0 }
 
 priv fn take_problems(mut editor: Editor, move list: ProblemList) {
     editor.language.problems.retain { old => old.server != list.server || old.path != list.path }
@@ -106,6 +106,7 @@ pub fn Editor.count_problems(editor: Editor, buffer: u64) -> ProblemCount {
         if list.buffer != .Some(buffer) { continue }
         count.errors += list.count.errors
         count.warnings += list.count.warnings
+        count.others += list.count.others
     }
     count
 }
@@ -116,7 +117,7 @@ priv fn count_kinds(problems: Vec<Problem>) -> ProblemCount {
         match problem.severity {
             .Error => count.errors += 1
             .Warning => count.warnings += 1
-            .Information | .Hint => {}
+            .Information | .Hint => count.others += 1
         }
     }
     count
@@ -129,6 +130,7 @@ priv fn problems_at_cursor(editor: Editor) -> Vec<Problem> {
     let line = buffer.text.line_at(cursor)
     let in_line = problems_between(editor, buffer.id, buffer.text.line_start(line), buffer.text.line_end(line))
     let sorted = in_line.filter { problem => problem.start <= cursor && cursor <= problem.end }
+    sorted.sort_by { a, b => a.severity.rank().cmp(b.severity.rank()) }
     sorted.append_move(in_line.filter { problem => !(problem.start <= cursor && cursor <= problem.end) })
     sorted
 }
@@ -147,29 +149,10 @@ priv fn problems_between(editor: Editor, buffer: u64, start: u64, end: u64) -> V
     found
 }
 
-/// The problem to show next to the line of the cursor: the worst one at the cursor, or else the worst one that starts in
-/// this line. Of two that are equally bad, the one that starts closer to the cursor says more.
+/// The one problem that says most about the place of the cursor: see `problem_at_cursor`.
 pub fn Editor.problem_in_line(editor: Editor) -> Option<Problem> {
-    let buffer = editor.buffers[editor.current()]
-    let cursor = editor.windows[editor.active].selections.head()
-    let line = buffer.text.line_at(cursor)
-    let start = buffer.text.line_start(line)
-    let end = buffer.text.line_end(line)
-    let best: Option<(u64, Problem)> = .None
-    for list in editor.language.problems {
-        if list.buffer != .Some(buffer.id) { continue }
-        for problem in list.problems {
-            if problem.start > end { break }
-            if problem.start < start { continue }
-            let is_here = problem.start <= cursor && cursor <= problem.end
-            let rank = problem.severity.rank() + if is_here { 0u64 } else { 10 }
-            let is_better = if best is .Some((best_rank, _)) { rank < best_rank || rank == best_rank && is_here } else { true }
-            if !is_better { continue }
-            best = .Some((rank, problem.clone()))
-        }
-    }
-    let .Some((_, problem)) = move best else { return .None }
-    .Some(move problem)
+    let problems = editor.problems_in_line()
+    problems.get_cloned(editor.problem_at_cursor(problems))
 }
 
 /// Shows the whole messages for the line of the cursor.
@@ -179,19 +162,31 @@ priv fn show_problems_here(mut editor: Editor) {
         editor.message = "There are no problems in this line."
         return
     }
-    let lines: Vec<str> = []
-    let highlights: Vec<Highlight> = []
-    for problem in problems {
-        if !lines.is_empty() { lines.push("") }
-        lines.append_cloned(problem.message.trim().lines())
-        if problem.source.is_empty() { continue }
-        highlights.push(Highlight { line: lines.len(), start: 0, end: problem.source.len(), tone: .Comment })
-        lines.push(problem.source.clone())
+    let box = FloatingBox {
+        name: PROBLEMS_BOX, lines: [], anchor: .Cursor, closes_on_key: true, columns: CARD_COLUMNS, rows: CARD_ROWS
     }
-    editor.show_box(FloatingBox {
-        name: "card", lines, highlights, anchor: .Cursor, closes_on_key: true, columns: CARD_COLUMNS, rows: CARD_ROWS
-    })
+    let repair_line: Option<u64> = .None
+    for problem in problems {
+        if !box.lines.is_empty() { box.lines.push("") }
+        let symbol = problem.severity.symbol()
+        box.highlights.push(Highlight { line: box.lines.len(), start: 0, end: symbol.len(), tone: problem.severity.tone() })
+        let message = "$symbol ${problem.message.trim()}"
+        box.lines.append_cloned(message.lines())
+        if !problem.source.is_empty() {
+            box.highlights.push(Highlight { line: box.lines.len(), start: 0, end: problem.source.len(), tone: .Comment })
+            box.lines.push(problem.source.clone())
+        }
+        if repair_line is .None { repair_line = .Some(box.lines.len() - 1) }
+    }
+    editor.language.repair_line = repair_line ?? 0
+    editor.show_box(move box)
+    ask_repairs(mut editor)
 }
+
+priv const PROBLEMS_BOX: str = "problems"
+
+/// Whether the whole messages of a line are open. Then nothing else has to say them.
+pub fn Editor.shows_problems(editor: Editor) -> bool { editor.boxes.any { box => box.name == PROBLEMS_BOX } }
 
 /// How much of the screen a box at the cursor takes, such as an explanation.
 priv const CARD_COLUMNS: u64 = 60
