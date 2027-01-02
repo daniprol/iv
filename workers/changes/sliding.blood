@@ -1,0 +1,111 @@
+/// Added or deleted lines can often stand in several places. If a function is new between two others, its `}` can just as well be the one of
+/// the function before it:
+///
+///       }                            }
+///     +
+///     + fn new() {                 + fn new() {
+///     + }                          + }
+///                                  +
+///       fn next() {                  fn next() {
+///
+/// Both are right, and people read the second one faster. Git moves such lines too, so iv nearly always shows the same lines as `git diff` and GitHub.
+namespace workers
+
+/// Nobody looks at more places than this, and a file can have thousands of empty lines.
+priv const MOST_STEPS: u64 = 100
+
+/// Moves lines that were only added, or only deleted, to the place where people read them best. Where two differences can touch each other, they are one.
+priv fn slide_differences(all: Vec<iv.Difference>, old: edit.Text, new: edit.Text) -> Vec<iv.Difference> {
+    let done: Vec<iv.Difference> = []
+    let waiting = all.clone()
+    waiting.reverse()
+    while !waiting.is_empty() {
+        let now = waiting.pop() ?? break
+        if now.old_count > 0 && now.new_count > 0 || now.old_count + now.new_count == 0 {
+            done.push(now)
+            continue
+        }
+        let is_new = now.old_count == 0
+        let (text, start, count): (view edit.Text, u64, u64) = if is_new { (new, now.new_line, now.new_count) } else { (old, now.old_line, now.old_count) }
+        let lowest: u64 = if done.is_empty() { 0 } else { end_of_difference(done[done.len() - 1], is_new) }
+        // The last line has to have a newline, because without one it isn't like any other.
+        let highest = text.line_at(text.len())
+        if !waiting.is_empty() { highest = std.num.min(highest, start_of_difference(waiting[waiting.len() - 1], is_new)) }
+        let (first, last) = possible_starts(text, start, count, lowest, highest)
+        if first == lowest && !done.is_empty() {
+            let before = done.pop() ?? break
+            waiting.push(joined(before, moved(now, start, first)))
+        } else if last + count == highest && !waiting.is_empty() {
+            let after = waiting.pop() ?? break
+            waiting.push(joined(moved(now, start, last), after))
+        } else {
+            done.push(moved(now, start, best_place(text, first, last, count)))
+        }
+    }
+    done
+}
+
+priv fn start_of_difference(difference: iv.Difference, in_new: bool) -> u64 { if in_new { difference.new_line } else { difference.old_line } }
+
+priv fn end_of_difference(difference: iv.Difference, in_new: bool) -> u64 {
+    if in_new { difference.new_line + difference.new_count } else { difference.old_line + difference.old_count }
+}
+
+/// Goes as far in both texts, so that they still fit together.
+priv fn moved(difference: iv.Difference, from: u64, to: u64) -> iv.Difference {
+    iv.Difference { old_line: difference.old_line + to - from, new_line: difference.new_line + to - from, ..difference }
+}
+
+/// The second one starts where the first one ends.
+priv fn joined(first: iv.Difference, second: iv.Difference) -> iv.Difference {
+    iv.Difference { old_count: first.old_count + second.old_count, new_count: first.new_count + second.new_count, ..first }
+}
+
+/// The first and the last line where `count` lines from `start` on can begin, between the lines `lowest` and `highest`.
+priv fn possible_starts(text: edit.Text, start: u64, count: u64, lowest: u64, highest: u64) -> (u64, u64) {
+    if start + count > highest { return (start, start) }
+    let first = start
+    while first > lowest && start - first < MOST_STEPS && text.line(first - 1) == text.line(first + count - 1) { first -= 1 }
+    let last = start
+    while last + count < highest && last - start < MOST_STEPS && text.line(last) == text.line(last + count) { last += 1 }
+    (first, last)
+}
+
+/// The place that is the easiest to read. In doubt, as far down as possible.
+priv fn best_place(text: edit.Text, first: u64, last: u64, count: u64) -> u64 {
+    if first == last { return first }
+    let best = last
+    let best_cost = cost_of_edges(text, last, count)
+    let place = last
+    while place > first {
+        place -= 1
+        let cost = cost_of_edges(text, place, count)
+        if cost >= best_cost { continue }
+        best = place
+        best_cost = cost
+    }
+    best
+}
+
+/// Less is better: both edges should be where something large begins, and after an empty line.
+priv fn cost_of_edges(text: edit.Text, start: u64, count: u64) -> u64 { cost_of_edge(text, start) + cost_of_edge(text, start + count) }
+
+priv fn cost_of_edge(text: edit.Text, line: u64) -> u64 {
+    // Behind the last newline, nothing begins.
+    let lines = if text.ends_with_newline() { text.line_count() - 1 } else { text.line_count() }
+    if line >= lines { return 0 }
+    let next = line
+    while next < lines && next - line < MOST_STEPS && text.line(next).trim().is_empty() { next += 1 }
+    let is_after_empty = line > 0 && text.line(line - 1).trim().is_empty()
+    let cost_of_blanks: u64 = if next > line { 2 } else if is_after_empty { 0 } else { 1 }
+    // How far something is from the left margin matters first.
+    if next < lines { 3 * width_of_indent(text.line(next)) + cost_of_blanks } else { cost_of_blanks }
+}
+
+priv fn width_of_indent(line: str) -> u64 {
+    let width: u64 = 0
+    for i in 0..line.len() {
+        match line.byte(i) { ' ' => width += 1, '\t' => width += 4, _ => break }
+    }
+    width
+}

@@ -1,0 +1,133 @@
+/// Reviews of texts that aren't files. `reviewing_tests.blood` has the helpers.
+namespace iv
+
+priv fn version(path: str, old: str, new: str) -> ReviewFile {
+    ReviewFile { path: "/p/$path", old: .Text { text: old.clone() }, new: .Text { text: new.clone() } }
+}
+
+priv fn gone(path: str, old: str) -> ReviewFile { ReviewFile { path: "/p/$path", old: .Text { text: old.clone() }, new: .Gone } }
+
+priv const SEVEN: str = "1\n2\n3\n4\n5\n6\n7\n"
+
+/// A commit that has changed one file, deleted one and made one. None of them is on the disk.
+priv fn editor_with_commit(start_at: str) -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.folder = "/p"
+    editor.open_review("test", "a1b2c3d Tidy", [
+        version("a.txt", SEVEN, SEVEN.replace("2", "two")), gone("b.txt", "b1\nb2\n"), version("c.txt", "", "c1\n")
+        ReviewFile { note: "was old.txt", ..version("d.txt", "d\ne\n", "d\nE\n") }
+    ], .Some(ReviewWords { title: "Commit a1b2c3d", text: "Tidy\n\nIt was time.\n" }), start_at)
+    answer_comparisons(mut editor)
+    check_excerpts(editor)
+    check_review(mut editor)
+    editor
+}
+
+priv const COMMIT: str = "Commit a1b2c3d Tidy  It was time. a.txt 1 -2 two 3 4 5 b.txt(deleted) b1 b2 c.txt(new) c1 d.txt(was old.txt) d -e E"
+
+test "a commit shows its message, and the lines of files that aren't there any more" {
+    provide { Plugins.Last } {
+        let editor = editor_with_commit("")
+        assert shown_review(editor) == COMMIT
+        assert editor.excerpts_title(editor.windows[0].buffer) == .Some("a1b2c3d Tidy  4 changes in 4 files")
+        let lines = Vec.from_fn(vim.shown_lines(editor.buffers[editor.current()].text), { line => editor.line_of_file(editor.windows[0].buffer, line) })
+        let differences = lines.map { line => if line is .Some(known) { known.difference } else { LineDifference.Same } }
+        assert differences == [LineDifference.Same, .Same, .Same, .Same, .Changed, .Same, .Same, .Same, .Gone, .Gone, .New, .Same, .Changed]
+    }
+}
+
+test "nobody can change a commit, and it leaves nothing behind" {
+    provide { Plugins.Last } {
+        let editor = editor_with_commit("/p/b.txt")
+        assert editor.buffers[editor.current()].text.line_at(editor.windows[0].selections.head()) == 8
+        for keys in ["x", "ofoo<Esc>", "do", "u", "<C-r>", ":%s/e/x/<CR>"] {
+            for key in move vim.keys(keys) { editor.handle(.Key { key }) }
+            check_excerpts(editor)
+            assert "$keys: ${shown_review(editor)}" == "$keys: $COMMIT"
+        }
+        assert editor.open_files() == [editor.windows[0].buffer]
+        for key in move vim.keys(":q<CR>") { editor.handle(.Key { key }) }
+        assert editor.buffers.len() == 1 && !editor.has_review()
+    }
+}
+
+test "Enter goes to the file as it is now, if there is one" {
+    provide { Plugins.Last } {
+        let editor = editor_with_commit("/p/a.txt")
+        editor.handle(.Key { key: vim.Key.new("Enter") })
+        assert editor.path_of(editor.windows[0].buffer) == .Some("/p/a.txt")
+        for (start_at, message) in [("/p/b.txt", "b.txt is deleted, so there is no file to go to."), ("", "Enter goes to a file, and this is none. ]c goes to the first change.")] {
+            let other = editor_with_commit(start_at)
+            other.handle(.Key { key: vim.Key.new("Enter") })
+            assert other.message == message && other.has_excerpts(other.windows[0].buffer)
+        }
+    }
+}
+
+test "another review takes the place of a commit, also while it is compared" {
+    provide { Plugins.Last } {
+        let editor = editor_with_commit("")
+        editor.open_review("other", "Other", [version("a.txt", "1\n", "2\n")])
+        editor.open_review("third", "Third", [version("z.txt", "1\n", "2\n")])
+        answer_comparisons(mut editor)
+        assert shown_review(editor) == "z.txt -1 2"
+        assert editor.buffers.filter({ buffer => buffer.filetype is .None && buffer.text.to_str() == "2\n" }).len() == 2
+        assert editor.excerpts.versions.len() == 1
+    }
+}
+
+test "newer versions stay in their place, and what has no changes any more leaves" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.folder = "/p"
+        let same = ReviewFile { path: "/p/a.txt", old: .Same, new: .Same }
+        editor.open_review("test", "Staged", [version("a.txt", "a\n", "A\n"), version("b.txt", SEVEN, SEVEN.replace("2", "x").replace("7", "y")), gone("c.txt", "c\n")])
+        answer_comparisons(mut editor)
+        assert shown_review(editor) == "a.txt -a A b.txt 1 -2 x 3 4 5 6 -7 y c.txt(deleted) c"
+        editor.update_review("test", [same.clone(), ReviewFile { path: "/p/b.txt", old: .Same, new: .Text { text: SEVEN.replace("7", "y") } }, version("c.txt", "c\n", "C\n")])
+        answer_comparisons(mut editor)
+        check_excerpts(editor)
+        assert shown_review(editor) == "a.txt -a A b.txt 4 5 6 -7 y c.txt -c C"
+        editor.update_review("test", [same])
+        answer_comparisons(mut editor)
+        check_excerpts(editor)
+        assert shown_review(editor) == "a.txt -a A"
+        editor.update_review("test", [])
+        assert shown_review(editor) == "nothing left"
+    }
+}
+
+test "line ends only show if they have changed, and what isn't a text has a note" {
+    provide { Plugins.Last } {
+        let cases: Vec<(ReviewFile, str)> = [
+            (version("a.txt", "a\r\nb\r\n", "a\r\nB\r\n"), "a.txt a -b B")
+            (version("a.txt", "", "a\r\n"), "a.txt(new) a"), (version("a.txt", "a\n", "a\0\n"), "a.txt: not a text nothing left")
+            (gone("a.txt", ""), "a.txt: deleted, without a text nothing left"), (version("a.txt", "", ""), "a.txt: new, without a text nothing left")
+            (version("a.txt", "a\n", ""), "a.txt: has no text any more")
+        ]
+        for (file, expected) in cases {
+            let editor = Editor.new()
+            editor.folder = "/p"
+            editor.open_review("test", "Commit", [file.clone()])
+            answer_comparisons(mut editor)
+            assert shown_review(editor) == expected
+        }
+        // One side alone has them, so every line is another one.
+        assert sides_of(version("a.txt", "a\r\n", "a\n"), "a\r\n") == .Some((.Version, "a\r\n", "a\n"))
+    }
+}
+
+test "a deleted file among files that can be changed" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.txt", "a1\nA2\n")
+        let editor = editor_with_review(mut disk, [to_review("a.txt", "a1\na2\n"), gone("b.txt", "b1\nb2\n")])
+        assert shown_review(editor) == "a.txt a1 -a2 A2 b.txt(deleted) b1 b2"
+        press_in_review(mut editor, mut disk, "xjAz<Esc>")
+        assert shown_review(editor) == "a.txt -a1 -a2 1 A2z b.txt(deleted) b1 b2"
+        press_in_review(mut editor, mut disk, "jdd")
+        assert shown_review(editor) == "a.txt -a1 -a2 1 A2z b.txt(deleted) b1 b2"
+        press_in_review(mut editor, mut disk, ":w<CR>")
+        assert disk.get_cloned("/p/a.txt") == .Some("1\nA2z\n") && !disk.contains("/p/b.txt")
+    }
+}

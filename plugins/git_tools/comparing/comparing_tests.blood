@@ -1,0 +1,78 @@
+namespace git_tools
+
+test "the answer of git diff says what to review" {
+    let zeros = "0000000"
+    let parts: Vec<str> = [
+        ":100644 100644 aaa bbb M", "src/a b.ts", ":000000 100644 $zeros ccc A", "new.ts", ":100644 000000 ddd $zeros D", "gone.ts"
+        ":100644 100644 eee fff R086", "old.ts", "renamed.ts", ":120000 120000 aaa bbb M", "link", ":100644 120000 aaa bbb T", "link too"
+        ":000000 000000 $zeros $zeros U", "both.ts", ""
+    ]
+    let staged = read_differences(std.text.join(parts, "\0"), "/work", false)
+    assert staged == [
+        ChangedFile { path: "/work/both.ts", old: .Missing, new: .Nothing { note: "has a conflict" } }
+        ChangedFile { path: "/work/gone.ts", old: .Hash { hash: "ddd" }, new: .Missing }
+        ChangedFile { path: "/work/link", old: .Nothing { note: NOT_NORMAL }, new: .Nothing { note: NOT_NORMAL } }
+        ChangedFile { path: "/work/link too", old: .Hash { hash: "aaa" }, new: .Nothing { note: NOT_NORMAL } }
+        ChangedFile { path: "/work/new.ts", old: .Missing, new: .Hash { hash: "ccc" } }
+        ChangedFile { path: "/work/renamed.ts", old: .Hash { hash: "eee" }, new: .Hash { hash: "fff" }, old_path: "/work/old.ts" }
+        ChangedFile { path: "/work/src/a b.ts", old: .Hash { hash: "aaa" }, new: .Hash { hash: "bbb" } }
+    ]
+    // An answer that stops in the middle.
+    for broken in ["", "\0", ":100644 100644 aaa bbb M", ":100644 100644 aaa bbb R086\0old.ts\0", "nonsense\0a.ts\0"] {
+        assert read_differences(broken, "/work", false).len() <= 1
+    }
+}
+
+test "with the files on the disk, a file with a conflict is compared" {
+    let zeros = "0000000"
+    let answer = ":000000 000000 $zeros $zeros U\0both.ts\0:100644 100644 aaa $zeros M\0both.ts\0:100644 000000 bbb $zeros D\0gone.ts\0"
+    assert read_differences(answer, "/work", true) == [
+        ChangedFile { path: "/work/both.ts", old: .Hash { hash: "aaa" }, new: .OnDisk }
+        ChangedFile { path: "/work/gone.ts", old: .Hash { hash: "bbb" }, new: .Missing }
+    ]
+    assert read_new_files("a b.ts\0other/\0\0", "/work") == [ChangedFile { path: "/work/a b.ts", old: .Missing, new: .OnDisk }]
+}
+
+test "one name compares with the files, and two names with each other" {
+    let (main, feature) = (point("main"), point("feat/x"))
+    let cases: Vec<(str, Option<Comparison>)> = [
+        ("main", .Some(.Since { point: main.clone() })), (" main  feat/x ", .Some(.Between { from: main.clone(), to: feature.clone() }))
+        ("main...feat/x", .Some(.Between { from: main.clone(), to: feature.clone() })), ("", .None), ("...", .None), ("a b c", .None)
+    ]
+    for (typed, expected) in cases { assert comparison_of(typed) == expected }
+}
+
+test "lines are found in the last commit, whatever has changed above them" {
+    // Two lines are new after the first one. Lines 5 and 6 of the old text are one now, and its last line, 9, is gone.
+    let differences: Vec<iv.Difference> = [
+        iv.Difference { old_line: 1, old_count: 0, new_line: 1, new_count: 2 }
+        iv.Difference { old_line: 5, old_count: 2, new_line: 7, new_count: 1 }
+        iv.Difference { old_line: 9, old_count: 1, new_line: 10, new_count: 0 }
+    ]
+    let cases: Vec<((u64, u64), Option<(u64, u64)>)> = [
+        ((0, 0), .Some((0, 0))), ((1, 2), .None), ((0, 3), .Some((0, 1))), ((2, 4), .Some((1, 2))), ((7, 7), .Some((5, 6))), ((6, 8), .Some((4, 7)))
+        ((9, 9), .Some((8, 8)))
+    ]
+    for ((first, last), expected) in cases { assert old_lines(differences, first, last) == expected }
+    assert old_lines([], 3, 4) == .Some((3, 4))
+}
+
+test "a patch says which name the file had" {
+    let cases: Vec<(Vec<str>, Option<str>)> = [
+        (["diff --git a/a.ts b/b.ts", "--- a/a.ts", "+++ b/b.ts", "@@ -1 +1 @@", "+++ b/c.ts"], .Some("b.ts"))
+        (["--- a/two words.ts\t", "+++ /dev/null", "@@ -1 +0,0 @@"], .Some("two words.ts"))
+        (["--- /dev/null", "+++ b/new.ts", "@@ -0,0 +1 @@"], .Some("new.ts")), (["Binary files a/x and b/x differ"], .None), ([], .None)
+    ]
+    for (patch, expected) in cases { assert path_in_patch(patch) == expected }
+}
+
+test "branches, tags and stashes say what they are" {
+    let u = "\u{1f}"
+    assert read_ref("refs/heads/feat/x${u}feat/x${u}2 days ago${u}Ada${u}Add it${u}*${u}".split(u))
+        == .Some((.Branch, Point { name: "refs/heads/feat/x", title: "feat/x" }, "you are here, 2 days ago, Ada: Add it"))
+    assert read_ref("refs/tags/v1${u}v1${u}2 days ago${u}${u}${u} ${u}".split(u)) == .Some((.Tag, Point { name: "refs/tags/v1", title: "v1" }, "tag, 2 days ago"))
+    // It stands for another branch, which is in the list too.
+    assert read_ref("refs/remotes/origin/HEAD${u}origin${u}now${u}Ada${u}Add it${u} ${u}refs/remotes/origin/main".split(u)) == .None
+    assert read_stash("stash@{0}${u}now${u}On main: half".split(u)) == .Some((.Stash, point("stash@{0}"), "now: On main: half"))
+    assert read_stash(["nonsense"]) == .None && read_commit_line(["nonsense"]) == .None
+}

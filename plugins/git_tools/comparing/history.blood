@@ -1,0 +1,229 @@
+/// `:gitlog`: the commits that have changed a file, or some lines of it, each with what it has changed there.
+///
+/// Git only knows lines of its own versions. So before we ask for the history of selected lines, iv compares the text with the last commit,
+/// and we find out which lines they were there:
+///
+///     read the version of the last commit -> compare -> list the commits
+namespace git_tools
+
+priv struct History {
+    picker: u64 = 0
+    list: u64 = 0
+    job: u64 = 0
+    of: Option<HistoryOf> = .None
+    /// What the picker has, by the numbers of the items.
+    commits: Vec<CommitOfFile> = []
+    /// The commit that Git is still writing about.
+    unfinished: Option<CommitOfFile> = .None
+    /// Lines that somebody has selected, until we know where they are in the last commit.
+    lines: Option<WantedLines> = .None
+}
+
+priv struct HistoryOf {
+    file: File
+    /// The first and the last line, as `git log -L` counts them: from 1. Nothing means the whole file.
+    lines: Option<(u64, u64)>
+}
+
+priv struct WantedLines {
+    file: File
+    first: u64
+    last: u64
+    /// The job that reads the last commit.
+    job: u64
+}
+
+/// A commit, and what it has changed in the file.
+@derive(Eq, Show)
+priv struct CommitOfFile {
+    hash: str
+    short: str
+    who_and_when: str
+    title: str
+    patch: Vec<str> = []
+}
+
+/// The name of our comparison with the last commit.
+priv const LINES: str = "git_tools lines"
+/// A preview shows no more, and a generated file can have a million.
+priv const MOST_PATCH_LINES: u64 = 600
+
+priv fn history_command(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
+    let (buffer, selections) = editor.file_at_cursor()
+    let path = editor.path_of(buffer)
+    if path is .None { path = path_in_review(editor) }
+    let .Some(known) = path else { return open_points(mut state.points, mut editor, .Show) }
+    if arguments.force { return open_points(mut state.points, mut editor, .Show) }
+    let index = editor.index_of(buffer) ?? return
+    let file = File { buffer, path: known, format: editor.buffers[index].format }
+    let is_selected = arguments.lines is .Some(_) || editor.vim.mode.is_visual()
+    if !is_selected { return open_history(mut state.history, mut editor, HistoryOf { file, lines: .None }) }
+    if arguments.lines is .Some(typed) { selections = lines_of_file(mut editor, typed) }
+    let text = editor.buffers[index].text
+    let first = text.line_at(selections.head())
+    let last = first
+    for selection in selections.all {
+        first = std.num.min(first, text.line_at(selection.start()))
+        last = std.num.max(last, text.line_at(selection.end()))
+    }
+    editor.end_selection()
+    if editor.path_of(buffer) is .None { return editor.show_problem("Lines only have a history in the file itself. Enter goes there.") }
+    let job = editor.start_job(.Run { program: git(file, ["cat-file", "blob", "HEAD:./${name_in_git(file)}"]) })
+    state.history.lines = .Some(WantedLines { file, first, last, job })
+}
+
+priv fn path_in_review(editor: iv.Editor) -> Option<str> { if editor.reviewed_file() is .Some(file) { .Some(file.path.clone()) } else { .None } }
+
+/// We know which lines they were in the last commit.
+priv fn find_old_lines(mut history: History, mut editor: iv.Editor, buffer: u64, differences: Vec<iv.Difference>) {
+    editor.stop_comparing(buffer, LINES)
+    let WantedLines { file, first, last, .. } = std.mem.take(mut history.lines) ?? return
+    let lines = old_lines(differences, first, last) ?? {
+        editor.message = "These lines aren't in a commit yet."
+        return
+    }
+    open_history(mut history, mut editor, HistoryOf { file, lines: .Some((lines.0 + 1, lines.1 + 1)) })
+}
+
+/// Which lines of the old text the new lines from `first` to `last` were. Nothing if all of them are new.
+priv fn old_lines(differences: Vec<iv.Difference>, first: u64, last: u64) -> Option<(u64, u64)> {
+    let found: Option<(u64, u64)> = .None
+    // Where the lines start that both texts share, after the last difference.
+    let (old, new) = (0u64, 0u64)
+    let all = differences.clone()
+    all.push(iv.Difference { old_line: std.u64.MAX / 2, old_count: 0, new_line: std.u64.MAX / 2, new_count: 0 })
+    for lines in all {
+        let parts: Vec<(u64, u64)> = []
+        let (start, end) = (std.num.max(first, new), std.num.min(last + 1, lines.new_line))
+        if start < end { parts.push((old + start - new, old + end - 1 - new)) }
+        let is_touched = first < lines.new_line + lines.new_count && last >= lines.new_line
+        if is_touched && lines.old_count > 0 { parts.push((lines.old_line, lines.old_line + lines.old_count - 1)) }
+        for part in parts { found = .Some(if found is .Some(before) { (before.0, part.1) } else { part }) }
+        old = lines.old_line + lines.old_count
+        new = lines.new_line + lines.new_count
+    }
+    found
+}
+
+priv fn open_history(mut history: History, mut editor: iv.Editor, move of: HistoryOf) {
+    editor.stop_job(history.job)
+    let name = iv.short_name(of.file.path)
+    let title = match of.lines { .None => "History of $name", .Some(lines) => "History of lines ${lines.0} to ${lines.1} of $name" }
+    let keys: Vec<iv.PickerKey> = [iv.PickerKey { keys: COMPARE_KEY, description: "compare your files with it" }]
+    let picker = editor.open_own_picker(title, .Brought { has_preview: true }, keys)
+    history = History { picker, of: .Some(move of) }
+}
+
+priv fn use_history(mut state: State, mut editor: iv.Editor, picker: u64, how: iv.PickerUse) {
+    if picker != state.history.picker { return }
+    match how {
+        .ItemsWanted { list, .. } => {
+            let of = state.history.of.clone() ?? return
+            state.history.list = list
+            state.history.commits = []
+            state.history.unfinished = .None
+            state.history.job = editor.start_job(.Run { program: list_commits(of) })
+        }
+        .Chosen { items, keys, .. } => {
+            editor.stop_job(state.history.job)
+            if items.is_empty() || items[0].number >= state.history.commits.len() { return }
+            let commit = state.history.commits[items[0].number]
+            let point = Point { name: commit.hash.clone(), title: commit.short.clone() }
+            let of = state.history.of.clone() ?? return
+            let comparison: Comparison = if keys == COMPARE_KEY { .Since { point } } else { .Commit { point, start_at: path_in_patch(commit.patch) ?? "" } }
+            start_review(mut state.review, mut editor, comparison, folder_of_review(editor, of.file))
+        }
+        .Closed => editor.stop_job(state.history.job)
+        .PreviewWanted { .. } => {}
+    }
+}
+
+/// The folder where iv works, unless the file is from elsewhere.
+priv fn folder_of_review(editor: iv.Editor, file: File) -> str {
+    if editor.folder.is_empty() || name_from(editor.folder, file.path) != file.path { editor.folder.clone() } else { folder_of(file) ?? editor.folder.clone() }
+}
+
+/// Each commit starts with a line that begins with a byte that no patch has there.
+priv const COMMIT_LINE: str = "--format=%x01%H%x1f%h%x1f%aN, %ar%x1f%s"
+
+priv fn list_commits(of: HistoryOf) -> iv.Program {
+    let name = name_in_git(of.file)
+    let arguments: Vec<str> = ["-c", "core.quotePath=false", "log", "--no-show-signature", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", COMMIT_LINE]
+    // Both go on under the older names of the file.
+    match of.lines {
+        .Some(lines) => arguments.push("-L${lines.0},${lines.1}:$name")
+        .None => for argument in ["--follow", "--patch", "--", name] { arguments.push(argument.clone()) }
+    }
+    let program = git(of.file, arguments)
+    program.tells_lines = true
+    // This looks at the whole history of the project.
+    program.time_limit_ms = 300_000
+    program
+}
+
+priv fn take_history(mut history: History, mut editor: iv.Editor, job: u64, lines: Vec<str>) {
+    if job != history.job { return }
+    let items: Vec<iv.PickerItem> = []
+    for line in lines {
+        if line.starts_with("\u{1}") {
+            finish_commit(mut history, mut items)
+            let parts = (line.strip_prefix("\u{1}") ?? "").splitn("\u{1f}", 4)
+            if parts.len() != 4 { continue }
+            history.unfinished = .Some(CommitOfFile { hash: parts[0].clone(), short: parts[1].clone(), who_and_when: parts[2].clone(), title: parts[3].clone() })
+        } else if std.mem.take(mut history.unfinished) is .Some(commit) {
+            let now = commit.clone()
+            if now.patch.len() < MOST_PATCH_LINES && !(now.patch.is_empty() && line.is_empty()) { now.patch.push(line.clone()) }
+            history.unfinished = .Some(now)
+        }
+    }
+    if !items.is_empty() { let _ = editor.add_items(history.list, items) }
+}
+
+/// Git has gone on to the next one.
+priv fn finish_commit(mut history: History, mut items: Vec<iv.PickerItem>) {
+    let commit = std.mem.take(mut history.unfinished) ?? return
+    items.push(iv.PickerItem {
+        text: commit.title.clone(), detail: "${commit.short} ${commit.who_and_when}", choice: .Tell, number: history.commits.len()
+        preview: .Text { text: std.text.join(commit.patch, "\n"), language: "diff" }
+    })
+    history.commits.push(commit)
+}
+
+priv fn end_history(mut history: History, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    if history.lines is .Some(wanted) && wanted.job == job {
+        let .Ran { exit_code: 0, output, .. } = result else {
+            history.lines = .None
+            editor.message = "This file isn't in a commit yet."
+            return
+        }
+        return editor.compare(wanted.file.buffer, LINES, iv.as_in_buffer(output, wanted.file.format))
+    }
+    if job != history.job { return }
+    let items: Vec<iv.PickerItem> = []
+    finish_commit(mut history, mut items)
+    if !items.is_empty() { let _ = editor.add_items(history.list, items) }
+    editor.finish_items(history.list)
+    match result {
+        .Ran { exit_code: 0, .. } => if history.commits.is_empty() {
+            editor.close_picker()
+            editor.message = "This file isn't in a commit yet."
+        }
+        _ => if history.commits.is_empty() {
+            editor.close_picker()
+            editor.show_problem("Git says: ${what_went_wrong(result)}")
+        }
+    }
+}
+
+/// The path that the file has in this commit. It can have had another name. Nothing if Git shows no lines, as for an image.
+priv fn path_in_patch(patch: Vec<str>) -> Option<str> {
+    for start in ["+++ b/", "--- a/"] {
+        // A line of a file can look like this too, but not before the first `@@`.
+        for line in patch {
+            if line.starts_with("@@") { break }
+            // Behind a name with spaces, there is a tab.
+            if line.starts_with(start) { return .Some((line.strip_prefix(start) ?? "").trim_matches("\t")) }
+        }
+    }
+    .None
+}

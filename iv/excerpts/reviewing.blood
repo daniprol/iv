@@ -6,11 +6,13 @@
 ///     Event.Compared ........ what is different: these lines are in the text, with some lines around them
 ///     Editor.update_review .. other files or versions. What isn't a change any more leaves the text
 ///
+/// Both sides can also be texts that aren't files, such as two commits. Nobody can change those: `versions.blood`.
+///
 /// Edits alone never take lines away. Otherwise, a change would be gone while somebody is still working on it.
 namespace iv
 
-/// A file to review.
-pub struct ReviewFile { pub path: str, pub old: OldVersion }
+/// A file to review. `note` stands behind its name, such as `was old.ts`.
+pub struct ReviewFile { pub path: str, pub old: OldVersion, pub new: NewVersion = NewVersion.File, pub note: str = "" }
 
 pub enum OldVersion {
     /// The older version, as it is on a disk. It is empty for a new file.
@@ -20,6 +22,20 @@ pub enum OldVersion {
     /// There is no text to compare, for example because the file is `deleted`. People only see its name and this note.
     Nothing { note: str }
 }
+
+pub enum NewVersion {
+    /// The file itself, as it is in iv or on the disk. People can change it.
+    File
+    /// A text from somewhere else, such as an older commit. Nobody can change it.
+    Text { text: str }
+    /// The one that we know from the last call.
+    Same
+    /// The file isn't there any more. All its old lines show.
+    Gone
+}
+
+/// Something to read before the changes, such as the message of a commit.
+pub struct ReviewWords { pub title: str, pub text: str }
 
 /// Lines of the older version that are others now, or not there any more.
 @derive(Copy)
@@ -41,19 +57,26 @@ priv enum Comparing {
 }
 
 /// The name of our comparisons.
-priv const REVIEW: str = "review"
+pub const REVIEW: str = "review"
 priv const LINES_AROUND_CHANGE: u64 = 3
 
-/// Shows the changes of these files as one text in the active window. `title` is for the status line.
-pub fn Editor.open_review(mut editor: Editor, feature: str, title: str, files: Vec<ReviewFile>) {
+/// Shows the changes of these files as one text in the active window. `title` is for the status line. The cursor goes to the first change of the
+/// file `start_at`, or else to the start.
+pub fn Editor.open_review(
+    mut editor: Editor, feature: str, title: str, files: Vec<ReviewFile>, words: Option<ReviewWords> = .None, start_at: str = "",
+) {
     if editor.has_review_of(feature) {
         editor.update_review(feature, files)
         return show_buffer(mut editor, editor.excerpts.buffer ?? 0)
     }
     leave_bottom(mut editor)
-    let all = Excerpts { lines_around: LINES_AROUND_CHANGE, title: title.clone(), review: .Some(feature.clone()) }
+    let all = Excerpts { lines_around: LINES_AROUND_CHANGE, title: title.clone(), review: .Some(feature.clone()), start_at: start_at.clone() }
+    if words is .Some(first) { all.waiting.push(part_with_words(mut editor, mut all.versions, first)) }
     add_to_review(mut editor, mut all, files)
+    // Something that people can change makes the text one that they can type in. iv then says it for each line.
+    let can_be_changed = files.any { file => file.new is .File }
     show_excerpts(mut editor, all)
+    if joint_index(editor) is .Some(joint) { editor.buffers[joint].locked = !can_be_changed }
     if editor.excerpts.left_out > 0 { editor.show_problem("These are the first $MOST_FILES files. ${counted_files(editor.excerpts.left_out)} more have changes.") }
 }
 
@@ -70,6 +93,7 @@ pub fn Editor.update_review(mut editor: Editor, feature: str, files: Vec<ReviewF
     all.left_out = 0
     all.notes = all.notes.filter { note => files.any { file => file.path == note.0 && file.old is .Same } }
     for file in mut all.files {
+        if file.kind != .File { continue }
         file.is_done = true
         let index = editor.index_of(file.buffer) ?? { continue }
         let path = editor.buffers[index].path.clone() ?? { continue }
@@ -85,6 +109,7 @@ pub fn Editor.update_review(mut editor: Editor, feature: str, files: Vec<ReviewF
     }
     add_to_review(mut editor, mut all, files)
     editor.excerpts = all
+    update_versions(mut editor, files)
     add_arrived_files(mut editor)
     for f in 0..editor.excerpts.files.len() { show_changes_of_file(mut editor, f) }
 }
@@ -106,6 +131,7 @@ priv fn take_back_change(mut editor: Editor) {
     let file = editor.excerpts.files.find({ file => file.buffer == place.buffer }) ?? { return }
     let index = editor.index_of(file.buffer) ?? { return }
     let text = editor.buffers[index].text
+    if file.kind != .File { return editor.show_problem(ONLY_TO_READ) }
     if file.compared != .Some(editor.buffers[index].revision) { return editor.show_problem("iv is still comparing this file. Try again.") }
     let line = text.line_at(place.position)
     let old = file.old.clone() ?? { return }
@@ -144,6 +170,10 @@ priv fn compare_again(mut file: ExcerptFile, mut editor: Editor, old: str) {
 /// Adds files that the review doesn't have yet.
 priv fn add_to_review(mut editor: Editor, mut all: Excerpts, files: Vec<ReviewFile>) {
     for file in files {
+        if !(file.new is .File) {
+            add_version(mut editor, mut all, file)
+            continue
+        }
         // No buffer has the number 0.
         let buffer: u64 = if editor.buffers.find({ buffer => buffer.path == .Some(file.path.clone()) }) is .Some(open) { open.id } else { 0 }
         match file.old {
@@ -160,7 +190,7 @@ priv fn add_to_review(mut editor: Editor, mut all: Excerpts, files: Vec<ReviewFi
                     all.left_out += 1
                     continue
                 }
-                all.waiting.push(PlacesInFile { old: .Some(text.clone()), ..wait_for_file(mut editor, file.path) })
+                all.waiting.push(PlacesInFile { old: .Some(text.clone()), note: file.note.clone(), ..wait_for_file(mut editor, file.path) })
             }
         }
     }
@@ -170,6 +200,7 @@ priv fn add_to_review(mut editor: Editor, mut all: Excerpts, files: Vec<ReviewFi
 priv fn compare_arrived_files(mut editor: Editor) {
     for w in 0..editor.excerpts.waiting.len() {
         if editor.excerpts.waiting[w].comparing is .Asked | .Done { .. } | .Impossible { .. } { continue }
+        if editor.excerpts.waiting[w].kind is .Gone | .Words { continue }
         let old = editor.excerpts.waiting[w].old.clone() ?? { continue }
         let buffer = editor.excerpts.waiting[w].buffer
         let index = editor.index_of(buffer) ?? { continue }
@@ -200,21 +231,19 @@ priv fn has_zero_byte(text: edit.Text) -> bool {
     found
 }
 
-/// iv has compared a file. Answers whether it was for the review, and not for a plugin.
-priv fn take_compared_review(mut editor: Editor, buffer: u64, name: str, differences: Vec<Difference>) -> bool {
-    if name != REVIEW { return false }
+/// iv has compared a file, maybe for the review. Plugins hear of that too, because now they know what is at the cursor there.
+priv fn take_compared_review(mut editor: Editor, buffer: u64, name: str, differences: Vec<Difference>) {
+    if name != REVIEW { return }
     if editor.excerpts.waiting.find_index({ file => file.buffer == buffer }) is .Some(w) {
         if editor.excerpts.waiting[w].comparing is .Asked | .Done { .. } { editor.excerpts.waiting[w].comparing = .Done { differences: differences.clone() } }
-        add_arrived_files(mut editor)
-        return true
+        return add_arrived_files(mut editor)
     }
     follow_files_of_excerpts(mut editor)
-    let f = editor.excerpts.files.find_index { file => file.buffer == buffer } ?? { return true }
-    let index = editor.index_of(buffer) ?? { return true }
+    let f = editor.excerpts.files.find_index { file => file.buffer == buffer } ?? { return }
+    let index = editor.index_of(buffer) ?? { return }
     editor.excerpts.files[f].changes = changes_from(differences, editor.buffers[index].text)
     editor.excerpts.files[f].compared = .Some(editor.buffers[index].revision)
     show_changes_of_file(mut editor, f)
-    true
 }
 
 priv fn changes_from(differences: Vec<Difference>, text: edit.Text) -> Vec<ReviewedChange> {
@@ -374,16 +403,8 @@ priv fn files_without_lines(editor: Editor) -> Vec<(str, str)> {
     let all = editor.excerpts.notes.clone()
     for file in editor.excerpts.files {
         if file.changes.is_empty() || !file.excerpts.is_empty() { continue }
-        let index = editor.index_of(file.buffer) ?? { continue }
-        if editor.buffers[index].path is .Some(path) { all.push((path.clone(), "has no text any more")) }
+        all.push((path_of_part(editor, file.buffer, file.path), "has no text any more"))
     }
     all.sort()
     all
-}
-
-/// A file that has nothing to compare only gets a note.
-priv fn note_file_without_text(mut editor: Editor, buffer: u64, why: str) {
-    let index = editor.index_of(buffer) ?? { return }
-    let path = editor.buffers[index].path.clone() ?? { return }
-    editor.excerpts.notes.push((path, why.clone()))
 }
