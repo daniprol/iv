@@ -1,0 +1,123 @@
+/// Which letter of a page is which letter of the Markdown that it was made from, and the other way round.
+///
+/// Most letters are the same in both, and only signs such as `**` are missing in the page. So it is enough to remember the parts that
+/// are the same. For a place between two of them, the answer is the end of a part that is next to it, and in the same line if possible.
+namespace iv
+
+/// From `source` on in the Markdown, `length` bytes are the same as those from `position` on in the page.
+@derive(Copy, Eq, Show, bind.Pack)
+pub struct SourcePart { pub source: u64, pub position: u64, pub length: u64 }
+
+/// The place of the page that shows the byte `source` of the Markdown. That is in a line that starts at `line_start`.
+pub fn Page.place_of_source(page: Page, source: u64, line_start: u64) -> u64 {
+    let nearest: u64 = 0
+    let least = std.u64.MAX
+    for part in page.sources {
+        let (place, distance) = place_in_part(part.source, part.length, source, line_start)
+        if distance < least { nearest = part.position + place; least = distance }
+    }
+    nearest
+}
+
+/// The byte of the Markdown that stands at this place of the page.
+pub fn Page.source_of_place(page: Page, position: u64) -> u64 {
+    let nearest: u64 = 0
+    let least = std.u64.MAX
+    let line_start = position
+    while line_start > 0 && page.text.byte(line_start - 1) != '\n' { line_start -= 1 }
+    for part in page.sources {
+        let (place, distance) = place_in_part(part.position, part.length, position, line_start)
+        if distance < least { nearest = part.source + place; least = distance }
+    }
+    nearest
+}
+
+/// The place in a part that is nearest to `at`, counted from the start of the part, and how far away that is.
+///
+/// Just after the last letter counts as a distance too, because another part may start there. And the `2.` of a list belongs to what follows, and
+/// not to the line before it, although that may be nearer.
+priv fn place_in_part(start: u64, length: u64, at: u64, line_start: u64) -> (u64, u64) {
+    if at < start { return (0, start - at) }
+    if at - start < length || length == 0 && at == start { return (at - start, 0) }
+    (length, at - start - length + 1 + if start + length < line_start { OTHER_LINE } else { 0 })
+}
+
+/// More than any real distance.
+priv const OTHER_LINE: u64 = 1 << 40
+
+// ---- While a page is made ----
+
+/// Finds words of a paragraph in its source, and adds them. `text` is what comes next there, after some signs.
+priv fn find_source(mut flow: Flow, mut reading: Reading, source: [u8], text: [u8]) {
+    if add_if_found(mut flow, mut reading, source, text, 0, text.len) { return }
+    // Something in it is different, such as `&` for `&amp;`, or `*` for `\*`. So we look for one word after the other.
+    let start: u64 = 0
+    while start < text.len {
+        let end = start
+        while end < text.len && is_in_word(text[end]) { end += 1 }
+        let _ = add_if_found(mut flow, mut reading, source, text, start, end)
+        start = end + 1
+    }
+}
+
+/// The same for the bytes of `text` from `start` up to `end`. Answers whether they are there.
+priv fn add_if_found(mut flow: Flow, mut reading: Reading, source: [u8], text: [u8], start: u64, end: u64) -> bool {
+    if start == end { return true }
+    let found = std.bytes.find(source, reading.at, reading.end, text[start..end])
+    if found == reading.end { return false }
+    flow.sources.push(SourcePart { source: found, position: flow.text.len() + start, length: end - start })
+    reading.at = found + end - start
+    true
+}
+
+priv fn is_in_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte >= 128 }
+
+/// Goes past the `](docs/map.md)` of a link, so that we don't look for the next words in there.
+priv fn skip_address(mut reading: Reading, source: [u8]) {
+    let at = reading.at
+    if at + 1 >= reading.end || source[at] != ']' || source[at + 1] != '(' { return }
+    // An address can have pairs of brackets.
+    let open: u64 = 0
+    for i in at + 1..reading.end {
+        if source[i] == '(' { open += 1 }
+        if source[i] == ')' { open -= 1 }
+        if open == 0 {
+            reading.at = i + 1
+            return
+        }
+    }
+}
+
+/// Adds what belongs to the letters from `start` up to `end` of a flow. The page ends with them already.
+priv fn add_source_parts(mut page: Page, flow: Flow, start: u64, end: u64) {
+    let base = page.text.len() - (end - start)
+    for part in flow.sources {
+        let (from, to) = (std.num.max(part.position, start), std.num.min(part.position + part.length, end))
+        if from < to { page.sources.push(SourcePart { source: part.source + from - part.position, position: base + from - start, length: to - from }) }
+    }
+}
+
+/// The first `cut` letters of a flow are gone, and there are `added` new ones in their place.
+priv fn sources_after_sign(sources: Vec<SourcePart>, cut: u64, added: u64) -> Vec<SourcePart> {
+    let all: Vec<SourcePart> = []
+    for part in sources {
+        let gone = std.num.min(std.u64.saturating_sub(cut, part.position), part.length)
+        if gone < part.length { all.push(SourcePart { source: part.source + gone, position: part.position + gone - cut + added, length: part.length - gone }) }
+    }
+    all
+}
+
+/// Until now, the parts from number `first` on count from the start of the batch. A batch has no indentation and no `>` of quotes, so we ask it where
+/// they stood in the Markdown. A block without letters, such as a line, has a place too: the page had `start` bytes before it.
+priv fn finish_sources(mut page: Page, batch: md.Batch, event: u64, start: u64, first: u64) {
+    for i in first..page.sources.len() {
+        let part = page.sources[i]
+        page.sources[i].source = batch.source_span(md.Span { start: part.source, end: part.source + part.length }).start
+    }
+    if page.sources.len() > first || page.text.len() == start { return }
+    let position = start
+    while position + 1 < page.text.len() && page.text.byte(position) == '\n' { position += 1 }
+    page.sources.push(SourcePart { source: batch.sources[event].start, position, length: 0 })
+}
+
+priv fn moved_span(span: md.Span, by: u64) -> md.Span { md.Span { start: span.start + by, end: span.end + by } }
