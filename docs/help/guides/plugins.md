@@ -1,4 +1,4 @@
-<!-- search: install, package manager, lazy, lazy.nvim, packer, vim-plug, vim.pack, mason, add plugin, get, download, github, lock file, lockfile, event, ft, cmd, startup, extensions, addons, dependencies -->
+<!-- search: install, package manager, lazy, lazy.nvim, :Lazy, packer, PackerSync, vim-plug, vim.pack, mason, add plugin, get, download, github, lock file, lockfile, event, ft, cmd, startup, extensions, addons, dependencies -->
 # Adding plugins
 
 Name a plugin in your settings, and iv gets it and keeps it at the same version.
