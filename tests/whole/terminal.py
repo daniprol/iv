@@ -136,10 +136,10 @@ def test_stays_fast_beside_a_flood(iv, folder):
     session.wait_for("y\n")
     session.type(LEAVE + "\x17ji")
     session.wait_for("INSERT")
-    start = time.perf_counter()
+    typed = time.perf_counter()
     session.type("still fast")
     session.wait_for("still fast", seconds=2)
-    assert time.perf_counter() - start < 1
+    assert time.perf_counter() - typed < 1
     session.type("\x1b[27u:w\r:qa!\r")
     assert session.exit_code() == 0
     assert (folder / "a.txt").read_text().strip() == "still fast"
