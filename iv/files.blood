@@ -171,7 +171,12 @@ priv fn with_last_line(text: edit.Text, ends_last_line: bool) -> edit.Text {
 pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
     match move reply {
         .FirstPartRead { buffer, text } => show_first_part(mut editor, buffer, text)
-        .FileRead { buffer, text, format, damaged } => finish_loading(mut editor, buffer, text, format, damaged)
+        .FileRead { buffer, text, format, damaged, past_follows } => {
+            // The steps lead to the first text of a buffer, and not to one that somebody loads over another.
+            let is_first = !editor.reloading.contains(buffer)
+            finish_loading(mut editor, buffer, text, format, damaged)
+            if editor.index_of(buffer) is .Some(index) { editor.buffers[index].waits_for_past = past_follows && is_first }
+        }
         .FileFound { path } => open_wanted_file(mut editor, path)
         .FileMissing { buffer } => finish_without_file(mut editor, buffer)
         .ImageFound { buffer, file } => open_image(mut editor, buffer, .Some(file), "")
@@ -188,7 +193,12 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
             if editor.index_of(buffer) is .Some(index) && editor.buffers[index].is_changed() { keep_text(mut editor, index) }
         }
         .LostTextFound { buffer, text } => tell_about_lost_text(mut editor, buffer, text)
-        .RecoveryFailed { problem } => editor.show_problem(problem)
+        .RecoveryFailed { problem } | .UndoFailed { problem } => editor.show_problem(problem)
+        .PastFound { buffer, past } => {
+            let .Some(index) = editor.index_of(buffer) else { return }
+            let fits = std.mem.replace(mut editor.buffers[index].waits_for_past, false)
+            if fits && editor.options.undofile && past is .Some(past) { editor.buffers[index].add_past(past) }
+        }
         .FileWritten { buffer, revision, path, format } => finish_writing(mut editor, buffer, revision, path, format)
         .WriteFailed { buffer, problem } => {
             if editor.index_of(buffer) is .Some(index) { editor.buffers[index].saving_revision = .None }

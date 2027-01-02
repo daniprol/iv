@@ -1,0 +1,142 @@
+/// Undo files: what undo and redo can go back to, for when somebody closes a file and opens it again.
+///
+/// Each file that is saved has one in `~/.local/state/iv/undo`, which only its owner can read. The first line says which file it
+/// belongs to, and has a hash of what iv saved. The second has the steps. Both are JSON, with a checksum in front.
+///
+/// The steps only fit the text that iv saved. So if the hash isn't that of the file, because another program has changed it, we
+/// don't use them. They wait: maybe Git brings that text back.
+///
+/// Nobody waits for any of this to see a text: the editor gets that first, and its steps after it. Only keys wait for the steps.
+namespace workers
+
+priv struct UndoFiles {
+    /// Nothing if there is no place for them.
+    place: Option<str>
+    /// Undo files of texts that are in there wouldn't be worth it. See `is_passing`.
+    temporary: Vec<str>
+    home: str
+    /// We have told the user that it doesn't work. Once is enough.
+    has_failed: bool = false
+    has_cleaned: bool = false
+}
+
+@derive(std.Json)
+priv struct UndoOwner { version: u64, path: str, hash: u64 }
+
+/// Files of another version don't count. Raise it when `edit.Past` changes.
+priv const UNDO_VERSION: u64 = 1
+
+/// Undo files that are older than this go away, with the first one that we write.
+priv const MOST_DAYS: i64 = 90
+
+priv fn new_undo_files(folders: Folders) -> UndoFiles {
+    UndoFiles { place: folders.undo.clone(), temporary: folders.temporary.clone(), home: folders.home.clone() }
+}
+
+/// Whether it's worth it to call `find_past`. This only looks for a name, which takes no time.
+priv fn has_undo_file(files: UndoFiles, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(place) = files.place else { return false }
+    exists(undo_file(place, resolved(path)))
+}
+
+/// The same reply, which says that `PastFound` comes next.
+priv fn announcing_past(move read: iv.Reply) -> iv.Reply {
+    match move read {
+        .FileRead { buffer, text, format, damaged, .. } => .FileRead { buffer, text, format, damaged, past_follows: true }
+        other => other
+    }
+}
+
+/// The steps that belong to what is in a file now. `hash` is that of its bytes.
+priv fn find_past(files: UndoFiles, path: str, hash: Option<u64>) -> Option<edit.Past> needs { std.sys.Fs } {
+    let .Some(hash) = hash else { return .None }
+    // If we can't look, undo starts with this text, as it would without us.
+    read_past(files, path, hash) catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .None }
+}
+
+priv fn read_past(files: UndoFiles, path: str, hash: u64) -> Option<edit.Past>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let .Some(place) = files.place.clone() else { return .None }
+    let full_path = std.sys.Fs.resolve(path)?
+    let lines = std.sys.Fs.read_text(undo_file(place, full_path))?.split("\n")
+    if lines.len() < 2 { return .None }
+    let .Some(first) = checked_content(lines[0]) else { return .None }
+    let owner = std.json.decode<UndoOwner>(first)?
+    if owner.version != UNDO_VERSION || owner.path != full_path || owner.hash != hash { return .None }
+    let .Some(second) = checked_content(lines[1]) else { return .None }
+    let past = std.json.decode<edit.Past>(second)?
+    if past.is_sound() { .Some(past) } else { .None }
+}
+
+/// Keeps the steps for a file that was just saved. `hash` is that of its bytes.
+priv fn write_past(mut files: UndoFiles, path: str, hash: u64, past: edit.Past) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(place) = files.place.clone() else { return }
+    let full_path = std.sys.Fs.resolve(path)?
+    if is_passing(files, full_path) { return }
+    make_private_folder(place)?
+    if !files.has_cleaned {
+        files.has_cleaned = true
+        delete_old(place, std.sys.Clock.wall())?
+    }
+    let lines = checked_line(std.json.encode(UndoOwner { version: UNDO_VERSION, path: full_path.clone(), hash }))
+    lines.push(checked_line(std.json.encode(past)))
+    // A crash may lose the latest steps, but it never leaves half a file. So we don't have to wait for the disk.
+    let file = std.sys.AtomicFile.create(undo_file(place, full_path), 0o600)?
+    std.sys.AtomicFile.write_all(file, std.bytes.of_str(lines)) catch {
+        failed => {
+            std.sys.AtomicFile.abort(move file)
+            fail failed
+        }
+    }
+    std.sys.AtomicFile.commit(move file)?
+}
+
+/// Whether a file is one that programs make for a moment, and that may have a secret: `git commit`, `sudo -e` and password managers
+/// open such files in an editor. Copies of them shouldn't stay.
+priv fn is_passing(files: UndoFiles, full_path: str) -> bool needs { std.sys.Fs } {
+    if full_path.contains("/.git/") { return true }
+    let home = resolved(files.home)
+    for folder in files.temporary {
+        // In some containers, the home folder itself is in a temporary one.
+        let is_at_home = is_under(home, resolved(folder)) && is_under(full_path, home)
+        if is_under(full_path, resolved(folder)) && !is_at_home { return true }
+    }
+    false
+}
+
+/// On a Mac, `/tmp` leads to `/private/tmp`.
+priv fn resolved(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+priv fn is_under(path: str, folder: str) -> bool { std.path.is_under_in(std.path.host_flavor(), path, folder) }
+
+priv fn undo_file(place: str, full_path: str) -> str { "$place/${hash_of(full_path)}" }
+
+priv fn delete_old(place: str, now: std.time.Timestamp) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(place)? {
+        let file = "$place/${entry.name}"
+        // Another iv may be deleting it too.
+        let modified = std.sys.Fs.stat(file)?.modified catch { std.sys.IoError { .. } => continue }
+        if std.time.between(modified, now) > std.time.seconds(MOST_DAYS * 24 * 3600) { std.sys.Fs.remove(file) ?? () }
+    }
+}
+
+/// What to tell the user after trying to write an undo file. Nothing if it worked, or if we said it before.
+priv fn problem_of_undo(mut files: UndoFiles, result: Result<(), std.sys.IoError>) -> Option<str> {
+    let .Err(std.sys.IoError { kind, .. }) = result else {
+        files.has_failed = false
+        return .None
+    }
+    if files.has_failed { return .None }
+    files.has_failed = true
+    .Some("Undo ends when you close this file, because iv can't write to ${files.place.clone() ?? ""}: ${reason(kind)}.")
+}
+
+/// Whether we get the same text when we read a file again that has this one. Not if only some lines end as on Windows, for example.
+/// Steps of undo would not fit then.
+priv fn reads_the_same(text: str, format: edit.FileFormat) -> bool {
+    let is_plain = format.encoding == .Utf8 && !format.byte_order_mark && format.line_ends == .Unix
+    // Looking for one character is much faster than what comes after this.
+    if is_plain && !text.contains("\r") && !text.starts_with("\u{feff}") { return true }
+    let .Some(bytes) = encode(text, format) else { return false }
+    decode(std.bytes.Bytes.from_vec(bytes)).text == text
+}

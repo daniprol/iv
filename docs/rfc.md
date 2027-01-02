@@ -134,8 +134,8 @@ Tree-sitter and language servers want to hear about edits anyway. Nothing is cop
   what the last 1,000 edits did to positions, without their text.
 
 **Undo** is a tree of steps, each with one edit and the selections from before it. All that is typed until Escape is joined into
-one step. It is saved next to the recovery file, so undo still
-works after you close a file.
+one step. The steps are saved with the file, in a folder next to the recovery files, so undo still works after you close iv. They only
+count if the file is exactly as iv saved it.
 
 **Files as they are.** The text in memory is always valid UTF-8 with `\n`. We remember what the file had: encoding, byte order
 mark, `\r\n`, a last line without newline. Saving writes it back the same way. A file with bytes that we can't read opens
