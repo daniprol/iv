@@ -18,6 +18,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+HERE = pathlib.Path(__file__).resolve().parent
 PAGES = ROOT / "docs" / "help"
 BOOK = ROOT / "target" / "book"
 SOURCE = BOOK / "src"
@@ -30,6 +31,18 @@ ABOUT_VERSIONS = """
 """
 
 
+# On the website, the first page has a picture at the top, and these instead of its list "Where to go from here". Each has one of the small
+# pictures of the front page.
+CARDS = [
+    ("first-ten-minutes.html", "keys", "Your first ten minutes", "You have never used Vim? Start here, and do what it says."),
+    ("from-neovim.html", "many_files", "Coming from Neovim", "Almost all keys work as you expect. This moves your settings."),
+    ("../guides/settings.html", "themes", "Your settings", "Your own keys, options and colours, in a few lines of Lua."),
+    ("../guides/picker.html", "tree", "Finding files and text", "A few letters are enough, in a project of any size."),
+    ("../guides/git-status.html", "changes", "Git", "See what has changed, stage it, commit it and push it."),
+    ("../reference/commands.html", "help", "Every command", "Commands, keys and options, each with what it does."),
+]
+
+
 def main() -> None:
     shutil.rmtree(BOOK, ignore_errors=True)
     shutil.copytree(ROOT / "tools" / "help" / "book", BOOK)
@@ -37,14 +50,14 @@ def main() -> None:
         shutil.copy(ROOT / "art" / name, BOOK / "theme" / name.replace("icon", "favicon"))
     for page in PAGES.rglob("*.md"):
         write(page.relative_to(PAGES).as_posix(), for_mdbook(page.relative_to(PAGES).as_posix(), page.read_text()))
-    shutil.copy(ROOT / "art" / "logo.svg", SOURCE / "logo.svg")
+    shutil.copy(HERE / "welcome.webp", SOURCE / "welcome.webp")
     run("blood", "run", "reference.main", "--", str(SOURCE))
     write("SUMMARY.md", contents())
     (SOURCE / "reference" / "SUMMARY.md").unlink()
     shutil.rmtree(OUTPUT, ignore_errors=True)
     run(str(ROOT / "target" / "mdbook"), "build", str(BOOK), "--dest-dir", str(OUTPUT))
     for page in OUTPUT.rglob("*.html"):
-        page.write_text(finished(page.relative_to(OUTPUT).as_posix(), page.read_text()))
+        page.write_text(finished(page, page.read_text()))
     look_at_links()
 
 
@@ -64,7 +77,8 @@ def write(path: str, text: str) -> None:
 
 def for_mdbook(path: str, source: str) -> str:
     """A page as mdBook needs it: what isn't in docs/help is on GitHub, and the words for the search are text that nobody sees."""
-    source = source.replace("../../../art/logo.svg", "../logo.svg")
+    if path == "start/welcome.md":
+        source = welcome(source)
 
     def whole_link(found: re.Match) -> str:
         target = found[1]
@@ -81,7 +95,18 @@ def for_mdbook(path: str, source: str) -> str:
         first_part = source.find("\n## ")
         place = len(source) if first_part < 0 else first_part
         source = f'{source[:place]}\n<p hidden>{html.escape(words[1])}</p>\n{source[place:]}'
-    return source + (ABOUT_VERSIONS if path == "start/welcome.md" else "")
+    return source
+
+
+def welcome(source: str) -> str:
+    """The first page of the website: a wide picture, and cards that lead to the other pages."""
+    source = re.sub(r"<img [^>]*logo\.svg[^>]*>", '<img class="wide" src="../welcome.webp" width="1524" height="540" alt="">', source)
+    source = source[:source.index("## Where to go from here")]
+    cards = "".join(
+        f'<a href="{link}"><img src="../../pictures/{picture}.webp" width="48" height="48" alt=""><b>{title}</b><span>{text}</span></a>'
+        for link, picture, title, text in CARDS
+    )
+    return source.replace("## The first minute", f'<div class="cards">{cards}</div>\n\n## The first minute') + ABOUT_VERSIONS
 
 
 def contents() -> str:
@@ -99,17 +124,29 @@ def contents() -> str:
 # ---- After mdBook ----
 
 
-def finished(path: str, page: str) -> str:
-    """The title leads to the front page, and pages that iv makes have no link for changing them."""
+def finished(file: pathlib.Path, page: str) -> str:
+    """The title leads to the front page, and the links to the pages before and after this one say what they are called."""
+    path = file.relative_to(OUTPUT).as_posix()
     to_docs = "../" * path.count("/")
+    logo = re.search(r"<svg.*?</svg>", (ROOT / "website" / "index.html").read_text(), re.DOTALL)[0].replace("#FEFAF2", "currentColor")
     page = page.replace(
-        '<h1 class="menu-title">iv</h1>',
-        f'<a class="menu-title" href="{to_docs}../" title="The front page"><img src="{to_docs}../pictures/icon.svg" alt="">iv</a>',
+        '<h1 class="menu-title">iv</h1>', f'<a class="menu-title" href="{to_docs}../" title="The front page" aria-label="iv">{logo}</a>'
     )
+
+    def link_with_title(link: re.Match) -> str:
+        target = pathlib.Path(os.path.normpath(file.parent / link[2]))
+        title = re.search(r"<h1[^>]*>(.*?)</h1>", target.read_text()[target.read_text().index("<main>"):], re.DOTALL)[1]
+        direction = "Back" if "previous" in link[3] else "Next"
+        return f'<a{link[1]}href="{link[2]}"{link[3]}><span>{direction}</span><b>{re.sub("<[^>]+>", "", title)}</b></a>'.replace(
+            f' aria-label="{"Previous" if direction == "Back" else "Next"} chapter"', ""
+        )
+
+    page = re.sub(r'<a( rel="(?:prev|next)[^"]*" )href="([^"]+)"( class="mobile-nav-chapters (?:previous|next)"[^>]*)>.*?</a>', link_with_title, page, flags=re.DOTALL)
     # A short name never breaks at the end of a line, and a long one may.
     page = re.sub(r"<code>([^<]{1,24})</code>", r'<code class="short">\1</code>', page)
     if path == "index.html":
         page = re.sub(r"<main>.*</main>", first_page_links, page, flags=re.DOTALL)
+    # Pages that iv makes have no link for changing them.
     if path.startswith("reference/"):
         page = re.sub(r'<a href="[^"]*" title="Suggest an edit".*?</a>', "", page, flags=re.DOTALL)
     return page

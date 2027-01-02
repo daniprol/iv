@@ -20,20 +20,32 @@ for (const browserType of [chromium, firefox, webkit]) {
 
     const seen = await page.evaluate(async () => {
       await document.fonts.ready
+      // Pictures far below wait until somebody comes near.
+      for (const image of document.images) image.loading = "eager"
+      await Promise.allSettled([...document.images].map((image) => image.decode()))
       return {
         wide: document.documentElement.scrollWidth - innerWidth,
         emptyPictures: [...document.images].filter((image) => !image.naturalWidth).map((image) => image.src),
         fonts: [...document.fonts].filter((font) => font.status === "loaded").length,
-        // A picture of iv that is wider than its frame is cut off.
-        cutOff: [...document.querySelectorAll(".iv pre")].filter((text) => text.scrollWidth > text.clientWidth + 1).length,
         links: [...document.links].map((link) => link.href),
       }
     })
     if (seen.wide > 0) complain(`the page is ${seen.wide} pixels wider than the screen`)
     if (seen.emptyPictures.length) complain(`empty pictures: ${seen.emptyPictures}`)
     if (seen.fonts < 4) complain(`only ${seen.fonts} of 4 fonts`)
-    if (seen.cutOff) complain(`${seen.cutOff} pictures of iv are cut off`)
     seen.links.forEach((link) => links.add(link.split("#")[0]))
+
+    // Each choice shows one picture of iv, and one that is wider than its frame is cut off.
+    for (const [name, frame] of [["code", ".glass"], ["git", ".screen"]]) {
+      for (const choice of await page.$$(`[name="${name}"]`)) {
+        await choice.evaluate((button) => button.click())
+        const pictures = await page.$$eval(`${frame} pre`, (all) => all.filter((text) => text.checkVisibility()).map((text) => text.scrollWidth - text.clientWidth))
+        const value = await choice.getAttribute("value")
+        if (pictures.length !== 1) complain(`"${value}" shows ${pictures.length} pictures of iv`)
+        if (pictures.some((more) => more > 1)) complain(`the picture "${value}" is cut off`)
+      }
+    }
+    if (await page.$$eval(".lua-code", (all) => all.some((text) => text.scrollWidth > text.clientWidth + 1))) complain("the Lua code is cut off")
 
     const colour = () => page.$eval(".iv", (iv) => getComputedStyle(iv).backgroundColor)
     const before = await colour()
@@ -42,9 +54,12 @@ for (const browserType of [chromium, firefox, webkit]) {
 
     if (browserType === chromium) {
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"])
-      await page.click("#copy")
-      const copied = await page.evaluate(() => navigator.clipboard.readText())
-      if (copied !== (await page.textContent("#install code"))) complain(`the button copied "${copied}"`)
+      for (const [system, end] of [["windows", "| iex"], ["unix", "| sh"]]) {
+        await page.$eval(`#install [value="${system}"]`, (button) => button.click())
+        await page.click("#copy")
+        const copied = await page.evaluate(() => navigator.clipboard.readText())
+        if (!copied.endsWith(end)) complain(`the button copied "${copied}" for ${system}`)
+      }
     }
     // What the button brings is tried in tests/web/try_in_browser.py. This is only about its place in the page.
     const button = page.locator("#try")
@@ -60,7 +75,7 @@ for (const browserType of [chromium, firefox, webkit]) {
       if ((await size()) !== pictureSize) complain(`iv has another size than its picture: ${await size()}, not ${pictureSize}`)
       await page.keyboard.type(":q")
       await page.keyboard.press("Enter")
-      await page.waitForSelector(".glass pre.wide", { timeout: 5000 })
+      await page.waitForFunction(() => !document.querySelector(".glass canvas"), null, { timeout: 5000 })
     }
     console.log("looked at", name)
     await page.close()
