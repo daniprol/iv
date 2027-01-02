@@ -65,7 +65,9 @@ def test_tells_the_program_its_new_size_at_once(iv, folder):
     """Nobody has to press a key first."""
     session = start(iv, folder)
     session.wait_for("NORMAL")
-    session.type(":terminal trap 'stty size' WINCH; echo ready; while true; do sleep 0.02; done\r")
+    # The shell of Git on Windows only hears of a new size when it looks at its terminal, so there it asks over and over.
+    answer = """[ "$(stty size)" = "28 100" ] && stty size""" if WINDOWS else "true"
+    session.type(f":terminal trap 'stty size' WINCH; echo ready; while true; do sleep 0.02; {answer}; done\r")
     session.wait_until(lambda screen: screen.lines()[0] == "ready", "the start of the program")
     session.resize(30, 100)
     session.wait_for("28 100")
