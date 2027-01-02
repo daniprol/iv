@@ -1,6 +1,7 @@
 """iv and the terminal around it: sizes, wide letters, pasting, and leaving it as it was."""
 
 import signal
+import threading
 import time
 
 from session import Session
@@ -28,16 +29,25 @@ def test_waits_for_a_terminal_that_reads_nothing(iv, folder):
     """As on a slow line, or after Ctrl-S. iv once ended there without a word, when nothing but the shape of the cursor was to be sent."""
     session = Session(iv, [], folder)
     session.wait_for("NORMAL")
-    # For each of them, iv sends a few bytes, until no more fit in. Meanwhile we read nothing.
-    for _ in range(12_000):
-        session.type("\x1b")
-        time.sleep(0.0001)
+    # For each of them, iv sends a few bytes, until no more fit in. Then it takes no keys either, and on a Mac only few of them fit in.
+    # So somebody else types, and we read nothing for a while.
+    typing = threading.Thread(target=type_escapes, args=[session], daemon=True)
+    typing.start()
+    typing.join(3)
+    while typing.is_alive():
+        session.read_what_is_there()
     session.type("i")
     session.wait_for("INSERT")
     session.type("\x1b")
     session.wait_for("NORMAL")
     session.type(":q\r")
     assert session.exit_code() == 0
+
+
+def type_escapes(session):
+    for _ in range(12_000):
+        session.type("\x1b")
+        time.sleep(0.0001)
 
 
 def test_gives_the_cursor_back(iv, folder):
