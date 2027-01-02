@@ -1,0 +1,109 @@
+/// Everything that scripts have set in the editor, as one value.
+///
+/// When the settings have changed, they run again from the start, beside the old ones. They may have to wait for files in between, and somebody
+/// may type meanwhile. So the editor only has the new setup while a new script runs, and keys and pictures always get a whole one:
+///
+///     editor.exchange(mut other) ..... now the editor has the new setup, and `other` the old one
+///     (a script of the new settings runs)
+///     editor.exchange(mut other) ..... and back
+///     editor.take_setup(other, ..) ... they are through without a mistake, so the new setup stays
+///
+/// `script/again.blood` does that.
+namespace iv
+
+pub struct Setup {
+    priv options: Options = Options {}
+    priv option_lines: Map<str, ScriptLine> = Map.new()
+    priv keymaps: Keymaps
+    priv commands: Vec<ScriptCommand> = []
+    priv servers: Vec<LanguageServer> = []
+    /// See `Language.setup`.
+    priv changes_of_servers: u64 = 0
+    priv pack: Pack
+    priv clicks: Vec<Click> = []
+    /// What is due for these scripts. Others don't know their functions.
+    priv calls: Vec<ScriptCall> = []
+    priv events: Vec<ScriptEvent> = []
+}
+
+/// What the editor has before any script runs: what comes with iv and with plugins in Blood.
+pub fn Editor.first_setup(editor: Editor) -> Setup {
+    let keymaps = Keymaps { all: editor.keymaps.all.filter { keymap => keymap.set_at is .None && !(keymap.target is .Plugin { .. }) } }
+    keymaps.suggested = editor.keymaps.suggested.clone()
+    // A keymap of the settings may have taken the place of one of these.
+    let missing = first_keymaps().all
+    missing.append_move(editor.keymaps.suggested.clone())
+    for keymap in move missing { if !has_keymap(keymaps, keymap) { keymaps.set(keymap) } }
+    Setup { keymaps, pack: Pack { built: editor.pack.built.clone() } }
+}
+
+/// Gives the editor this setup, and keeps the one that it had in the same place.
+pub fn Editor.exchange(mut editor: Editor, mut other: Setup) {
+    std.mem.swap(mut editor.options, mut other.options)
+    std.mem.swap(mut editor.option_lines, mut other.option_lines)
+    std.mem.swap(mut editor.keymaps, mut other.keymaps)
+    std.mem.swap(mut editor.script_commands, mut other.commands)
+    std.mem.swap(mut editor.language.own_servers, mut other.servers)
+    std.mem.swap(mut editor.language.setup, mut other.changes_of_servers)
+    std.mem.swap(mut editor.pack, mut other.pack)
+    std.mem.swap(mut editor.clicks, mut other.clicks)
+    std.mem.swap(mut editor.script_calls, mut other.calls)
+    std.mem.swap(mut editor.script_events, mut other.events)
+}
+
+/// Whether other scripts can take over now. Not if somebody has typed the first of two keys, or chooses from a list of a script.
+pub fn Editor.can_take_setup(editor: Editor) -> bool {
+    let is_choosing = editor.picker.is_open && editor.picker.is_of_script
+    editor.keymaps.pending.is_empty() && editor.keys_again.is_empty() && !is_choosing && !is_loading_for_key(editor)
+}
+
+/// Whether a plugin in a folder of the user works now, and has a mistake with the new setup. Nobody could repair one that comes from Git.
+pub fn Editor.breaks_plugin(editor: Editor, new: Setup) -> bool {
+    new.pack.plugins.any { plugin =>
+        let old = editor.pack.find(plugin.name)
+        plugin.source is .None && plugin.state == .Failed && old is .Some(working) && working.state == .Loaded
+    }
+}
+
+/// The editor has this setup from now on, and the old one is gone. If there is a `before`, what somebody has changed by hand since then stays:
+/// those were the options when the old settings were through.
+pub fn Editor.take_setup(mut editor: Editor, move new: Setup, before: Option<Options>) {
+    if before is .Some(options) { keep_changes(mut new.options, editor.options, options) }
+    // Language servers go on if nobody has changed theirs.
+    let has_same_servers = new.servers == editor.language.own_servers
+    let changes_of_keymaps = editor.keymaps.changes
+    let changes_of_servers = editor.language.setup
+    forget_pickers_of_scripts(mut editor)
+    editor.exchange(mut new)
+    editor.keymaps.changes += changes_of_keymaps + 1
+    editor.language.setup = if has_same_servers { changes_of_servers } else { changes_of_servers + 1 }
+    refresh_page(mut editor, PLUGINS_PAGE)
+    // For the new scripts, all files have just been opened.
+    editor.script_events.clear()
+    editor.tell_of_open_files(0)
+}
+
+/// Keeps an option that somebody has changed with `:set` or `:theme`. But if the settings say something else about it than `before`, they win,
+/// because that is newer.
+priv fn keep_changes(mut new: Options, now: Options, before: Options) {
+    for option in option_list() {
+        let (read, write) = (option.read, option.write)
+        let (old_value, value) = (read(before).clone(), read(now).clone())
+        if value == old_value || read(new).clone() != old_value { continue }
+        // If that fails, it was a theme that the settings don't have any more.
+        let _ = write(mut new, value)
+    }
+}
+
+/// The package `script` hears of changes of this file from now on: `ScriptCall.FileChanged`.
+pub fn Editor.watch_settings(mut editor: Editor, path: str) {
+    editor.files_of_settings.push(path.clone())
+    editor.watch(path)
+}
+
+/// Ends one call of `watch_settings`.
+pub fn Editor.unwatch_settings(mut editor: Editor, path: str) {
+    let .Ok(at) = try editor.files_of_settings.index_of(path) else { return }
+    let .Ok(_) = try editor.files_of_settings.remove(at) else { return }
+    editor.unwatch(path)
+}

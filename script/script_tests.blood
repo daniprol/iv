@@ -30,6 +30,17 @@ priv fn open(text: str, files: Vec<(str, str)>) -> Session {
 /// An editor in which `init.lua` has run.
 priv fn start_with(text: str, settings: str) -> Session { open(text, [(INIT, settings.clone())]) }
 
+/// Changes a file, as another program does, or iv when somebody saves it there.
+priv fn change_file(mut session: Session, path: str, text: str, by_iv: bool = false) {
+    session.files.insert(path.clone(), text.clone())
+    tell_change(mut session, path, by_iv)
+    settle(mut session)
+}
+
+priv fn tell_change(mut session: Session, path: str, by_iv: bool = false) {
+    provide { iv.Plugins.Last } { session.editor.receive(.WatchedFileChanged { path: path.clone(), by_iv }) }
+}
+
 /// Goes on until nobody waits for a file or a program any more, in the order of the main loop.
 priv fn settle(mut session: Session) {
     while true {
@@ -346,11 +357,11 @@ test "a mistake in a picker says what and where" {
 test "settings can wait for files, and other scripts run in the meantime" {
     let session = start_with("", "iv.on('open', function() print('opened') end) local t = iv.fs.read('/a') print(t)")
     session.files.insert("/a", "the text")
-    session.editor.script_calls.push(.Reload { done: "" })
+    session.editor.script_calls.push(.Reload { done: "", keeps_changes: false })
     session.engine.run_calls(mut session.editor)
-    assert session.engine.is_starting()
+    assert !session.engine.again.is_empty()
     settle(mut session)
-    assert !session.engine.is_starting()
+    assert session.engine.again.is_empty()
     assert session.editor.message == "the text"
 }
 
@@ -434,7 +445,12 @@ test ":reload forgets what the old settings did" {
 test "a script that waited when the settings were reloaded never goes on" {
     let session = open("", [(INIT, ""), ("/a", "old")])
     session.engine.run(mut session.editor, "print(iv.fs.read('/a'))", "waits")
+    // The workers need longer for this file than for the settings.
+    let assert .StartJob { job, .. } = session.editor.requests[0]
+    session.editor.requests.clear()
     session.editor.run("reload")
+    settle(mut session)
+    session.editor.ended_jobs.push(iv.EndedJob { job, result: .Text { text: "old" } })
     settle(mut session)
     assert session.editor.message == "Your settings ran again." && session.editor.ended_jobs.is_empty()
 }

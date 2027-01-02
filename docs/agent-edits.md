@@ -105,7 +105,7 @@ that text. But programs that it runs see the old file. So iv says so in the conv
 An agent runs as you, and can do what you can. iv isn't a cage for it. But what iv does *for* an agent has limits:
 
 - It reads and writes only in the folder of the project. Elsewhere it asks.
-- It always asks before it writes what runs by itself: hooks of Git, `.iv.lua`, iv's own settings, and settings of agents. A file that changes takes away the trust of `:trust`, as today.
+- It always asks before it writes what runs by itself: hooks of Git, `.iv.lua`, iv's own settings, and settings of agents. A `.iv.lua` that another program changes needs `:trust` again, as today.
 - What an agent calls itself, and the title of a tool call, are words of the agent. iv shows the real path and the whole command next to them.
 - iv never answers a permission by itself. "Always" is a choice that the agent offers and keeps.
 - No agent is set up at first, and iv installs none. `iv.opt.agents` says which program to start.

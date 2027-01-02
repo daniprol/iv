@@ -168,5 +168,6 @@ All of these are from Blood 0.0.30.
 | Write a function inside a function, `let words = fn(name: str) -> str { .. }` | `unsupported word in this position` | A `priv fn` next to it |
 | Cut a text into letters with `split("")` | It stays in one piece | Go through its bytes, or write the spaces yourself |
 | Call a `priv fn Page.draw` from another file of the same package | It is private to its file, as if it belonged to the type | A function without the dot: `priv fn draw_page(page)` |
+| Take a value with stored functions, such as the Lua machine, out of an `Option` | `type_argument … a closure`, for `take` and for `std.mem.replace` | A list with one item and `try_pop`. `script/again.blood` does |
 
 Found another one? Add a line at the end of the table.

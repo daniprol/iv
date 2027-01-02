@@ -84,6 +84,69 @@ def test_runs_settings_again(iv, folder):
     assert session.exit_code() == 0
 
 
+def test_applies_settings_when_somebody_saves_them(iv, folder):
+    """Without a picture in between that has none of them, and without a key that does what Vim does."""
+    write_settings(folder, 'iv.opt.number = true\niv.keymap.set("n", "x", function() print("old") end)\n')
+    (folder / "iv/lua").mkdir()
+    for i in range(20):
+        (folder / f"iv/lua/part{i}.lua").write_text("return " + "{}")
+    (folder / "a.txt").write_text("one\ntwo\n")
+    session = Session(iv, ["a.txt"], folder, columns=120)
+    session.wait_for("  1 one")
+    session.type(":vsplit iv/init.lua\r")
+    session.wait_for("old")
+    # All of it at once, so that the last keys come while the new settings run.
+    parts = "".join(f'require("part{i}")\r' for i in range(20))
+    session.type(f'ggO{parts}iv.opt.cursorline = true\x1b:%s/old/new/\r:w\r\x17lxxx')
+
+    def applies(screen):
+        assert any("  1 one" in line for line in screen.lines()), session.picture()
+        return "new" in screen.lines()[-1]
+
+    session.wait_until(applies, "the new keymap")
+    session.type(":qa\r")
+    assert session.exit_code() == 0
+    assert (folder / "a.txt").read_text() == "one\ntwo\n"
+
+
+def test_keeps_the_old_settings_after_a_mistake(iv, folder):
+    """Also if another program has made it, and until somebody repairs it."""
+    good = 'iv.opt.number = true\niv.keymap.set("n", "x", function() print("mine") end)\n'
+    write_settings(folder, good)
+    (folder / "a.txt").write_text("one\n")
+    session = Session(iv, ["a.txt"], folder, columns=120)
+    session.wait_for("  1 one")
+    write_settings(folder, "iv.opt.cursorline = true\niv.opt.number = = false\n")
+    session.wait_for("iv/init.lua:2:")
+    session.wait_for("Your old settings stay until you repair this.")
+    session.type("x")
+    session.wait_for("mine")
+    assert "  1 one" in session.screen.text()
+    write_settings(folder, good.replace("mine", "repaired"))
+    session.wait_for("Your new settings apply.")
+    session.type("x")
+    session.wait_for("repaired")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
+def test_follows_the_settings_of_a_project(iv, folder):
+    """What somebody writes there in iv applies. What another program writes there waits for `:trust`."""
+    (folder / "a.txt").write_text("one\n")
+    session = Session(iv, ["a.txt"], folder, columns=120)
+    session.wait_for("one")
+    session.type(":e .iv.lua\riiv.opt.number = true\x1b:w\r")
+    session.wait_for("  1 iv.opt.number")
+    (folder / ".iv.lua").write_text('iv.opt.number = true\nprint("from a stranger")\n')
+    session.wait_for("This folder has settings")
+    assert "  1 iv.opt.number" in session.screen.text()
+    assert "from a stranger" not in session.screen.lines()[-1]
+    session.type(":trust\r")
+    session.wait_until(lambda screen: "from a stranger" in screen.lines()[-1], "the message of the settings")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
 def test_plugins_change_a_file(iv, folder):
     """The three plugins together, from their own files."""
     write_settings(folder, 'require("surround") require("comment") require("autopairs")')
