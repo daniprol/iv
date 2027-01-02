@@ -10,6 +10,11 @@ priv struct Font {
     /// How wide an English letter is. In the fonts that we use, all of them are equally wide.
     column_width: f64
     line_height: f64
+    /// How far below the top of a row the line is on which the letters stand.
+    baseline: f64
+    /// The same font with other letters, if there are any. `font_styles.blood` says more.
+    bold: Option<u8> = .None
+    italic: Option<u8> = .None
     /// The scripts that have a font of their own, one bit for each. `scripts.blood` says more.
     scripts: u8 = 0
     /// The fonts for prose. `prose.blood` says more.
@@ -28,9 +33,16 @@ priv fn follow_font(mut screen: Screen, mut editor: iv.Editor) needs { ui.Window
     if screen.font_names != names {
         screen.font_names = names.clone()
         screen.font.face = ui.FACE_MONO
+        screen.font.bold = .None
+        screen.font.italic = .None
+        screen.font_name = .None
+        screen.has_font_styles = false
         if !names.is_empty() {
             match find_font(mut screen.window, names) {
-                .Ok(_) => screen.font.face = ui.FACE_USER
+                .Ok(name) => {
+                    screen.font.face = ui.FACE_USER
+                    screen.font_name = .Some(name.clone())
+                }
                 .Err(problem) => editor.message = problem.clone()
             }
         }
@@ -41,18 +53,19 @@ priv fn follow_font(mut screen: Screen, mut editor: iv.Editor) needs { ui.Window
     }
     let size = editor.font_size()
     if screen.font.size != size.to_f32() {
-        screen.font = Font { scripts: screen.font.scripts, prose: screen.font.prose, ..font_with_size(screen.window, screen.font.face, size) }
+        let Font { face, bold, italic, scripts, prose, .. } = screen.font
+        screen.font = Font { bold, italic, scripts, prose, ..font_with_size(screen.window, face, size) }
     }
 }
 
-/// Gives `FACE_USER` to the first of these fonts that this computer has. Otherwise, answers what to tell the user.
-priv fn find_font(mut window: ui.Window, names: Vec<str>) -> Result<(), str> needs { ui.WindowHost } {
+/// Gives `FACE_USER` to the first of these fonts that this computer has, and answers its name. Otherwise, answers what to tell the user.
+priv fn find_font(mut window: ui.Window, names: Vec<str>) -> Result<str, str> needs { ui.WindowHost } {
     for name in names {
         if !window.font(ui.FACE_USER, name, REGULAR) { continue }
         // `text` says which row and column are where, so letters have to be equally wide.
         let narrow = window.measure_text("iiiiiiiiii", 100.0, ui.FACE_USER, "")
         let wide = window.measure_text("MMMMMMMMMM", 100.0, ui.FACE_USER, "")
-        if std.f32.abs(wide - narrow) < 1.0 { return .Ok(()) }
+        if std.f32.abs(wide - narrow) < 1.0 { return .Ok(name.clone()) }
         return .Err("$name is no font for code: its letters aren't equally wide. iv uses the one of your system.")
     }
     .Err("This computer doesn't have the font ${std.text.join(names, " or ")}. iv uses the one of your system.")
@@ -65,12 +78,16 @@ priv fn font_with_size(window: ui.Window, face: u8, points: f64) -> Font needs {
     let size = points.to_f32()
     // Ten letters, because the system may round.
     let width = window.measure_text("MMMMMMMMMM", size, face, "") / 10.0
-    let height = if window.font_metrics(size, face) is .Some(metrics) { metrics.line_h() } else { size * 1.2 }
+    let metrics = window.font_metrics(size, face)
+    let height = if metrics is .Some(known) { known.line_h() } else { size * 1.2 }
+    let line_height = std.f32.ceil(height * LINE_SPACING).to_f64()
+    // `ui` puts the letters in the middle of their row.
+    let below_middle = if metrics is .Some(known) { (known.ascent - known.descent) / 2.0 } else { size * 0.35 }
     Font {
         face, size
         // Without a window there is nothing to measure. These are usual sizes.
         column_width: if width > 0.0 { width.to_f64() } else { points * 0.6 }
-        line_height: std.f32.ceil(height * LINE_SPACING).to_f64()
+        line_height, baseline: line_height / 2.0 + below_middle.to_f64()
     }
 }
 

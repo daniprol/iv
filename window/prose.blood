@@ -22,6 +22,7 @@ priv struct LetterStyle {
 priv struct ProseFont {
     prose: LetterStyle = LetterStyle {}
     strong: LetterStyle = LetterStyle {}
+    italic: LetterStyle = LetterStyle {}
     heading: LetterStyle = LetterStyle {}
     title: LetterStyle = LetterStyle {}
 }
@@ -46,6 +47,7 @@ priv fn style_of(font: Font, face: vim.Face) -> Option<LetterStyle> {
         .Code => .None
         .Prose => .Some(font.prose.prose)
         .Strong => .Some(font.prose.strong)
+        .Italic => .Some(font.prose.italic)
         .Heading => .Some(font.prose.heading)
         .Title => .Some(font.prose.title)
     }
@@ -59,29 +61,31 @@ priv fn follow_prose_font(mut screen: Screen, mut editor: iv.Editor) needs { ui.
         names: wanted.names.clone(), size: editor.prose_size(), code_size: screen.font.size, code_face: screen.font.face, scripts: screen.font.scripts
     }
     if screen.prose_choice == .Some(choice.clone()) { return }
-    let (regular, strong) = find_prose_fonts(mut screen, mut editor, wanted.names)
+    let (regular, strong, italic) = find_prose_fonts(mut screen, mut editor, wanted.names)
     // Larger letters would touch the row above.
     let size = std.num.min(editor.prose_size(), screen.font.line_height * 0.8).to_f32()
     screen.font.prose = ProseFont {
-        prose: letter_style(screen, regular, size), strong: letter_style(screen, strong, size)
+        prose: letter_style(screen, regular, size), strong: letter_style(screen, strong, size), italic: letter_style(screen, italic, size)
         heading: letter_style(screen, strong, size * HEADING_SIZE), title: letter_style(screen, strong, size * TITLE_SIZE)
     }
     screen.prose_choice = .Some(move choice)
     editor.use_letters(common_letters(screen, editor.letters.revision + 1))
 }
 
-/// The fonts for ordinary and for bold letters. Without the option, those of the system.
-priv fn find_prose_fonts(mut screen: Screen, mut editor: iv.Editor, names: Vec<str>) -> (u8, u8) needs { ui.WindowHost } {
+/// The fonts for ordinary, bold and italic letters. Without the option, those of the system. A font without italic letters has bold ones
+/// there, because a word with no sign of its weight would say something else.
+priv fn find_prose_fonts(mut screen: Screen, mut editor: iv.Editor, names: Vec<str>) -> (u8, u8, u8) needs { ui.WindowHost } {
     for name in names {
         if !screen.window.font(FACE_PROSE, name, REGULAR) { continue }
         let has_bold = screen.window.font(FACE_PROSE_BOLD, name, SEMIBOLD)
-        return (FACE_PROSE, if has_bold { FACE_PROSE_BOLD } else { FACE_PROSE })
+        let strong = if has_bold { FACE_PROSE_BOLD } else { FACE_PROSE }
+        return (FACE_PROSE, strong, find_prose_italic(mut screen, .Some(name.clone()), FACE_PROSE) ?? strong)
     }
     let is_new = match screen.prose_choice { .Some(before) => before.names != names, .None => true }
     if !names.is_empty() && is_new {
         editor.show_problem("This computer doesn't have the font ${std.text.join(names, " or ")}. iv uses the one of your system.")
     }
-    (ui.FACE_REGULAR, ui.FACE_SEMIBOLD)
+    (ui.FACE_REGULAR, ui.FACE_SEMIBOLD, find_prose_italic(mut screen, .None, ui.FACE_REGULAR) ?? ui.FACE_SEMIBOLD)
 }
 
 priv fn letter_style(screen: Screen, face: u8, size: f32) -> LetterStyle needs { ui.WindowHost } {
@@ -118,7 +122,7 @@ priv fn common_letters(screen: Screen, revision: u64) -> iv.Letters needs { ui.W
 }
 
 /// In the order of `vim.Face`.
-priv const ALL_FACES: [vim.Face; 5] = [.Code, .Prose, .Strong, .Heading, .Title]
+priv const ALL_FACES: [vim.Face; 6] = [.Code, .Prose, .Strong, .Italic, .Heading, .Title]
 
 priv fn width_of(screen: Screen, face: vim.Face, text: str) -> f64 needs { ui.WindowHost } {
     let .Some(style) = style_of(screen.font, face) else { return measure(screen.font, screen.window, text) }
@@ -141,6 +145,10 @@ priv fn measure_unknown_letters(screen: Screen, mut editor: iv.Editor) needs { u
 /// Adds a span of prose to a layer. `x` is where it starts, and `y` the top of its row.
 priv fn add_prose(mut layer: Layer, span: view.Span, face: vim.Face, x: f64, y: f64, colour: u32, font: Font) {
     let .Some(style) = style_of(font, face) else { return }
+    if span.tone == .Punctuation && (span.text.trim() == "[x]" || span.text.trim() == "[ ]") {
+        add_task_box(mut layer, span.text.trim() == "[x]", x, y, colour, font)
+        return
+    }
     // Large letters need more than their row, so their middle is the middle of the row.
     let top = y + style.lower - (style.height - font.line_height) / 2.0
     let at: u64 = 0
@@ -151,6 +159,17 @@ priv fn add_prose(mut layer: Layer, span: view.Span, face: vim.Face, x: f64, y: 
         })
         at += run.text.len()
     }
+}
+
+/// The box of a task in a list. What is done has a smaller one in it.
+priv fn add_task_box(mut layer: Layer, is_done: bool, x: f64, y: f64, colour: u32, font: Font) {
+    let size = (font.prose.prose.size.to_f64() * 0.8).round()
+    let box = Box { x: x.round(), y: (y + (font.line_height - size) / 2.0).round(), width: size, height: size, colour }
+    layer.boxes.push(Box { height: 1.0, ..box })
+    layer.boxes.push(Box { y: box.y + size - 1.0, height: 1.0, ..box })
+    layer.boxes.push(Box { width: 1.0, ..box })
+    layer.boxes.push(Box { x: box.x + size - 1.0, width: 1.0, ..box })
+    if is_done { layer.boxes.push(Box { x: box.x + 3.0, y: box.y + 3.0, width: size - 6.0, height: size - 6.0, radius: 1.0, ..box }) }
 }
 
 /// How much of the next row a span needs.

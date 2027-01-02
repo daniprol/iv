@@ -192,7 +192,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 and G4 are done.** G2, G3 and G5 can be built at the same time, and G6 to G8 stand on G2. The phases are those of the proposal.
+**G1 and G4 are done.** G2, G3, G5 and G8b can be built at the same time. G6, G7 and G8a stand on G2, and G7 also on G3. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|
@@ -203,7 +203,8 @@ What iv has to offer to plugins for this, each built by the first part that need
 | G5 | **Conflicts.** Colours, choices, silence of language servers, the three windows | 2 | `iv/conflicts/` | A rebase with five conflicts is done without a wrong side |
 | G6 | **Push, pull, branches, stash** | 4 | `plugins/git_tools/status/` | A rejected push and a missing password say what to do next |
 | G7 | **Rebase, and lines of the history** | 4 | `plugins/git_tools/rebase/`, `plugins/git_tools/history/` | Reordering, joining and renaming five commits, with a conflict in between |
-| G8 | **Worktrees, and notes for agents** | 4 | `plugins/git_tools/worktrees/`, `plugins/git_tools/notes/` | Two agents work in two worktrees, and one gets three notes back in one go |
+| G8a | **Worktrees,** each with the number of changes that wait for you | 4 | `plugins/git_tools/worktrees/` | Two agents work in two worktrees, and you look at both without closing iv |
+| G8b | **Notes for an agent,** to a terminal, to the clipboard and through `iv ctl notes` | 4 | `plugins/git_tools/notes/` | An agent gets three notes in one go, and each still names the right line after edits above it |
 
 Each piece has a page in the help, or a part of one, and tests in `tests/whole/` with a real repository.
 

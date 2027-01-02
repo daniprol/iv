@@ -32,6 +32,8 @@ class Screen:
         self.rows, self.columns = rows, columns
         # What it says when a program asks for its name and version, such as "kitty(0.40.0)". Most terminals say nothing.
         self.name = name
+        # Whether it says that it can draw a wavy line under letters. It doesn't show any.
+        self.has_wavy_lines = False
         # The images that the program has sent: the number of each and its file. And where it shows them: the number and a
         # second one, with the numbers of the code, and the row and the column.
         self.images = {}
@@ -279,6 +281,9 @@ class Screen:
             self.answers += b"\x1b]11;rgb:0000/0000/0000\x1b\\"
         elif kind == "]" and message.startswith("10;?"):
             self.answers += b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\"
+        elif kind == "P" and message == "$qm" and self.has_wavy_lines:
+            # "How do letters look now?" Programs ask that right after they have switched a wavy line on.
+            self.answers += b"\x1bP1$r0;4:3m\x1b\\"
         elif kind == "P" and message.startswith("+q"):
             self.answers += b"\x1bP0+r\x1b\\"
         elif kind == "_" and message.startswith("G"):

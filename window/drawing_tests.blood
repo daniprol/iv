@@ -1,7 +1,7 @@
 namespace window
 
 /// Every character is 10 points wide, and a row is 20 points high.
-priv const TEN: Font = Font { face: ui.FACE_MONO, size: 14.0, column_width: 10.0, line_height: 20.0 }
+priv const TEN: Font = Font { face: ui.FACE_MONO, size: 14.0, column_width: 10.0, line_height: 20.0, baseline: 15.0 }
 
 priv fn ten_each(text: str) -> f64 { std.text.char_count(text).to_f64() * 10.0 }
 
@@ -124,6 +124,8 @@ test "block characters are boxes that touch each other" {
 test "the signs of Git are as high as their row, so that they make one line" {
     let cases: Vec<(str, Vec<(f64, f64, f64, f64)>)> = [
         ("┃", [(1.0, 40.0, 3.0, 20.0)])
+        ("│", [(4.0, 40.0, 1.0, 20.0)])
+        ("▎", [(0.0, 40.0, 2.0, 20.0)])
         ("┇", [(1.0, 40.0, 3.0, 4.0), (1.0, 46.0, 3.0, 4.0), (1.0, 52.0, 3.0, 4.0)])
         ("▔", [(0.0, 40.0, 8.0, 3.0)])
         ("▁", [(0.0, 57.0, 8.0, 3.0)])
@@ -135,15 +137,75 @@ test "the signs of Git are as high as their row, so that they make one line" {
     }
 }
 
-test "a wave is as wide as the text above it, and stays in its row" {
+test "the bows of a wave follow each other, go up and down, and two waves side by side look like one" {
+    let wave = Wave { x: 11.0, y: 17.0, width: 30.0, colour: 0xFF0000, letter_size: 14.0 }
+    let bows: Vec<Bow> = []
+    add_bows(mut bows, wave)
+    assert bows[0].start <= 11.0 && bows[bows.len() - 1].end >= 41.0
+    for i in 1..bows.len() { assert (bows[i].start - bows[i - 1].end).abs() < 0.001 && bows[i].goes_up != bows[i - 1].goes_up }
+    let next: Vec<Bow> = []
+    add_bows(mut next, Wave { x: 41.0, ..wave })
+    let last = bows[bows.len() - 1]
+    assert next[0].start == last.start && next[0].goes_up == last.goes_up
+}
+
+/// A look at one span of text, which starts at the left of the window.
+priv fn draw_span(span: view.Span, has_italic: bool = true) -> Layer {
+    let look = Look { has_italic, ..small_look(iv.Editor.new(""), "") }
+    look.font.bold = .Some(FACE_BOLD)
+    look.font.italic = .Some(FACE_ITALIC)
     let layer = Layer {}
-    add_wave(mut layer, 11.0, 20.0, 30.0, 20.0, 0xFF0000)
-    let boxes = layer.boxes
-    assert boxes[0].x == 11.0 && boxes[boxes.len() - 1].x + boxes[boxes.len() - 1].width == 41.0
-    for i in 0..boxes.len() {
-        assert boxes[i].y >= 20.0 && boxes[i].y + boxes[i].height <= 40.0
-        if i > 0 { assert boxes[i].x == boxes[i - 1].x + boxes[i - 1].width }
-    }
+    add_row(mut layer, view.Row { line: 0, start: 0, spans: [span.clone()] }, iv.Place { window: 1, column: 0, row: 0, columns: 20, rows: 5 }, 0.0, 0.0, look, ten_each)
+    layer
+}
+
+test "what is wrong has a wave, advice has dots, and both stay in their row" {
+    let error = draw_span(view.Span { x: 20.0, text: "abc", tone: .Plain, underline: .Some(.Problem) })
+    assert error.boxes.is_empty() && error.waves.len() == 1
+    let wave = error.waves[0]
+    assert (wave.x, wave.width, wave.colour) == (20.0, 30.0, iv.default_theme().colour_of(.Problem))
+    assert wave.y > TEN.baseline && wave.y + (WAVE_SWING + WAVE_THICKNESS / 2.0) * 14.0 <= TEN.line_height
+    let advice = draw_span(view.Span { x: 20.0, text: "abc", tone: .Plain, underline: .Some(.Hint) })
+    assert advice.waves.is_empty() && advice.boxes.len() >= 7
+    for dot in advice.boxes { assert dot.x >= 19.0 && dot.x + dot.width <= 51.0 && dot.y > TEN.baseline && dot.y + dot.height <= TEN.line_height }
+}
+
+test "a link has a straight line under it, and what should not be used any more one through it" {
+    let link = draw_span(view.Span { x: 0.0, text: "abc", tone: .Link }).boxes
+    assert link == [Box { x: 0.0, y: 17.0, width: 30.0, height: 1.0, colour: iv.default_theme().colour_of(.Link) }]
+    let old = draw_span(view.Span { x: 0.0, text: "abc", tone: .Function, is_struck: true }).boxes
+    assert old.len() == 1 && old[0].y < TEN.baseline && old[0].y > 5.0
+}
+
+test "letters are bold or italic if their tone or their program wants that" {
+    let cases: Vec<(view.Span, Option<u8>)> = [
+        (view.Span { x: 0.0, text: "a", tone: .Plain }, .None)
+        (view.Span { x: 0.0, text: "a", tone: .Comment }, .Some(FACE_ITALIC))
+        (view.Span { x: 0.0, text: "a", tone: .Heading }, .Some(FACE_BOLD))
+        (view.Span { x: 0.0, text: "a", tone: .Plain, look: .Some(iv.Look { is_italic: true }) }, .Some(FACE_ITALIC))
+        (view.Span { x: 0.0, text: "a", tone: .Plain, look: .Some(iv.Look { is_italic: true, is_bold: true }) }, .Some(FACE_BOLD))
+    ]
+    for (span, face) in cases { assert draw_span(span).labels[0].face == face }
+    assert draw_span(view.Span { x: 0.0, text: "a", tone: .Comment }, false).labels[0].face is .None
+}
+
+test "the letter under the cursor stays italic" {
+    let editor = iv.Editor.new("# one")
+    editor.resize(20, 6)
+    let look = small_look(editor, "")
+    look.font.italic = .Some(FACE_ITALIC)
+    let row = view.Row { line: 0, start: 0, spans: [view.Span { x: 0.0, text: "# one", tone: .Comment }] }
+    let .Some(letter) = letter_at(row, 20.0, ten_each) else { assert false; return }
+    assert letter.text == "o" && face_of(letter, look) == .Some(FACE_ITALIC)
+}
+
+test "the italic letters of a font are found by its name" {
+    let cases: Vec<(str, str)> = [
+        ("JetBrains Mono", "JetBrainsMono-Italic"), ("Consolas", "Consolas-Italic")
+        ("JetBrainsMono Nerd Font", "JetBrainsMonoNF-Italic"), ("JetBrainsMono Nerd Font Mono", "JetBrainsMonoNFM-Italic")
+        ("/fonts/Mono-Regular.ttf", "/fonts/Mono-Italic.ttf")
+    ]
+    for (family, expected) in cases { assert italic_names_of(family)[0] == expected }
 }
 
 /// A page of the help in letters that are all 9 points wide. There is no window, so the fonts are only numbers.
