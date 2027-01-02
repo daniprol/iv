@@ -37,7 +37,7 @@ You also get [iv in a window](window.md):
 | `~/.local/share/iv/build` | What `iv build` needs, about 150 MB | deletes it |
 | `~/.local/share/iv/plugins` | Your plugins | leaves it |
 | `~/.config/iv` | Your settings | leaves it |
-| `~/.local/state/iv` | Texts that you hadn't saved when iv crashed | leaves it |
+| `~/.local/state/iv` | Texts that you hadn't saved when iv crashed, and the steps of undo | leaves it |
 
 If your shell doesn't look in `~/.local/bin`, the installer offers to add a line to the settings of zsh, bash or fish. This line stays too, because other programs may use the same folder.
 

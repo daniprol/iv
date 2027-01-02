@@ -1,0 +1,120 @@
+/// The steps of undo that outlive the editor: when a file is saved, they go to a file of their own, and come back when
+/// somebody opens it again.
+namespace edit
+
+/// The same tree as in `History`, without what only makes sense while the buffer is open. Step 0 is the oldest text that
+/// undo can go back to.
+@derive(Eq, Show, std.Json)
+pub struct Past { pub steps: Vec<PastStep>, pub current: u64 }
+
+@derive(Eq, Show, std.Json)
+pub struct PastStep {
+    /// Always lower than the number of the step itself, which is its place in the list. Only step 0 is its own parent.
+    pub parent: u64
+    pub redo: Option<u64> = .None
+    pub back: Edit = Edit { changes: [] }
+    pub before: Selections = Selections.one(0)
+}
+
+/// As many as Neovim keeps.
+priv const MOST_STEPS: u64 = 1000
+/// Roughly, as they are in memory. A worker writes or reads as much in about 10 ms, and the editor gives it away in 1 ms.
+priv const MOST_BYTES: u64 = 4_000_000
+
+/// The steps to keep for the next time. If there are too many, the oldest ones and some side branches are missing.
+/// Nothing if there is nothing to undo or redo.
+pub fn Buffer.past(buffer: Buffer) -> Option<Past> {
+    let past = past_within(buffer.history, MOST_STEPS, MOST_BYTES)
+    if past.steps.len() > 1 { .Some(past) } else { .None }
+}
+
+priv fn past_within(history: History, most_steps: u64, most_bytes: u64) -> Past {
+    // The new number of each step that stays.
+    let numbers: Vec<Option<u64>> = history.steps.map { _ => Option<u64>.None }
+    let steps_left = most_steps
+    let bytes_left = most_bytes
+    // First the way back from the text as it is now. Undo needs every step of it.
+    let first = history.current
+    while first != 0 && steps_left > 0 && size_of(history.steps[first]) <= bytes_left {
+        steps_left -= 1
+        bytes_left -= size_of(history.steps[first])
+        numbers[first] = .Some(0)
+        first = history.steps[first].parent
+    }
+    numbers[first] = .Some(0)
+    // Then the branches beside it, as long as there is room. Parents come before their children, so this can also give
+    // the numbers.
+    let count: u64 = 1
+    for i in first + 1..history.steps.len() {
+        if numbers[history.steps[i].parent] is .None { continue }
+        if numbers[i] is .None {
+            let size = size_of(history.steps[i])
+            if steps_left == 0 || size > bytes_left { continue }
+            steps_left -= 1
+            bytes_left -= size
+        }
+        numbers[i] = .Some(count)
+        count += 1
+    }
+    let steps: Vec<PastStep> = []
+    for i in first..history.steps.len() {
+        if numbers[i] is .None { continue }
+        let Step { parent, redo, back, before, .. } = history.steps[i]
+        let redo: Option<u64> = if redo is .Some(next) { numbers[next] } else { .None }
+        if i == first {
+            steps.push(PastStep { parent: 0, redo })
+        } else {
+            let Back { edit, .. } = all_in_one(back.clone())
+            steps.push(PastStep { parent: numbers[parent] ?? 0, redo, back: move edit, before: before.clone() })
+        }
+    }
+    Past { steps, current: numbers[history.current] ?? 0 }
+}
+
+priv fn size_of(step: Step) -> u64 {
+    let size = step.before.all.len() * 16
+    for back in step.back {
+        for change in back.edit.changes { size += 40 + change.added.len() }
+    }
+    size
+}
+
+/// Whether the numbers in it make sense. They come from a file. That the edits fit the text, nobody can see here.
+pub fn Past.is_sound(past: Past) -> bool {
+    let count = past.steps.len()
+    if past.current >= count || past.steps[0].parent != 0 { return false }
+    for i in 0..count {
+        let PastStep { parent, redo, before, .. } = past.steps[i]
+        if i > 0 && parent >= i || before.main >= before.all.len() { return false }
+        if redo is .Some(next) && (next <= i || next >= count || past.steps[next].parent != i) { return false }
+    }
+    true
+}
+
+/// Puts the steps from an earlier time before those that the buffer has. They have to lead to the text with which it was
+/// opened.
+pub fn Buffer.add_past(mut buffer: Buffer, move past: Past) {
+    let opened = past.current
+    let shift = past.steps.len() - 1
+    let steps: Vec<Step> = []
+    for step in move past.steps {
+        // None of them is the text in the file, and no edit ever gets to such a high revision.
+        let revision = std.u64.MAX - steps.len()
+        steps.push(Step { parent: step.parent, redo: step.redo, back: [Back { edit: step.back }], before: step.before, revision })
+    }
+    for step in move std.mem.take(mut buffer.history.steps) {
+        if step.redo is .Some(next) { step.redo = .Some(next + shift) }
+        if steps.len() == shift + 1 && steps[opened].revision > buffer.revision {
+            // Our step 0 is the text to which the earlier steps have led.
+            steps[opened].revision = step.revision
+            steps[opened].back.append_move(move step.back)
+            if step.redo is .Some(_) { steps[opened].redo = step.redo }
+        } else {
+            step.parent = if step.parent == 0 { opened } else { step.parent + shift }
+            steps.push(step)
+        }
+    }
+    let current = buffer.history.current
+    buffer.history.current = if current == 0 { opened } else { current + shift }
+    buffer.history.steps = move steps
+}

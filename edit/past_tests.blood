@@ -1,0 +1,101 @@
+namespace edit
+
+/// A buffer as if its file was opened again, with the steps from before.
+priv fn open_again(buffer: Buffer) -> Buffer {
+    let again = Buffer.new(2, buffer.text.to_str())
+    if buffer.past() is .Some(past) {
+        assert past.is_sound()
+        again.add_past(past)
+    }
+    again
+}
+
+priv fn type_step(mut buffer: Buffer, position: u64, added: str) {
+    let selections = Selections.one(position)
+    buffer.apply(Edit.insert(position, added), mut selections)
+    buffer.end_step()
+}
+
+priv fn selections_of(restored: Option<Restored>) -> Vec<u64> {
+    if restored is .Some(restored) { restored.selections.all.map { selection => selection.head } } else { [] }
+}
+
+test "undo and redo go on after the file was opened again" {
+    let buffer = Buffer.new(1, "a")
+    type_step(mut buffer, 1, "b")
+    type_step(mut buffer, 2, "c")
+    let _ = buffer.undo()
+    let again = open_again(buffer)
+    assert !again.is_changed()
+    assert selections_of(again.redo()) == [2]
+    assert again.text.to_str() == "abc" && again.is_changed()
+    let _ = again.undo()
+    assert !again.is_changed()
+    assert selections_of(again.undo()) == [1]
+    assert again.text.to_str() == "a" && again.is_changed()
+    assert again.undo() is .None
+}
+
+test "the steps from before go under what somebody has typed since" {
+    let buffer = Buffer.new(1, "a")
+    type_step(mut buffer, 1, "b")
+    let assert .Some(past) = buffer.past()
+    let again = Buffer.new(2, "ab")
+    type_step(mut again, 2, "c")
+    // Still typing when they come.
+    let selections = Selections.one(3)
+    again.apply(Edit.insert(3, "d"), mut selections)
+    again.add_past(past)
+    again.apply(Edit.insert(4, "e"), mut selections)
+    let texts: Vec<str> = []
+    while again.undo() is .Some(_) { texts.push(again.text.to_str()) }
+    assert texts == ["abc", "ab", "a"]
+    while again.redo() is .Some(_) {}
+    assert again.text.to_str() == "abcde"
+}
+
+test "a last line that got its end in between keeps undo right" {
+    let buffer = Buffer.new(1, "")
+    type_step(mut buffer, 0, "ab")
+    let assert .Some(past) = buffer.past()
+    let again = Buffer.new(2, "ab")
+    again.end_last_line()
+    again.add_past(past)
+    let _ = again.undo()
+    assert again.text.to_str() == ""
+}
+
+test "a text without changes has no past" { assert Buffer.new(1, "a").past() is .None }
+
+test "if there are too many steps, the latest ones and their branches stay" {
+    let buffer = Buffer.new(1, "")
+    for _i in 0..10u64 { type_step(mut buffer, 0, "x") }
+    let _ = buffer.undo()
+    // A branch: step 11 comes after step 9.
+    type_step(mut buffer, 0, "y")
+    let few = past_within(buffer.history, 3, 1_000_000)
+    assert few.is_sound()
+    assert few.steps.map({ step => step.parent }) == [0, 0, 1, 2]
+    let with_branch = past_within(buffer.history, 11, 1_000_000)
+    assert with_branch.is_sound()
+    assert with_branch.steps.len() == 12 && with_branch.current == 11
+    // A step takes up 57 bytes here.
+    let small = past_within(buffer.history, 1000, 120)
+    assert small.steps.len() == 3 && small.current == 2
+    let again = Buffer.new(2, buffer.text.to_str())
+    again.add_past(small)
+    while again.undo() is .Some(_) {}
+    assert again.text.to_str() == "xxxxxxxx"
+}
+
+test "numbers that make no sense are noticed" {
+    let step = PastStep { parent: 0 }
+    assert Past { steps: [step.clone()], current: 0 }.is_sound()
+    assert !Past { steps: [], current: 0 }.is_sound()
+    assert !Past { steps: [step.clone()], current: 1 }.is_sound()
+    assert !Past { steps: [step.clone(), PastStep { parent: 1 }], current: 0 }.is_sound()
+    assert !Past { steps: [PastStep { parent: 0, redo: .Some(1) }], current: 0 }.is_sound()
+    assert !Past { steps: [PastStep { parent: 0, redo: .Some(0) }], current: 0 }.is_sound()
+    let nowhere = Selections { all: [] }
+    assert !Past { steps: [PastStep { parent: 0, before: nowhere }], current: 0 }.is_sound()
+}

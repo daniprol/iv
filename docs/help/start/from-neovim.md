@@ -1,4 +1,4 @@
-<!-- search: neovim, nvim, vim, migrate, switch, move, port, convert, init.lua, init.vim, vim.opt, vim.o, vim.g, vim.keymap.set, vim.cmd, nvim_create_autocmd, nvim_create_user_command, mapleader, lazyvim, kickstart, nvchad, astronvim, undofile, updatetime, timeoutlen, listchars, completeopt, difference -->
+<!-- search: neovim, nvim, vim, migrate, switch, move, port, convert, init.lua, init.vim, vim.opt, vim.o, vim.g, vim.keymap.set, vim.cmd, nvim_create_autocmd, nvim_create_user_command, mapleader, lazyvim, kickstart, nvchad, astronvim, updatetime, timeoutlen, listchars, completeopt, difference -->
 # Coming from Neovim
 
 Your fingers know iv already. This page moves your settings, and says what is different.
@@ -96,9 +96,9 @@ The modes `x` and `v` are the same. In a keymap, only `desc` counts. iv ignores 
 
 ## Options
 
-These have the same name and mean the same: `number`, `relativenumber`, `cursorline`, `signcolumn`, `scrolloff`, `sidescrolloff`, `wrap`, `linebreak`, `breakindent`, `ignorecase`, `smartcase`, `hlsearch`, `incsearch`, `wrapscan`, `splitright`, `splitbelow`, `expandtab`, `tabstop`, `shiftwidth`, `softtabstop`, `shiftround`, `autoindent`, `textwidth`, `startofline`, `tildeop` and `guifont`. `mouse` is `true` or `false`.
+These have the same name and mean the same: `number`, `relativenumber`, `cursorline`, `signcolumn`, `scrolloff`, `sidescrolloff`, `wrap`, `linebreak`, `breakindent`, `ignorecase`, `smartcase`, `hlsearch`, `incsearch`, `wrapscan`, `splitright`, `splitbelow`, `expandtab`, `tabstop`, `shiftwidth`, `softtabstop`, `shiftround`, `autoindent`, `textwidth`, `startofline`, `tildeop`, `undofile` and `guifont`. In iv, `undofile` is on from the start. `mouse` is `true` or `false`.
 
-Everything else can go. iv often does by itself what such an option is for: `termguicolors`, `updatetime` or `foldmethod`, for example. A few are still missing, such as `undofile` and `listchars`. [Options of Neovim](../guides/not-in-iv.md#options-of-neovim) says which is which.
+Everything else can go. iv often does by itself what such an option is for: `termguicolors`, `updatetime` or `foldmethod`, for example. A few are still missing, such as `listchars` and `colorcolumn`. [Options of Neovim](../guides/not-in-iv.md#options-of-neovim) says which is which.
 
 ## Changing a text when you save it
 
