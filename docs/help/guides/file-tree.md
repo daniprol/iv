@@ -37,7 +37,7 @@ The other keys do what they always do: `j`, `gg` and `Ctrl-D` move, and `/` sear
 | `+` green | New, or not in Git yet |
 | `→` blue | Renamed |
 | `−` red | Deleted. It stands next to the folder where the file was |
-| `!` red | A conflict that you have to solve |
+| `!` red | [A conflict](conflicts.md) that you have to solve |
 | `✗` red | The language server has found an error |
 | `▲` yellow | It has found a warning |
 | `*` | You haven't saved it yet |

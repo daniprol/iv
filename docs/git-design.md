@@ -45,6 +45,9 @@ There are two kinds of places, and they have different keys. This is the most im
 | `l` | History of the project, the file or the selected lines | |
 | `B` | Who wrote this line | |
 | `n` | A note on this line, for an agent | |
+| `1`, `2`, `3`, `0` | Solves a conflict with the first side, the second one, both, or none | `:gittake 1`, `2`, `both`, `none` |
+| `m` | The merge window, and closes it again | `:gitmergewindow` |
+| `C` | Goes on with a merge or rebase | `:gitcontinue` |
 | `?` | All keys that work here | |
 
 `]c` and `[c` go from change to change, `]x` and `[x` from conflict to conflict, in texts and in pages.
@@ -109,15 +112,21 @@ Git makes the text, and reads it. So templates, hooks that write a ticket number
 A file with conflict markers gets a row above each conflict:
 
 ```text
-  Conflict 1 of 3    1 main   2 feat/auth   3 both   0 none   m merge window
-<<<<<<< main
+Conflict 1 of 3  Space g  1 main  2 feat/auth: Add tokens  3 both  0 none  m side by side
+<<<<<<< HEAD
 ```
 
-- **The choices have the names of the branches,** taken from the markers, and never only "ours" and "theirs". Those change sides during a rebase.
-- `Space g 1` takes the first side, and so on. The row can be clicked.
+- **The choices have the names of the branches,** and never only "ours" and "theirs". Those change sides during a rebase. Git's markers often say `HEAD`, so iv asks Git which branch that is, and in a
+  rebase it adds the message of the commit that Git is at.
+- `Space g 1` takes the first side, and so on, also for all selected conflicts. The row can be clicked. If it is too narrow, the names get shorter and the keys stay.
 - Each side has a colour, the markers are pale, and language servers say nothing about the lines in between.
 - `m` opens three windows: one side, the result, the other side. Only the result can be edited.
-- After the last conflict, iv offers to stage the file, and then to go on with the merge or rebase.
+- **The row always says what comes next.** After the last conflict it offers to stage the file, then `]x` to the next file, and then `C` to go on with the merge or rebase. A rebase that stops again shows
+  its next conflict right away.
+- **If one side has deleted the file,** the row offers to keep or to delete it. An image is taken as a whole.
+- **`C` refuses** while a file has conflicts or isn't saved, and if a rebase has steps left that ask for a message, because it can't show those yet (G7).
+
+`iv/conflicts/` finds conflicts and changes the text, and knows nothing of Git. `plugins/git_tools/` knows the names, the files that are left, and how to go on. The rows are `Editor.set_own_rows`, for any plugin.
 
 ### Push, pull, branches, stash
 
@@ -192,7 +201,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 is done.** Now G2 to G5 and G8b can be built at the same time. G6, G7 and G8a stand on G2, G7 also on G3, and the three windows of G5 on G4. The phases are those of the proposal.
+**G1 and G5 are done.** G2 to G4 and G8b can be built at the same time. G6, G7 and G8a stand on G2, and G7 also on G3. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|

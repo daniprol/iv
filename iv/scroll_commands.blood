@@ -1,9 +1,9 @@
 /// What the keys for scrolling do, such as `Ctrl-D` and `zz`. The keys themselves are in `window_keys.blood`.
 namespace iv
 
-/// Scrolls a window by rows, as the mouse wheel does. The cursor stays visible.
+/// Scrolls a window by rows, as the mouse wheel does. The cursor stays visible. Windows that stay in step scroll together.
 pub fn Editor.scroll(mut editor: Editor, window: u64, rows: u64, direction: Scrolling) {
-    let .Some(w) = editor.window_index(window) else { return }
+    let .Some(w) = editor.window_index(editor.leader_of(window)) else { return }
     let .Some(b) = editor.index_of(editor.windows[w].buffer) else { return }
     // The mode belongs to the active window. The others only have a cursor.
     let mode = if w == editor.active { editor.vim.mode } else { vim.Mode.Normal }
@@ -39,6 +39,8 @@ priv fn scroll_half(mut editor: Editor, count: Option<u64>, direction: Scrolling
     }
     editor.windows[w].set_top(new_top)
     editor.windows[w].move_cursor_to(editor.buffers[b].text, new, editor.vim.mode, mut ruler, vim.cells)
+    // Between empty rows, the cursor can't always keep its height.
+    if !editor.windows[w].empty_rows.is_empty() { editor.windows[w].pull_cursor(editor.buffers[b].text, editor.vim.mode, mut ruler, vim.cells) }
     editor.windows[w].follow_cursor(editor.buffers[b].text, mut ruler, vim.cells)
 }
 
@@ -63,6 +65,7 @@ priv fn scroll_page(mut editor: Editor, count: Option<u64>, direction: Scrolling
     let ruler = active_ruler(editor)
     let row = editor.windows[w].rows_down(editor.buffers[b].text, top, row_in_window, mut ruler, vim.cells)
     editor.windows[w].move_cursor_to(editor.buffers[b].text, row, editor.vim.mode, mut ruler, vim.cells)
+    if !editor.windows[w].empty_rows.is_empty() { editor.windows[w].pull_cursor(editor.buffers[b].text, editor.vim.mode, mut ruler, vim.cells) }
 }
 
 /// Where the row of the cursor goes, for `zt`, `zz` and `zb`.
@@ -136,7 +139,7 @@ priv fn scroll_columns(mut editor: Editor, count: Option<u64>, direction: Sidewa
 /// Some columns to the side. The cursor is pulled along.
 priv fn scroll_sideways(mut editor: Editor, window: u64, columns: u64, direction: Sideways) {
     if editor.options.vim.wrap { return }
-    let .Some(w) = editor.window_index(window) else { return }
+    let .Some(w) = editor.window_index(editor.leader_of(window)) else { return }
     let .Some(b) = editor.index_of(editor.windows[w].buffer) else { return }
     let text = editor.buffers[b].text
     let ruler = editor.windows[w].ruler(editor.options, text, 1.0, vim.cells)
@@ -168,7 +171,7 @@ priv fn scroll_sideways(mut editor: Editor, window: u64, columns: u64, direction
 /// The wheel to the side. If the line of the cursor is too short to go further, the cursor goes to the longest line that
 /// is visible. Otherwise nothing would happen on an empty line, and nobody could see why.
 priv fn turn_wheel_sideways(mut editor: Editor, window: u64, columns: u64, direction: Sideways) {
-    let .Some(w) = editor.window_index(window) else { return }
+    let .Some(w) = editor.window_index(editor.leader_of(window)) else { return }
     let before = editor.windows[w].left
     scroll_sideways(mut editor, window, columns, direction)
     let may_move = !editor.options.vim.wrap && (w != editor.active || editor.vim.mode == .Normal)

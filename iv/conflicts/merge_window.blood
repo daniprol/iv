@@ -1,0 +1,155 @@
+/// Three windows for one text with conflicts: as it would be with only the first side, the text itself, and as it would be with only the second
+/// side.
+namespace iv
+
+/// The two windows beside a text. Empty if there are none.
+priv struct MergeWindows {
+    /// The window in the middle, and the text that it shows.
+    middle: u64 = 0
+    buffer: u64 = 0
+    sides: Vec<MergeSide> = []
+}
+
+/// Its text stays as it is, also when conflicts in the middle are solved.
+priv struct MergeSide {
+    window: u64
+    buffer: u64
+    name: str
+    choice: ConflictChoice
+    /// Its lines that come from a conflict: the first one of each, and the one after the last.
+    lines: Vec<(u64, u64)>
+    /// Nothing until iv has compared it with the text in the middle.
+    differences: Option<Vec<Difference>> = .None
+}
+
+/// With less room, nobody can read three texts.
+priv const COLUMNS_FOR_THREE: u64 = 60
+
+/// Shows both sides of the active text beside it. The names are for their status lines. If they are there already, they show this text from now on.
+pub fn Editor.open_merge_windows(mut editor: Editor, first: str, second: str) {
+    editor.close_merge_windows()
+    let Window { id: middle, buffer, columns, .. } = editor.windows[editor.active]
+    if editor.conflicts_in(buffer).is_empty() { return editor.show_problem("This text has no conflicts. ]x goes to the next one.") }
+    if columns < COLUMNS_FOR_THREE { return editor.show_problem("There isn't enough room for three windows side by side.") }
+    let sides = [new_side(mut editor, first, .First), new_side(mut editor, second, .Second)]
+    for side in sides {
+        share_equally(mut editor, editor.layout.split(middle, side.window, .Right, side.choice == .First))
+        editor.windows.push(Window.new(side.window, side.buffer))
+    }
+    editor.merge_windows = MergeWindows { middle, buffer, sides: sides.to_vec() }
+    arrange(mut editor)
+}
+
+priv fn new_side(mut editor: Editor, name: str, choice: ConflictChoice) -> MergeSide {
+    let middle = editor.windows[editor.active].buffer
+    let (text, lines) = text_of_side(editor, middle, choice)
+    let buffer = new_empty_buffer(mut editor)
+    let index = editor.buffers.len() - 1
+    editor.buffers[index] = edit.Buffer.new(buffer, text)
+    editor.buffers[index].filetype = editor.filetype(middle)
+    editor.buffers[index].locked = true
+    let window = editor.next_window
+    editor.next_window += 1
+    // `take_compared_side` gets the answer, now and after each edit.
+    editor.compare(middle, name_of_side_comparison(choice), text)
+    MergeSide { window, buffer, name: name.clone(), choice, lines }
+}
+
+/// The whole text, with one side of each conflict, and which lines those are.
+priv fn text_of_side(editor: Editor, buffer: u64, choice: ConflictChoice) -> (str, Vec<(u64, u64)>) {
+    let index = editor.index_of(buffer) ?? return ("", [])
+    let text = editor.buffers[index].text
+    let parts: Vec<str> = []
+    let lines: Vec<(u64, u64)> = []
+    let position: u64 = 0
+    let left_out: u64 = 0
+    for conflict in editor.conflicts_in(buffer) {
+        let side = if choice == .First { conflict.first } else { conflict.second }
+        parts.push(text.slice(position, conflict.start))
+        parts.push(text.slice(side.start, side.end))
+        let count = text.line_at(side.end) - text.line_at(side.start)
+        let start = text.line_at(conflict.start) - left_out
+        lines.push((start, start + count))
+        left_out += text.line_at(conflict.end) - text.line_at(conflict.start) - count
+        position = conflict.end
+    }
+    parts.push(text.slice(position, text.len()))
+    (std.text.join(parts, ""), lines)
+}
+
+priv fn name_of_side_comparison(choice: ConflictChoice) -> str { if choice == .First { "first side" } else { "second side" } }
+
+/// iv has compared the text in the middle with a side.
+priv fn take_compared_side(mut editor: Editor, buffer: u64, name: str, differences: Vec<Difference>) -> bool {
+    if name != name_of_side_comparison(.First) && name != name_of_side_comparison(.Second) { return false }
+    if buffer != editor.merge_windows.buffer { return true }
+    let shown: Vec<SideWindow> = []
+    for side in mut editor.merge_windows.sides {
+        if name_of_side_comparison(side.choice) == name { side.differences = .Some(differences.clone()) }
+        if side.differences is .Some(known) { shown.push(SideWindow { window: side.window, differences: known.clone() }) }
+    }
+    // With only one of them, the windows would jump twice.
+    if shown.len() == editor.merge_windows.sides.len() { editor.keep_in_step(editor.merge_windows.middle, shown) }
+    true
+}
+
+pub fn Editor.close_merge_windows(mut editor: Editor) {
+    let MergeWindows { middle, buffer, sides } = editor.merge_windows.clone()
+    editor.merge_windows = MergeWindows {}
+    if sides.is_empty() { return }
+    for side in sides {
+        editor.stop_comparing(buffer, name_of_side_comparison(side.choice))
+        if editor.windows[editor.active].id == side.window { editor.go_to_window(middle) }
+    }
+    for side in sides { editor.close_window(side.window, true) }
+}
+
+/// Gives both sides better names, for example because Git has answered in the meantime.
+pub fn Editor.name_merge_sides(mut editor: Editor, buffer: u64, first: str, second: str) {
+    if editor.merge_windows.buffer != buffer { return }
+    for side in mut editor.merge_windows.sides { side.name = if side.choice == .First { first.clone() } else { second.clone() } }
+}
+
+pub fn Editor.has_merge_windows(editor: Editor) -> bool { !editor.merge_windows.sides.is_empty() }
+
+/// From a side to the text in the middle. Commands for conflicts call this first, because only that one can change.
+pub fn Editor.go_to_merged_text(mut editor: Editor) {
+    if is_merge_side(editor, editor.windows[editor.active].buffer) { editor.go_to_window(editor.merge_windows.middle) }
+}
+
+priv fn is_merge_side(editor: Editor, buffer: u64) -> bool { editor.merge_windows.sides.any { side => side.buffer == buffer } }
+
+/// The colour behind a line of a side, if it comes from a conflict. It is the same as in the middle.
+priv fn tint_of_side(editor: Editor, buffer: u64, line: u64) -> Option<Tone> {
+    let side = editor.merge_windows.sides.find({ side => side.buffer == buffer })?
+    if !side.lines.any({ range => range.0 <= line && line < range.1 }) { return .None }
+    .Some(if side.choice == .First { FIRST_SIDE } else { SECOND_SIDE })
+}
+
+/// What the status line of a side says: the name of its branch. Nothing for all other texts.
+pub fn Editor.side_name(editor: Editor, buffer: u64) -> Option<str> {
+    let side = editor.merge_windows.sides.find({ side => side.buffer == buffer })?
+    .Some(side.name.clone())
+}
+
+/// None of the three makes sense without the others, so they close together. Answers whether `id` was one of the sides.
+priv fn close_merge_windows_with(mut editor: Editor, id: u64) -> bool {
+    let is_side = editor.merge_windows.sides.any { side => side.window == id }
+    if is_side || editor.has_merge_windows() && editor.merge_windows.middle == id { editor.close_merge_windows() }
+    is_side
+}
+
+/// Somebody may have opened another text in one of them.
+priv fn follow_merge_windows(mut editor: Editor) {
+    if !editor.has_merge_windows() { return }
+    let MergeWindows { middle, buffer, sides } = editor.merge_windows.clone()
+    let is_there = window_has(editor, middle, buffer) && sides.all { side => window_has(editor, side.window, side.buffer) }
+    if is_there { return }
+    // A window that shows something else belongs to somebody now.
+    for side in sides { if !window_has(editor, side.window, side.buffer) { editor.merge_windows.sides.retain { other => other.window != side.window } } }
+    editor.close_merge_windows()
+}
+
+priv fn window_has(editor: Editor, window: u64, buffer: u64) -> bool {
+    if editor.window_index(window) is .Some(index) { editor.windows[index].buffer == buffer } else { false }
+}

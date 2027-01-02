@@ -28,6 +28,21 @@ pub struct WindowPicture {
     /// Where the columns start that the option `colorcolumn` marks, from the left of the window.
     pub marked: Vec<f64> = []
     pub is_active: bool
+    /// The `id` of the window that it follows when somebody scrolls, if there is one.
+    pub scrolls_with: Option<u64> = .None
+}
+
+/// Tells all windows what they need to know before they can scroll: how wide the side is, and what stands between the lines.
+priv fn prepare_windows(mut editor: iv.Editor, extra_rows: u64) {
+    for w in 0..editor.windows.len() {
+        let .Some(b) = editor.index_of(editor.windows[w].buffer) else { continue }
+        if editor.windows[w].is_terminal || editor.image_of(editor.windows[w].buffer) is .Some(_) { continue }
+        // The tree has a place of its own for its signs.
+        editor.windows[w].sign_columns = if editor.windows[w].is_tree { 0 } else { editor.sign_columns(editor.buffers[b].id) }
+        editor.prepare_rows_beside(w)
+        editor.windows[w].page_margin = editor.page_margin(editor.windows[w])
+        editor.windows[w].set_lines = editor.set_lines_near(w, extra_rows)
+    }
 }
 
 /// What the screen looks like now. First scrolls each window so that its cursor is visible.
@@ -38,6 +53,8 @@ pub fn picture(mut editor: iv.Editor, column_width: f64, extra_rows: u64, measur
     editor.watch_cursor()
     // It takes a row from the windows, so it comes before them.
     let file_bar = file_bar(mut editor, column_width, measure)
+    prepare_windows(mut editor, extra_rows)
+    editor.align_windows(column_width, measure)
     let windows: Vec<WindowPicture> = []
     // What is wrong at the cursor, if there is no room for it next to the line.
     let unseen: Option<iv.Problem> = .None
@@ -52,13 +69,9 @@ pub fn picture(mut editor: iv.Editor, column_width: f64, extra_rows: u64, measur
             windows.push(terminal_window(mut editor, w, b, place, column_width, extra_rows, measure))
             continue
         }
-        // The tree has a place of its own for its signs.
-        editor.windows[w].sign_columns = if editor.windows[w].is_tree { 0 } else { editor.sign_columns(editor.buffers[b].id) }
-        editor.prepare_excerpts(w)
-        editor.windows[w].page_margin = editor.page_margin(editor.windows[w])
-        editor.windows[w].set_lines = editor.set_lines_near(w, extra_rows)
         let ruler = editor.windows[w].ruler(editor.options, editor.buffers[b].text, column_width, measure)
-        editor.windows[w].follow_cursor(editor.buffers[b].text, mut ruler, measure)
+        // `align_windows` has scrolled the others.
+        if !editor.is_in_step(place.window) { editor.windows[w].follow_cursor(editor.buffers[b].text, mut ruler, measure) }
         let rows = rows_with(mut ruler, editor, editor.windows[w], column_width, extra_rows, measure)
         if add_messages(mut rows, editor, editor.windows[w], column_width, measure) is .Some(problem) { unseen = .Some(move problem) }
         add_title_lines(mut rows, editor, editor.windows[w], column_width)
@@ -87,6 +100,7 @@ pub fn picture(mut editor: iv.Editor, column_width: f64, extra_rows: u64, measur
             has_tildes: !editor.options.has_numbers() && editor.windows[w].page_margin is .None && !editor.windows[w].is_tree
             marked: move marked
             is_active: w == editor.active
+            scrolls_with: if editor.is_in_step(place.window) { .Some(editor.leader_of(place.window)) } else { .None }
         })
     }
     let last = last_line(editor, column_width, measure)

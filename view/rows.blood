@@ -27,7 +27,15 @@ pub struct Row {
     pub shade: Option<Shade> = .None
     /// What a click opens, on the start screen.
     pub opens: Option<iv.Choice> = .None
+    /// The whole row has a pale background in this colour, such as one side of a conflict.
+    pub tint: Option<iv.Tone> = .None
+    /// What a click on a part of it runs, if the row isn't in the text.
+    pub presses: Vec<Press> = []
 }
+
+/// From `x` on, `width` wide, in the unit of `measure`.
+@derive(Eq, Show)
+pub struct Press { pub x: f64, pub width: f64, pub command: str }
 
 /// From `x` on, `width` wide, in the unit of `measure`.
 @derive(Copy, Eq, Show)
@@ -128,9 +136,21 @@ priv struct Line {
     looks: Vec<iv.LookPart> = []
     /// If the text has parts of several files: where the line is in its own. What others say about the line is about that one.
     of_file: Option<iv.LineOfFile> = .None
+    /// If the window stays in step with another one that doesn't have this line, or has it in another way.
+    different: Option<iv.DifferentLine> = .None
 }
 
-priv fn Line.row_count(line: Line) -> u64 { line.above.len() + line.starts.len() + line.below.len() }
+priv fn Line.row_count(line: Line) -> u64 { iv.count_rows(line.above) + line.starts.len() + iv.count_rows(line.below) }
+
+/// What row number `i` of these shows. Some of them stand for many rows.
+priv fn beside_at(all: Vec<iv.RowBeside>, i: u64) -> iv.RowBeside {
+    let left = i
+    for beside in all {
+        if left < beside.count() { return beside.clone() }
+        left -= beside.count()
+    }
+    .Rest { rows: 1 }
+}
 
 priv fn Line.read(
     editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, move highlights: Vec<iv.Highlight>,
@@ -145,7 +165,8 @@ priv fn Line.read(
         []
     }
     let of_file = editor.line_of_file(window.buffer, number)
-    Line { number, position: text.line_start(number), length: shown.content.len(), shown, starts, above, below, selected, highlights, problems, matches, of_file }
+    let different = editor.difference_at(window.id, number)
+    Line { different, number, position: text.line_start(number), length: shown.content.len(), shown, starts, above, below, selected, highlights, problems, matches, of_file }
 }
 
 /// Shows what the command that somebody is typing will do with the line.
@@ -172,12 +193,13 @@ priv fn Line.row(
     line: Line, editor: iv.Editor, window: iv.Window, i: u64, side_width: f64, ruler: vim.Ruler, measure: str -> f64,
 ) -> Row {
     let room = RoomBeside { line: line.number, start: line.position, side_width, width: side_width + ruler.width, column: ruler.column() }
-    if i < line.above.len() { return row_beside(line.above[i], room, ruler, measure) }
-    let in_text = i - line.above.len()
+    let above = iv.count_rows(line.above)
+    if i < above { return row_beside(beside_at(line.above, i), room, ruler, measure) }
+    let in_text = i - above
     if in_text < line.starts.len() { return line.text_row(editor, window, in_text, side_width, ruler, measure) }
     // No position of the line is there.
     room.start = line.position + line.length + 1
-    row_beside(line.below[in_text - line.starts.len()], room, ruler, measure)
+    row_beside(beside_at(line.below, in_text - line.starts.len()), room, ruler, measure)
 }
 
 /// Row number `i` of the text of the line, with its sign, its line number and its cursors.
@@ -193,7 +215,14 @@ priv fn Line.text_row(
     let .Some(index) = editor.index_of(window.buffer) else { return row }
     let cursor_line = editor.buffers[index].text.line_at(window.selections.head())
     row.is_cursor_line = editor.options.cursorline && window.page_margin is .None && is_active(editor, window) && line.number == cursor_line
-    add_side(mut row, line, editor, window, cursor_line, is_last, ruler.column())
+    if editor.has_no_line_beside(window.id) {
+        row.tint = .Some(.Comment)
+    } else {
+        if line.different is .Some(different) { row.tint = .Some(different.tone) }
+        // The colours of a conflict say which side it is, and that matters more.
+        if editor.tint_of_line(window.buffer, line.number) is .Some(tone) { row.tint = .Some(tone) }
+        add_side(mut row, line, editor, window, cursor_line, is_last, ruler.column())
+    }
     if editor.page_in(window.buffer) is .Some(page) && page.example_at(row.start) is .Some(_) {
         row.shade = .Some(Shade { x: side_width, width: iv.PAGE_COLUMNS.to_f64() * ruler.column() })
     }
@@ -278,6 +307,8 @@ priv fn Line.sign(
         owner = place.buffer
         position = place.position
     }
+    // Git would say the same with another sign.
+    if line.different is .Some(different) && !different.sign.is_empty() { return if is_first { .Some(Span { x: 0.0, text: different.sign.clone(), tone: different.tone }) } else { .None } }
     let .Some(sign) = editor.sign_at(owner, position, position + line.length) else { return .None }
     let is_here = match sign.rows { .First => is_first, .Last => is_last, .All => true }
     if is_here { .Some(Span { x: 0.0, text: sign.text.clone(), tone: sign.tone }) } else { .None }

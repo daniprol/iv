@@ -25,10 +25,18 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             look_up(mut state, mut editor, buffer)
             check_file_in_review(mut state.review, mut editor, buffer)
             fill_in_message(mut state.commit, mut editor, buffer)
+            show_rows(mut state.unmerged, mut editor, buffer)
+            arrive_at_conflict(mut state.unmerged, mut editor, buffer)
         }
-        .Hidden { buffer } => finish_message(mut state.commit, mut editor, buffer)
+        .Edited { buffer } => follow_edit_in_rows(mut state.unmerged, mut editor, buffer)
+        .Hidden { buffer } => {
+            finish_message(mut state.commit, mut editor, buffer)
+            // It may have been a side of a conflict.
+            show_all_rows(mut state.unmerged, mut editor)
+        }
         .Saved { buffer } => {
             keep_message(mut state.commit, mut editor, buffer)
+            stage_saved(mut state.unmerged, mut editor, buffer)
             if is_new_to_us(state, editor, buffer) { look_up(mut state, mut editor, buffer) }
             ask_about_project(mut state.project, mut editor)
             look_at_review(mut state.review, mut editor)
@@ -38,6 +46,7 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             look_again(mut state, mut editor, path)
             if state.project.index == path { ask_about_project(mut state.project, mut editor) }
             if state.review.index == path { look_at_review(mut state.review, mut editor) }
+            if state.unmerged.index == path { look_at_conflicts(mut state.unmerged, mut editor, state.unmerged.top) }
         }
         .TreeRead { folder } => look_at_project(mut state.project, mut editor, folder)
         .Compared { buffer, name, differences } if name == NAME => show(mut state, mut editor, buffer, differences)
@@ -47,6 +56,8 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             take_project(mut state.project, mut editor, job, result)
             continue_review(mut state.review, mut editor, job, result)
             continue_commit(mut state.commit, mut editor, job, result)
+            continue_look(mut state.unmerged, mut editor, job, result)
+            finish_solving_job(mut state.unmerged, mut editor, job, result)
         }
         .Command { name, arguments } => run_command(mut state, mut editor, name, arguments)
         _ => {}
@@ -64,11 +75,17 @@ priv fn introduce(mut editor: iv.Editor) {
     editor.add_command_for_lines("gitrestore", "Takes the change at the cursor back. With selected lines, only those. With !, all changes of the file. Undo brings them back.")
     editor.add_command("gitcommit", "Opens a text for the message of a commit, with what is staged below it. :wq commits, and :q doesn't. With amend, changes the last commit.")
     editor.add_command("gitblame", "Shows the commit that the line of the cursor comes from.")
+    editor.add_command("gitnextconflict", "Goes to the next conflict. If this file has none, goes to the next file that has one.")
+    editor.add_command("gitpreviousconflict", "Goes to the conflict before the cursor, or to the file before this one that has one.")
+    editor.add_command_for_lines("gittake", "Solves the conflict at the cursor: 1 takes the first side, 2 the second one, both takes one after the other, and none leaves both out. With selected lines, solves all conflicts there. With !, all of the file.")
+    editor.add_command("gitmergewindow", "Shows both sides of the conflicts next to this file, each in a window of its own that scrolls along. Again closes them.")
+    editor.add_command("gitcontinue", "Goes on with a merge, a rebase, a cherry-pick or a revert, when all conflicts are solved and staged.")
     for mode in [vim.Mode.Normal, vim.Mode.Visual, vim.Mode.VisualLine, vim.Mode.VisualBlock] {
         suggest_key(mut editor, mode, "]c", "gitnext", "To the next Git change")
         suggest_key(mut editor, mode, "[c", "gitprevious", "To the previous Git change")
     }
     suggest_letters(mut editor)
+    suggest_conflict_keys(mut editor)
 }
 
 priv fn suggest_key(mut editor: iv.Editor, mode: vim.Mode, keys: str, command: str, description: str) {
@@ -109,7 +126,15 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitnext" => act(mut state, mut editor, .Go { direction: .Next })
         "gitprevious" => act(mut state, mut editor, .Go { direction: .Previous })
         "gitpreview" => act(mut state, mut editor, .Preview)
-        "gitstage" => act(mut state, mut editor, .Stage { what: which })
+        "gitmergewindow" => show_or_close_sides(mut state.unmerged, mut editor)
+        "gitstage" => {
+            editor.go_to_merged_text()
+            if !stage_solved(mut state.unmerged, mut editor, editor.file_at_cursor().0) { act(mut state, mut editor, .Stage { what: which }) }
+        }
+        "gitnextconflict" => go_to_next_conflict(mut state, mut editor, .Next)
+        "gitpreviousconflict" => go_to_next_conflict(mut state, mut editor, .Previous)
+        "gittake" => take(mut state, mut editor, arguments)
+        "gitcontinue" => start_continuing(mut state, mut editor)
         "gitrestore" => act(mut state, mut editor, .Restore { what: which })
         "gitunstage" => act(mut state, mut editor, .Unstage)
         "gitcommit" => start_commit(mut state.commit, mut editor, arguments.text)

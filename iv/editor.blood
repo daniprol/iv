@@ -29,6 +29,8 @@ pub struct Editor {
 
     /// Signs next to lines, such as those of Git.
     priv sign_lists: Vec<SignList> = []
+    /// Rows next to lines that aren't in the text, such as the choices above a conflict.
+    priv own_rows: Vec<OwnRowList> = []
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
     /// The text for which Vim's keys know the indentation.
@@ -41,8 +43,12 @@ pub struct Editor {
     priv copied: CopiedPlaces = CopiedPlaces {}
     /// Open files that are images, and how the windows show them.
     pub viewing: Viewing = Viewing {}
+    priv conflicts: Conflicts = Conflicts {}
+    priv merge_windows: MergeWindows = MergeWindows {}
     /// Text from several files in one buffer.
     priv excerpts: Excerpts = Excerpts {}
+    /// Windows that scroll together, with the lines at the same height that belong together.
+    priv in_step: Vec<WindowsInStep> = []
 
     // ---- Files that are loaded, saved or renamed ----
 
@@ -338,6 +344,8 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     editor.requests.push(.Closed { buffer })
     editor.events.push(.Closed { buffer })
     editor.sign_lists.retain { list => list.buffer != buffer }
+    editor.own_rows.retain { list => list.buffer != buffer }
+    forget_conflicts(mut editor, buffer)
     forget_code(mut editor, buffer)
     forget_image(mut editor, buffer)
     forget_served_text(mut editor, buffer)
@@ -487,11 +495,13 @@ priv fn send_edits(mut editor: Editor) {
         editor.is_untouched = false
         let buffer = editor.buffers[i].id
         let revision = editor.buffers[i].revision - edits.len()
+        follow_edits_in_step(mut editor, i, edits)
         for edit in move edits {
             revision += 1
             let moves = edit.moves()
             for window in mut editor.windows {
                 if window.buffer != buffer { continue }
+                window.resting = .None
                 move_colours(mut window.colours, moves)
                 move_hints(mut window.hints, moves)
             }
@@ -499,6 +509,8 @@ priv fn send_edits(mut editor: Editor) {
                 if file.buffer != buffer { continue }
                 for excerpt in mut file.excerpts { move_colours(mut excerpt.colours, moves) }
             }
+            note_markers(mut editor, buffer, edit)
+            if revision == editor.buffers[i].revision { move_conflicts(mut editor, i, edit, moves) }
             editor.requests.push(.Edited { buffer, revision, edit })
         }
         if !editor.edited.contains(buffer) { editor.edited.push(buffer) }

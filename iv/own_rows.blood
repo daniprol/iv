@@ -1,0 +1,139 @@
+/// Rows next to a line that aren't in its text, such as the choices above a conflict, or a note below a line.
+///
+/// It works like signs: a feature sets all its rows in a buffer at once, and they move along with the text until the next call. They also
+/// show in a text from several files.
+namespace iv
+
+@derive(Eq, Show)
+pub struct OwnRow {
+    /// Any position in the line that it belongs to. What somebody types there comes before it.
+    pub position: u64
+    pub side: RowSide
+    pub parts: Vec<RowPart>
+}
+
+@derive(Copy, Eq, Show)
+pub enum RowSide { Above, Below }
+
+/// A piece of a row. The next one follows right after it, so spaces between them belong to one of the two.
+@derive(Eq, Show)
+pub struct RowPart {
+    pub text: str
+    pub tone: Tone = Tone.Comment
+    /// What a click on it runs, as after `:`. The cursor goes to the line first. "" if it does nothing.
+    pub run: str = ""
+    /// In a narrow window, it gets shorter before anything else does.
+    pub gives_way: bool = false
+}
+
+/// The rows that a feature has set in a buffer.
+priv struct OwnRowList {
+    buffer: u64
+    name: str
+    rows: Vec<OwnRow>
+    /// The revision of the text that the positions are for.
+    revision: u64
+}
+
+/// Replaces the rows of a feature in a buffer. `name` is the name of your feature, such as `git_tools`. An empty list takes them away.
+pub fn Editor.set_own_rows(mut editor: Editor, buffer: u64, name: str, move rows: Vec<OwnRow>) {
+    editor.own_rows.retain { list => list.buffer != buffer || list.name != name }
+    let .Some(index) = editor.index_of(buffer) else { return }
+    if rows.is_empty() { return }
+    editor.own_rows.push(OwnRowList { buffer, name: name.clone(), rows, revision: editor.buffers[index].revision })
+}
+
+/// The rows that a feature has set in a buffer, where they are now.
+pub fn Editor.own_rows_of(editor: Editor, buffer: u64, name: str) -> Vec<OwnRow> {
+    if editor.own_rows.find({ list => list.buffer == buffer && list.name == name }) is .Some(list) { list.rows.clone() } else { [] }
+}
+
+/// Moves rows along with the edits since the last time.
+priv fn move_own_rows(mut editor: Editor) {
+    for list in mut editor.own_rows {
+        for buffer in editor.buffers {
+            if buffer.id != list.buffer || buffer.revision == list.revision { continue }
+            for row in mut list.rows { row.position = std.num.min(buffer.position_now(row.position, list.revision, .After) ?? row.position, buffer.text.len()) }
+            list.revision = buffer.revision
+        }
+    }
+}
+
+/// Tells a window which lines have other rows beside them. Call this before you draw.
+pub fn Editor.prepare_rows_beside(mut editor: Editor, window: u64) {
+    editor.windows[window].extra_rows = []
+    prepare_excerpts(mut editor, window)
+    let own: Vec<vim.ExtraRows> = []
+    for list in editor.own_rows {
+        for row in list.rows {
+            let line = line_in_window(editor, editor.windows[window].buffer, list, row) ?? { continue }
+            own.push(match row.side { .Above => vim.ExtraRows { line, above: 1 }, .Below => vim.ExtraRows { line, below: 1 } })
+        }
+    }
+    if own.is_empty() { return }
+    own.append_move(std.mem.take(mut editor.windows[window].extra_rows))
+    own.sort_by_key { rows => rows.line }
+    let all: Vec<vim.ExtraRows> = []
+    for rows in own { add_extra_rows(mut all, rows) }
+    editor.windows[window].extra_rows = all
+}
+
+/// The rows above and below a line, in a window for which `prepare_rows_beside` has counted them.
+pub fn Editor.rows_beside(editor: Editor, window: Window, line: u64) -> (Vec<RowBeside>, Vec<RowBeside>) {
+    let (above, below): (Vec<RowBeside>, Vec<RowBeside>) = ([], [])
+    let (start, end) = range_of_line(editor, window.buffer, line)
+    for list in editor.own_rows {
+        for row in list.rows {
+            // There can be thousands, and this is asked for each line that is visible.
+            let is_here = if list.buffer == window.buffer { start <= row.position && row.position <= end } else { line_in_window(editor, window.buffer, list, row) == .Some(line) }
+            if !is_here { continue }
+            let shown = RowBeside.Own { parts: row.parts.clone() }
+            match row.side { .Above => above.push(shown), .Below => below.push(shown) }
+        }
+    }
+    // Ours are next to their line, and names of files and old lines around them.
+    let (all_above, others_below) = rows_of_excerpts(editor, window, line)
+    all_above.append_move(above)
+    below.append_move(others_below)
+    if window.empty_rows.is_empty() { return (all_above, below) }
+    add_empty_rows(window, line, all_above, below)
+}
+
+priv fn range_of_line(editor: Editor, buffer: u64, line: u64) -> (u64, u64) {
+    let text = editor.buffers[editor.index_of(buffer) ?? { return (0, 0) }].text
+    (text.line_start(line), text.line_end(line))
+}
+
+/// The rows that a window leaves empty for those next to it. Names of files are at the same height everywhere, so empty rows are below them.
+priv fn add_empty_rows(window: Window, line: u64, above: Vec<RowBeside>, below: Vec<RowBeside>) -> (Vec<RowBeside>, Vec<RowBeside>) {
+    let i = window.empty_rows.view_of().partition_point { rows => rows.line < line }
+    if i == window.empty_rows.len() || window.empty_rows[i].line != line { return (above.clone(), below.clone()) }
+    let titles = count_titles(above)
+    let all = above.slice(0, titles)
+    all.append_move(window.empty_rows[i].above.clone())
+    all.append_move(above.slice(titles, above.len()))
+    let all_below = below.clone()
+    all_below.append_move(window.empty_rows[i].below.clone())
+    (all, all_below)
+}
+
+/// The line of a row in the text of a window. Nothing if the window doesn't show it.
+priv fn line_in_window(editor: Editor, buffer: u64, list: OwnRowList, row: OwnRow) -> Option<u64> {
+    if buffer == list.buffer { return .Some(editor.buffers[editor.index_of(buffer)?].text.line_at(row.position)) }
+    if !editor.has_excerpts(buffer) { return .None }
+    let line = editor.buffers[editor.index_of(list.buffer)?].text.line_at(row.position)
+    let file = editor.excerpts.files.find({ file => file.buffer == list.buffer })?
+    let excerpt = file.excerpts.find({ excerpt => excerpt.first_line <= line && line < excerpt.first_line + excerpt.lines })?
+    .Some(excerpt.line + line - excerpt.first_line)
+}
+
+/// Somebody has clicked on a part of a row next to this line.
+priv fn press_own_row(mut editor: Editor, window: u64, line: u64, command: str) {
+    stop_command(mut editor)
+    editor.go_to_window(window)
+    if editor.windows[editor.active].id != window { return }
+    let b = editor.current()
+    let start = editor.buffers[b].text.line_start(std.num.min(line, vim.shown_lines(editor.buffers[b].text) - 1))
+    editor.windows[editor.active].move_cursor(editor.buffers[b].text, start, editor.vim.mode)
+    editor.run(command)
+}

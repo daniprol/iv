@@ -1,0 +1,85 @@
+/// Going from conflict to conflict, and taking a side.
+namespace iv
+
+@derive(Copy, Eq, Show)
+pub enum ConflictWay { First, Next, Previous }
+
+/// Goes to the next conflict of the active window, and after the last one to the first. Answers its number, counted from 0. Nothing if there
+/// is none.
+pub fn Editor.go_to_conflict(mut editor: Editor, way: ConflictWay) -> Option<u64> {
+    follow_conflicts(mut editor)
+    let b = editor.current()
+    let all = editor.conflicts_in(editor.buffers[b].id)
+    if all.is_empty() { return .None }
+    let head = editor.windows[editor.active].selections.head()
+    let number = match way {
+        .First => 0
+        .Next => all.find_index({ conflict => conflict.start > head }) ?? 0
+        .Previous => {
+            let before = all.view_of().partition_point { conflict => conflict.start < head }
+            // From inside a conflict, this goes to its start.
+            if before == 0 { all.len() - 1 } else { before - 1 }
+        }
+    }
+    editor.vim.add_jump(editor.windows[editor.active].id, mut editor.buffers[b], head)
+    editor.windows[editor.active].move_cursor(editor.buffers[b].text, all[number].start, editor.vim.mode)
+    show_all_of(mut editor, all[number])
+    .Some(number)
+}
+
+/// Scrolls until the end of the conflict is visible too, or as far as its start allows. Nobody can choose between sides that are out of sight.
+priv fn show_all_of(mut editor: Editor, conflict: Conflict) {
+    let (w, b) = (editor.active, editor.current())
+    if editor.windows[w].rows == 0 { return }
+    let ruler = active_ruler(editor)
+    let text = editor.buffers[b].text
+    let end = editor.windows[w].row_at(text, conflict.second.end, mut ruler, vim.cells)
+    let lowest = editor.windows[w].rows_up(text, end, editor.windows[w].rows - 1, mut ruler, vim.cells)
+    let start = TextRow { line: text.line_at(conflict.start), row: 0 }
+    let wanted = std.num.min(lowest, start)
+    if editor.windows[w].top() < wanted { editor.windows[w].set_top(wanted) }
+}
+
+/// The conflicts that the cursor or the selection of the active window touches, or those in some lines.
+pub fn Editor.conflicts_at_cursor(mut editor: Editor, lines: Option<vim.TypedLines>) -> Vec<Conflict> {
+    follow_conflicts(mut editor)
+    let buffer = editor.buffers[editor.current()]
+    let text = buffer.text
+    let chosen = editor.windows[editor.active].selections.all.map { selection => (text.line_at(selection.start()), text.line_at(selection.end())) }
+    // People count lines from 1.
+    if lines is .Some(typed) { chosen = [(std.u64.saturating_sub(typed.first, 1), std.u64.saturating_sub(typed.last, 1))] }
+    editor.conflicts_in(buffer.id).filter { conflict =>
+        let (first, last) = (text.line_at(conflict.start), text.line_at(conflict.second.end))
+        chosen.any { range => range.0 <= last && first <= range.1 }
+    }
+}
+
+/// Solves conflicts of the active window in the same way. The cursor goes to what is left of the first one. Only the lines that go away
+/// change, so that marks and cursors in the others stay. All of it is one step of undo.
+pub fn Editor.take_side(mut editor: Editor, conflicts: Vec<Conflict>, choice: ConflictChoice) -> bool {
+    if conflicts.is_empty() { return false }
+    let b = editor.current()
+    let changes: Vec<edit.Change> = []
+    for conflict in conflicts {
+        let kept: Vec<ConflictPart> = match choice {
+            .First => [conflict.first.clone()]
+            .Second => [conflict.second.clone()]
+            .Both => [conflict.first.clone(), conflict.second.clone()]
+            .Neither => []
+        }
+        let position = conflict.start
+        for part in kept {
+            changes.push(edit.Change { start: position, end: part.start, added: "" })
+            position = part.end
+        }
+        changes.push(edit.Change { start: position, end: conflict.end, added: "" })
+    }
+    editor.buffers[b].end_step()
+    if !editor.change(editor.buffers[b].id, edit.Edit { changes }) { return false }
+    editor.buffers[b].end_step()
+    let text = editor.buffers[b].text
+    let line = std.num.min(text.line_at(std.num.min(conflicts[0].start, text.len())), vim.shown_lines(text) - 1)
+    editor.windows[editor.active].selections = edit.Selections.one(vim.first_character(text, text.line_start(line)))
+    follow_conflicts(mut editor)
+    true
+}

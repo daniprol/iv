@@ -1,0 +1,204 @@
+namespace iv
+
+/// An editor with a window for each text, side by side. The last one is the main one.
+priv fn editor_in_step(texts: Vec<str>, columns: u64, rows: u64) -> Editor {
+    let editor = Editor.new(texts[0])
+    editor.resize(columns, rows)
+    editor.options.splitright = true
+    for i in 1..texts.len() {
+        editor.split(.Right)
+        editor.open_empty()
+        editor.buffers[editor.current()].text = edit.Text.from_str(texts[i])
+    }
+    compare_windows(mut editor)
+    editor
+}
+
+/// What a worker would find out after an edit.
+priv fn compare_windows(mut editor: Editor) {
+    let ids = editor.layout.windows()
+    let main = ids[ids.len() - 1]
+    let now = text_of_window(editor, main)
+    let sides: Vec<SideWindow> = []
+    for window in ids { if window != main { sides.push(SideWindow { window, differences: differences_between(text_of_window(editor, window), now) }) } }
+    editor.keep_in_step(main, sides)
+}
+
+priv fn text_of_window(editor: Editor, window: u64) -> str {
+    let w = editor.window_index(window) ?? 0
+    editor.buffers[editor.index_of(editor.windows[w].buffer) ?? 0].text.to_str()
+}
+
+priv fn prepare(mut editor: Editor) {
+    for w in 0..editor.windows.len() { editor.prepare_rows_beside(w) }
+    editor.align_windows(1.0, vim.cells)
+}
+
+/// What a row of a window shows: a line, more of it, or nothing.
+@derive(Copy, Eq, Show)
+priv enum ShownRow { Line { line: u64 }, More { line: u64 }, Missing, Rest, After }
+
+priv fn rows_on_screen(editor: Editor, window: u64) -> Vec<ShownRow> {
+    let w = editor.window_index(window) ?? 0
+    let text = editor.buffers[editor.index_of(editor.windows[w].buffer) ?? 0].text
+    let ruler = editor.windows[w].ruler(editor.options, text, 1.0, vim.cells)
+    let all: Vec<ShownRow> = []
+    let line = editor.windows[w].top_line
+    while line < vim.shown_lines(text) {
+        let rows = editor.windows[w].rows_of_line(text, line, mut ruler, vim.cells)
+        let (above, below) = editor.rows_beside(editor.windows[w], line)
+        assert (count_rows(above), count_rows(below)) == (rows.above, rows.below)
+        for beside in above { add_shown_beside(mut all, beside) }
+        for i in 0..rows.starts.len() { all.push(if i == 0 { .Line { line } } else { .More { line } }) }
+        for beside in below { add_shown_beside(mut all, beside) }
+        line = ruler.folds.below(line)
+    }
+    let shown = all.slice(std.num.min(editor.windows[w].top_row, all.len()), all.len())
+    shown.truncate(editor.windows[w].rows)
+    while shown.len() < editor.windows[w].rows { shown.push(.After) }
+    shown
+}
+
+priv fn add_shown_beside(mut all: Vec<ShownRow>, beside: RowBeside) {
+    for _ in 0..beside.count() { all.push(if beside is .Rest { .. } { .Rest } else { .Missing }) }
+}
+
+/// The screen as people see it: `a|a`, with `#` for missing rows and `.` for the rest of a line.
+priv fn screen_of(editor: Editor) -> str {
+    let ids = editor.layout.windows()
+    let all: Vec<str> = []
+    let columns = ids.map { window => rows_on_screen(editor, window) }
+    for i in 0..columns[0].len() {
+        if columns.all({ rows => rows[i] == .After }) { break }
+        let words: Vec<str> = []
+        for c in 0..columns.len() {
+            let w = editor.window_index(ids[c]) ?? 0
+            words.push(match columns[c][i] {
+                .Line { line } => editor.buffers[editor.index_of(editor.windows[w].buffer) ?? 0].text.line(line)
+                .More { .. } => "+"
+                .Missing => "#"
+                .Rest => "."
+                .After => ""
+            })
+        }
+        all.push(std.text.join(words, "|"))
+    }
+    std.text.join(all, "\n")
+}
+
+/// Whether one of the last two lines up to row `i` is a fold. Then what is next to it can be anything in that fold.
+priv fn is_fold(editor: Editor, window: u64, rows: Vec<ShownRow>, i: u64) -> bool {
+    let w = editor.window_index(window) ?? 0
+    for back in 0..=i {
+        if rows[i - back] is .Line { line } {
+            let folds = editor.windows[w].folds.hidden
+            return folds.last(line) != line || line > 0 && folds.shown(line - 1) != line - 1
+        }
+    }
+    !editor.windows[w].folds.all.is_empty()
+}
+
+priv fn rows_near(rows: Vec<ShownRow>, i: u64) -> str {
+    let words = rows.slice(std.u64.saturating_sub(i, 2), std.num.min(i + 2, rows.len())).map { row => match row { .Line { line } => "$line", .More { .. } => "+", .Missing => "#", .Rest => ".", .After => "-" } }
+    std.text.join(words, " ")
+}
+
+priv fn differences_near(differences: Vec<Difference>, top: ShownRow) -> str {
+    let first: u64 = match top { .Line { line } | .More { line } => line, .Missing | .Rest | .After => 0 }
+    let near = differences.filter { lines => lines.new_line + 10 > first && lines.new_line < first + 15 }.map { lines => "${lines.old_line}+${lines.old_count} ${lines.new_line}+${lines.new_count}" }
+    std.text.join(near, ", ")
+}
+
+/// What is wrong, if anything is. Lines that belong together have to be at the same height.
+priv fn fault_in_step(editor: Editor) -> str {
+    for group in editor.in_step {
+        let main = rows_on_screen(editor, group.main.window)
+        for side in group.sides {
+            let rows = rows_on_screen(editor, side.place.window)
+            let main_is_empty = text_of_window(editor, group.main.window).is_empty()
+            let is_empty = text_of_window(editor, side.place.window).is_empty()
+            for i in 0..std.num.min(rows.len(), main.len()) {
+                let what: str = match (main[i], rows[i]) {
+                    (.Line { line }, .Line { line: other }) => {
+                        let is_pair = line_beside(side.shown, line) == other && (difference_with(side.shown, line) is .None || line_in_main(side.shown, other) == line)
+                        if is_pair || main_is_empty || is_empty { "" } else { "line $line is next to line $other" }
+                    }
+                    (.Line { line }, .Missing) => {
+                        let has_pair = if difference_with(side.shown, line) is .Some(lines) { line - lines.new_line < lines.old_count } else { true }
+                        if has_pair { "line $line is next to nothing" } else { "" }
+                    }
+                    (.Missing, .Line { line }) => {
+                        let has_pair = if difference_with_old(side.shown, line) is .Some(lines) { line - lines.old_line < lines.new_count } else { true }
+                        if has_pair { "nothing is next to line $line" } else { "" }
+                    }
+                    (.Missing, .Missing) | (.Rest, .Rest) => if group.sides.len() == 1 { "two empty rows" } else { "" }
+                    (.After, .After) => ""
+                    (.After, _) | (_, .After) => "one text ends earlier"
+                    _ => ""
+                }
+                // A fold stands for many lines.
+                if !what.is_empty() && !is_fold(editor, group.main.window, main, i) && !is_fold(editor, side.place.window, rows, i) { return "row $i: $what: ${rows_near(main, i)} ${rows_near(rows, i)} ${differences_near(side.shown, main[0])}" }
+            }
+        }
+    }
+    ""
+}
+
+test "lines that belong together are at the same height" {
+    let editor = editor_in_step(["a\nb\ngone\nalso gone\nc\n", "a\nnew\nb\nc\nd\n"], 40, 12)
+    prepare(mut editor)
+    assert fault_in_step(editor) == ""
+    assert screen_of(editor) == "a|a\n#|new\nb|b\ngone|#\nalso gone|#\nc|c\n#|d"
+}
+
+test "an empty text stands next to all lines" {
+    let editor = editor_in_step(["", "a\nb\n"], 40, 8)
+    prepare(mut editor)
+    assert fault_in_step(editor) == ""
+    assert screen_of(editor) == "|a\n#|b"
+    editor = editor_in_step(["a\nb\n", ""], 40, 8)
+    prepare(mut editor)
+    assert fault_in_step(editor) == ""
+    assert screen_of(editor) == "a|\nb|#"
+}
+
+test "a line that wraps gives the one next to it more room" {
+    let long = "word ".repeat(12)
+    let editor = editor_in_step(["a\nshort\nb\n", "a\n${long}\nb\n"], 41, 10)
+    editor.options.number = false
+    prepare(mut editor)
+    assert fault_in_step(editor) == ""
+    assert screen_of(editor) == "a|a\nshort|$long\n.|+\n.|+\nb|b" || screen_of(editor).starts_with("a|a\nshort|$long\n.|+")
+}
+
+test "three windows have the same height for each line" {
+    let editor = editor_in_step(["a\nours\nb\n", "a\nb\ntheirs 1\ntheirs 2\n", "a\nb\n"], 80, 10)
+    prepare(mut editor)
+    assert fault_in_step(editor) == ""
+    assert screen_of(editor) == "a|a|a\nours|#|#\nb|b|b\n#|theirs 1|#\n#|theirs 2|#"
+}
+
+test "the other window follows when somebody scrolls, also through a long run of empty rows" {
+    let lines: str = ""
+    for i in 0..40u64 { lines.push("line $i\n") }
+    let gone = ""
+    for i in 0..30u64 { gone.push("gone $i\n") }
+    let editor = editor_in_step(["line 0\nline 1\n${gone}${lines}", "line 0\nline 1\n${lines}"], 60, 12)
+    prepare(mut editor)
+    assert fault_in_step(editor) == ""
+    let main = editor.windows[editor.active].id
+    for i in 1..50u64 {
+        editor.scroll(main, 1, .Down)
+        prepare(mut editor)
+        assert fault_in_step(editor) == ""
+        // Each step moves by one row, also where only empty ones are.
+        let side = editor.windows[0].top()
+        assert side.line + side.row == i
+    }
+    for i in 1..50u64 {
+        editor.scroll(main, 1, .Up)
+        prepare(mut editor)
+        assert fault_in_step(editor) == ""
+        assert editor.windows[0].top() == TextRow { line: 49 - i, row: 0 }
+    }
+}
