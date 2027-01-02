@@ -1,6 +1,8 @@
 """iv and the terminal around it: sizes, wide letters, pasting, and leaving it as it was."""
 
 import signal
+import threading
+import time
 
 from session import Session
 from terminals import WINDOWS
@@ -21,6 +23,48 @@ def test_gives_the_terminal_back(iv, folder):
         assert session.screen.is_cursor_visible
         # Nothing is left switched on, such as messages about the mouse, that a shell wouldn't understand.
         assert session.screen.modes - others == {"25"}, session.screen.modes
+
+
+def test_waits_for_a_terminal_that_reads_nothing(iv, folder):
+    """As on a slow line, or after Ctrl-S. iv once ended there without a word, when nothing but the shape of the cursor was to be sent."""
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    # For each of them, iv sends a few bytes, until no more fit in. Then it takes no keys either, and on a Mac only few of them fit in.
+    # So somebody else types, and we read nothing for a while.
+    typing = threading.Thread(target=type_escapes, args=[session], daemon=True)
+    typing.start()
+    typing.join(3)
+    while typing.is_alive():
+        session.read_what_is_there()
+    session.type("i")
+    session.wait_for("INSERT")
+    session.type("\x1b")
+    session.wait_for("NORMAL")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
+def type_escapes(session):
+    for _ in range(12_000):
+        session.type("\x1b")
+        time.sleep(0.0001)
+
+
+def test_gives_the_cursor_back(iv, folder):
+    """Its shape changes with the mode, and its colour with the theme."""
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type("i")
+    session.wait_until(lambda _: b"\x1b[6 q" in session.last_output, "a thin cursor")
+    session.type("\x1b")
+    session.wait_until(lambda _: b"\x1b[2 q" in session.last_output.rpartition(b"\x1b[6 q")[2], "a wide cursor")
+    for theme, colour in [("nord", b"#d8dee9"), ("gruvbox-light", b"#3c3836")]:
+        session.type(f":theme {theme}\r")
+        session.wait_until(lambda _: b"\x1b]12;" + colour in session.last_output, f"the cursor of {theme}")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+    assert session.last_output.rfind(b"\x1b[0 q") > session.last_output.rfind(b"\x1b[2 q")
+    assert session.last_output.rfind(b"\x1b]112\x07") > session.last_output.rfind(b"\x1b]12;")
 
 
 def test_fits_every_size(iv, folder):

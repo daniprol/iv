@@ -24,6 +24,9 @@ pub fn Screen.draw(mut screen: Screen, mut editor: iv.Editor) needs {
     }
     colour_cursor(mut screen, styles.theme)
     screen.runtime.set_cursor_shape(cursor_shape(editor))
+    // Only the first time as a step that `tui` takes back at the end, and then as a part of the picture. For a step, it waits 25 ms at
+    // most. If the terminal reads nothing for longer, as on a slow line, it would give the terminal up, and iv would end.
+    screen.runtime.host_cursor_dirty = screen.picture is .None
     let _ = screen.runtime.render_with_canvas(
         screen.host.now(),
         // `tui` only lays out one large canvas. We know better where everything belongs.
@@ -256,10 +259,20 @@ priv fn draw_box(mut grid: terminal.Grid, box: view.BoxPicture, styles: Styles) 
 priv fn colour_cursor(mut screen: Screen, theme: Option<iv.Theme>) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let wanted: Option<u32> = if theme is .Some(chosen) { .Some(chosen.cursor) } else { .None }
     if wanted == screen.cursor_colour { return }
+    let is_first = screen.cursor_colour is .None
     screen.cursor_colour = wanted
-    // If this fails, the cursor keeps its colour.
+    // If this fails, the cursor keeps its colour. Only the first one is a step that `tui` takes back at the end: see `draw`.
     let _ = match wanted {
-        .Some(colour) => screen.host.set_cursor_color((colour >> 16).to_u8(), (colour >> 8 & 0xFF).to_u8(), (colour & 0xFF).to_u8())
+        .Some(colour) => {
+            let (red, green, blue) = ((colour >> 16).to_u8(), (colour >> 8 & 0xFF).to_u8(), (colour & 0xFF).to_u8())
+            if is_first {
+                screen.host.set_cursor_color(red, green, blue)
+            } else {
+                let codes = std.bytes.Bytes.new()
+                terminal.write_cursor_color(mut codes, red, green, blue)
+                screen.host.write(codes.view_of())
+            }
+        }
         .None => screen.host.write(b"\x1b]112\x07")
     }
 }
