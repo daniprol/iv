@@ -13,6 +13,7 @@ iv saves a file the way it found it, and never replaces something that you haven
 | `:wa` | Saves all files that have changed |
 | `:saveas notes.txt` | Saves the text under this name, and goes on with that file |
 | `:e notes.txt` | Opens a file |
+| `:e +12 notes.txt` | Opens it at line 12. `:sp` and `:vs` can do that too |
 | `:e` | Loads the file of this window again, if you have changed nothing |
 | `:e!` | Loads it again, and throws away what you haven't saved. Undo brings it back |
 | `:enew` | Shows a new empty text |
