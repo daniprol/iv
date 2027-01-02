@@ -47,6 +47,7 @@
 - [Folding code](guides/folds.md)
 - [Tabs, spaces and indentation](guides/indentation.md)
 - [Colours for code](guides/colours.md)
+- [Comparing two texts side by side](guides/compare.md)
 - [Git signs](guides/git.md)
 - [Reviewing changes before a commit](guides/review.md)
 - [Committing](guides/commit.md)

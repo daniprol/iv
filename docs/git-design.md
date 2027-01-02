@@ -192,14 +192,14 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 is done.** Now G2 to G5 can be built at the same time, and G6 to G8 stand on G2. The phases are those of the proposal.
+**G1 and G4 are done.** G2, G3 and G5 can be built at the same time, and G6 to G8 stand on G2. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|
 | G1 | **The daily loop.** Commit and amend, staging and restoring selected lines, unstaging a file, the keys under `Space g` | 1 | `plugins/git_tools/` | Somebody changes a file, stages two of five lines, commits with a hook that says no at first, and never leaves iv |
 | G2 | **Pages and the status.** `iv/pages/`, the status in both sizes, menus, hints, `:gitundo` | 3, 4 | `iv/pages/`, `view/pages.blood`, `plugins/git_tools/status/` | A repository with 2,000 changed files opens in 100 ms after Git has answered, and somebody who knows no Git keys makes a commit with what the screen says |
 | G3 | **Comparing and history.** The picker for branches and commits, `:gitreview main` and `staged`, commits as a review, history of a file and of lines | 3 | `plugins/git_tools/comparing/`, `iv/excerpts/` | A branch shows the same lines as its pull request on GitHub |
-| G4 | **Side by side.** `:diffsplit` and friends, and the review in two columns | 2 | `iv/differences/`, `view/` | Both sides stay in step while somebody types, scrolls and folds, also with long lines |
+| G4 | **Side by side.** `:diffsplit` and friends, and the review in two columns. **Done** | 2 | `iv/differences/`, `view/` | Both sides stay in step while somebody types, scrolls and folds, also with long lines |
 | G5 | **Conflicts.** Colours, choices, silence of language servers, the three windows | 2 | `iv/conflicts/` | A rebase with five conflicts is done without a wrong side |
 | G6 | **Push, pull, branches, stash** | 4 | `plugins/git_tools/status/` | A rejected push and a missing password say what to do next |
 | G7 | **Rebase, and lines of the history** | 4 | `plugins/git_tools/rebase/`, `plugins/git_tools/history/` | Reordering, joining and renaming five commits, with a conflict in between |
