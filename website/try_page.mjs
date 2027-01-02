@@ -46,6 +46,22 @@ for (const browserType of [chromium, firefox, webkit]) {
       const copied = await page.evaluate(() => navigator.clipboard.readText())
       if (copied !== (await page.textContent("#install code"))) complain(`the button copied "${copied}"`)
     }
+    // What the button brings is tried in tests/web/try_in_browser.py. This is only about its place in the page.
+    const button = page.locator("#try")
+    if (width < 641) {
+      if (await button.isVisible()) complain("phones have the button that starts iv")
+    } else if (!(await button.isVisible())) {
+      complain("there is no button that starts iv")
+    } else {
+      const size = () => page.$eval(".glass .iv", (iv) => [iv.clientWidth, Math.round(iv.clientHeight / 4)].join(" x "))
+      const pictureSize = await size()
+      await button.click()
+      await page.waitForSelector(".glass canvas", { timeout: 30000 })
+      if ((await size()) !== pictureSize) complain(`iv has another size than its picture: ${await size()}, not ${pictureSize}`)
+      await page.keyboard.type(":q")
+      await page.keyboard.press("Enter")
+      await page.waitForSelector(".glass pre.wide", { timeout: 5000 })
+    }
     console.log("looked at", name)
     await page.close()
   }
