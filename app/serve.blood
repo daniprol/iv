@@ -1,0 +1,66 @@
+/// `iv --serve`: the other end of `iv ssh://computer/file`. An iv on another computer starts it here, through ssh, and has the editor.
+/// Here are only the workers, for the files and programs of this computer. Requests come in on the standard input, and replies go out
+/// on the standard output. `workers/remote/remote.blood` has the other side.
+namespace app
+
+/// If we hear nothing for this long, the other side is gone, for example because somebody has closed a laptop. It tells us every
+/// minute that it's still there.
+priv const SILENCE: u64 = 600_000_000_000
+
+/// Answers the exit code.
+priv fn serve() -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc, std.tasks.Tasks
+    parser.TreeSitter, pty.PtySys, workers.WindowsClipboard
+} {
+    let to_workers = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(to_workers)
+    let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(from_workers)
+    let folders = workers.folders_for_remote()
+    if print(workers.ready_line(VERSION)) != 0 { return 1 }
+    scope {
+        let hearing = fork { pass_on_requests(to_workers, folders) }
+        let answering = fork { send_replies(from_workers) }
+        // Goes on until `to_workers` is closed, and everything in it is done.
+        workers.work(to_workers, from_workers, folders, { => })
+        std.sync.Channel.close(from_workers)
+        std.tasks.Task.join_ok(move hearing)
+        std.tasks.Task.join_ok(move answering)
+    }
+    0
+}
+
+/// Ends when the connection does.
+priv fn pass_on_requests(to_workers: std.sync.Channel<iv.Request>, folders: workers.Folders) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    defer std.sync.Channel.close(to_workers)
+    let mailbox = workers.Mailbox.empty()
+    let input = std.bytes.Bytes.new()
+    while true {
+        input.clear()
+        let count = std.sys.read_fd_within(0, "ssh", mut input, SILENCE, false) catch { std.sys.IoError { .. } => return }
+        if count == 0 { return }
+        mailbox.add(input.view_of())
+        try {
+            while mailbox.next<workers.ToRemote>()? is .Some(message) {
+                match message {
+                    // Nobody has asked for anything else yet, so this can't get in between two replies.
+                    .Hello { path } => send(.Welcome { welcome: workers.look_around(path, folders) })
+                    .Ask { request } => { let _ = to_workers.try_send(request.clone()) }
+                    .StillHere => {}
+                }
+            }
+        } catch { workers.Misunderstood {} => return }
+    }
+}
+
+priv fn send_replies(from_workers: std.sync.Channel<iv.Reply>) needs { std.sys.Stdio } {
+    while true {
+        let reply = from_workers.recv() catch { std.sync.ChannelClosed { .. } => return }
+        send(.Tell { reply })
+    }
+}
+
+priv fn send(message: workers.FromRemote) needs { std.sys.Stdio } {
+    // It only fails if the connection is gone, and then the input ends too.
+    std.sys.Stdio.write_out(workers.packed(message).view_of()) ?? ()
+}

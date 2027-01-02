@@ -70,8 +70,9 @@ programs, and the compiler checks that.
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
 | `parser` | Texts as trees, and what to look for in them. With C code, for Tree-sitter | | nothing |
-| `lsp` | What iv and a language server say to each other, without starting one | `edit` | nothing |
-| `workers` | Files, programs, search, diffs, parsing | `edit`, `vim`, `iv`, `lsp`, `parser`, Blood's `walk`, `fuzzy`, `diff`, `image`, `pty` and `vt` | files, programs, clock |
+| `rpc` | Questions and answers between programs, as JSON | | nothing |
+| `lsp` | What iv and a language server say to each other, without starting one | `edit`, `rpc` | nothing |
+| `workers` | Files, programs, search, diffs, parsing | `edit`, `vim`, `iv`, `lsp`, `rpc`, `parser`, Blood's `walk`, `fuzzy`, `diff`, `image`, `pty` and `vt` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, `desktop`, Blood's `ui` | the screen |
 | `desktop` | What Blood's `ui` doesn't have yet: the menu of a Mac, dropped files, notifications. With Objective-C code | Blood's `ui.desktop` | the system |
@@ -92,7 +93,9 @@ so `iv-window` is a program of its own, and `iv --window` starts it.
 |:--|:--|
 | `iv notes.txt` | iv in the terminal |
 | `iv --window notes.txt` | iv in a window. The menu of the desktop and the file manager start the same |
-| `iv --headless -c '%s/a/b/' -c w notes.txt` | iv without a screen, for scripts and tests. Later also the server for editing over SSH |
+| `iv --headless -c '%s/a/b/' -c w notes.txt` | iv without a screen, for scripts and tests |
+| `iv ssh://ada@web/srv/app` | The files of another computer, through SSH: [remote.md](remote.md) |
+| `iv ctl open notes.txt` | The file in an iv that is already open |
 
 **The name `iv` is the public API.** A Blood plugin writes `iv.Editor` and `iv.Plugins`, and a Lua plugin writes `iv.opt`.
 Blood has no imports, so a package name is part of every call. Names stay short, and no package has the name of an obvious
@@ -354,10 +357,11 @@ We keep these in mind, but don't build for them yet.
 
 - **An agent's proposal as one text.** Editing the results of a search in ten files at once is done, see [many-files.md](many-files.md). It's a buffer with
   copies of lines that follow their files. Windows still show one buffer each.
-- **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. Agents that speak the Agent Client
-  Protocol send their edits, which you review as such a buffer and accept with Vim keys.
-- **Remote.** First `iv ssh://host/path`: iv runs there without a screen and talks through the SSH connection, which already is encrypted and
-  knows who you are. What travels is buffers and edits, and not pictures, so clients can have different sizes. A browser is a client too.
+- **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. That is [built](iv-ctl.md). Next, you
+  [review what an agent has written](agent-edits.md) in such a buffer, and after that iv speaks the Agent Client Protocol.
+- **Remote.** `iv ssh://host/path` is there: the editor stays on this computer, and only the workers run on the other one, through the program `ssh` that somebody
+  has set up already. So no key waits for the line, and a broken connection takes no text with it. [remote.md](remote.md) says why this is better than what
+  we had planned here, to run all of iv there. A browser can talk to the same workers later.
   We don't start with QUIC: Blood's package wraps C libraries, and its clients can't move between networks yet.
 
 ## Speed

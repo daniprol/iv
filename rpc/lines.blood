@@ -1,0 +1,51 @@
+/// How messages travel between iv and programs that aren't language servers: each is one line.
+///
+///     {"jsonrpc":"2.0","id":1,"method":"open","params":{"files":[{"path":"/home/ada/notes.txt"}]}}
+///
+/// JSON writes a new line inside a text as `\n`, so a line never ends too early. Agents that speak the Agent Client Protocol do the same.
+namespace rpc
+
+/// What the other side has written, until a line is complete.
+pub struct Lines {
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// Up to here, the bytes are used.
+    priv start: u64 = 0
+    /// Up to here, there is no end of a line. A long text comes in many parts, and we look at each only once.
+    priv searched: u64 = 0
+}
+
+/// Nobody has a reason to send more than this at once, and it must not fill the memory. iv opens files of up to 1 GB, and JSON needs more
+/// room for some characters.
+pub const LONGEST_LINE: u64 = 2_000_000_000
+
+pub fn Lines.new() -> Lines { Lines {} }
+
+pub fn Lines.add(mut lines: Lines, written: [u8]) { lines.bytes.push_bytes(written) }
+
+/// Whether a line is longer than anything that makes sense. Then it's time to end the connection.
+pub fn Lines.is_too_long(lines: Lines) -> bool { lines.bytes.len() - lines.start > LONGEST_LINE }
+
+/// The next message, if all of it is there. Lines that are no message are left out.
+pub fn Lines.next(mut lines: Lines) -> Option<Message> {
+    while true {
+        let all = lines.bytes.len()
+        let end = std.bytes.find(lines.bytes, std.num.max(lines.start, lines.searched), all, b"\n")
+        lines.searched = end
+        if end == all { break }
+        let start = lines.start
+        lines.start = end + 1
+        if read_message(lines.bytes.view_range(start, end)) is .Some(message) { return .Some(message) }
+    }
+    lines.forget_used()
+    .None
+}
+
+priv fn Lines.forget_used(mut lines: Lines) {
+    if lines.start == 0 { return }
+    lines.bytes.consume(lines.start)
+    lines.searched -= lines.start
+    lines.start = 0
+}
+
+/// A message as it travels.
+pub fn as_line(message: str) -> str { "$message\n" }

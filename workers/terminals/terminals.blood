@@ -43,13 +43,13 @@ priv struct Terminal {
 
 /// Runs terminals until the channel is closed. Then all their programs end too.
 priv fn look_after_terminals(
-    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, shell: str, wake: () -> (),
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, shell: str, address: Option<str>, wake: () -> (),
 ) needs { std.sys.Clock, std.sys.Poll, std.os.Libc, pty.PtySys } {
-    requests.with_receiver { receiver => run_terminals(receiver, from_workers, shell, wake) }
+    requests.with_receiver { receiver => run_terminals(receiver, from_workers, shell, address, wake) }
 }
 
 priv fn run_terminals(
-    receiver: std.sync.Receiver<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, shell: str, wake: () -> (),
+    receiver: std.sync.Receiver<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, shell: str, address: Option<str>, wake: () -> (),
 ) needs { std.sys.Clock, std.sys.Poll, std.os.Libc, pty.PtySys } {
     // The slot can wait for the channel and for all programs at the same time.
     let slot = std.sync.IoSlot.new()
@@ -62,7 +62,7 @@ priv fn run_terminals(
         let is_closed = false
         loop {
             match slot.chan_recv(requests) {
-                .Ok(request) => take_terminal_request(mut terminals, mut slot, request, shell, from_workers, wake)
+                .Ok(request) => take_terminal_request(mut terminals, mut slot, request, shell, address, from_workers, wake)
                 .Err(problem) => {
                     is_closed = problem == .Closed
                     break
@@ -101,11 +101,11 @@ priv fn picture_time(terminal: Terminal) -> u64 {
 }
 
 priv fn take_terminal_request(
-    mut terminals: Vec<Terminal>, mut slot: std.sync.IoSlot, request: iv.Request, shell: str, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+    mut terminals: Vec<Terminal>, mut slot: std.sync.IoSlot, request: iv.Request, shell: str, address: Option<str>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
 ) needs { std.sys.Poll, std.os.Libc, pty.PtySys } {
     match request {
         .StartTerminal { buffer, command, folder, rows, columns, ground } => {
-            match try start_terminal(mut slot, buffer, shell, command, folder, new_screen(rows, columns, ground)) {
+            match try start_terminal(mut slot, buffer, shell, address, command, folder, new_screen(rows, columns, ground)) {
                 .Ok(terminal) => terminals.push_linear(terminal)
                 .Err(std.sys.IoError { kind, .. }) => {
                     reply(.TerminalEnded { buffer, end: .NotStarted { problem: "Can't run $shell: ${reason(kind)}." } }, from_workers, wake)
@@ -130,12 +130,15 @@ priv fn take_terminal_request(
 
 /// Starts the shell, which runs `command` if there is one.
 priv fn start_terminal(
-    mut slot: std.sync.IoSlot, buffer: u64, shell: str, command: str, folder: str, move screen: vt.Terminal,
+    mut slot: std.sync.IoSlot, buffer: u64, shell: str, address: Option<str>, command: str, folder: str, move screen: vt.Terminal,
 ) -> Terminal needs { std.sys.Poll, std.os.Libc, pty.PtySys } fails { std.sys.IoError } {
+    let set: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+    // So `iv ctl` in this terminal talks to this iv.
+    if address is .Some(own) { set.push((SOCKET_VARIABLE, own.clone())) }
     let options = pty.SpawnOptions {
         cwd: folder.clone(), size: size_of_terminal(screen.rows(), screen.cols())
         // What programs look at to know which codes and colours they can use. The others are about the terminal that iv runs in.
-        env: .Overlay { set: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")], unset: ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMUX", "STY"] }
+        env: .Overlay { set, unset: ["TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TMUX", "STY"] }
     }
     // On a Mac, a program with a window knows nothing of what people have set for their shell, unless the shell is the first one, as after a login.
     let arguments: Vec<str> = if !command.is_empty() { ["-c", command.clone()] } else if std.os.macos() { ["-l"] } else { [] }

@@ -1,0 +1,67 @@
+/// What the editor waits for, and what it gets to hear if the connection breaks before the answer is there. Otherwise a key that
+/// waits for an answer would wait for ever.
+namespace workers
+
+priv struct Unanswered {
+    /// The same as `key_of` its answer.
+    key: str
+    otherwise: iv.Reply
+    /// It changes files there, so iv doesn't end before it's done.
+    changes_files: bool
+}
+
+/// Nothing if nobody waits for an answer. `why` is the end of a sentence, such as `there is no connection to web`.
+priv fn answer_without_connection(request: iv.Request, why: str) -> Option<Unanswered> {
+    let (key, otherwise): (str, iv.Reply) = match request {
+        .ReadFile { buffer, path } => ("file $buffer", .ReadFailed { buffer, problem: "Can't open ${iv.short_name(path)}: $why." })
+        .ReadFolder { buffer, path } => ("file $buffer", .ReadFailed { buffer, problem: "Can't read ${iv.short_name(path)}: $why." })
+        .WriteFile { buffer, path, .. } => {
+            let problem = "${iv.short_name(path)} isn't saved: $why. Its text is safe here. Save it again later."
+            ("save $buffer", .WriteFailed { buffer, problem })
+        }
+        .StartJob { job, .. } => ("job $job", .JobEnded { job, result: .Failed { problem: "That didn't work: $why." } })
+        .Search { search, .. } => ("search", .SearchFound { search, items: [], matching: 0, total: 0, is_done: true, problem: "Can't search: $why." })
+        .ReadPreview { path, line } => ("preview", .PreviewRead { path: path.clone(), line, lines: ["No preview: $why."], first_line: 0 })
+        .FindFile { .. } => ("find file", .FileFound { path: .None })
+        .FindPaths { window, pasted, .. } => ("paths", .PathsFound { files: [], folders: [], window, pasted: pasted.clone() })
+        .FindRecent => ("recent", .RecentFound { recent: iv.Recent {} })
+        .FindMark { mark } => ("mark", .MarkFound { found: .NoMark { mark: mark.clone() } })
+        .CheckSteps { question, .. } => ("check $question", .StepsChecked { question, details: [], problem: .Some("This isn't possible now: $why.") })
+        .DoSteps { question, .. } => {
+            ("steps $question", .StepsDone { question, trashed: [], problem: .Some("Look whether this has worked, because $why.") })
+        }
+        // iv goes on with what it knows of the files.
+        .LookAtFiles { question } => ("look $question", .FilesLooked { question })
+        .AskServers { question, .. } => ("server $question", .ServerAnswered { question, revision: 0, answer: .Nothing })
+        .AskMoves { question, .. } => ("moves $question", .MovesAnswered { question, answer: .Nothing })
+        .StartTerminal { buffer, .. } => ("terminal $buffer", .TerminalEnded { buffer, end: .NotStarted { problem: "The program is gone: $why." } })
+        _ => return .None
+    }
+    let changes_files = request is .WriteFile { .. } | .DoSteps { .. } | .StartJob { work: .WriteText { .. }, .. }
+    .Some(Unanswered { key, otherwise, changes_files })
+}
+
+/// What this reply answers. Nothing if more comes, or if nobody has asked.
+priv fn key_of(reply: iv.Reply) -> Option<str> {
+    match reply {
+        .FileRead { buffer, .. } | .FileMissing { buffer } | .ReadFailed { buffer, .. } | .ImageFound { buffer, .. } | .FolderRead { buffer, .. } => {
+            .Some("file $buffer")
+        }
+        .ImageFailed { buffer, version: .None, .. } => .Some("file $buffer")
+        .FileWritten { buffer, .. } | .WriteFailed { buffer, .. } => .Some("save $buffer")
+        .JobEnded { job, .. } => .Some("job $job")
+        .SearchFound { is_done: true, .. } => .Some("search")
+        .PreviewRead { .. } => .Some("preview")
+        .FileFound { .. } => .Some("find file")
+        .PathsFound { .. } => .Some("paths")
+        .RecentFound { .. } => .Some("recent")
+        .MarkFound { .. } => .Some("mark")
+        .StepsChecked { question, .. } => .Some("check $question")
+        .StepsDone { question, .. } => .Some("steps $question")
+        .FilesLooked { question } => .Some("look $question")
+        .ServerAnswered { question, .. } => .Some("server $question")
+        .MovesAnswered { question, .. } => .Some("moves $question")
+        .TerminalEnded { buffer, .. } => .Some("terminal $buffer")
+        _ => .None
+    }
+}

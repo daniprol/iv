@@ -1,0 +1,85 @@
+/// Both ends of the line: an iv that answers, and programs that ask. The sockets are real, in a folder for this test.
+namespace workers
+
+/// Plays the editor: answers each question with the text that it got, until the channel is closed.
+priv fn answer_like_an_editor(replies: std.sync.Channel<iv.Reply>, requests: std.sync.Channel<iv.Request>) {
+    while true {
+        let .Ok(reply) = replies.recv_timeout(10_000_000_000) else { return }
+        let .ProgramAsks { question, asked } = reply else { continue }
+        let answer: Option<iv.ProgramAnswer> = match asked {
+            .Hello => .Some(.Hello { folder: "/home/ada", idle_seconds: 4 })
+            .Open { .. } => .Some(.Opened)
+            .Problems { paths } => .Some(.Problems { problems: [], checked_by: [], not_ready: paths.clone() })
+            // Somebody who takes their time.
+            .Propose { text: "slow", .. } => .None
+            .Propose { text, .. } => .Some(.Decided { taken: text.len(), refused: 1, is_saved: true })
+        }
+        if answer is .Some(known) { let _ = requests.try_send(.AnswerProgram { question, answer: known.clone() }) }
+    }
+}
+
+/// Runs `test` while an iv listens at `address`. Blood wants closures to be at the place where they are used, so this is a list of questions.
+priv fn answers_of_iv(address: str, questions: Vec<iv.ProgramQuestion>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    let requests = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(requests)
+    let replies = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(replies)
+    let all: Vec<str> = []
+    let own: Option<str> = .Some(address.clone())
+    scope {
+        let listening = fork { look_after_programs(requests, replies, own, { => }) }
+        let editor = fork { answer_like_an_editor(replies, requests) }
+        while !(std.sys.Fs.exists(address) ?? true) { std.sys.Clock.sleep(std.time.millis(1)) }
+        for question in questions { all.push(ask_once(address, question)) }
+        std.sync.Channel.close(requests)
+        std.tasks.Task.join_ok(move listening)
+        std.sync.Channel.close(replies)
+        std.tasks.Task.join_ok(move editor)
+    }
+    all
+}
+
+priv fn ask_once(address: str, question: iv.ProgramQuestion) -> str
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
+    let found = running_iv([address.clone()])
+    if found.is_empty_linear() {
+        found.drain_with { move running => say_goodbye(move running) }
+        return "nobody"
+    }
+    let folder = found[0].folder.clone()
+    let answer = try { "${ask_iv(mut found[0], question)?}" } catch { NoAnswer { problem } => problem }
+    found.drain_with { move running => say_goodbye(move running) }
+    "$folder $answer"
+}
+
+test "questions and answers go through a real socket" {
+    // Blood has none there.
+    if std.os.windows() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks } {
+        let temporary = std.r#test.TempDir.with_prefix("iv")?
+        defer std.r#test.TempDir.close_quiet(move temporary)
+        let folder = temporary.path()
+        // An iv that has crashed has left this.
+        let dead = "$folder/iv/1-1.sock"
+        std.sys.Fs.make_dir_all("$folder/iv")?
+        std.sys.Net.close_quiet(std.sys.Unix.listen_with_mode(dead, 1, 0o600)?)
+        let long = "x\n".repeat(400_000)
+        let all = answers_of_iv("$folder/iv/2-2.sock", [
+            .Open { files: [iv.FileToOpen { path: "/a.txt", line: .Some(3), column: 0 }] }
+            .Problems { paths: ["/é.txt"] }
+            // More than fits through at once.
+            .Propose { path: "/a.txt", text: long, program: "claude" }
+            .Propose { path: "a.txt", text: "", program: "" }
+        ])
+        assert all == [
+            "/home/ada ${iv.ProgramAnswer.Opened}"
+            "/home/ada ${iv.ProgramAnswer.Problems { problems: [], checked_by: [], not_ready: ["/é.txt"] }}"
+            "/home/ada ${iv.ProgramAnswer.Decided { taken: 800_000, refused: 1, is_saved: true }}"
+            "/home/ada The path \"a.txt\" has to start at the root."
+        ]
+        // Both are gone now.
+        assert all_addresses("$folder/iv").is_empty()
+        assert ask_once(dead, .Hello) == "nobody"
+    }
+}

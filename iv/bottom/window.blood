@@ -10,6 +10,8 @@ priv struct BottomText { buffer: u64, kind: BottomKind, title: str }
 @derive(Copy, Eq, Show)
 priv enum BottomKind {
     Places
+    /// Changes that a program wants to make. See `control/proposal_window.blood`.
+    Proposal
     /// Enter runs a line again, in the window `from`.
     TypedLines { kind: vim.LineKind, from: u64 }
 }
@@ -18,20 +20,33 @@ priv enum BottomKind {
 priv fn open_at_bottom(mut editor: Editor, kind: BottomKind, title: str, text: str, rows: u64) -> u64 {
     if editor.vim.mode != .Normal { editor.vim.leave_mode() }
     leave_help(mut editor)
+    let window = add_at_bottom(mut editor, kind, title, text, rows)
+    editor.go_to_window(window)
+    editor.windows[editor.active].buffer
+}
+
+/// The same, but the cursor stays where it is. Answers the window.
+priv fn add_at_bottom(mut editor: Editor, kind: BottomKind, title: str, text: str, rows: u64) -> u64 {
     let buffer = edit.Buffer.new(editor.next_buffer, text)
     editor.next_buffer += 1
-    buffer.locked = kind == .Places
+    buffer.locked = !(kind is .TypedLines { .. })
     let id = buffer.id
     let window = editor.next_window
     editor.next_window += 1
     editor.buffers.push(move buffer)
     editor.bottom_texts.push(BottomText { buffer: id, kind, title: title.clone() })
     editor.windows.push(Window.new(window, id))
-    let old = editor.windows[editor.active].id
+    let active = editor.windows[editor.active].id
+    // The tree of files isn't a part of the layout.
+    let all = editor.layout.windows()
+    let old = if all.contains(active) { active } else { all[0] }
     share_equally(mut editor, editor.layout.split(old, window, .Down, false).with_edge_window(window, .Down, false))
-    editor.go_to_window(window)
-    set_size(mut editor, .Down, std.num.min(rows, std.num.max(editor.rows / 2, 1)))
-    id
+    // The status line is one more row.
+    let whole_rows = std.num.min(rows, std.num.max(editor.rows / 2, 1)) + 1
+    editor.layout = editor.layout.with_size(window, .Down, whole_rows, layout_columns(editor), layout_rows(editor))
+    arrange(mut editor)
+    show_cursor(mut editor)
+    window
 }
 
 priv fn bottom_text(editor: Editor, buffer: u64) -> Option<BottomText> { editor.bottom_texts.find { text => text.buffer == buffer } }

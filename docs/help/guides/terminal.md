@@ -13,6 +13,8 @@ On Windows, your shell is PowerShell. For another one, set the variable `SHELL` 
 
 It starts in the folder of your project. `:te` is the short name.
 
+In it, `iv ctl open notes.txt` shows a file in the iv around it, and [does more](ctl.md) for scripts and coding agents.
+
 ## Going back and forth
 
 While the status line says `TERMINAL`, every key is for the program, `Escape` too. Two keys bring you back:

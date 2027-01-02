@@ -1,0 +1,184 @@
+/// Programs that talk to this iv, such as `iv ctl` in a terminal or a coding agent.
+///
+/// All of them live on one thread. It sleeps until a program writes something or the editor has an answer. The thread starts after the
+/// first picture, so it costs the start of iv nothing, and if it can't listen, everything else goes on without it.
+///
+/// - `sockets.blood` says where programs find us, and who may come in.
+/// - `messages.blood` knows the questions and answers, as JSON.
+/// - `asking.blood` is the other end, for `iv ctl`.
+namespace workers
+
+/// More than that are a mistake, such as a script in an endless loop.
+priv const MOST_CONNECTIONS: u64 = 64
+
+/// A program at the other end of the line.
+priv linear struct Connection {
+    socket: std.os.Fd
+    source: std.sync.WaitSource
+    lines: rpc.Lines
+    /// What the program hasn't taken yet.
+    unwritten: std.bytes.Bytes = std.bytes.Bytes.new()
+    waits_to_write: bool = false
+    /// Questions that the editor hasn't answered yet.
+    asked: Vec<AskedByProgram> = []
+    /// The program is gone, or has sent something that makes no sense.
+    is_over: bool = false
+}
+
+/// `question` is our number for the editor, and `id` is what the program calls it.
+priv struct AskedByProgram { question: u64, id: str }
+
+/// Talks to programs until the channel is closed.
+priv fn look_after_programs(
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, address: Option<str>, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc } {
+    // Without a place for the socket, nobody can find us. It isn't worth a message, because most people never need it.
+    let own = address.clone() ?? { return }
+    let listener = listen_at(own) catch { std.sys.IoError { .. } => return }
+    requests.with_receiver { receiver => talk_to_programs(receiver, listener, from_workers, wake) }
+    std.sys.Net.close_quiet(move listener)
+    // If this fails, the next iv that starts does it.
+    std.sys.Fs.remove(own) ?? ()
+}
+
+priv fn talk_to_programs(
+    receiver: std.sync.Receiver<iv.Request>, listener: std.os.Fd, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc } {
+    // The slot can wait for the channel, for new programs and for all that are there, at the same time.
+    let slot = std.sync.IoSlot.new()
+    let requests = slot.chan(receiver)
+    let connections = Vec.new_linear<Connection>()
+    answer_programs(mut slot, requests, mut connections, listener, from_workers, wake) ?? ()
+    connections.drain_with { move connection => hang_up(move connection, mut slot) }
+    let _ = slot.remove_chan(move requests)
+    slot.close() ?? ()
+}
+
+priv fn answer_programs(
+    mut slot: std.sync.IoSlot, requests: std.sync.ChanSource<iv.Request>, mut connections: Vec<Connection>,
+    listener: std.os.Fd, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError, std.tasks.Cancelled } {
+    let next_question: u64 = 1
+    let newcomers = slot.io(listener.borrow(), .of(.Readable))?
+    while true {
+        let sources: Vec<std.sync.WaitSource> = [requests.source(), newcomers]
+        for connection in connections { sources.push(connection.source) }
+        let _ = std.sync.wait_any(mut slot, sources, .None)?
+        let is_closed = false
+        loop {
+            match slot.chan_recv(requests) {
+                .Ok(.AnswerProgram { question, answer }) => answer_question(mut connections, question, answer)
+                .Ok(_) => {}
+                .Err(problem) => {
+                    is_closed = problem == .Closed
+                    break
+                }
+            }
+        }
+        if is_closed { break }
+        while let_in(mut connections, mut slot, listener) {}
+        for connection in mut connections {
+            read_questions(mut connection, mut next_question, from_workers, wake)
+            write_answers(mut connection, mut slot)
+        }
+        forget_gone_programs(mut connections, mut slot, from_workers, wake)
+    }
+    let _ = slot.remove(newcomers) ?? false
+}
+
+/// Takes the next program that wants to come in. Answers false if there is none.
+priv fn let_in(mut connections: Vec<Connection>, mut slot: std.sync.IoSlot, listener: std.os.Fd) -> bool
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc } {
+    let socket = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return false }
+    if connections.len_linear() >= MOST_CONNECTIONS || !is_own_user(socket) {
+        std.sys.Net.close_quiet(move socket)
+        return true
+    }
+    try {
+        // Otherwise a program that reads nothing would stop us when we write.
+        std.sys.Net.set_nonblocking(socket, true)?
+        let source = slot.io(socket.borrow(), .of(.Readable))?
+        connections.push_linear(Connection { socket: move socket, source, lines: rpc.Lines.new() })
+    } catch {
+        std.sys.IoError { .. } => std.sys.Net.close_quiet(move socket)
+    }
+    true
+}
+
+/// How much we read from one program before it is the turn of the others.
+priv const QUESTIONS_AT_ONCE: u64 = 1_048_576
+
+priv fn read_questions(
+    mut connection: Connection, mut next_question: u64, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Net } {
+    let written = std.bytes.Bytes.new()
+    while written.len() < QUESTIONS_AT_ONCE && !connection.is_over {
+        let count = std.sys.Net.recv_upto(connection.socket, mut written, 65_536) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => break
+            std.sys.IoError { .. } => 0
+        }
+        if count == 0 { connection.is_over = true }
+    }
+    connection.lines.add(written.view_of())
+    if connection.lines.is_too_long() { connection.is_over = true }
+    while connection.lines.next() is .Some(message) {
+        // We ask programs nothing, so nothing else comes from them.
+        let .Question { id, method, params } = message else { continue }
+        let asked = read_program_question(method, params) catch {
+            NotAsked { code, problem } => {
+                connection.unwritten.push_str(rpc.as_line(rpc.refusal(id, code, problem)))
+                continue
+            }
+        }
+        connection.asked.push(AskedByProgram { question: next_question, id })
+        reply(.ProgramAsks { question: next_question, asked }, from_workers, wake)
+        next_question += 1
+    }
+}
+
+priv fn answer_question(mut connections: Vec<Connection>, question: u64, answer: iv.ProgramAnswer) {
+    for connection in mut connections {
+        for asked in connection.asked.clone() {
+            if asked.question == question { connection.unwritten.push_str(rpc.as_line(written_program_answer(asked.id, answer))) }
+        }
+        connection.asked.retain { asked => asked.question != question }
+    }
+}
+
+priv fn write_answers(mut connection: Connection, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll, std.os.Libc } {
+    while !connection.unwritten.is_empty() {
+        let count = std.sys.Net.send_from(connection.socket, connection.unwritten, 0) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => break
+            std.sys.IoError { .. } => {
+                connection.is_over = true
+                return
+            }
+        }
+        connection.unwritten.consume(count)
+    }
+    // Only if something is left do we want to hear when there is room again. Otherwise there always is.
+    let waits = !connection.unwritten.is_empty()
+    if waits == connection.waits_to_write { return }
+    let _ = slot.remove(connection.source) ?? false
+    let interest = std.sys.Interest.of(.Readable)
+    if waits { interest = interest.with(.Writable) }
+    connection.source = slot.io(connection.socket.borrow(), interest) ?? { return }
+    connection.waits_to_write = waits
+}
+
+/// The editor hears that nobody waits for its answers any more.
+priv fn forget_gone_programs(
+    mut connections: Vec<Connection>, mut slot: std.sync.IoSlot, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Net, std.sys.Poll, std.os.Libc } {
+    while connections.find_index({ connection => connection.is_over }) is .Some(place) {
+        let .Ok(connection) = try connections.remove(place) else { return }
+        for asked in connection.asked { reply(.ProgramLeft { question: asked.question }, from_workers, wake) }
+        hang_up(move connection, mut slot)
+    }
+}
+
+priv fn hang_up(move connection: Connection, mut slot: std.sync.IoSlot) needs { std.sys.Net, std.sys.Poll, std.os.Libc } {
+    let Connection { socket, source, .. } = move connection
+    let _ = slot.remove(source) ?? false
+    std.sys.Net.close_quiet(move socket)
+}

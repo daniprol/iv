@@ -135,6 +135,81 @@ test "asks for problems, and asks again after an edit" {
     }
 }
 
+/// Who has looked, and what is missing, in the answer to `iv ctl diagnostics`. Nothing if it waits still.
+priv fn report_at(mut servers: Servers, now_ms: u64) -> Option<Vec<str>> needs { std.sys.Fs } {
+    servers.now_ms = now_ms
+    make_servers_work(mut servers)
+    for answer in answers(mut servers) {
+        let .Problems { checked_by, not_ready } = answer else { continue }
+        let all = checked_by.clone()
+        for reason in not_ready { all.push(reason.clone()) }
+        return .Some(all)
+    }
+    .None
+}
+
+priv fn ask_for_report_at(mut servers: Servers, now_ms: u64) needs { std.sys.Fs } {
+    servers.now_ms = now_ms
+    take_request(mut servers, .AskServers { question: 9, buffer: 2, what: .Problems })
+}
+
+priv const NO_PROBLEMS: str = "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///work/main.go\",\"diagnostics\":[]}}"
+
+test "a report waits until the server has looked at the text as it is now" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one\n", EVERYTHING)
+        servers.now_ms = 500
+        say(mut servers, NO_PROBLEMS)
+        servers.now_ms = 1000
+        take_request(mut servers, .Edited { buffer: 2, revision: 1, edit: edit.Edit.insert(0, "x") })
+        ask_for_report_at(mut servers, 1000)
+        // What it has said was about the text before the edit.
+        assert report_at(mut servers, 1500) is .None
+        say(mut servers, NO_PROBLEMS)
+        assert report_at(mut servers, 1950) == .Some(["gopls"])
+    }
+}
+
+test "a server that says nothing about a text finds nothing wrong, and one with work to do isn't done" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one\n", EVERYTHING)
+        servers.all[0].active_ms = 1000
+        ask_for_report_at(mut servers, 1000)
+        assert report_at(mut servers, 2900) is .None
+        assert report_at(mut servers, 3000) == .Some(["gopls"])
+        servers.all[0].tasks.push(lsp.Progress { task: "1", percentage: .None, is_done: false })
+        ask_for_report_at(mut servers, 3000)
+        assert report_at(mut servers, 12_900) is .None
+        assert report_at(mut servers, 13_000) == .Some(["gopls is still at work."])
+    }
+}
+
+test "a report waits for the answer of a server that wants to be asked" {
+    provide { std.sys.MemFs } {
+        let servers = servers_for("one\n", "{\"textDocumentSync\":2,\"diagnosticProvider\":{}}")
+        ask_for_report_at(mut servers, 1000)
+        assert report_at(mut servers, 9000) is .None
+        say(mut servers, "{\"id\":2,\"result\":{\"kind\":\"full\",\"items\":[]}}")
+        assert report_at(mut servers, 9500) == .Some(["gopls"])
+    }
+}
+
+test "a report says which server is missing, and why" {
+    provide { std.sys.MemFs } {
+        let stages: Vec<(Stage, str)> = [
+            (.Missing, "No language server for main.go is installed.")
+            (.Untrusted, "gopls waits until somebody trusts this project with :trust in iv.")
+            (.Failed { problem: "no license" }, "gopls has stopped. no license")
+        ]
+        for (stage, reason) in stages {
+            let servers = servers_for("one\n", EVERYTHING)
+            servers.all[0].stage = stage.clone()
+            ask_for_report_at(mut servers, 1000)
+            assert report_at(mut servers, 1000) == .Some([reason.clone()])
+        }
+    }
+}
+
 test "nobody waits for a server that hangs or has ended" {
     provide { std.sys.MemFs } {
         let servers = servers_for("one\n", EVERYTHING)

@@ -1,0 +1,172 @@
+/// What happens to questions, saves and files if the connection breaks.
+namespace workers
+
+/// A client with the file `/srv/a.txt` in the buffer 1. Its text is `one`.
+priv fn client_with_file() -> Client {
+    let client = Client { address: Address { computer: "web", port: .None } }
+    request_there(mut client, .ReadFile { buffer: 1, path: "/srv/a.txt" })
+    take_reply_of_remote(mut client, .FileRead { buffer: 1, text: edit.Text.from_str("one") })
+    client.replies.clear()
+    client.for_here.clear()
+    client
+}
+
+priv fn request_there(mut client: Client, request: iv.Request) {
+    note_revision(mut client, request)
+    take_request_for_remote(mut client, request.clone())
+}
+
+priv fn save_there(mut client: Client, revision: u64, text: str) {
+    let format = edit.FileFormat {}
+    request_there(mut client, .WriteFile { buffer: 1, revision, path: "/srv/a.txt", text: edit.Text.from_str(text), format, replace: .OwnFile })
+}
+
+priv fn break_off(mut client: Client) { lose_connection(mut client, "it has ended", true) }
+
+/// What the other computer gets to hear.
+priv fn heard_there(mut client: Client) -> Vec<iv.Request> {
+    let mailbox = Mailbox {}
+    mailbox.add(client.talk.outbox.view_of())
+    client.talk.outbox.clear()
+    let requests: Vec<iv.Request> = []
+    while (mailbox.next<ToRemote>() ?? .None) is .Some(message) { if message is .Ask { request } { requests.push(request.clone()) } }
+    requests
+}
+
+test "everybody who waits gets an answer when the connection breaks" {
+    let client = client_with_file()
+    save_there(mut client, 2, "two")
+    request_there(mut client, .Search { search: 7, kind: .Files, start: "/srv", folder: "", query: "a" })
+    break_off(mut client)
+    let assert .WriteFailed { buffer: 1, problem } = client.replies[0]
+    assert problem == "a.txt isn't saved: there is no connection to web. Its text is safe here. Save it again later."
+    assert client.replies[1] is .SearchFound { search: 7, is_done: true, .. }
+    assert client.replies[2] is .ConnectionChanged { connection: .Broken { .. } }
+    assert client.unanswered.is_empty()
+}
+
+test "without a connection, the answer comes at once, and nothing waits for later" {
+    let client = client_with_file()
+    break_off(mut client)
+    client.replies.clear()
+    let _ = heard_there(mut client)
+    save_there(mut client, 2, "two")
+    assert client.replies.len() == 1 && client.replies[0] is .WriteFailed { .. }
+    assert heard_there(mut client).is_empty()
+}
+
+test "a save of which we heard nothing is found again" {
+    let client = client_with_file()
+    save_there(mut client, 2, "two")
+    break_off(mut client)
+    client.replies.clear()
+    let _ = heard_there(mut client)
+    greet_again(mut client)
+    let asked = heard_there(mut client)
+    let assert .RecognizeFile { buffer: 1, path: "/srv/a.txt", hashes } = asked[0]
+    assert hashes == [.Some(hash_of("one")), .Some(hash_of("two"))]
+    client.replies.clear()
+    take_reply_of_remote(mut client, .FileRecognized { buffer: 1, hash: .Some(hash_of("two")) })
+    assert client.replies.len() == 1 && client.replies[0] is .FileWritten { buffer: 1, revision: 2, .. }
+    // The text is safe now, so its recovery file can go.
+    assert client.for_here.any({ request => request is .ForgetKeptText { buffer: 1 } })
+}
+
+test "after a break, a file is the same, or iv says that somebody has changed it" {
+    let cases: Vec<(Option<str>, bool)> = [(.Some("one"), false), (.Some("theirs"), true), (.None, true)]
+    for (found, is_changed) in cases {
+        let client = client_with_file()
+        break_off(mut client)
+        greet_again(mut client)
+        client.replies.clear()
+        let hash: Option<u64> = if found is .Some(text) { .Some(hash_of(text)) } else { .None }
+        take_reply_of_remote(mut client, .FileRecognized { buffer: 1, hash })
+        assert client.replies.any({ reply => reply is .FileChanged { buffer: 1 } }) == is_changed
+    }
+}
+
+test "recovery files stay here, and go after a save" {
+    let client = client_with_file()
+    request_there(mut client, .KeepText { buffer: 1, path: .Some("/srv/a.txt"), text: edit.Text.from_str("two") })
+    let assert .KeepText { path: .Some(path), .. } = client.for_here[0]
+    assert path == "ssh://web/srv/a.txt"
+    client.for_here.clear()
+    save_there(mut client, 0, "two")
+    take_reply_of_remote(mut client, .FileWritten { buffer: 1, revision: 0, path: "/srv/a.txt", format: edit.FileFormat {} })
+    assert client.for_here.len() == 1 && client.for_here[0] is .ForgetKeptText { buffer: 1 }
+}
+
+test "steps of undo stay here, and are kept once their text has arrived" {
+    let client = client_with_file()
+    let text = edit.Text.from_str("two")
+    let past = edit.Past { steps: [], current: 0 }
+    request_there(mut client, .WriteFile {
+        buffer: 1, revision: 2, path: "/srv/a.txt", text, format: edit.FileFormat {}, replace: .OwnFile, past: .Some(past)
+    })
+    let heard = heard_there(mut client)
+    assert heard.any { request => request is .WriteFile { past: .None, .. } }
+    assert client.for_here.is_empty()
+    take_reply_of_remote(mut client, .FileWritten { buffer: 1, revision: 2, path: "/srv/a.txt", format: edit.FileFormat {} })
+    let assert .KeepPast { path, .. } = client.for_here[0]
+    assert path == "ssh://web/srv/a.txt"
+}
+
+test "only the first text of a file brings its steps of undo" {
+    let client = Client { address: Address { computer: "web" } }
+    for is_first in [true, false] {
+        request_there(mut client, .ReadFile { buffer: 1, path: "/srv/a.txt" })
+        take_reply_of_remote(mut client, .FileRead { buffer: 1, text: edit.Text.from_str("one") })
+        assert client.replies[client.replies.len() - 1] is .FileRead { past_follows, .. } && past_follows == is_first
+        assert client.for_here.any({ request => request is .FindPast { buffer: 1, .. } }) == is_first
+        client.for_here.clear()
+    }
+}
+
+test "files that programs make for a moment on the other computer get no undo file" {
+    for (path, is_passing) in [("/tmp/secret", true), ("/srv/.git/COMMIT_EDITMSG", true), ("/srv/a.txt", false), ("/tmp/ada/a.txt", false)] {
+        assert is_passing_there(path, "/tmp/ada") == is_passing
+    }
+}
+
+test "closing without a connection keeps the recovery file" {
+    let client = client_with_file()
+    break_off(mut client)
+    request_there(mut client, .Closed { buffer: 1 })
+    assert client.for_here.is_empty()
+}
+
+test "the other computer hears of edits only if a language server there follows the text" {
+    let client = client_with_file()
+    let edited = iv.Request.Edited { buffer: 1, revision: 1, edit: edit.Edit.insert(0, "x") }
+    let _ = heard_there(mut client)
+    request_there(mut client, edited)
+    assert heard_there(mut client).is_empty() && client.for_here.len() == 1
+    client.served.push(1)
+    request_there(mut client, edited)
+    assert heard_there(mut client).len() == 1 && client.for_here.len() == 2
+}
+
+test "the other computer has no say in what belongs to this one" {
+    let client = client_with_file()
+    take_reply_of_remote(mut client, .PluginsMissing { names: ["evil"] })
+    take_reply_of_remote(mut client, .FileWritten { buffer: 1, revision: 1, path: "here:/home/ada/.profile", format: edit.FileFormat {} })
+    assert client.replies.is_empty()
+}
+
+test "programs here name files here, and hear which files are on the other computer" {
+    let asked = from_this_computer(.ProgramAsks { question: 1, asked: .Problems { paths: ["/home/ada/a.py"] } })
+    let assert .ProgramAsks { asked: .Problems { paths }, .. } = asked
+    assert paths == ["here:/home/ada/a.py"]
+    let client = client_with_file()
+    request_there(mut client, .AnswerProgram { question: 1, answer: .Hello { folder: "/srv", idle_seconds: 0 } })
+    let assert .AnswerProgram { answer: .Hello { folder, .. }, .. } = client.for_here[0]
+    assert folder == "ssh://web/srv"
+}
+
+test "files with here in front are read by this computer, and come back with it" {
+    let client = client_with_file()
+    request_there(mut client, .ReadFile { buffer: 2, path: "here:/home/ada/a.txt" })
+    let assert .ReadFile { path: "/home/ada/a.txt", .. } = client.for_here[0]
+    let written = from_this_computer(.FileWritten { buffer: 2, revision: 1, path: "/home/ada/a.txt", format: edit.FileFormat {} })
+    assert written is .FileWritten { path: "here:/home/ada/a.txt", .. }
+}

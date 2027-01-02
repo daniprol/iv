@@ -12,4 +12,5 @@
 - [The plan](plan.md): what gets built, in which order
 - [How we write Blood](blood-style.md), and what surprised us
 - [How the help works](help-design.md), and how to write a page
+- [Files on another computer](remote.md): how `iv ssh://` works, and why the editor stays here
 - [iv on the desktop](desktop-design.md): what the window does better than a terminal, and who builds it

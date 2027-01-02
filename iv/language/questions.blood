@@ -5,7 +5,7 @@
 namespace iv
 
 /// Positions are those of the buffer that it is about.
-@derive(Eq, Show)
+@derive(Eq, Show, bind.Pack)
 pub enum Question {
     /// What the name at this position means.
     Hover { position: u64 }
@@ -29,11 +29,15 @@ pub enum Question {
     Parameters { position: u64 }
     /// Small texts between the letters of a part of the text, such as types.
     Hints { start: u64, end: u64 }
+    /// Waits until the servers have said everything about the text as it is now. What they find wrong comes as always, as
+    /// `ProblemsFound`, and then this answer.
+    Problems
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, bind.Pack)
 pub enum PlaceKind { Definition, TypeDefinition, Implementation, References }
 
+@derive(bind.Pack)
 pub enum Answer {
     /// The server has nothing to say about this. That is normal.
     Nothing
@@ -54,13 +58,15 @@ pub enum Answer {
     Completion { completion: Completion }
     Parameters { parameters: Parameters }
     Hints { hints: Vec<vim.Hint> }
+    /// All problems are told, by the servers `checked_by`. `not_ready` says in sentences which ones couldn't say anything yet, and why.
+    Problems { checked_by: Vec<str>, not_ready: Vec<str> }
 }
 
 /// Lines and columns count from 0. Columns are bytes. `content` is the line.
-@derive(Eq, Show)
+@derive(Eq, Show, bind.Pack)
 pub struct FoundPlace { pub path: str, pub line: u64, pub column: u64, pub content: str }
 
-@derive(Eq, Show)
+@derive(Eq, Show, bind.Pack)
 pub struct FoundSymbol {
     pub name: str
     /// A word such as `function`.
@@ -73,7 +79,7 @@ pub struct FoundSymbol {
 }
 
 /// Changes of one file that belong together.
-@derive(Eq, Show)
+@derive(Eq, Show, bind.Pack)
 pub struct FileChange {
     pub path: str
     /// Nothing if the file isn't open. Then the edit is for the text that is on the disk.
@@ -83,7 +89,7 @@ pub struct FileChange {
     pub edit: edit.Edit
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, bind.Pack)
 pub struct FoundAction {
     pub title: str
     /// The server thinks that this is what most people want.
@@ -93,7 +99,7 @@ pub struct FoundAction {
 }
 
 /// Something that could stand where somebody is typing.
-@derive(Eq, Show)
+@derive(Eq, Show, bind.Pack)
 pub struct Completion {
     pub label: str
     /// More in the same line, such as the module that a name comes from. Can be "".
@@ -116,7 +122,7 @@ pub struct Completion {
 
 /// One line such as `split(text, limit)`. The parameter that comes next is from `start` up to `end`. Both are the same if there
 /// is none.
-@derive(Eq, Show)
+@derive(Eq, Show, bind.Pack)
 pub struct Parameters { pub text: str, pub start: u64, pub end: u64 }
 
 /// A question that waits for its answer. `buffer` and `position` are where the cursor was. In the joint text, the question is about
@@ -193,12 +199,13 @@ priv fn take_answer(mut editor: Editor, question: u64, revision: u64, move answe
         .ExplainCompletion { .. } => take_explanation(mut editor, asked, revision, answer)
         .Parameters { .. } => take_parameters(mut editor, asked, answer)
         .Hints { .. } => take_hints(mut editor, asked.buffer, question, revision, answer)
+        .Problems => if answer is .Problems { checked_by, not_ready } { note_report(mut editor, question, checked_by, not_ready) }
     }
 }
 
 /// Whether somebody has asked for it with a command. iv asks the other questions itself, and then a problem is nobody's business.
 priv fn Question.is_wanted(what: Question) -> bool {
-    !(what is .Completions { .. } | .ExplainCompletion { .. } | .Parameters { .. } | .Hints { .. })
+    !(what is .Completions { .. } | .ExplainCompletion { .. } | .Parameters { .. } | .Hints { .. } | .Problems)
 }
 
 priv fn take_edits(mut editor: Editor, answer: Answer, verb: str) {

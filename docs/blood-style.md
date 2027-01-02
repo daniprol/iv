@@ -161,6 +161,7 @@ All of these are from Blood 0.0.30.
 | Go through a range with `.all { .. }` | Ranges don't have it | A `for` loop |
 | Write `if words.any { .. } { .. }` | Blood takes the second block for the one of `any` | Parentheses: `if words.any({ word => .. }) { .. }` |
 | Write two `push_linear(fork { .. })` into one loop | `check` is happy, `test` and `build` say `unsupported ownership` | One `fork` that looks itself what to do. `workers/workers.blood` does |
+| Move a `linear` value into a `fork` | `worker_violation`, because a `fork` only borrows | Send it through a `Channel`, which hands it over. `app/remote.blood` does |
 | Put channels into a `linear struct` of ours and use them in a `fork` | Blood wants the whole struct to be `Shareable` | A variable for each channel |
 
 Found another one? Add a line at the end of the table.
