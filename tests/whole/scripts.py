@@ -159,8 +159,9 @@ def test_lists_commits_with_a_picker_of_a_plugin(iv, folder):
     session.wait_for("+Plant a tree")
     session.wait_for("Check out")
     session.type("\x0f")
-    # Git is another program, and takes as long as it wants.
-    session.wait_until(lambda _: (folder / "garden.txt").read_text() == "Plant a tree", "the old commit")
+    # Git is another program, and takes as long as it wants. It writes down where it is when the files are there.
+    session.wait_until(lambda _: not (folder / ".git/HEAD").read_text().startswith("ref:"), "the old commit")
+    assert (folder / "garden.txt").read_text() == "Plant a tree"
     session.type(":q!\r")
     assert session.exit_code() == 0
 
