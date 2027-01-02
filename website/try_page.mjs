@@ -85,6 +85,8 @@ for (const browserType of [chromium, firefox, webkit]) {
 
 for (const link of links) {
   const answer = await fetch(link).catch((error) => ({ ok: false, status: error.message }))
+  // Node stops with an error of its own when a server hangs up while a large page waits to be read.
+  await answer.arrayBuffer?.()
   console.log(answer.status, link)
   if (!answer.ok) problems.push(`${answer.status} for the link ${link}`)
 }
