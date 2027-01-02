@@ -26,6 +26,8 @@ pub struct Picker {
     pub marked: Vec<PickerItem> = []
     /// The first item that is visible. Whoever draws the list sets this.
     pub top: u64 = 0
+    /// How many results we keep at most.
+    priv most: u64 = MOST_RESULTS
     /// How many items match, and how many there are.
     pub matching: u64 = 0
     pub total: u64 = 0
@@ -232,7 +234,7 @@ priv fn ask_workers(mut editor: Editor, kind: SearchKind, folder: str, move unsa
     let query = editor.picker.query.clone()
     if kind == .Files { query = file_and_line(query).file }
     editor.requests.push(.Search {
-        search: editor.picker.search, kind, start: editor.folder.clone(), folder: folder.clone(), query
+        search: editor.picker.search, kind, start: editor.folder.clone(), folder: folder.clone(), query, most: editor.picker.most
         recent: editor.recent_files.clone(), open: editor.buffers[editor.current()].path.clone() ?? "", unsaved
     })
 }
@@ -247,20 +249,16 @@ priv fn unsaved_texts(editor: Editor) -> Vec<UnsavedText> {
 
 /// Shows those of the items that match the query.
 priv fn show_list(mut editor: Editor, items: Vec<PickerItem>) {
-    let found = search_list(editor.picker.query, items)
+    let found = search_lines(editor.picker.query, items.map { item => item.searched() }, items, editor.picker.most)
     show_results(mut editor, found.items, found.matching, items.len())
     editor.picker.progress = .Done
 }
 
 priv struct FoundItems { items: Vec<PickerItem>, matching: u64 }
 
-priv fn search_list(query: str, items: Vec<PickerItem>) -> FoundItems {
-    search_lines(query, items.map { item => item.searched() }, items)
-}
-
-/// The same, with what the query looks at for each item.
-priv fn search_lines(query: str, lines: Vec<str>, items: Vec<PickerItem>) -> FoundItems {
-    let ranking = rank(query, lines, .Letters, MOST_RESULTS)
+/// The items that match, and at most `most` of them. `lines` has what the query looks at, for each item.
+priv fn search_lines(query: str, lines: Vec<str>, items: Vec<PickerItem>, most: u64) -> FoundItems {
+    let ranking = rank(query, lines, .Letters, most)
     let found: Vec<PickerItem> = []
     for i in ranking.best {
         found.push(PickerItem { matched: matched_parts(query, lines[i], .Letters), ..items[i].clone() })
@@ -300,6 +298,10 @@ priv fn press_held_key(mut editor: Editor) needs { Plugins } {
         if editor.picker.progress == .Done || editor.picker.progress == .Searching && is_at_place {
             go_in_list(mut editor, keys)
         }
+        return
+    }
+    if sends_to_list(keys) {
+        if editor.picker.progress == .Done { send_to_list(mut editor, keys) }
         return
     }
     let is_first_known = match editor.picker.progress {

@@ -1,0 +1,59 @@
+/// Sending what a picker has found to the list of places, to go through all of it, or to change all of it with `:cdo`.
+namespace iv
+
+/// More places than that help nobody, and a query with one letter may match millions of lines.
+priv const MOST_IN_LIST: u64 = 100_000
+
+/// Puts the marked items into the list of places, or everything that matches if none is marked. The picker may show only the
+/// best ones, so then it looks for all of them first.
+priv fn send_to_list(mut editor: Editor, keys: str) {
+    if !editor.picker.marked.is_empty() {
+        show_in_list(mut editor, editor.picker.marked.clone())
+        return
+    }
+    let may_miss_some = editor.picker.results.len() >= editor.picker.most && editor.picker.most < MOST_IN_LIST
+    if editor.picker.progress == .Done && may_miss_some {
+        editor.picker.most = MOST_IN_LIST
+        find_results(mut editor)
+    }
+    if editor.picker.progress != .Done {
+        editor.picker.held = .Some(keys.clone())
+        return
+    }
+    show_in_list(mut editor, editor.picker.results.clone())
+}
+
+priv fn show_in_list(mut editor: Editor, items: Vec<PickerItem>) {
+    editor.picker.held = .None
+    let places: Vec<ListedPlace> = []
+    for item in items {
+        if place_to_list(editor, item) is .Some(place) { places.push(place) }
+    }
+    if places.is_empty() {
+        editor.show_problem(if items.is_empty() { "There is nothing to put into the list." } else { "Only files and places in files can go into the list." })
+    } else {
+        let title = editor.picker.title.clone()
+        if !editor.picker.query.is_empty() { title = "$title: ${editor.picker.query}" }
+        // The search for text stops when it has enough, so nobody knows whether there is more.
+        let stops_early = editor.picker.source is .Text { .. } | .Searched { .. }
+        let may_have_more = items.len() >= MOST_IN_LIST && (stops_early || editor.picker.matching > items.len())
+        editor.close_picker()
+        editor.show_places(title, places)
+        if may_have_more { editor.show_problem("The list has the first $MOST_IN_LIST. There may be more.") }
+    }
+}
+
+/// Where an item leads to, if that is a file.
+priv fn place_to_list(editor: Editor, item: PickerItem) -> Option<ListedPlace> {
+    match item.choice {
+        .GoTo { path, line, column } => .Some(ListedPlace { path: path.clone(), line: .Some(line), column, text: item.text.clone() })
+        .Open { path } | .OpenRecent { path } => .Some(ListedPlace { path: path.clone() })
+        .ShowBuffer { buffer } => {
+            let .Some(index) = editor.index_of(buffer) else { return .None }
+            editor.buffers[index].path.clone().map { move path => ListedPlace { path } }
+        }
+        // The plugin does something else with it, but it is about a file.
+        .Tell => if item.preview is .File { path, line } { .Some(ListedPlace { path: path.clone(), line, text: item.text.clone() }) } else { .None }
+        _ => .None
+    }
+}
