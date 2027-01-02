@@ -1,0 +1,43 @@
+/// Asks a server what has to change when files get another name or another place, and tells servers when it has happened.
+namespace workers
+
+/// A file waits for the answer before it moves. Without one, it moves alone.
+priv const MOVES_LIMIT_MS: u64 = 3_000
+
+/// The first server that knows such files answers. Two of them would want to change the same lines.
+priv fn ask_about_moves(mut servers: Servers, question: u64, steps: Vec<iv.WantedStep>) {
+    send_whole_texts(mut servers)
+    let now_ms = servers.now_ms
+    for server in mut servers.all {
+        if server.stage != .Ready { continue }
+        let files = moves_for(server, server.abilities.follows_moves, steps)
+        if files.is_empty() { continue }
+        ask_question(mut server, .Moves { question }, now_ms, lsp.ask_moves(server.next_id, files))
+        return
+    }
+    servers.replies.push(.MovesAnswered { question, answer: .Nothing })
+}
+
+priv fn tell_moves(mut servers: Servers, steps: Vec<iv.WantedStep>) {
+    for server in mut servers.all {
+        if server.stage != .Ready { continue }
+        let files = moves_for(server, server.abilities.hears_of_moves, steps)
+        if !files.is_empty() { send_message(mut server, lsp.moved(files)) }
+    }
+}
+
+/// Those of the moves that this server cares about.
+priv fn moves_for(server: Server, filters: Vec<lsp.FileFilter>, steps: Vec<iv.WantedStep>) -> Vec<lsp.MovedFile> {
+    let files: Vec<lsp.MovedFile> = []
+    for iv.WantedStep { step, is_folder } in steps {
+        let .Move { from, to } = step else { continue }
+        if !from.starts_with("${server.folder}/") || !filters.any({ filter => filter.fits(from, is_folder) }) { continue }
+        files.push(lsp.MovedFile { old_uri: lsp.uri_of(from), new_uri: lsp.uri_of(to) })
+    }
+    files
+}
+
+priv fn read_moves_answer(servers: Servers, server: u64, edits: u64, result: str) -> iv.Answer needs { std.sys.Fs } fails { std.json.Bad } {
+    if edits != servers.all[server].edits { return out_of_date() }
+    file_changes(servers, server, lsp.read_project_edit(result)?)
+}

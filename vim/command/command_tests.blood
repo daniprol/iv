@@ -25,6 +25,16 @@ test "what doesn't work says why" {
     for (keys, message) in cases { assert after_keys("one\ntwo\nthree", keys) == ("one\ntwo\nthree", message.clone()) }
 }
 
+test "two cursors that become one can send their lines through a program" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "1\n2\n3"), edit.Selections.one(0))
+    for key in vim.keys(">>Q<Space>!jsort") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert state.press(Key.new("Enter"), mut buffer, mut cursors) is .Run { command: "!sort", .. }
+}
+
+test "a command with an emoji is no command" {
+    for keys in [":v👍", ":g👍a", ":s👍a👍b", ":vé"] { assert after_keys("one\ntwo", "$keys<CR>").0 == "one\ntwo" }
+}
+
 test "a new line in a replacement can be written in two ways" {
     assert after_keys("one two", ":s/ /\\r/<CR>").0 == "one\ntwo"
     assert after_keys("one two", ":s/ /\\n/<CR>").0 == "one\ntwo"
@@ -85,4 +95,64 @@ test "a command that somebody types goes on when several cursors become one" {
     cursors = edit.Selections.one(0)
     for key in vim.keys("s/n/") { let _ = state.press(key, mut buffer, mut cursors) }
     assert state.command_line.text == "s/n/"
+}
+
+/// Lines 0 to 249.
+priv fn numbered_lines() -> str {
+    let lines: Vec<str> = []
+    for number in 0..250 { lines.push("$number") }
+    std.text.join(lines, "\n")
+}
+
+test "a long :g makes pauses, and stays one step for undo" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, numbered_lines()), edit.Selections.one(0))
+    for key in vim.keys(":g/./norm Ax<CR>") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert state.is_in_global()
+    assert buffer.text.line(99) == "99x"
+    assert buffer.text.line(100) == "100"
+    while state.is_in_global() { let _ = state.go_on_with_global(mut buffer, mut cursors) }
+    assert buffer.text.line(249) == "249x"
+    for key in vim.keys("u") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert buffer.text.to_str() == numbered_lines()
+}
+
+test "a long :g can be stopped, and what it did is one step" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, numbered_lines()), edit.Selections.one(0))
+    for key in vim.keys(":g/./norm Ax<CR>") { let _ = state.press(key, mut buffer, mut cursors) }
+    state.stop_playing()
+    assert !state.is_in_global()
+    for key in vim.keys("gg0iy<Esc>") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert buffer.text.line(0) == "y0x"
+    for key in vim.keys("uu") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert buffer.text.to_str() == numbered_lines()
+}
+
+test "a line from a script is done at once" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, numbered_lines()), edit.Selections.one(0))
+    let _ = state.run_line("g/./norm Ax", mut buffer, mut cursors)
+    assert !state.is_in_global()
+    assert buffer.text.line(249) == "249x"
+}
+
+test "earlier and later go by time, by changes, and to the file" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, ""), edit.Selections.one(0))
+    for (seconds, letter) in [(100u64, "a"), (200, "b"), (260, "c")] {
+        buffer.seconds = seconds
+        for key in vim.keys("A$letter<Esc>") { let _ = state.press(key, mut buffer, mut cursors) }
+        if letter == "b" { buffer.saved_revision = buffer.text_revision() }
+    }
+    buffer.seconds = 300
+    let cases: [(str, str); 9] = [
+        ("earlier 1m", "ab"), ("earlier 1m", "a"), ("later 60s", "a"), ("later 2m", "ab"), ("later 9h", "abc")
+        ("earlier 2", "a"), ("later", "ab"), ("earlier 1d", ""), ("later f", "ab")
+    ]
+    for (line, text) in cases {
+        let _ = state.run_line(line, mut buffer, mut cursors)
+        assert (line.clone(), buffer.text.to_str().trim()) == (line.clone(), text.clone())
+    }
+}
+
+test "undo in :g can move a place into the middle of a letter" {
+    // Undo takes the x away, and nobody tells the places of the other lines.
+    assert after_keys("é\né\né\n", "ix<Esc>:g/é/u<CR>").0 == "é\né\né\n"
 }

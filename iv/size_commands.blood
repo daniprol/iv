@@ -1,0 +1,84 @@
+/// Commands for windows that take another command or a size: `:resize`, `:vertical`, `:wincmd`, `:windo` and `:bufdo`.
+namespace iv
+
+priv fn size_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "resize", short: "res", takes_count: true, run: { mut editor, arguments => resize_command(mut editor, .Down, arguments) }
+            description: "Makes the window 20 rows high with :resize 20, higher with +3 and less high with -3. Without a number, as high as possible."
+        }
+        Command {
+            name: "vertical", short: "vert", takes_rest: true, run: vertical_command
+            description: "Does the command behind it from left to right: :vertical resize 80 is for the width, and :vertical split is :vsplit."
+        }
+        Command {
+            name: "wincmd", short: "winc", takes_count: true, run: window_key_command
+            description: "Does the same as Ctrl-W and the key behind it. :wincmd h goes to the window on the left."
+        }
+        Command {
+            name: "windo", short: "windo", takes_rest: true, run: in_all_windows_command
+            description: "Runs a command in each window, such as :windo set nu. Stops at the first problem."
+        }
+        Command {
+            name: "bufdo", short: "bufdo", takes_rest: true, run: in_all_files_command
+            description: "Runs a command in each open file, such as :bufdo %s/old/new/e. Stops at the first problem. :wa saves them after that."
+        }
+    ]
+}
+
+priv fn resize_command(mut editor: Editor, direction: Direction, arguments: Arguments) {
+    let text = arguments.text
+    let number = (try std.num.parse_u64(if text.starts_with("+") || text.starts_with("-") { text[1..text.len()] } else { text[0..text.len()] })).ok()
+    if number is .None && !text.is_empty() { return editor.show_problem("Say how large, such as 20, +3 or -3.") }
+    if text.starts_with("+") {
+        grow(mut editor, direction, number)
+    } else if text.starts_with("-") {
+        shrink(mut editor, direction, number)
+    } else {
+        set_size(mut editor, direction, number ?? arguments.count ?? std.u64.MAX)
+    }
+}
+
+priv fn vertical_command(mut editor: Editor, arguments: Arguments) {
+    let (name, own) = split_command(arguments.text)
+    let command = command_named(name).map({ move command => command.name.clone() }) ?? ""
+    match command {
+        "resize" => resize_command(mut editor, .Right, own)
+        "split" => editor.run("vsplit ${own.text}")
+        "new" => editor.run("vnew ${own.text}")
+        _ => editor.show_problem("Only resize, split and new can come after :vertical.")
+    }
+}
+
+priv fn window_key_command(mut editor: Editor, arguments: Arguments) {
+    let key = if arguments.text == "<" { "<lt>" } else { arguments.text.clone() }
+    let keys = "<C-w>$key"
+    if !window_keys().any({ known => known.keys == keys }) { return editor.show_problem("Ctrl-W does nothing with $key. :help windows shows what it can do.") }
+    run_window_key(mut editor, keys, arguments.count)
+}
+
+priv fn in_all_windows_command(mut editor: Editor, arguments: Arguments) {
+    if arguments.text.is_empty() { return editor.show_problem("Type a command behind it, such as :windo set nu") }
+    let before = editor.windows[editor.active].id
+    editor.message = ""
+    for window in editor.layout.windows() {
+        editor.go_to_window(window)
+        editor.run(arguments.text)
+        if editor.has_problem() { return }
+    }
+    editor.go_to_window(before)
+}
+
+priv fn in_all_files_command(mut editor: Editor, arguments: Arguments) {
+    if arguments.text.is_empty() { return editor.show_problem("Type a command behind it, such as :bufdo %s/old/new/e") }
+    let before = editor.windows[editor.active].buffer
+    editor.message = ""
+    for file in editor.open_files() {
+        // A text that is still loading would only get the command later, in another order.
+        if editor.index_of(file) is .Some(index) && editor.buffers[index].loading { continue }
+        show_buffer(mut editor, file)
+        editor.run(arguments.text)
+        if editor.has_problem() { return }
+    }
+    if editor.index_of(before) is .Some(_) { show_buffer(mut editor, before) }
+}

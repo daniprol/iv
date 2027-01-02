@@ -1,0 +1,58 @@
+/// The marks `A` to `Z`, which are still there the next time that iv runs.
+///
+/// While a file is open, Vim has its marks, and they move along with the text. The workers write down where they are when somebody
+/// sets one, and when the file is saved: what isn't saved has no lines that we could go back to later.
+namespace iv
+
+/// Where a mark is in a file. Lines and columns count from 0, and columns in bytes.
+@derive(Eq, Show, std.Json)
+pub struct MarkedPlace { pub path: str, pub line: u64 = 0, pub column: u64 = 0 }
+
+/// What the workers know about a mark.
+@derive(Eq, Show)
+pub enum FoundMark {
+    Found { place: MarkedPlace }
+    NoMark { mark: str }
+    FileGone { mark: str, path: str }
+}
+
+/// Somebody wants to go to a mark of an earlier time, and keys wait until the workers have found it.
+@derive(Copy, Eq, Show)
+priv struct WantedMark { goes_to_line: bool }
+
+/// Lets the workers write down where these marks are now, or that they are gone.
+priv fn remember_marks(mut editor: Editor, marks: Vec<str>) {
+    for mark in marks {
+        let owner = editor.buffers.find { buffer => editor.vim.file_marks_in(buffer.id).contains(mark) }
+        if owner is .None {
+            editor.requests.push(.RememberMark { mark: mark.clone(), place: .None })
+        } else if owner is .Some(buffer) && place_to_remember(editor, buffer, mark) is .Some(place) {
+            editor.requests.push(.RememberMark { mark: mark.clone(), place: .Some(place) })
+        }
+    }
+}
+
+/// A text without a file has no place that we could find again. Its marks follow when it's saved.
+priv fn place_to_remember(editor: Editor, buffer: edit.Buffer, mark: str) -> Option<MarkedPlace> {
+    let .Some(path) = editor.path_of(buffer.id) else { return .None }
+    let .Some(position) = buffer.marks.get(mark) else { return .None }
+    let line = buffer.text.line_at(position)
+    .Some(MarkedPlace { path: editor.full_path(path), line, column: position - buffer.text.line_start(line) })
+}
+
+priv fn find_mark(mut editor: Editor, mark: str, goes_to_line: bool) {
+    editor.requests.push(.FindMark { mark: mark.clone() })
+    editor.wanted_mark = .Some(WantedMark { goes_to_line })
+}
+
+priv fn go_to_found_mark(mut editor: Editor, found: FoundMark) needs { Plugins } {
+    let .Some(wanted) = std.mem.take(mut editor.wanted_mark) else { return }
+    if found is .Found { place } {
+        open_place(mut editor, place.path, place.line, if wanted.goes_to_line { .None } else { .Some(place.column) })
+    }
+    match found {
+        .Found { .. } => {}
+        .NoMark { mark } => editor.show_problem("There is no mark ${mark}. Set it with m${mark}")
+        .FileGone { mark, path } => editor.show_problem("The mark ${mark} is in ${editor.shown_path(path)}, and that file is gone.")
+    }
+}

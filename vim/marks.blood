@@ -60,7 +60,10 @@ priv fn set_mark_at(mut state: State, mut buffer: edit.Buffer, character: str, p
     let byte = character.byte(0)
     if character.len() > 1 || !(std.text.is_ascii_alpha(byte) || (byte is '\'' | '`' | '[' | ']' | '<' | '>')) { return .Failed }
     if mark_name(character) == "`" { return add_jump_here(mut state, mut buffer) }
-    if is_file_mark(character) { state.file_marks.insert(character.clone(), buffer.id) }
+    if is_file_mark(character) {
+        state.file_marks.insert(character.clone(), buffer.id)
+        state.changed_marks.push(character.clone())
+    }
     buffer.marks.set(character, position)
     .Done
 }
@@ -68,11 +71,30 @@ priv fn set_mark_at(mut state: State, mut buffer: edit.Buffer, character: str, p
 /// `A` to `Z` are there once for all files. The others are in each buffer.
 priv fn is_file_mark(name: str) -> bool { name.len() == 1 && name.byte(0) >= 'A' && name.byte(0) <= 'Z' }
 
-/// The buffer with a mark that a command goes to, if that is another one than this.
-priv fn buffer_to_go_to(state: State, buffer: edit.Buffer, command: Command) -> Option<u64> {
+/// The marks from `A` to `Z` that were set or deleted since somebody last asked. Whoever runs Vim can remember them for the
+/// next time.
+pub fn State.take_changed_marks(mut state: State) -> Vec<str> { std.mem.take(mut state.changed_marks) }
+
+/// Which marks from `A` to `Z` are in this buffer.
+pub fn State.file_marks_in(state: State, buffer: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    for (name, owner) in state.file_marks.entries() { if owner == buffer { names.push(name.clone()) } }
+    names
+}
+
+/// For a buffer that closes. Its marks stay remembered.
+pub fn State.forget_file_marks(mut state: State, buffer: u64) {
+    for name in state.file_marks_in(buffer) { state.file_marks.remove(name) }
+}
+
+/// What a command does that goes to a mark outside of this buffer. Nothing means that it stays here.
+priv fn leave_for_mark(state: State, buffer: edit.Buffer, command: Command) -> Option<Outcome> {
     if !(command.word.keys is "`" | "'" | "g`" | "g'") || !is_file_mark(command.character) { return .None }
-    let owner = state.file_marks.get_cloned(command.character) ?? { return .None }
-    if owner == buffer.id { .None } else { .Some(owner) }
+    let mark = command.character.clone()
+    match state.file_marks.get_cloned(mark) {
+        .Some(owner) => if owner == buffer.id { .None } else { .Some(.OtherBuffer { buffer: owner, mark }) }
+        .None => .Some(.RememberedMark { mark, goes_to_line: command.word.keys.ends_with("'") })
+    }
 }
 
 /// The place that a motion to a mark goes to.
@@ -129,3 +151,9 @@ priv fn mark_before(places: Vec<u64>, position: u64, times: u64) -> Option<u64> 
     let before = places.filter { place => place < position }.map { place => place }
     if before.is_empty() { .None } else { .Some(before[before.len() - std.num.min(times, before.len())]) }
 }
+
+/// Whether people can go to a mark with this name. Buffers also have marks with longer names, which only programs know.
+pub fn is_mark(name: str) -> bool { is_one_character(name) && (std.text.is_ascii_alpha(name.byte(0)) || name is "`" | "[" | "]" | "<" | ">" | "." | "^") }
+
+/// `A` to `Z`, which lead to another text too.
+pub fn is_mark_for_all(name: str) -> bool { is_file_mark(name) }

@@ -1,0 +1,65 @@
+/// `:earlier` and `:later`: to the text as it was some changes or some minutes ago.
+namespace vim
+
+/// How far back or forward somebody wants to go.
+@derive(Copy, Eq, Show)
+priv enum TimeSpan {
+    Steps { count: u64 }
+    Seconds { count: u64 }
+    /// To the text that is in the file.
+    File
+}
+
+priv fn earlier_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    buffer.end_step()
+    let now = buffer.step()
+    let step = match read_time_span(typed.text)? {
+        .Steps { count } => std.u64.saturating_sub(now, count)
+        .Seconds { count } => {
+            // Whoever has gone back already means the time before that text.
+            let from = if now == buffer.last_step() { buffer.seconds } else { buffer.time_of_step(now) }
+            std.num.min(buffer.step_at(std.u64.saturating_sub(from, count)), now)
+        }
+        .File => saved_step(buffer)?
+    }
+    go_to_time(mut state, mut buffer, step)
+}
+
+priv fn later_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    buffer.end_step()
+    let now = buffer.step()
+    let step = match read_time_span(typed.text)? {
+        .Steps { count } => std.num.min(std.u64.saturating_add(now, count), buffer.last_step())
+        .Seconds { count } => std.num.max(buffer.step_at(std.u64.saturating_add(buffer.time_of_step(now), count)), now)
+        .File => std.num.max(saved_step(buffer)?, now)
+    }
+    go_to_time(mut state, mut buffer, step)
+}
+
+priv fn go_to_time(mut state: State, mut buffer: edit.Buffer, step: u64) -> Outcome {
+    if step == buffer.step() { return .Say { message: "The text was the same then." } }
+    stop_before_undo(mut state, buffer)
+    let _ = go_over_steps(mut state, mut buffer, 1) { mut buffer => buffer.go_to_step(step) }
+    .Say { message: if step == 0 { "This is the text before all changes." } else { "This is the text after change $step of ${buffer.last_step()}." } }
+}
+
+priv fn saved_step(buffer: edit.Buffer) -> u64 fails { CommandProblem } {
+    buffer.saved_step() ?? { fail CommandProblem { message: "iv doesn't know any more how the file was. :e! loads it." } }
+}
+
+/// Reads `3`, `10s`, `5m`, `2h`, `1d` or `f`. Nothing is one change.
+priv fn read_time_span(text: str) -> TimeSpan fails { CommandProblem } {
+    let typed = text.trim()
+    if typed is "f" | "1f" { return .File }
+    let end = std.text.skip_bytes(typed, 0) { byte => std.text.is_ascii_digit(byte) }
+    let count = if end == 0 { 1 } else { read_count(typed[0..end])? }
+    let seconds: u64 = match typed[end..typed.len()] {
+        "" => return .Steps { count }
+        "s" => 1
+        "m" => 60
+        "h" => 60 * 60
+        "d" => 24 * 60 * 60
+        _ => fail CommandProblem { message: "Say how far, such as 3 for three changes, or 10s, 5m, 2h, 1d, or f for the text in the file." }
+    }
+    .Seconds { count: std.u64.saturating_mul(count, seconds) }
+}

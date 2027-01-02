@@ -88,7 +88,14 @@ class Browser:
             if self.run(script):
                 return
             time.sleep(0.05)
-        raise AssertionError(f"Waited for {what}. The page is {self.run('return document.body.dataset.state')!r}, and iv shows:\n{self.text()}")
+        state, problem, button = self.run("const { state, problem } = document.body.dataset; return [state, problem, document.querySelector('#try').textContent]")
+        raise AssertionError(f"Waited {SECONDS} s for {what}. The page is {state!r}, its last error is {problem!r}, and its button says {button!r}.\n"
+                             f"{self.times()}\niv shows:\n{self.text()}")
+
+    def times(self):
+        """When the page has done what, in milliseconds since it was opened."""
+        return self.run("return [...performance.getEntriesByType('mark'), { name: 'now', startTime: performance.now() }]"
+                        ".map(mark => `${Math.round(mark.startTime)} ${mark.name}`).join('\\n')")
 
     def wait_for_text(self, text):
         self.wait_for(repr(text), f"return window.iv?.text?.()?.includes({json.dumps(text)})")
@@ -106,10 +113,12 @@ class Browser:
 def try_everything(browser, address):
     browser.ask("POST", "/url", {"url": address})
     assert not browser.run("return performance.getEntriesByType('resource').some(file => file.name.includes('.wasm'))"), "iv is loaded too early"
+    browser.wait_for("the button", "return document.body.dataset.state === 'ready'")
     browser.run("document.querySelector('#try').click()")
-    browser.wait_for("iv", "return document.body.dataset.state")
+    browser.wait_for("iv", "return document.body.dataset.state !== 'ready'")
     browser.wait_for_text("createServer")
     step("It opens when somebody presses the button, and not before.")
+    print(browser.times(), flush=True)
 
     browser.press(*"ggOlet a = {b: @1}", ESCAPE)
     browser.wait_for_text("let a = {b: @1}")
@@ -165,7 +174,7 @@ def main():
     browser = Browser(name)
     try:
         about = browser.run("return navigator.userAgent")
-        print(about)
+        print(about, flush=True)
         try_everything(browser, f"http://127.0.0.1:{server.server_port}/")
     finally:
         picture = os.environ.get("PICTURE")

@@ -9,7 +9,7 @@ A modal text editor for the terminal and the desktop, inspired by Neovim. It is 
 
 **[See what iv looks like](https://daniprol.github.io/iv/)**
 
-iv is an early preview. It has most keys of Vim, language servers, colours for 32 languages, Git signs, a search that shows all matches, a list that finds files and text, and help with `F1`. Replacing with `:s`, tab pages and a terminal inside are still missing: [what iv can't do yet](docs/help/guides/not-in-iv.md).
+iv is an early preview. It has most keys of Vim, language servers, colours for 32 languages, Git signs, a tree of your files, a list that finds files and text, programs in a window, and help with `F1`. Tab pages and spell checking are still missing: [what iv can't do yet](docs/help/guides/not-in-iv.md).
 
 ## Install
 

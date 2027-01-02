@@ -28,7 +28,8 @@ ESCAPE = "\x1b[27u"
 LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXY0123456789 \"'`.,;<>()[]{}$^%#*@~&|+-=_/?\\é漢👍"
 CTRL = "abdefghjklnoprtuvwxy"
 NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1bOP", "\x1e"]
-SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
+# Ways to go somewhere, and `gc` in some of them.
+SEARCHES = ["gcc", "Vjgc", "gcip", "dgc", "gcgc", "/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
 # No `:` among the letters: a random command could write files or start programs.
 LINE_COMMANDS = [
     ":%s/e/\\r/g\r", ":%s/\\w\\+/<&>/gc\r", ":.,+3d\r", ":g/l/t.\r", ":v/x/m0\r", ":%norm A;\r", ":%sort u\r", ":2;+2j\r", ":%>\r",
@@ -39,6 +40,11 @@ COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":only\r", ":new\r", ":nonsense
 TYPED_BEFORE = ["q:", "q/", "q:k\r", ":s/e/x\x06", "/le\x06\r", ":\t", ":\t\t\x19", ":e \t", ":e \t\t/", ":set \t\r", ":set ts=3 nu\r", ":setl sw=3\r", ":!ls \t"]
 PLACES = [
     ":grep -F let\r", ":cope\r", ":cope\rj\r", "]q", "[q", "]Q", ":cdo s/l/é/\r", ":cfdo 2d\r", ":cdo norm Ax\r", ":colder\r", ":cnewer\r", ":ccl\r",
+]
+EVERYDAY = [
+    ":marks\r", ":marks\r\r", ":jumps\r\r", ":changes\r", ":reg\r", ":reg\r\r", ":his\r", ":his /\r", ":res 3\r", ":res -2\r", ":vert res +4\r", ":vert sp\r",
+    ":winc l\r", ":winc =\r", ":windo set nu\r", ":bufdo 1d\r", ":bufdo norm Ax\r", ":enew\r", ":up\r", ":sav c.txt\r", ":sav! b.txt\r", ":earlier 9s\r", ":later 9s\r",
+    ":earlier f\r", ":earlier 30\r", ":later 30\r", ":%ce 40\r", ":%ri 30\r", ":%le 3\r", ":as\r", ":cd iv\r", ":cd -\r", ":pwd\r", ":ls\r", ":lua =iv\r", ":sil! s/q/x/\r",
 ]
 # What goes from a program back to iv.
 LEAVE_TERMINAL = "\x1c\x0e"
@@ -88,6 +94,8 @@ def random_key(choose):
         return ESCAPE + choose.choice(PLACES)
     if kind < 0.985:
         return ESCAPE + choose.choice(LINE_COMMANDS)
+    if kind < 0.99:
+        return ESCAPE + choose.choice(EVERYDAY)
     return ESCAPE + choose.choice(COMMANDS)
 
 

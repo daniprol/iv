@@ -66,17 +66,17 @@ programs, and the compiler checks that.
 | `edit` | Text, changes, selections, marks, undo | | nothing |
 | `patterns` | Vim's search patterns, for `/` and `:s` | `edit` | nothing |
 | `vim` | Modes, motions, operators, registers, `:` commands | `edit`, `patterns` | nothing |
-| `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim`, Blood's `fuzzy` | nothing |
+| `iv` | The editor: buffers, windows, options, commands, events | `edit`, `vim`, Blood's `fuzzy`, `syntax` and `md` | nothing |
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
 | `parser` | Texts as trees, and what to look for in them. With C code, for Tree-sitter | | nothing |
 | `lsp` | What iv and a language server say to each other, without starting one | `edit` | nothing |
-| `workers` | Files, programs, search, diffs, parsing | `edit`, `vim`, `iv`, `lsp`, `parser`, Blood's `walk` and `fuzzy` | files, programs, clock |
+| `workers` | Files, programs, search, diffs, parsing | `edit`, `vim`, `iv`, `lsp`, `parser`, Blood's `walk`, `fuzzy`, `diff`, `image`, `pty` and `vt` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, `desktop`, Blood's `ui` | the screen |
 | `desktop` | What Blood's `ui` doesn't have yet: the menu of a Mac, dropped files, notifications. With Objective-C code | Blood's `ui.desktop` | the system |
-| `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
-| `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
+| `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv`, Blood's `diff` | nothing |
+| `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers`, `git_signs` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
 | `web` | iv in a web page, with files in memory | `view`, `iv`, `script`, `workers`, `parser` | the page |
 
@@ -175,8 +175,7 @@ any cache. If a cache becomes necessary, it belongs in `view`.
 the terminal: it reads keys, and sends only the cells that have changed. We run our own loop around it **(tried)**, since it also has to deal with replies, scripts and plugins.
 
 **Desktop.** Blood's `ui` draws with the graphics card. Its editor widget is not meant for a code editor, so we draw our own text
-surface. Nobody has measured how fast a `ui` window opens, and the whole promise "opens instantly" depends on it. So this is the
-first thing that the desktop work does, before it builds anything.
+surface. A `ui` window takes 100 to 300 ms to open, and iv adds less than 10 ms to that: [window-speed.md](window-speed.md) has the numbers.
 
 ## Lua
 
@@ -271,7 +270,7 @@ pub layer Plugin(settings: Settings): iv.Plugins needs { iv.Plugins } {
 - **`iv build`** runs your settings without a screen to find the plugins in Blood, adds them to a copy of iv's source, and builds your own
   iv. That needs Blood and Clang on your computer, and takes a minute or two. So there is one list of plugins, one lock file and one way to
   update for both languages.
-- **We build Git signs and the file picker on this API.** If they need something that plugins don't have, the API is not good enough.
+- **We build Git signs on this API.** If they need something that plugins don't have, the API is not good enough.
 - **Two functions, `on_key` and `on_event`.** `Event` is an enum, and a plugin looks at the cases that it cares about. So a new event
   costs plugins nothing, and doesn't break them.
 - **Commands of a plugin** are a name and a description. Running one is an event, so that the code for it can use the state of the plugin.
@@ -337,7 +336,7 @@ the tree. For `=`, iv counts the brackets of Blood.
 | Tree-sitter, language servers, completion | Debuggers |
 | Picker for files, text, buffers, symbols, help | Installing tools and servers |
 | Git signs and hunks | A whole Git interface |
-| A directory as a text that you edit and save | Jump labels, surround and other motions |
+| The files of a project as a tree | Jump labels, surround and other motions |
 | Which-key popup, `:describe` | Themes beyond those that many people use |
 | Package manager for Lua plugins | AI chat and ghost text |
 | A terminal | Dashboards, animations |
@@ -345,7 +344,7 @@ the tree. For `=`, iv counts the brackets of Blood.
 **`iv.pack`** installs Lua plugins with the `git` program, writes the exact versions in a lock file, and loads a plugin when its key, command
 or file type is used for the first time. The table with those triggers is in Blood, so a plugin that waits costs almost nothing.
 
-**Directories as text.** Before anything happens to your files, iv shows the list: these get renamed, these get deleted.
+**Changing files.** Before the tree renames or deletes several files, iv shows the list: these get renamed, these get deleted.
 
 ## Later
 

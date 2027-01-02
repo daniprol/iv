@@ -1,0 +1,45 @@
+/// `:left`, `:center` and `:right`: write the blanks at the start of lines anew.
+namespace vim
+
+@derive(Copy, Eq, Show)
+priv enum LineSide { Left, Center, Right }
+
+/// How wide a page is if nobody says it, and the option `textwidth` doesn't either.
+priv const USUAL_PAGE: u64 = 80
+
+priv fn align_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand, side: LineSide) -> Outcome fails { CommandProblem } {
+    let usual = if side == .Left { 0 } else if state.options.textwidth > 0 { state.options.textwidth } else { USUAL_PAGE }
+    let number = if typed.text.trim().is_empty() { 0 } else { read_count(typed.text)? }
+    let width = if number == 0 { usual } else { number }
+    let changes: Vec<edit.Change> = []
+    for line in typed.lines.first - 1..typed.lines.last {
+        let content = buffer.text.line(line)
+        let old = content[0..indent_length(content)]
+        // Blanks at the end don't count, because nobody sees them.
+        let text = content[old.len()..content.len()].trim()
+        if text.is_empty() && side != .Left { continue }
+        let indent = blanks_between(0, indent_to_align(text, side, width, state.options.tabstop), state.options)
+        let start = buffer.text.line_start(line)
+        if indent != old { changes.push(edit.Change { start, end: start + old.len(), added: indent }) }
+    }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+    move_to_first_character(mut state, buffer, buffer.text.line_at(cursor(state)))
+    .Done
+}
+
+/// How many cells come before the text of a line.
+priv fn indent_to_align(text: str, side: LineSide, width: u64, tabstop: u64) -> u64 {
+    let room = std.u64.saturating_sub(width, width_in_cells(text, tabstop))
+    match side {
+        .Left => width
+        .Center => room / 2
+        .Right => {
+            // A tab in the text gets wider or narrower as it moves.
+            while room > 0 && end_with_indent(text, room, tabstop) > width { room -= 1 }
+            while room < width && end_with_indent(text, room + 1, tabstop) <= width { room += 1 }
+            room
+        }
+    }
+}
+
+priv fn end_with_indent(text: str, indent: u64, tabstop: u64) -> u64 { width_in_cells("${" ".repeat(indent)}$text", tabstop) }

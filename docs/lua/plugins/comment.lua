@@ -7,6 +7,8 @@
 -- To use it, copy this file to ~/.config/iv/lua/comment.lua and write in your init.lua:
 --
 --   require("comment")
+--
+-- iv has `gc` and `gcc` itself. This is how a script does the same.
 
 -- How comments look, by the ending of the file. `%s` is the line.
 local styles = {

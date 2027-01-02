@@ -2,14 +2,18 @@
 namespace app
 
 /// Runs the editor until somebody quits. Answers the exit code.
-priv fn run(path: Option<str>) -> u8 needs {
+priv fn run(opening: main_loop.Opening) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.ProcSys
     std.sys.Poll, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, parser.TreeSitter, pty.PtySys, iv.Plugins
 } {
+    // Before we take over the terminal: whoever writes into the pipe may still have a question there.
+    let piped: Option<workers.Content> = if takes_pipe(opening) { .Some(read_input() ?? { return 1 }) } else { .None }
+    // Then `-` isn't the name of a file.
+    let files: Vec<str> = if piped is .Some(_) { [] } else { opening.files.clone() }
     let screen = term.open()
     defer term.Screen.close(move screen)
-    if !screen.is_open() { return explain("iv needs a terminal. Its input and output can't be files or pipes. For scripts, there is iv --headless.") }
+    if !screen.is_open() { return explain("iv needs a terminal, so its output can't be a file or a pipe. For scripts, there is iv --headless.") }
     let to_workers = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(to_workers)
     let from_workers = std.sync.Channel.unbounded<iv.Reply>()
@@ -21,27 +25,29 @@ priv fn run(path: Option<str>) -> u8 needs {
     defer if move hangup is .Ok(watcher) { std.sys.SignalWatcher.close(move watcher) ?? () }
     let waker = screen.waker()
     let folders = workers.folders()
+    let exit_code: u8 = 0
     // The scope ends when the worker has done everything, so what we asked it to save is saved.
     scope {
         let working = fork { workers.work(to_workers, from_workers, folders, { => let _ = waker.wake() }) }
-        edit_until_quit(path, mut screen, to_workers, from_workers)
+        exit_code = edit_until_quit(main_loop.Opening { files, ..opening.clone() }, piped, mut screen, to_workers, from_workers)
         std.sync.Channel.close(to_workers)
         std.tasks.Task.join_ok(move working)
     }
-    0
+    exit_code
 }
 
+/// Answers the exit code that somebody wants, as after `:cq`.
 priv fn edit_until_quit(
-    path: Option<str>, mut screen: term.Screen,
+    opening: main_loop.Opening, piped: Option<workers.Content>, mut screen: term.Screen,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
-) needs {
+) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.ProcSys, std.os.Libc, std.os.ExitCleanup
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, iv.Plugins
 } {
-    let editor = iv.Editor.new()
+    let editor = if piped is .Some(content) { with_piped_text(content) } else { iv.Editor.new() }
     editor.asks_for_clipboard = true
     screen.measure(mut editor)
-    let session = main_loop.start(move editor, path, to_workers, from_workers)
+    let session = main_loop.start(move editor, opening, to_workers, from_workers)
     while screen.is_open() {
         session.catch_up(to_workers, from_workers)
         if session.is_over() { break }
@@ -55,6 +61,20 @@ priv fn edit_until_quit(
         session.handle(move screen.wait(session.editor))
     }
     session.end(to_workers)
+    session.editor.exit_code
+}
+
+/// Whether the text comes from the standard input: after `iv -`, or if somebody starts iv at the end of a pipe and names no file.
+priv fn takes_pipe(opening: main_loop.Opening) -> bool needs { std.os.Libc } {
+    opening.files == ["-"] || (opening.files.is_empty() && !term.is_terminal(0))
+}
+
+/// The text counts as not saved, because nobody may be able to get it a second time.
+priv fn with_piped_text(content: workers.Content) -> iv.Editor {
+    let editor = iv.Editor.new(content.text)
+    editor.buffers[0].format = content.format
+    if !content.text.is_empty() { editor.buffers[0].mark_as_new() }
+    editor
 }
 
 /// Gives the terminal back to the shell until somebody types `fg`. We send the signal that the terminal itself
