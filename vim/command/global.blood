@@ -29,6 +29,10 @@ priv fn global_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCo
         delete_found_lines(mut state, mut buffer, starts, register)
         return .Done
     }
+    if state.waiting_lines.is_empty() && substitute_for_all(state, line)? is .Some(read) {
+        replace_in_found_lines(mut state, mut buffer, starts, read)?
+        return .Done
+    }
     let visit = visit_lines(mut state, starts)
     visit_with(mut state, mut buffer, GlobalWork { line, visit, buffer: buffer.id, may_pause: state.may_pause })?
     .Done
@@ -155,4 +159,44 @@ priv fn delete_found_lines(mut state: State, mut buffer: edit.Buffer, starts: Ve
     apply(mut state, mut buffer, edit.Edit { changes })
     if has_last_line { touch_last_line(mut state, buffer.text) }
     move_to_first_character(mut state, buffer, line_after)
+}
+
+/// A `:s` that does the same to each line, whatever it did to the ones before. Nothing for every other command.
+priv fn substitute_for_all(state: State, line: str) -> Option<ReadSubstitute> fails { CommandProblem } {
+    let wanted = line.trim_start()
+    let name = name_at_start(wanted)
+    let command = line_command(name) ?? { return .None }
+    let text = wanted[name.len()..wanted.len()].trim_start().clone()
+    if command.does != .Substitute || !starts_with_delimiter(text) || end_of_substitute(text) < text.len() { return .None }
+    // A `~` is the replacement of the line before. And `\%` can ask where the cursor or a mark is, if it isn't a group: `\%(`.
+    if text.contains("~") || text.replace("%(", "").contains("%") { return .None }
+    let read = read_substitute(state, TypedCommand { name, lines: TypedLines { first: 1, last: 1 }, given: 0, force: false, text })?
+    let is_alone = read.count.is_empty() && !read.flags.asks && !read.flags.only_counts
+    if is_alone && !compile_with_case(state, read.search, read.flags.ignores_case)?.can_cross_lines() { .Some(read) } else { .None }
+}
+
+/// Replaces in all lines with one edit, for the same reason.
+priv fn replace_in_found_lines(mut state: State, mut buffer: edit.Buffer, starts: Vec<u64>, read: ReadSubstitute) fails { CommandProblem } {
+    let substitution = ready_to_replace(mut state, buffer, read)?
+    let text = buffer.text
+    let all = Replacements {}
+    // Where the changes of the last line begin that has some.
+    let first_of_line: u64 = 0
+    for start in starts {
+        let before = all.changes.len()
+        add_replacements(mut all, text, substitution, SubstituteWalk { from: start, end: text.line_end(text.line_at(start)) + 1 })
+        if all.changes.len() > before { first_of_line = before }
+    }
+    let last_start = starts[starts.len() - 1]
+    if all.changes.is_empty() {
+        place_cursor(mut state, last_start)
+        return
+    }
+    let change = edit.Edit { changes: move all.changes }
+    let moves = change.moves()
+    let last_end = change.changes[change.changes.len() - 1].end
+    let (start, end) = (moves.position(change.changes[first_of_line].start, .Before), moves.position(last_end, .After))
+    replace(mut state, mut buffer, move change, all.lines, moves.position(std.num.max(last_start, last_end), .After))
+    // The marks for the last change only know the last line, as if the lines went one after the other.
+    touch(mut state, start, end)
 }
