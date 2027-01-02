@@ -23,6 +23,8 @@ SECONDS_PER_TEST = 60
 # The installer for Windows is another one: install.ps1. tests/whole/install_on_windows.ps1 tests it. And a script can't stand for
 # Blood there, so only tests/build tries own plugins. `iv ctl` needs Unix sockets.
 NOT_ON_WINDOWS = ["install", "own_plugins", "ctl"]
+# The name of a file can't have a `:` there, and Ctrl-Z doesn't stop a program.
+TESTS_NOT_ON_WINDOWS = ["test_a_file_can_look_like_a_place", "test_goes_back_to_the_shell"]
 # iv uses more than one thread, and so does the test next to it.
 AT_THE_SAME_TIME = max(os.cpu_count() // 2, 1)
 
@@ -32,7 +34,9 @@ def all_tests():
     for file in sorted(HERE.glob("*.py")):
         if file != Path(__file__) and not (sys.platform == "win32" and file.stem in NOT_ON_WINDOWS):
             module = importlib.import_module(file.stem)
-            yield from ((file.stem, name) for name in vars(module) if name.startswith("test_"))
+            for name in vars(module):
+                if name.startswith("test_") and not (sys.platform == "win32" and name in TESTS_NOT_ON_WINDOWS):
+                    yield file.stem, name
 
 
 def run_in_own_process(program, test):

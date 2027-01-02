@@ -94,7 +94,7 @@ def test_finds_the_pages_of_a_plugin_in_the_help(iv, folder):
     (folder / "shout/README.md").write_text("# Shout\n\nMakes words loud. See [the options](docs/options.md).\n")
     options = folder / "shout/docs/options.md"
     options.write_text("# Options of shout\n\nHere you choose the megaphone.\n")
-    write_settings(folder, f'iv.pack.add("{folder}/shout")')
+    write_settings(folder, f'iv.pack.add("{folder.as_posix()}/shout")')
     session = Session(iv, [], folder)
     session.type(":help megaphone\r")
     session.wait_for("plugin shout")
