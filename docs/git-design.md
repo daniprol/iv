@@ -160,7 +160,7 @@ Nothing of this is in the files, and Git doesn't see it.
 - **Before anything else that can lose work,** such as throwing away a whole file, a reset, a rebase or deleting a branch, iv saves everything in a commit that no branch has: what is in
   the files, what is staged, where the branches stood, and how far a merge or a rebase was. `:gitundo` goes back to it. When files are thrown away, only those are saved, also new ones.
 - **No ref leads to these commits.** A list in `.git/iv/undo` has their names. With a ref, `git log --all` would show them, and `git push --mirror` would send them to everybody, and what people
-  throw away can be a password. Git keeps such commits for two weeks.
+  throw away can be a password. When Git tidies up, it may delete such commits once they are two weeks old, because nothing else points to them.
 - **Everything runs in one go,** as one script in the shell that comes with Git: save, do it, and write down what is different now. `plugins/git_tools/undoing.blood` has `change_all` for any command of Git.
 - **If something has changed since then,** such as a commit by an agent, `:gitundo` doesn't overwrite it. It says what is different and stops.
 - **A push can't be taken back,** and the question before a forced one says so.
