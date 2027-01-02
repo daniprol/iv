@@ -73,7 +73,7 @@ Everything that shows iv's logo takes it from [`art/`](../art/README.md), and no
 
 ### How several threads stay out of each other's way
 
-- **A feature is a folder.** `iv/git_signs/`, with its state in one struct and its commands in one list. It touches shared files in two
+- **A feature is a folder.** `plugins/git_tools/`, with its state in one struct and its commands in one list. It touches shared files in two
   lines: a field in `Editor`, and its list in `iv/commands.blood`.
 - **You change files that you own.** If you need something from others, send a small pull request to their folder, or ask.
 - **Small pull requests**, merged often, each with tests. Nobody keeps a branch for days.
@@ -194,7 +194,7 @@ that before each release, and a release is a merged pull request that changes on
 | I | **Colours and structure.** `syntax` for the first picture. Then the C library, 32 languages inside, folds, indentation, text objects | `parser/`, `workers/syntax/`, `iv/syntax/` | A, C, F | Editing 1 MB of TypeScript stays below 2 ms per key, and the first picture has colours |
 | J | **Language servers.** Starting and restarting, diagnostics, hover, definition, references, rename, code actions, completion, inlay hints | `lsp/`, `workers/servers/`, `iv/language/` | A, E, F | It works with `gopls`, `rust-analyzer`, TypeScript, Pyright and Blood's server, and a server that hangs is not noticed while typing |
 | K | **Picker.** Files, buffers, text, symbols, commands. Uses Blood's `fuzzy` and `walk` | `iv/picker/`, `workers/search/` | C, F | In a folder with 100,000 files the first results show within 50 ms, and typing never waits |
-| L | **Git signs,** as a Blood plugin. Signs, preview, stage and undo a hunk, blame | `plugins/git_signs/`, `workers/changes/` | A, C, F | It needs nothing that other plugins can't use |
+| L | **Git signs,** as a Blood plugin. Signs, preview, stage and undo a hunk, blame | `plugins/git_tools/`, `workers/changes/` | A, C, F | It needs nothing that other plugins can't use |
 | N | **Help.** Search with preview, pages with contents and links, cards on `K`, `:describe`, your values and keys, which-key popup, the tool that checks pages. Design: [help-design.md](help-design.md) | `docs/help/`, `iv/help/`, `tools/help/`, `tests/help/` | C, E, K | 200 searches, half of them in the words of Vim users, have the right page among the first three; every option, command and Lua function has an entry; every example runs; somebody new to iv changes three settings with nothing but the help |
 
 **Trying real language servers:** `tests/whole/language_servers.py` uses a small server of its own, which can also hang and crash. After a change in `lsp/` or
@@ -222,6 +222,8 @@ says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a
   A rename in several files is shown there before it is saved.
 - **Agents:** [`iv ctl`](iv-ctl.md) is done: `iv/control/`, `workers/connections/` and `app/ctl/`. So is `:gitreview`, which shows all
   changes that aren't staged [in such a buffer](agent-edits.md), for an agent's edits and your own. Next comes the Agent Client Protocol, if people miss it.
+- **Git,** all of what people open lazygit for: status, commits, branches, conflicts, side by side, worktrees, and notes for agents. The design and its pieces G1 to G8 are in
+  [git-design.md](git-design.md).
 - **`iv --headless`** is done: iv without a screen, which runs keys, commands and Lua on files. `app/headless.blood` is its main loop.
 - **Remote** over SSH is done for one person in a terminal: open, edit, save, search, programs and language servers on another computer. [remote.md](remote.md) says how it
   works, and what comes later: the window, the browser, and several clients on one text.

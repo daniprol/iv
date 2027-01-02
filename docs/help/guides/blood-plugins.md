@@ -73,9 +73,9 @@ Others can add your plugin with one line, if the folder is a repository of Git.
 
 | You want to | Use |
 |:--|:--|
-| Hear of something | The cases of `iv.Event`: a file was opened, edited, saved or closed, and more |
+| Hear of something | The cases of `iv.Event`: a file was opened, edited, saved, hidden or closed, and more |
 | Change a text before it's saved | `.Saving`. What you change when you hear of it is saved too |
-| Add a command | `editor.add_command(name, description)`. Running it is an event, `.Command` |
+| Add a command | `editor.add_command(name, description)`. Running it is an event, `.Command`. `add_command_for_lines` is for one that works on lines, as in `:3,5gitstage` |
 | Read an option from the settings | `editor.plugin_option("words", "noun")`. It can be a text, a whole number or a switch |
 | Suggest a key | `editor.keymaps.set_default(keymap)`. Keymaps of the user win |
 | Read a text | `editor.buffers[editor.current()].text` |
@@ -85,8 +85,9 @@ Others can add your plugin with one line, if the folder is a repository of Git.
 | Show a box | `editor.show_box(box)`, with colours in `highlights` |
 | Show signs next to lines | `editor.set_signs(buffer, name, signs)`. They move along with the text |
 | Compare with an older text | `editor.compare(buffer, name, old)`. `.Compared` tells the differences, after every edit |
-| Run a program, read a file | `editor.start_job(work)`. The result comes as `.JobEnded` |
+| Run a program, read a file | `editor.start_job(work)`. The result comes as `.JobEnded`. A program can get `variables` |
 | Let somebody choose from a list | `editor.open_own_picker(title, source)`. [Building your own picker](own-picker.md#the-same-in-blood) shows one |
+| Finish something before iv ends | `editor.hold_open(name)`, and `editor.let_go(name, has_worked)` when you are done |
 | Know when a file changes | `editor.watch(path)`. It comes as `.FileChanged` |
 
 `name` is the name of your plugin, so that plugins don't get in each other's way.
@@ -95,7 +96,7 @@ Nothing in this list waits. iv goes on, and tells you later what came out. That 
 
 ## Read a real one
 
-The [Git signs](git.md) are a plugin of this kind, in `plugins/git_signs`. They use nothing that your plugin can't use. Start with `plugin.blood`. Its tests show how to test a plugin without a screen and without the programs that it runs.
+The [Git signs](git.md) are a plugin of this kind, in `plugins/git_tools`. They use nothing that your plugin can't use. Start with `plugin.blood`. Its tests show how to test a plugin without a screen and without the programs that it runs.
 
 New to Blood? Start with [Learn Blood with iv](../inside/learn-blood.md).
 
