@@ -4,13 +4,12 @@ import hashlib
 import os
 import platform
 import shutil
-import sys
 import tarfile
 import time
 from pathlib import Path
 
 import ctl
-from other_computer import OtherComputer, server_command
+from other_computer import OtherComputer
 from session import Session
 
 
@@ -68,10 +67,10 @@ def test_works_on_a_project(iv, folder):
 
 def test_works_with_the_real_ssh(iv, folder):
     """Needs the server of OpenSSH. The other tests only need a shell."""
-    if not server_command():
-        print("This computer can't start sshd, so this wasn't tested.")
+    if not shutil.which("sshd", path="/usr/sbin:/usr/local/sbin") or not shutil.which("ssh"):
+        print("This computer has no sshd, so this wasn't tested.")
         return
-    if os.getuid() == 0 and sys.platform == "linux":
+    if os.getuid() == 0:
         # sshd wants it, and its package makes it only when the service starts.
         Path("/run/sshd").mkdir(exist_ok=True)
     computer = computer_with_project(folder, iv, is_real=True)
