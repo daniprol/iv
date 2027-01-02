@@ -1,7 +1,10 @@
 namespace workers
 
+/// The lines below are for `sh`. On Windows, the tests use the one of Git.
+priv const SH: str = if std.os.windows() { "sh" } else { "/bin/sh" }
+
 /// Answers of a worker that runs one terminal. `inputs` is what somebody types as soon as `mark` is on the screen.
-priv fn in_terminal(command: str, mark: str, move requests: Vec<iv.Request>, folders: Folders = Folders {}) -> Vec<iv.Reply>
+priv fn in_terminal(command: str, mark: str, move requests: Vec<iv.Request>, shell: str = SH) -> Vec<iv.Reply>
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys } {
     let to_workers = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(to_workers)
@@ -9,7 +12,7 @@ priv fn in_terminal(command: str, mark: str, move requests: Vec<iv.Request>, fol
     defer std.sync.Channel.release(from_workers)
     let all: Vec<iv.Reply> = []
     scope {
-        let working = fork { work(to_workers, from_workers, folders, { => }) }
+        let working = fork { work(to_workers, from_workers, Folders { shell: shell.clone() }, { => }) }
         let ground = iv.Ground { letters: 0xFFFFFF, background: 0x102030 }
         let _ = to_workers.try_send(.StartTerminal { buffer: 1, command: command.clone(), folder: "/", rows: 5, columns: 40, ground })
         let waits = !requests.is_empty()
@@ -79,7 +82,7 @@ test "closing a terminal ends its program" {
         let from_workers = std.sync.Channel.unbounded<iv.Reply>()
         defer std.sync.Channel.release(from_workers)
         scope {
-            let working = fork { work(to_workers, from_workers, Folders {}, { => }) }
+            let working = fork { work(to_workers, from_workers, Folders { shell: SH.clone() }, { => }) }
             for buffer in 1..4 {
                 let ground = iv.Ground { letters: 0, background: 0xFFFFFF }
                 let _ = to_workers.try_send(.StartTerminal { buffer, command: "echo here; sleep 100", folder: "/", rows: 5, columns: 40, ground })
@@ -98,7 +101,7 @@ test "closing a terminal ends its program" {
 
 test "a shell that doesn't exist has a reason" {
     provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
-        let replies = in_terminal("", "", [], Folders { shell: "/none/sh" })
+        let replies = in_terminal("", "", [], "/none/sh")
         assert end_of(replies) == .Some(iv.ProgramEnd.NotStarted { problem: "Can't run /none/sh: there is no such file or folder." })
     }
 }

@@ -39,7 +39,7 @@ def test_gets_plugins_and_uses_them_at_once(iv, folder):
     assert session.exit_code() == 0
 
     # Without the server, and with keys that come faster than the plugin.
-    shutil.rmtree(folder / "server")
+    (folder / "server").rename(folder / "another place")
     session = Session(iv, ["a.js"], folder)
     session.type("gccjgcc:wq\r")
     assert session.exit_code() == 0
