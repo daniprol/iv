@@ -92,6 +92,32 @@ def test_finds_a_pattern_in_text_that_is_not_saved(iv, folder):
     assert session.exit_code() == 0
 
 
+def test_finds_files_outside_of_the_project(iv, folder):
+    for name in ("shop/main.py", "shop/out.log", "notes/zoo.md", ".cache/zoo.bin"):
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text("")
+    (folder / "shop/.git").mkdir()
+    (folder / "shop/.gitignore").write_text("*.log\n")
+    session = Session(iv, [], folder / "shop", columns=100, variables={"HOME": str(folder), "USERPROFILE": str(folder)})
+    session.wait_for("NORMAL")
+    session.type("\x10zoo")
+    session.wait_for("Nothing matches.")
+    session.type("\x07")
+    session.wait_for("~/notes/zoo.md")
+    assert "Files everywhere in ~" in session.screen.text() and ".cache/zoo.bin" not in session.screen.text()
+    session.type("\x05")
+    session.wait_for("~/.cache/zoo.bin")
+    # Back in the project, with what Git ignores.
+    session.type("\x07\x15log")
+    session.wait_for("out.log")
+    session.type("\x15~/no\t")
+    session.wait_for("Files in ~/notes/")
+    session.type("\r")
+    session.wait_for("zoo.md  ")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
 def test_sends_everything_to_the_list(iv, folder):
     """More than the picker shows, and then a command changes all of it."""
     (folder / "many.txt").write_text("old word\n" * 700)

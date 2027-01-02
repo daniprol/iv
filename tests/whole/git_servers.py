@@ -262,14 +262,14 @@ def test_stops_a_push_that_hangs(iv, folder):
     project = make_server(folder)
     commit(project, "a.txt", "a\n", "Mine")
     hook = refuse_pushes(project / ".git", "pre-push", "never")
-    hook.write_bytes(b"#!/bin/sh\nsleep 30\n")
+    hook.write_bytes(b"#!/bin/sh\nsleep 60\n")
     session = open_status(iv, folder, project)
     wait_for_page(session, "1 to push")
     session.type("pp")
     wait_for_page(session, "harbor  main", "Pushing ...")
-    # Everything else goes on meanwhile.
+    # Everything else goes on meanwhile. If Git was slow, because the computer has much to do, iv looks again only after 15 seconds.
     write(project, "b.txt", "b\n")
-    session.wait_for("b.txt")
+    session.wait_for("b.txt", seconds=25)
     session.type("/b.txt\rs")
     session.wait_for("Staged b.txt.")
     session.type("p")

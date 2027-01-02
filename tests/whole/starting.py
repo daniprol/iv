@@ -68,9 +68,24 @@ def test_runs_commands_in_the_first_file(iv, folder):
     assert (folder / "a.txt").read_text() == "new\n"
 
 
-def test_shows_the_files_of_a_folder(iv, folder):
-    (folder / "src").mkdir()
-    (folder / "src/deep.txt").write_text("found it")
+def test_shows_the_tree_of_a_folder(iv, folder):
+    """And with an option, a list of all files."""
+    (folder / "src/lib").mkdir(parents=True)
+    (folder / "src/lib/deep.txt").write_text("found it")
+    session = start(iv, folder, "src")
+    session.wait_for("▶ lib")
+    session.wait_for("finds a file here")
+    session.type("\r")
+    session.wait_for("deep.txt")
+    session.type("j\r")
+    session.wait_for("found it")
+    session.type(":qa\r")
+    assert session.exit_code() == 0
+    session = start(iv, folder, "src")
+    session.wait_for("▶ lib")
+    quit(session)
+    (folder / "iv").mkdir()
+    (folder / "iv/init.lua").write_text("iv.opt.openfolder = 'files'\n")
     session = start(iv, folder, "src")
     session.wait_for("Files in src")
     session.wait_for("deep.txt")
