@@ -93,6 +93,8 @@ def test_two_clicks_open_a_file_in_the_picker(iv, folder):
     """And the wheel goes through the list."""
     for name in ["a.txt", "b.txt", "c.txt"]:
         (folder / name).write_text(f"this is {name}\n")
+    (folder / "iv").mkdir()
+    (folder / "iv/init.lua").write_text('iv.opt.bufferline = "multiple"\n')
     session = Session(iv, [], folder, rows=30, columns=120)
     session.wait_for("NORMAL")
     session.type("\x10.txt")
@@ -102,5 +104,24 @@ def test_two_clicks_open_a_file_in_the_picker(iv, folder):
     session.wait_for("this is b.txt")
     session.type(mouse(line.find("a.txt") + 1, row + 2) * 2)
     session.wait_for("NORMAL  c.txt")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
+def test_the_row_of_open_files(iv, folder):
+    """A click shows a file, and the middle button closes it. The row is there only as long as two files are open."""
+    middle = 1
+    for name in ["a.txt", "b.txt"]:
+        (folder / name).write_text(f"this is {name}\n")
+    (folder / "iv").mkdir()
+    (folder / "iv/init.lua").write_text('iv.opt.bufferline = "multiple"\n')
+    session = Session(iv, ["a.txt"], folder)
+    session.wait_for("this is a.txt")
+    session.type(":e b.txt\r")
+    session.wait_until(lambda screen: screen.lines()[0].startswith(" a.txt  b.txt") and "this is b.txt" in screen.lines()[1], "the row")
+    session.type(mouse(3, 1) + mouse(3, 1, is_down=False))
+    session.wait_for("this is a.txt")
+    session.type(mouse(10, 1, middle) + mouse(10, 1, middle, is_down=False))
+    session.wait_until(lambda screen: "this is a.txt" in screen.lines()[0], "the text in the first row again")
     session.type(":q\r")
     assert session.exit_code() == 0
