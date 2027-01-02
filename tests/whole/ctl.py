@@ -104,7 +104,7 @@ def test_a_person_decides_about_each_change(iv, folder):
         session.wait_for("Taken. 1 left.")
         session.type("n")
         assert asking.wait(timeout=10) == 0
-        assert asking.stdout.read() == "1 change taken, 1 refused. a.txt is saved.\n"
+        assert asking.stdout.read() == "1 change taken, 1 refused. a.txt is saved. Read it again.\n"
         assert (folder / "a.txt").read_text() == "ONE\ntwo\nthree\n"
         session.type(":qa\r")
         assert session.exit_code() == 0
@@ -169,10 +169,12 @@ def test_reports_what_language_servers_find(iv, folder):
         assert ctl(iv, folder, variables, "diagnostics", "main.go") == (0, expected, "")
         session.type(":e main.go\r")
         session.wait_for("bad")
+        (folder / "main.go").write_text("good\n")
+        assert ctl(iv, folder, variables, "diagnostics", "main.go") == (0, "", "No problems, says gopls.\n")
         (folder / "main.go").write_text("good\nso\n\nbad\n")
         code, output, _ = ctl(iv, folder, variables, "diagnostics", "--json", "main.go")
         found = json.loads(output)
-        assert code == 0 and found["not_ready"] == []
+        assert code == 0 and found["not_ready"] == [] and found["checked_by"] == ["gopls"]
         (problem,) = found["problems"]
         assert (problem["line"], problem["column"], problem["end_column"]) == (4, 1, 4)
         assert Path(problem["path"]).name == "main.go" and problem["severity"] == "error"
