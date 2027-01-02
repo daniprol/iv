@@ -40,7 +40,7 @@ the next step after a review is a commit anyway. So the review is as useful for 
 
 | Where | What |
 |:--|:--|
-| `plugins/git_signs/review.blood` | Asks Git which files have changes, and for their versions in the index: two programs for the whole project, and not some for each file |
+| `plugins/git_tools/review.blood` | Asks Git which files have changes, and for their versions in the index: two programs for the whole project, and not some for each file |
 | `iv/excerpts/reviewing.blood` | Compares these versions with the files, and decides which lines are in the joint text. It knows nothing of Git, so other kinds of "before" can use it, such as [a rename](many-files.md#a-rename-before-it-happens) |
 | `iv/excerpts/looks.blood` | Says which rows stand beside a line: names, old lines, files without a text |
 | `vim.ExtraRows` | Tells the ruler how many rows that are, so that scrolling counts them |
@@ -122,7 +122,7 @@ After step 1 we should use it for some weeks. If everybody is happy with agents 
 ## Limits
 
 - A deleted file, one with a conflict and one that isn't text have only a name. Nobody can stage or restore them there.
-- There is no command that takes something out of the index again, and no review of what is staged.
+- There is no review of what is staged. `:gitunstage` takes a whole file out of the index again, and not one change.
 - New files of other programs aren't noticed by themselves. Typing `:gitreview` again finds them.
 - At most 1,000 files, as in every joint text. A new file of 10,000 lines is there as a whole.
 - A screen reader doesn't say the old lines.

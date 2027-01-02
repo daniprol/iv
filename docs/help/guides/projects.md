@@ -11,7 +11,8 @@ Start `iv` without a file, press `Enter`, type a few letters of what you want, a
 | `:projects` | Only projects |
 | `:projects ~/garden` | The folder `garden`, which from then on is a project in the list |
 
-[The list](picker.md) has the same keys as the one for files. For a project, it shows the files that you had open there.
+[The list](picker.md) has the same keys as the one for files. For a project, it shows the files that you had open there, or its `README.md` if there are none yet.
+A click on a project or a file of the start screen opens it too.
 
 `Ctrl-S` or `Ctrl-V` on a project opens it [in a window of its own](window.md) on your desktop, and leaves everything here as it is.
 

@@ -80,7 +80,7 @@ def test_builds_an_iv_with_a_plugin_in_blood(iv, folder):
     code, output = computer.run(program, "build", answers=["y"])
     assert code == 0 and "Done." in output, output
     code, output = computer.run(program)
-    assert '"plugins/words", "plugins/git_signs"' in output and 'iv.BloodPlugin { name: "words", commit: "" }' in output, output
+    assert '"plugins/words", "plugins/git_tools"' in output and 'iv.BloodPlugin { name: "words", commit: "" }' in output, output
 
 
 def test_does_not_build_without_all_plugins(iv, folder):
