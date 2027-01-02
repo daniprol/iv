@@ -23,6 +23,24 @@ def test_finds_a_file(iv, folder):
     assert session.exit_code() == 0
 
 
+def test_goes_back_to_the_last_file(iv, folder):
+    """In the same iv, and in the next one."""
+    for name in ["a.txt", "b.txt", "c.txt"]:
+        (folder / name).write_text(f"this is {name}\n")
+    session = Session(iv, ["c.txt"], folder)
+    session.wait_for("this is c.txt")
+    session.type(":e b.txt\r\x10\r")
+    session.wait_for("this is c.txt")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+    session = Session(iv, ["a.txt"], folder)
+    session.wait_for("this is a.txt")
+    session.type("\x10\r")
+    session.wait_for("this is c.txt")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
 def test_finds_text(iv, folder):
     """Goes to the line, and typing goes on there."""
     project_in(folder)
@@ -54,3 +72,31 @@ def test_quits_in_the_middle_of_a_search(iv, folder):
     session.type(":pick text\rnot there")
     session.type("\x1b:q\r")
     assert session.exit_code(seconds=3) == 0
+
+
+def test_finds_a_pattern_in_text_that_is_not_saved(iv, folder):
+    """Only in some files, and `:pick last` goes on with the next line."""
+    (folder / "a.py").write_text("one = 1\n")
+    (folder / "b.md").write_text("two1\n")
+    session = Session(iv, ["a.py"], folder)
+    session.wait_for("one = 1")
+    session.type("otwo2\rtwo3\x1b:pick text\r/^two\\d -- *.py")
+    session.wait_for("2 in 2 files")
+    session.type("\r")
+    session.wait_for("2:1")
+    session.type(":pick last\r\x1b[B\r")
+    session.wait_for("3:1")
+    session.type(":q!\r")
+    assert session.exit_code() == 0
+
+
+def test_sends_everything_to_the_list(iv, folder):
+    """More than the picker shows, and then a command changes all of it."""
+    (folder / "many.txt").write_text("old word\n" * 700)
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type(":pick text\rold\x11")
+    session.wait_for("700")
+    session.type(":cdo s/old/new/\r:wa\r:qa\r")
+    assert session.exit_code() == 0
+    assert (folder / "many.txt").read_text() == "new word\n" * 700

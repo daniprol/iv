@@ -19,8 +19,12 @@ priv enum Waiting {
     Key { key: vim.Key }
     /// Folding, with the cursor at a position.
     Folding { wanted: Folding, position: u64 }
+    /// A program whose output goes into the text. It can take long, and `Ctrl-C` stops it.
+    Program { program: ProgramForText }
     /// The lines of a buffer that `=` has picked.
     Indenting { buffer: u64 }
+    /// The middle button of the mouse has gone down on a buffer.
+    Pasting { buffer: u64 }
 }
 
 /// Answers false if nobody could say anything about this text.
@@ -57,10 +61,15 @@ priv fn start_question(mut editor: Editor, move waiting: Waiting) -> Option<u64>
     send_edits(mut editor)
     let current = editor.current()
     if !follow_code(mut editor, current) { return .None }
+    .Some(keep_question(mut editor, waiting))
+}
+
+/// From now on, everything that is typed waits. Answers the number for the question.
+priv fn keep_question(mut editor: Editor, move waiting: Waiting) -> u64 {
     let number = editor.next_question
     editor.next_question += 1
     editor.question = .Some(KeyQuestion { number, waiting: move waiting })
-    .Some(number)
+    number
 }
 
 /// Keeps a key of a keymap or a script until the answer is here. Answers false if there is no question.
@@ -83,7 +92,7 @@ priv fn take_objects(mut editor: Editor, number: u64, revision: u64, move object
     let .Some(question) = end_question(mut editor, number) else { return }
     let .Key { key } = question.waiting else { return }
     editor.vim.code = vim.CodeObjects { revision, all: move objects }
-    press_in_vim_now(mut editor, key)
+    give_to_vim(mut editor, .Key { key: key.clone() })
     editor.vim.code = vim.CodeObjects {}
     go_on(mut editor, question.next_keys)
 }
@@ -112,12 +121,14 @@ priv fn take_indents(mut editor: Editor, number: u64, revision: u64, lines: Vec<
 priv fn go_on(mut editor: Editor, next_keys: Vec<vim.Key>) needs { Plugins } {
     for key in next_keys { press_in_vim(mut editor, key) }
     tell_plugins(mut editor)
-    // What somebody has typed comes after a macro that still plays.
-    if !editor.vim.is_playing() { handle_waiting(mut editor) }
 }
 
 /// Forgets the key that waits, and all that was typed after it.
 priv fn stop_question(mut editor: Editor) {
+    if editor.question is .Some(question) && question.waiting is .Program { program } {
+        editor.stop_job(program.job)
+        editor.message = "${program.command} was stopped."
+    }
     editor.question = .None
     editor.waiting = []
 }

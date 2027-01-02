@@ -1,0 +1,130 @@
+/// The clipboard of the system, for iv in a terminal. In a window of iv, the window has it.
+///
+/// `term` also asks the terminal to take what somebody has copied. That works over SSH, but some terminals ignore it, such as the one of
+/// macOS and that of GNOME, and tmux does too with its usual settings. So we also run the programs that exist for this.
+namespace workers
+
+/// How to put something in a clipboard, how to read it, and how to read what is only selected. Each is a program with its arguments.
+@derive(Eq, Show)
+priv struct ClipboardProgram { copy: Vec<str>, read: Vec<str>, read_selected: Vec<str> }
+
+@derive(Eq, Show)
+priv struct Clipboard {
+    /// iv runs in tmux, which has a clipboard of its own, and can pass it on to the terminal around it.
+    in_tmux: bool = false
+    /// For the clipboard of this computer. We take the first one that works.
+    programs: Vec<ClipboardProgram> = []
+    /// What to say if none of them works. Nothing if the terminal may have done it.
+    advice: Option<str> = .None
+}
+
+/// A program that takes longer has a problem that waiting doesn't solve.
+priv const CLIPBOARD_LIMIT: u64 = 2_000_000_000
+/// The most that we read from the clipboard.
+priv const MAX_CLIPBOARD: u64 = 100_000_000
+
+/// Finds out from variables where iv runs.
+priv fn find_clipboard() -> Clipboard needs { std.sys.Env } {
+    let clipboard = Clipboard { in_tmux: has_variable("TMUX") }
+    // Over SSH, the clipboard of this computer isn't that of the person.
+    if has_variable("SSH_CONNECTION") || has_variable("SSH_TTY") { return clipboard }
+    if std.os.macos() {
+        // Without this variable, they may damage letters such as `é`.
+        clipboard.programs.push(ClipboardProgram {
+            copy: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbcopy"], read: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbpaste"]
+            read_selected: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbpaste"]
+        })
+        return clipboard
+    }
+    let has_wayland = has_variable("WAYLAND_DISPLAY")
+    if has_wayland {
+        clipboard.programs.push(ClipboardProgram {
+            copy: ["wl-copy"], read: ["wl-paste", "--no-newline"], read_selected: ["wl-paste", "--no-newline", "--primary"]
+        })
+    }
+    if has_variable("DISPLAY") {
+        clipboard.programs.push(ClipboardProgram {
+            copy: ["xclip", "-selection", "clipboard"], read: ["xclip", "-selection", "clipboard", "-o"]
+            read_selected: ["xclip", "-selection", "primary", "-o"]
+        })
+        clipboard.programs.push(ClipboardProgram {
+            copy: ["xsel", "--clipboard", "--input"], read: ["xsel", "--clipboard", "--output"], read_selected: ["xsel", "--primary", "--output"]
+        })
+    }
+    // Terminals made from GNOME's have this variable. They don't take what we copy.
+    if has_variable("VTE_VERSION") {
+        let missing = if has_wayland { "wl-clipboard" } else { "xclip" }
+        clipboard.advice = .Some("Other programs can't paste that yet. This terminal needs the package $missing for it.")
+    }
+    clipboard
+}
+
+priv fn has_variable(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var_non_empty(name) is .Some(_) }
+
+/// One after the other, so that an older text never takes the place of a newer one.
+priv fn look_after_clipboard(
+    requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, clipboard: Clipboard, wake: () -> (),
+) needs { std.sys.Process } {
+    while next_request(requests) is .Some(request) {
+        if request is .Copy { text } && copy_text(text, clipboard) is .Some(problem) {
+            reply(.CopyFailed { problem }, from_workers, wake)
+        } else if request is .ReadClipboard { question, what } {
+            reply(.ClipboardRead { question, text: read_clipboard(clipboard, what) }, from_workers, wake)
+        }
+    }
+}
+
+/// Answers what to tell people if the text is in no clipboard.
+priv fn copy_text(text: str, clipboard: Clipboard) -> Option<str> needs { std.sys.Process } {
+    // `-w` also gives it to the terminal around tmux. Versions before 3.2 don't know that, and do nothing.
+    if clipboard.in_tmux { let _ = give_to_program(["tmux", "load-buffer", "-w", "-"], text) }
+    for program in clipboard.programs {
+        if give_to_program(program.copy, text) { return .None }
+    }
+    clipboard.advice.clone()
+}
+
+/// Runs a program with `text` as its input. Answers whether that went well.
+///
+/// On Linux, the clipboard only has a text as long as the program lives that gave it. So these programs leave a copy of
+/// themselves behind, which has to go on when iv ends, and which keeps its output open. That's why this is no ordinary job.
+priv fn give_to_program(words: Vec<str>, text: str) -> bool needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdout = .Null
+    options.stderr = .Null
+    options.detached = true
+    let child = std.sys.spawn_io(clipboard_command(words), options) catch { std.sys.IoError { .. } => return false }
+    let went_well = try {
+        child.write_all(std.bytes.of_str(text))?
+        child.close_stdin()
+        child.wait_within(CLIPBOARD_LIMIT)? is .Some(.Code { code: 0 })
+    } catch { std.sys.IoError { .. } => false }
+    if !went_well {
+        std.sys.IoChild.abort(move child)
+        return false
+    }
+    // `abort` would also end the copy that it has left behind.
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        // Only possible on Windows.
+        .Err(std.sys.IoDetachError { child, .. }) => std.sys.IoChild.abort(move child)
+    }
+    true
+}
+
+/// The text in the clipboard. Nothing if no program can say it. The clipboard may also have a picture, or be empty.
+priv fn read_clipboard(clipboard: Clipboard, what: iv.InClipboard) -> Option<str> needs { std.sys.Process } {
+    for program in clipboard.programs {
+        let words = match what { .Copied => program.read, .Selected => program.read_selected }
+        let output = std.sys.run_bytes(clipboard_command(words), MAX_CLIPBOARD) catch { std.sys.IoError { .. } => continue }
+        if output.status is .Code { code: 0 } { return .Some(std.text.from_utf8_lossy(output.stdout)) }
+    }
+    .None
+}
+
+priv fn clipboard_command(words: Vec<str>) -> std.sys.Command {
+    let command = std.sys.command(words[0])
+    command.args = words.slice(1, words.len())
+    command.timeout_ns = CLIPBOARD_LIMIT
+    command
+}

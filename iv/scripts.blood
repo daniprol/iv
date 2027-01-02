@@ -12,8 +12,8 @@ pub enum ScriptCall {
     /// Runs a script that somebody has open. `name` is for messages.
     Run { source: str, name: str }
     RunFile { path: str }
-    /// Forgets all scripts, and runs the settings again.
-    Reload
+    /// Forgets all scripts, and runs the settings again. `done` is what iv says after that, if nothing went wrong.
+    Reload { done: str }
     /// Allows the settings of the project in this folder, and runs them. `may_be_missing` if it is fine that there are none.
     Trust { may_be_missing: bool }
     /// iv works in another folder, which may have settings of its own.
@@ -27,7 +27,8 @@ pub enum ScriptCall {
 pub struct ScriptCommand {
     pub name: str
     pub description: str
-    pub function: u64
+    /// A function of the script, or the plugin that will have this command.
+    pub target: Target
     pub set_at: Option<ScriptLine> = .None
 }
 
@@ -41,26 +42,41 @@ pub struct ScriptFunction { pub name: str, pub arguments: str, pub description: 
 
 /// Something that has happened to a buffer, for `iv.on` in Lua. `name` is the one that scripts use.
 @derive(Eq, Show)
-pub struct ScriptEvent { pub name: str, pub buffer: u64 }
+pub struct ScriptEvent {
+    pub name: str
+    pub buffer: u64
+    pub path: Option<str> = .None
+    /// Only functions that `iv.on` got after this many others hear of it.
+    pub first_handler: u64 = 0
+}
+
+/// The event before a save. Saving waits for scripts that want it.
+pub const BEFORE_SAVE: str = "before_save"
 
 /// Scripts hear of fewer events than plugins do.
-priv fn event_for_scripts(event: Event) -> Option<ScriptEvent> {
+priv fn event_for_scripts(editor: Editor, event: Event) -> Option<ScriptEvent> {
     match event {
-        .Opened { buffer } => .Some(ScriptEvent { name: "open", buffer })
-        .Edited { buffer } => .Some(ScriptEvent { name: "edit", buffer })
-        .Saved { buffer } => .Some(ScriptEvent { name: "save", buffer })
+        .Opened { buffer } => .Some(ScriptEvent { name: "open", buffer, path: path_of(editor, buffer) })
+        .Edited { buffer } => .Some(ScriptEvent { name: "edit", buffer, path: path_of(editor, buffer) })
+        .Saving { buffer, path } => .Some(ScriptEvent { name: BEFORE_SAVE, buffer, path: .Some(path.clone()) })
+        .Saved { buffer } => .Some(ScriptEvent { name: "save", buffer, path: path_of(editor, buffer) })
         _ => .None
     }
+}
+
+priv fn path_of(editor: Editor, buffer: u64) -> Option<str> {
+    let .Some(index) = editor.index_of(buffer) else { return .None }
+    editor.buffers[index].path.clone()
 }
 
 priv fn script_commands() -> Vec<Command> {
     [
         Command {
-            name: "source", short: "so", run: source_command
+            name: "source", short: "so", completes: .Files, run: source_command
             description: "Runs the text of this window as a Lua script. With a name, runs that file."
         }
         Command {
-            name: "reload", short: "reload", run: { mut editor, _ => editor.script_calls.push(.Reload) }
+            name: "reload", short: "reload", run: { mut editor, _ => editor.script_calls.push(.Reload { done: "Your settings ran again." }) }
             description: "Runs your settings again. Everything that scripts have set before is forgotten."
         }
         Command {
@@ -107,16 +123,19 @@ pub fn Editor.forget_scripts(mut editor: Editor) {
     editor.option_lines.clear()
     editor.script_commands.clear()
     editor.script_calls.clear()
+    forget_pickers_of_scripts(mut editor)
     if !editor.language.own_servers.is_empty() {
         editor.language.own_servers.clear()
         editor.language.setup += 1
     }
-    editor.keymaps.all.retain { keymap => keymap.set_at is .None }
+    forget_plugins(mut editor.pack)
+    editor.keymaps.all.retain { keymap => keymap.set_at is .None && !(keymap.target is .Plugin { .. }) }
     editor.keymaps.changes += 1
     // A keymap of the settings may have taken the place of one of these.
     let first = first_keymaps()
     for keymap in move first.all { editor.keymaps.set_default(keymap) }
     editor.keymaps.pending.clear()
+    editor.keys_again.clear()
     editor.key_wanted = false
     editor.clicks.clear()
     if editor.picker.is_of_script { editor.close_picker() }

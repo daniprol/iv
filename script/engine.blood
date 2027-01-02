@@ -16,8 +16,8 @@ pub struct Engine {
     priv project_source: Option<str> = .None
     /// Jobs of scripts that were forgotten. Nobody wants their results any more.
     priv forgotten: Vec<u64> = []
-    /// Somebody has typed `:reload`, and wants to know when it's done.
-    priv reloading: bool = false
+    /// The settings are running again. This is what to say when they are done.
+    priv reloading: Option<str> = .None
 }
 
 @derive(Copy)
@@ -29,6 +29,8 @@ priv enum Role {
     Settings, Project
     /// Finds the items of a picker, or its preview. Out of date as soon as somebody types or selects something else.
     Items { list: u64 }, Preview
+    /// Changes this buffer before it's saved. So that waits too.
+    BeforeSave { buffer: u64 }
     Other
 }
 
@@ -67,8 +69,11 @@ pub fn ask_for_settings(folders: Folders, mut editor: iv.Editor) -> SettingsJobs
 
 /// Gets Lua ready. `run_calls` runs the settings when they are there.
 pub fn Engine.start(move folders: Folders, jobs: SettingsJobs, mut editor: iv.Editor) -> Engine {
-    let engine = Engine { machine: new_machine(folders), folders: move folders }
+    let engine = Engine { machine: new_machine(folders, editor.is_headless), folders: move folders }
     editor.script_functions = engine.machine.vm.world.described.clone()
+    editor.pack.loader = engine.machine.vm.world.loader
+    editor.pack.folder = engine.folders.plugins.clone() ?? ""
+    editor.pack.lock_file = "${engine.folders.settings}/plugins.lock"
     engine.files = [
         FileJob { job: jobs.yours, next: .RunSettings }
         FileJob { job: jobs.project, next: .LookAtProject }
@@ -76,12 +81,23 @@ pub fn Engine.start(move folders: Folders, jobs: SettingsJobs, mut editor: iv.Ed
     engine
 }
 
+/// The same, but without anybody's settings.
+pub fn Engine.start_clean(move folders: Folders, mut editor: iv.Editor) -> Engine {
+    let engine = Engine.start(folders, SettingsJobs { yours: 0, project: 0 }, mut editor)
+    engine.files = []
+    engine.settings_are_done = true
+    engine
+}
+
+/// Whether a script waits for somebody to press a key or to choose something.
+pub fn Engine.waits_for_somebody(engine: Engine) -> bool { engine.waiting.any { waiting => !(waiting.wait is .Job { .. }) } }
+
 priv fn settings_file(folders: Folders) -> str { "${folders.settings}/init.lua" }
 
 /// Whether settings are still waiting for something, those of the project included.
 pub fn Engine.is_starting(engine: Engine) -> bool {
     engine.files.any({ file => file.next is .RunSettings | .LookAtProject | .CheckTrust { .. } })
-        || engine.waiting.any({ waiting => waiting.role != .Other })
+        || engine.waiting.any({ waiting => waiting.role is .Settings | .Project | .Items { .. } | .Preview })
 }
 
 /// Runs a script from its source. What goes wrong is in `editor.message`.
@@ -102,10 +118,14 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
         let key = editor.key_for_script.take()
         let has_motion = is_motion_over(engine, editor)
         let is_quiet = calls.is_empty() && events.is_empty() && lines.is_empty() && jobs.is_empty() && pickers.is_empty()
-        if is_quiet && key is .None && !has_motion { return finish_reload(mut engine, mut editor) }
+        if is_quiet && key is .None && !has_motion { return finish_settling(mut engine, mut editor) }
         for call in calls { do_call(mut engine, mut editor, call) }
         for event in events {
-            for function in handlers_of(engine.machine, event) { call_function(mut engine, mut editor, function, .Event { event: event.clone() }) }
+            let role: Role = if event.name == iv.BEFORE_SAVE { .BeforeSave { buffer: event.buffer } } else { .Other }
+            for function in handlers_of(engine.machine, event) {
+                let progress = start_function(mut engine.machine, mut editor, function, .Event { event: event.clone() })
+                take_note(mut engine, mut editor, progress, role)
+            }
         }
         for written in lines { tell_lines(mut engine, mut editor, written) }
         for ended in jobs { finish_job(mut engine, mut editor, ended) }
@@ -122,6 +142,13 @@ pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
     tell(mut editor, "Scripts kept calling each other, so iv stopped them.")
 }
 
+/// The buffers that scripts want to change before they are saved, and that they still work on. For `Editor.save_prepared`.
+pub fn Engine.buffers_before_save(engine: Engine) -> Vec<u64> {
+    let buffers: Vec<u64> = []
+    for waiting in engine.waiting { if waiting.role is .BeforeSave { buffer } { buffers.push(buffer) } }
+    buffers
+}
+
 /// Cleans up, so that scripts don't have to stop for it later. Call this when there is nothing else to do.
 pub fn Engine.rest(mut engine: Engine) { engine.machine.vm.tidy() }
 
@@ -132,7 +159,10 @@ priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) 
         .RunFile { path } => {
             read_file(mut engine, mut editor, engine.folders.whole_path(path), .RunFile { name: engine.folders.short_path(path) })
         }
-        .Reload => reload(mut engine, mut editor)
+        .Reload { done } => {
+            start_again(mut engine, mut editor)
+            engine.reloading = .Some(done.clone())
+        }
         .Trust { may_be_missing } => read_file(mut engine, mut editor, PROJECT_FILE, .TrustProject { may_be_missing })
         .EnterFolder => enter_project(mut engine, mut editor)
         .OpenSettings => {
@@ -141,11 +171,6 @@ priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) 
             editor.open(settings_file(engine.folders))
         }
     }
-}
-
-priv fn reload(mut engine: Engine, mut editor: iv.Editor) {
-    start_again(mut engine, mut editor)
-    engine.reloading = true
 }
 
 /// iv works in another project now. Its settings run after yours, and nothing stays of those of the last project.
@@ -168,10 +193,17 @@ priv fn start_again(mut engine: Engine, mut editor: iv.Editor) {
     engine.forgotten = move forgotten
 }
 
+/// Nothing is due any more.
+priv fn finish_settling(mut engine: Engine, mut editor: iv.Editor) {
+    // Before that, more plugins may come.
+    if engine.is_starting() { return }
+    finish_reload(mut engine, mut editor)
+    editor.check_plugins()
+}
+
 priv fn finish_reload(mut engine: Engine, mut editor: iv.Editor) {
-    if !engine.reloading || engine.is_starting() { return }
-    engine.reloading = false
-    if editor.message.is_empty() { editor.message = "Your settings ran again." }
+    let .Some(done) = engine.reloading.take() else { return }
+    if editor.message.is_empty() { editor.message = move done }
 }
 
 priv fn call_function(mut engine: Engine, mut editor: iv.Editor, function: u64, given: Given) {
@@ -241,7 +273,7 @@ priv fn tell_picker(mut engine: Engine, mut editor: iv.Editor, used: iv.UsedPick
     let old = engine.waiting.filter { waiting => match waiting.role {
         .Items { .. } => !(role is .Preview)
         .Preview => !(role is .Items { .. })
-        .Settings | .Project | .Other => false
+        .Settings | .Project | .BeforeSave { .. } | .Other => false
     } }
     drop_scripts(mut engine, mut editor, old)
     if start_picker_function(mut engine.machine, mut editor, used) is .Some(progress) { take_note(mut engine, mut editor, progress, role) }
@@ -320,7 +352,7 @@ priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, resul
     match result {
         .Failed { problem } => tell(mut editor, problem)
         .Missing { problem } => if !may_be_missing(next) { tell(mut editor, problem) }
-        .Text { .. } | .Written | .Ran { .. } => {}
+        .Text { .. } | .FirstText { .. } | .Written | .Ran { .. } => {}
     }
     let is_there = result is .Text { .. }
     match next {
@@ -341,7 +373,7 @@ priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, resul
                 let progress = start_source(mut engine.machine, mut editor, source, PROJECT_FILE)
                 take_note(mut engine, mut editor, progress, .Project)
             } else {
-                tell(mut editor, "This folder has settings for iv in $PROJECT_FILE. Read them with :e $PROJECT_FILE, and allow them with :trust")
+                tell_news(mut editor, "This folder has settings for iv in $PROJECT_FILE. Read them with :e $PROJECT_FILE, and allow them with :trust")
             }
         }
         .TrustProject { .. } => if is_there { read_list(mut engine, mut editor, .AddTrust { source: text }) }
@@ -377,6 +409,14 @@ priv fn read_list(mut engine: Engine, mut editor: iv.Editor, move next: Next) {
 }
 
 /// Says what went wrong, and keeps a message that is there already.
-priv fn tell(mut editor: iv.Editor, message: str) {
-    editor.show_problem(if editor.message.is_empty() { message.clone() } else { "${editor.message} | $message" })
+priv fn tell(mut editor: iv.Editor, message: str) { editor.show_problem(after_message(editor, message)) }
+
+/// The same for something that isn't wrong.
+priv fn tell_news(mut editor: iv.Editor, message: str) {
+    let all = after_message(editor, message)
+    if editor.has_problem() { editor.show_problem(all) } else { editor.message = all }
+}
+
+priv fn after_message(editor: iv.Editor, message: str) -> str {
+    if editor.message.is_empty() { message.clone() } else { "${editor.message} | $message" }
 }

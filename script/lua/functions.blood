@@ -6,36 +6,6 @@ namespace script
 priv const PRELUDE: str = r#"
 iv.opt = setmetatable({}, { __newindex = iv.set_option, __index = iv.get_option })
 iv.set_option, iv.get_option = nil, nil
-
--- Reading the file of a module takes time, and the `require` that comes with Lua can't wait.
-local module_files = iv.module_files
-iv.module_files = nil
-local loading = {}
-
-function require(name)
-  if package.loaded[name] ~= nil then return package.loaded[name] end
-  if loading[name] then error("the modules '" .. name .. "' and '" .. loading[name] .. "' wait for each other", 2) end
-  local make, problem = package.preload[name], nil
-  local files = module_files(name)
-  for _, file in ipairs(files) do
-    if make then break end
-    local source = iv.fs.read(file)
-    if source then
-      make, problem = loadstring(source, "@" .. file)
-      if not make then error(problem, 0) end
-    end
-  end
-  if not make then error("there is no module '" .. name .. "'. iv looked for " .. table.concat(files, " and "), 2) end
-  for other in pairs(loading) do loading[other] = name end
-  loading[name] = name
-  local ok, module = pcall(make, name)
-  loading[name] = nil
-  if not ok then error(module, 0) end
-  if module == nil then module = package.loaded[name] end
-  if module == nil then module = true end
-  package.loaded[name] = module
-  return module
-end
 "#
 
 priv fn add_functions(mut vm: luna.Vm<World>) {
@@ -45,8 +15,9 @@ priv fn add_functions(mut vm: luna.Vm<World>) {
     add_picker_functions(mut vm)
     add_buffer_functions(mut vm)
     add_window_functions(mut vm)
+    add_plugin_functions(mut vm)
     // These are our own scripts and always the same, so a mistake in them is a mistake in iv.
-    for source in [PRELUDE, PICKERS] {
+    for source in [PRELUDE, MODULES, PICKERS] {
         let problem: Option<str> = try { vm.run(source, "iv")?; .None } catch { error => .Some(vm.explain(error)) }
         assert problem is .None
     }
@@ -86,12 +57,12 @@ priv fn add_general_functions(mut vm: luna.Vm<World>) {
 
     add(
         mut vm, "iv.on", "(event, run)"
-        "Runs a function each time that something happens: \"open\", \"edit\" or \"save\". It gets a table with the name of the event and its buffer."
+        "Runs a function each time that something happens: \"open\", \"edit\", \"before_save\" or \"save\". It gets a table with the name of the event, its buffer and the path of its file. iv saves when the functions for \"before_save\" are done."
     ) { mut vm => try {
         let events = texts(mut vm, 1)?
         let function = keep_function(mut vm, 2)?
         for event in move events {
-            if !is_event(event) { fail vm.fault("there is no event '$event'. Use open, edit or save") }
+            if !is_event(event) { fail vm.fault("there is no event '$event'. Use open, edit, before_save or save") }
             vm.world.handlers.push(Handler { event, function })
         }
     } }
@@ -154,7 +125,7 @@ priv fn add_general_functions(mut vm: luna.Vm<World>) {
     } }
 }
 
-priv fn is_event(name: str) -> bool { name == "open" || name == "edit" || name == "save" }
+priv fn is_event(name: str) -> bool { name == "open" || name == "edit" || name == "save" || name == iv.BEFORE_SAVE }
 
 @derive(luna.FromLua)
 priv struct Description { desc: Option<str> }
@@ -200,5 +171,5 @@ priv fn add_keymap_functions(mut vm: luna.Vm<World>) {
 /// Keys as a script writes them, with the real key in the place of `<leader>`.
 priv fn with_leader(mut vm: luna.Vm<World>, argument: u64) -> str fails { luna.Error } {
     let written: str = vm.arg(argument)?
-    written.replace("<leader>", vm.world.leader).replace("<Leader>", vm.world.leader)
+    with_this_leader(written, vm.world.leader)
 }

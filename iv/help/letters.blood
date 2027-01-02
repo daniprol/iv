@@ -132,6 +132,21 @@ priv fn letter_at(
     (cluster.end, guess)
 }
 
+/// The lines of a page that the next picture of window number `w` can show: around the top, and around the cursor, which is
+/// elsewhere after a jump. All of them would be too much to copy for each key, because the preview of a long text has thousands.
+pub fn Editor.set_lines_near(editor: Editor, w: u64, extra_rows: u64) -> Map<u64, vim.SetLine> {
+    let near = Map.new<u64, vim.SetLine>()
+    let Window { buffer, top_line, rows, selections, .. } = editor.windows[w]
+    let (.Some(page), .Some(index)) = (editor.page_in(buffer), editor.index_of(buffer)) else { return near }
+    let around = 2 * rows + extra_rows
+    for middle in [top_line, editor.buffers[index].text.line_at(selections.head())] {
+        for line in std.u64.saturating_sub(middle, around)..std.num.min(middle + around, page.set_lines.len()) {
+            near.insert(line, page.set_lines[line].clone())
+        }
+    }
+    near
+}
+
 // ---- What the window tells the editor ----
 
 /// The window has other letters than before, or has them for the first time.
@@ -147,14 +162,23 @@ pub fn Editor.unknown_letters(editor: Editor) -> Vec<UnknownLetters> {
     if !editor.letters.is_prose() { return unknown }
     for page in editor.help.pages {
         if !editor.windows.any({ window => window.buffer == page.buffer }) { continue }
-        add_unknown(mut unknown, editor.letters, page.page.lines(), page.page.set_lines)
+        add_unknown_of(mut unknown, editor.letters, page.page)
     }
+    if editor.preview.window is .Some(_) { add_unknown_of(mut unknown, editor.letters, editor.preview.page) }
     for box in editor.boxes { add_unknown(mut unknown, editor.letters, box.lines, box.set_lines) }
     if editor.picker.preview is .Some(preview) { add_unknown(mut unknown, editor.letters, preview.lines, preview.set_lines) }
     let all = Set.new<UnknownLetters>()
     for letters in move unknown { let _ = all.insert(letters) }
     all.items_view().to_vec()
 }
+
+priv fn add_unknown_of(mut unknown: Vec<UnknownLetters>, letters: Letters, page: Page) {
+    // A preview can have many lines, and mostly all of them are known.
+    if page.has_guesses() { add_unknown(mut unknown, letters, page.lines(), page.set_lines) }
+}
+
+/// Whether some letters still have to be measured before they stand in their exact places.
+pub fn Page.has_guesses(page: Page) -> bool { page.set_lines.any { set => set.has_guesses } }
 
 priv fn add_unknown(mut unknown: Vec<UnknownLetters>, letters: Letters, lines: Vec<str>, set_lines: Vec<vim.SetLine>) {
     for i in 0..std.num.min(lines.len(), set_lines.len()) {
@@ -167,10 +191,8 @@ priv fn add_unknown(mut unknown: Vec<UnknownLetters>, letters: Letters, lines: V
 pub fn Editor.learn_letters(mut editor: Editor, unknown: Vec<UnknownLetters>, widths: Vec<f64>) {
     for i in 0..unknown.len() { learn(mut editor.letters, unknown[i], widths[i]) }
     let letters = editor.letters.clone()
-    for open in mut editor.help.pages {
-        let lines = open.page.lines()
-        set_again(letters, lines, mut open.page.set_lines)
-    }
+    for open in mut editor.help.pages { set_page_again(letters, mut open.page) }
+    set_page_again(letters, mut editor.preview.page)
     for box in mut editor.boxes {
         let lines = box.lines.clone()
         set_again(letters, lines, mut box.set_lines)
@@ -180,6 +202,12 @@ pub fn Editor.learn_letters(mut editor: Editor, unknown: Vec<UnknownLetters>, wi
         set_again(letters, lines, mut preview.set_lines)
         editor.picker.preview = .Some(move preview)
     }
+}
+
+priv fn set_page_again(letters: Letters, mut page: Page) {
+    if !page.has_guesses() { return }
+    let lines = page.lines()
+    set_again(letters, lines, mut page.set_lines)
 }
 
 priv fn set_again(letters: Letters, lines: Vec<str>, mut set_lines: Vec<vim.SetLine>) {

@@ -1,0 +1,119 @@
+/// What somebody looks for in the text of files.
+///
+/// - `open file`: lines with both words, as in all lists of iv. `picker/matching.blood` explains these.
+/// - `/open\w+\(`: lines that a pattern matches. It is a regular expression as in ripgrep and most languages, not one of Vim.
+/// - `open -- *.py !tests/`: only in some files. This works with a pattern too.
+namespace workers
+
+priv struct TextQuery {
+    /// What lines need to have. Empty for a pattern.
+    words: str = ""
+    /// The longest word that is in each line that matches. Looking for it in a whole text is fast.
+    longest: Option<fuzzy.AnchorSlot> = .None
+    pattern: Option<regex.Matcher> = .None
+    filters: Vec<PathFilter> = []
+    /// Why the pattern can't work, such as a `(` without its end.
+    problem: str = ""
+}
+
+/// Which files to look in. Without a `*`, `text` is a part of their path.
+priv struct PathFilter { text: str, glob: Option<walk.Glob>, is_without: bool }
+
+/// Stands between what to look for and where.
+priv const FILTERS_AFTER: str = " -- "
+
+priv fn read_query(written: str) -> TextQuery {
+    let end = written.rfind(FILTERS_AFTER) ?? written.len()
+    let wanted = written[0..end].clone()
+    let query = TextQuery {}
+    if end < written.len() {
+        for word in written[end + FILTERS_AFTER.len()..written.len()].split_whitespace() { query.filters.push(read_filter(word)) }
+    }
+    if !wanted.trim().starts_with("/") {
+        query.longest = word_to_look_for(wanted).map { move word => fuzzy.AnchorSlot.new(word, fuzzy.fold_of(.Smart, word)) }
+        query.words = wanted
+        return query
+    }
+    let pattern = wanted.trim_start()[1..wanted.trim_start().len()].clone()
+    if pattern.is_empty() { return query }
+    try {
+        // `m`: `^` and `$` are the ends of a line.
+        query.pattern = .Some(regex.Matcher.compile(if has_capitals(pattern) { "(?m)$pattern" } else { "(?mi)$pattern" }, regex.CompileOptions {})?)
+    } catch { regex.Refused { why, .. } => query.problem = "This pattern doesn't work yet: $why." }
+    query
+}
+
+priv fn read_filter(word: str) -> PathFilter {
+    let is_without = word.starts_with("!")
+    let text = if is_without { word[1..word.len()].clone() } else { word.clone() }
+    let glob: Option<walk.Glob> = if text.contains("*") { .Some(walk.Glob.parse(text)) } else { .None }
+    PathFilter { text, glob, is_without }
+}
+
+/// Capital letters only matter if somebody types one. Those in signs such as `\S` and `\W` don't count.
+priv fn has_capitals(pattern: str) -> bool {
+    let i: u64 = 0
+    while i < pattern.len() {
+        if pattern.byte(i) == '\\' { i += 2; continue }
+        if std.text.is_ascii_upper(pattern.byte(i)) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Somebody hasn't typed enough yet.
+priv fn finds_nothing(query: TextQuery) -> bool { query.longest is .None && query.pattern is .None }
+
+/// Whether the filters let us look in a file. One without `!` is enough, and none with `!` may match.
+priv fn wants_file(query: TextQuery, path: str) -> bool {
+    let needs_one = false
+    let has_one = false
+    for filter in query.filters {
+        let matches = if filter.glob is .Some(glob) { glob.matches(path, .File) } else { path.contains(filter.text) }
+        if filter.is_without && matches { return false }
+        if !filter.is_without {
+            needs_one = true
+            has_one = has_one || matches
+        }
+    }
+    has_one || !needs_one
+}
+
+/// The first place from `start` on where a line may match. `matched_in` says whether it does.
+priv fn next_place(query: TextQuery, bytes: [u8], start: u64) -> Option<u64> {
+    if query.pattern is .Some(pattern) {
+        return pattern.find_bytes_at(bytes, start).map { move span => span.lo }
+    }
+    let .Some(word) = query.longest else { return .None }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    matcher.anchored_span(word, bytes[start..bytes.len()], .Exact).map { move span => start + span.start }
+}
+
+/// What the query finds in a line, or nothing if the line doesn't match.
+priv fn matched_in(query: TextQuery, line: str) -> Vec<iv.MatchedPart> {
+    if query.pattern is .None {
+        let matcher = fuzzy.Matcher.new(.Smart)
+        let matches = matcher.rank_lines(query.words, [line.clone()], 1, .Exact).len() > 0
+        return if matches { iv.matched_parts(query.words, line, .Words) } else { [] }
+    }
+    let .Some(pattern) = query.pattern else { return [] }
+    let parts: Vec<iv.MatchedPart> = []
+    let bytes = std.bytes.of_str(line)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let .Some(span) = pattern.find_bytes_at(bytes, at) else { break }
+        // A pattern such as `x*` also finds places without any letters.
+        if span.hi > span.lo { parts.push(iv.MatchedPart { start: span.lo, end: span.hi }) }
+        at = std.num.max(span.hi, span.lo + 1)
+    }
+    parts
+}
+
+/// The longest word that has to be in each line that matches. It is the one that the fewest lines have.
+priv fn word_to_look_for(query: str) -> Option<str> {
+    let longest = ""
+    for term in fuzzy.parse_terms(query, .Exact) {
+        if !term.negate && iv.anchor_of(term.kind) is .Some(_) && term.text.len() > longest.len() { longest = term.text.clone() }
+    }
+    if longest.is_empty() { .None } else { .Some(longest) }
+}

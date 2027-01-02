@@ -1,0 +1,82 @@
+namespace iv
+
+/// The line after some keys, and what the list shows with the chosen row in `<` and `>`.
+priv fn line_and_list(editor: Editor) -> (str, str) {
+    let box = editor.boxes.find { box => box.name == LINE_COMPLETION } ?? { return (editor.vim.command_line.text.clone(), "") }
+    let rows: Vec<str> = []
+    for i in 0..box.lines.len() { rows.push(if box.selected == .Some(i) { "<${box.lines[i].split("  ")[0]}>" } else { box.lines[i].split("  ")[0].clone() }) }
+    (editor.vim.command_line.text.clone(), std.text.join(rows, " "))
+}
+
+test "Tab completes commands and what they take" {
+    provide { Plugins.Last } {
+        for (keys, line, list) in [
+            (":vsp<Tab>", "vsplit", ""),
+            (":spl<Tab>", "split", "<split> vsplit"),
+            (":2,4d | spl<Tab><Tab>", "2,4d | vsplit", "split <vsplit>"),
+            (":spl<Tab><Tab><Tab>", "spl", "split vsplit"),
+            (":spl<Tab><S-Tab>", "spl", "split vsplit"),
+            (":spl<Tab><C-e>", "spl", ""),
+            (":spl<Tab><C-y>", "split", ""),
+            (":spl<Tab> a", "split a", ""),
+            (":g/one/retab<BS><Tab>", "g/one/retab", ""),
+            (":clipboard <Tab>", "clipboard copy", "<copy> cut"),
+            (":theme gruvbox-l<Tab>", "theme gruvbox-light", ""),
+            (":help :vspl<Tab>", "help :vsplit", ""),
+            (":filetype javas<Tab>", "filetype javascript", ""),
+            (":undo <Tab>", "undo ", ""),
+            (":nothing<Tab>", "nothing", ""),
+            (":s/a<Tab>", "s/a", ""),
+            (":splx<Left><Tab>", "splitx", "<split> vsplit"),
+        ] {
+            let editor = Editor.new("one")
+            editor.resize(80, 24)
+            type_keys(mut editor, keys)
+            assert (keys.clone(), line_and_list(editor)) == (keys.clone(), (line.clone(), list.clone()))
+        }
+    }
+}
+
+test "Tab completes the names of files" {
+    provide { Plugins.Last } {
+        let entries = [
+            FolderEntry { name: "old things", is_folder: true }, FolderEntry { name: "src", is_folder: true }, FolderEntry { name: ".git", is_folder: true }
+            FolderEntry { name: "so|re.txt" }
+        ]
+        for (keys, folder, line, list) in [
+            (":e <Tab>", "/p", "e old things/", "<old things/> src/ so|re.txt"),
+            (":e s<Tab>", "/p", "e src/", "<src/> so|re.txt old things/"),
+            (":e s<Tab><Tab>", "/p", "e so\\|re.txt", "src/ <so|re.txt> old things/"),
+            (":e /x/s<Tab>", "/x/", "e /x/src/", "<src/> so|re.txt old things/"),
+            (":e .g<Tab>", "/p", "e .git/", ""),
+            (":!ls ol<Tab>", "/p", "!ls old\\ things/", ""),
+            (":r !cat a; cat so<Tab>", "/p", "r !cat a; cat so\\|re.txt", ""),
+            (":e zzz<Tab>", "/p", "e zzz", ""),
+        ] {
+            let editor = Editor.new("one")
+            editor.resize(80, 24)
+            editor.folder = "/p"
+            let (before, after) = if keys.ends_with("<Tab><Tab>") { (keys[0..keys.len() - 5].clone(), "<Tab>") } else { (keys.clone(), "") }
+            type_keys(mut editor, before)
+            let asked = ""
+            for request in editor.requests { if request is .ReadFolder { buffer: 0, path } { asked = path.clone() } }
+            editor.receive(.FolderRead { buffer: 0, path: asked.clone(), entries: entries.to_vec() })
+            type_keys(mut editor, after)
+            let (shown, found) = line_and_list(editor)
+            assert "$keys: $shown, $found" == "$keys: $line, $list"
+            assert (keys.clone(), asked.clone()) == (keys.clone(), folder.clone())
+        }
+        // `/` goes into the chosen folder. An answer for a line that has changed since comes too late.
+        let editor = Editor.new("one")
+        editor.folder = "/p"
+        type_keys(mut editor, ":e s<Tab>")
+        editor.receive(.FolderRead { buffer: 0, path: "/p/", entries: entries.to_vec() })
+        editor.receive(.FolderRead { buffer: 0, path: "/p", entries: entries.to_vec() })
+        editor.requests.clear()
+        type_keys(mut editor, "/")
+        assert editor.vim.command_line.text == "e src/" && editor.requests.len() == 1
+        type_keys(mut editor, "x")
+        editor.receive(.FolderRead { buffer: 0, path: editor.full_path("src/"), entries: entries.to_vec() })
+        assert line_and_list(editor) == ("e src/x", "")
+    }
+}

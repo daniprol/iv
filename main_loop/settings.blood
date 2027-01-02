@@ -7,15 +7,15 @@ priv const SETTINGS_MS: u64 = 20
 
 /// The workers read the settings, and the file that is open, at the same time.
 priv fn run_settings(
-    mut engine: script.Engine, mut editor: iv.Editor,
+    mut engine: script.Engine, mut editor: iv.Editor, mut open_work: OpenWork,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
 ) needs { std.sys.Clock, iv.Plugins } {
     let timer = std.time.Timer.start()
     while engine.is_starting() {
-        workers.submit(mut editor.requests, to_workers)
+        submit(mut open_work, mut editor, to_workers)
         let left = std.u64.saturating_sub(SETTINGS_MS, timer.elapsed_ms())
         let .Some(reply) = workers.next_reply_within(from_workers, left) else { return }
-        editor.receive(reply)
+        receive(mut open_work, mut editor, reply)
         engine.run_calls(mut editor)
     }
 }
@@ -25,7 +25,14 @@ priv fn find_folders() -> script.Folders needs { std.sys.Fs, std.sys.Env } {
     script.Folders {
         settings: settings_folder(home), home
         state: std.sys.state_dir().map { move folder => "$folder/iv" }
+        plugins: plugins_folder(home)
     }
+}
+
+/// `~/.local/share/iv/plugins`. The installer has its own things next to it, and uses the same variable.
+priv fn plugins_folder(home: Option<str>) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(folder) { return .Some("$folder/iv/plugins") }
+    if home is .Some(folder) { .Some("$folder/.local/share/iv/plugins") } else { .None }
 }
 
 /// `~/.config/iv`, or the same in `$XDG_CONFIG_HOME`, where other programs have their settings too.

@@ -20,9 +20,9 @@ pub struct MarkdownPreview {
     priv shown: Option<(PageVersion, u64)> = .None
 }
 
-/// A text at some moment, with the longest line that there is room for.
+/// A text at some moment, with the longest line that there is room for, and the `revision` of the letters.
 @derive(Copy, Eq, Show)
-pub struct PageVersion { pub source: u64, pub revision: u64, pub columns: u64 }
+pub struct PageVersion { pub source: u64, pub revision: u64, pub columns: u64, pub letters: u64 = 0 }
 
 /// With less, both would be too narrow side by side, and the preview opens below the text.
 priv const COLUMNS_SIDE_BY_SIDE: u64 = 100
@@ -52,7 +52,7 @@ priv fn preview_command(mut editor: Editor, _arguments: Arguments) {
     let window = editor.next_window
     editor.next_window += 1
     let direction: Direction = if active.columns >= COLUMNS_SIDE_BY_SIDE { .Right } else { .Down }
-    editor.layout = editor.layout.split(active.id, window, direction, false).with_equal_shares()
+    share_equally(mut editor, editor.layout.split(active.id, window, direction, false))
     editor.windows.push(Window.new(window, buffer.id))
     editor.preview = MarkdownPreview { window: .Some(window), buffer: buffer.id, source }
     editor.buffers.push(move buffer)
@@ -75,7 +75,7 @@ pub fn Editor.close_preview(mut editor: Editor) {
             editor.open_empty()
             break
         }
-        editor.layout = layout.with_equal_shares()
+        share_equally(mut editor, layout)
         editor.windows.retain { open => open.id != window }
         editor.active = editor.window_index(next_active) ?? 0
     }
@@ -115,11 +115,12 @@ pub fn Editor.update_preview(mut editor: Editor) {
     let .Some(index) = editor.index_of(source) else { return }
     let buffer = editor.buffers[index]
     let room = std.u64.saturating_sub(editor.windows[window].columns, PAGE_MARGIN)
-    let wanted = PageVersion { source, revision: buffer.revision, columns: std.num.clamp(room, 20, PAGE_COLUMNS) }
+    let columns = std.num.clamp(room, 20, PAGE_COLUMNS)
+    let wanted = PageVersion { source, revision: buffer.revision, columns, letters: editor.letters.revision }
     editor.preview.source = source
     if editor.preview.made != .Some(wanted) && !editor.preview.is_waiting && !buffer.loading {
         editor.preview.is_waiting = true
-        editor.requests.push(.MakePage { version: wanted, text: buffer.text.clone() })
+        editor.requests.push(.MakePage { version: wanted, text: buffer.text.clone(), letters: editor.letters.clone() })
     }
     show_same_place(mut editor, text)
 }
@@ -139,6 +140,8 @@ priv fn take_page(mut editor: Editor, version: PageVersion, move page: Page) {
         window.selections = edit.Selections.one(text.text.boundary_before(std.num.min(window.selections.head(), text.text.len())))
     }
     editor.buffers[index] = move text
+    // The window may have measured more letters since the worker got them.
+    if version.letters == editor.letters.revision { set_page_again(editor.letters, mut page) }
     editor.preview.page = move page
     editor.preview.made = .Some(version)
 }
@@ -153,8 +156,8 @@ priv fn show_same_place(mut editor: Editor, window: u64) {
     let head = editor.windows[from].selections.head()
     if preview.shown == .Some((made, head)) { return }
     let (.Some(source), .Some(page)) = (editor.index_of(preview.source), editor.index_of(preview.buffer)) else { return }
-    let place = preview.page.place_of_source(head)
     let text = editor.buffers[page].text
+    let place = text.boundary_before(preview.page.place_of_source(head))
     let line = text.line_at(place)
     let Window { top_line: top, rows, .. } = editor.windows[to]
     let is_visible = line >= top + std.num.min(LINES_AROUND, top) && line + LINES_AROUND < top + rows

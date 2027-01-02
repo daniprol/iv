@@ -4,7 +4,12 @@
 namespace vim
 
 @derive(Copy, Eq, Show)
-pub enum LineKind { Command, Search, SearchBack }
+pub enum LineKind {
+    Command, Search, SearchBack
+    /// A name that somebody types where it will stand, and not at the bottom of the screen. Vim only knows the keys for it: whoever has
+    /// called `open_name` also takes the name, when Enter comes.
+    Name
+}
 
 /// What stands in front of the line.
 pub fn LineKind.prompt(kind: LineKind) -> str {
@@ -12,8 +17,11 @@ pub fn LineKind.prompt(kind: LineKind) -> str {
         .Command => ":"
         .Search => "/"
         .SearchBack => "?"
+        .Name => ""
     }
 }
+
+priv fn is_pattern(kind: LineKind) -> bool { kind is .Search | .SearchBack }
 
 pub struct CommandLine {
     pub kind: LineKind = LineKind.Command
@@ -27,14 +35,19 @@ pub struct CommandLine {
     /// Where we are in the history, and what was typed before we went there.
     priv place: Option<u64> = .None
     priv typed: str = ""
-    /// The mode and the cursors from before the line. While somebody types a pattern, the cursor shows where it leads.
+    /// The mode and the cursors from before the line. While somebody types, the cursor shows where a pattern leads.
     priv mode_before: Mode = Mode.Normal
-    priv cursors_before: Option<edit.Selections> = .None
+    priv before: Option<CursorsBefore> = .None
+    /// What the command does that somebody types.
+    priv preview: Option<CommandPreview> = .None
     /// The command that waits for the pattern: the `d` in `d/end`.
     priv waiting: Option<WaitingCommand> = .None
     /// Where the search starts, if `Ctrl-G` has gone on to another match.
     priv search_from: Option<u64> = .None
 }
+
+/// Cursors, and the text that they are in. In another one, or if that has changed, they could be anywhere.
+priv struct CursorsBefore { cursors: edit.Selections, buffer: u64, revision: u64 }
 
 /// Only its keys, and not the `Command`: that has functions in it, and then Blood couldn't move the state of Vim around.
 priv struct WaitingCommand { keys: Vec<Key>, was_visual: bool }
@@ -48,6 +61,19 @@ pub fn State.open_command_line(mut state: State, start: str) {
     state.mode = .CommandLine
 }
 
+/// Opens the line for a name, with `start` in it already, and the cursor at a byte of it.
+pub fn State.open_name(mut state: State, start: str, cursor: u64) {
+    state.command_line = CommandLine { kind: .Name, text: start.clone(), cursor, mode_before: state.mode }
+    state.mode = .CommandLine
+}
+
+/// Answers the name as it is now, and goes back to the text.
+pub fn State.take_name(mut state: State) -> str {
+    let line = std.mem.replace(mut state.command_line, CommandLine {})
+    state.mode = line.mode_before
+    line.text.clone()
+}
+
 /// A count becomes a range of lines.
 priv fn start_command_line(mut state: State, command: Command, start: str) -> Outcome {
     let range = match command.count {
@@ -59,14 +85,26 @@ priv fn start_command_line(mut state: State, command: Command, start: str) -> Ou
 }
 
 /// Opens the line for a pattern. The command goes on when that is complete.
-priv fn start_pattern(mut state: State, command: Command, move typed: Vec<Key>, was_visual: bool) -> Outcome {
+priv fn start_pattern(mut state: State, buffer: edit.Buffer, command: Command, move typed: Vec<Key>, was_visual: bool) -> Outcome {
     let kind: LineKind = if command.word.keys == "?" { .SearchBack } else { .Search }
     state.command_line = CommandLine {
-        kind, mode_before: state.mode, cursors_before: .Some(state.cursors.clone())
+        kind, mode_before: state.mode
         waiting: .Some(WaitingCommand { keys: move typed, was_visual })
     }
     state.mode = .CommandLine
+    go_back_to_cursors(mut state, buffer)
     .Done
+}
+
+/// Puts the cursors where they were when the line was opened, and remembers that place the first time.
+priv fn go_back_to_cursors(mut state: State, buffer: edit.Buffer) {
+    if state.command_line.before is .Some(before) && before.buffer == buffer.id && before.revision == buffer.revision {
+        state.cursors = before.cursors.clone()
+    } else {
+        state.command_line.before = .Some(CursorsBefore { cursors: state.cursors.clone(), buffer: buffer.id, revision: buffer.revision })
+    }
+    // There may be fewer of them now.
+    state.current = state.cursors.main
 }
 
 priv fn press_in_command_line(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
@@ -76,34 +114,44 @@ priv fn press_in_command_line(mut state: State, key: Key, mut buffer: edit.Buffe
     let outcome = match written(keys) {
         "<CR>" => return finish_line(mut state, mut buffer)
         "<Esc>" | "<C-c>" => {
-            leave_line(mut state)
+            leave_line(mut state, buffer)
             return .Done
         }
         // Deleting more than there is leaves the line too.
         "<BS>" if state.command_line.text.is_empty() => {
-            leave_line(mut state)
+            leave_line(mut state, buffer)
             return .Done
+        }
+        // A command such as `d/` would have to wait for the window.
+        "<C-f>" if state.command_line.kind != .Name => if is_for_command(state.command_line) { .Failed } else {
+            let line = close_line(mut state, buffer)
+            return .ShowHistory { kind: line.kind, line: line.text, cursor: line.cursor }
         }
         "<C-g>" => show_next_match(mut state, buffer, true)
         "<C-t>" => show_next_match(mut state, buffer, false)
-        "<C-l>" if state.command_line.kind != .Command => add_from_match(mut state, buffer)
+        "<C-l>" if is_pattern(state.command_line.kind) => add_from_match(mut state, buffer)
         _ => change_line(mut state, buffer, keys)
     }
     if outcome == .Done { show_first_match(mut state, buffer) }
     outcome
 }
 
+/// `d/` and the like, and not a search alone.
+priv fn is_for_command(line: CommandLine) -> bool {
+    if line.waiting is .Some(waiting) { waiting.was_visual || waiting.keys.len() > 1 } else { false }
+}
+
 /// Somebody doesn't want it any more. It stays in the history, in case they change their mind.
-priv fn leave_line(mut state: State) {
-    let line = close_line(mut state)
+priv fn leave_line(mut state: State, buffer: edit.Buffer) {
+    let line = close_line(mut state, buffer)
     state.history.add(line.kind, line.text)
 }
 
 /// Goes back to the mode and the cursors from before the line.
-priv fn close_line(mut state: State) -> CommandLine {
+priv fn close_line(mut state: State, buffer: edit.Buffer) -> CommandLine {
+    if state.command_line.before is .Some(_) { go_back_to_cursors(mut state, buffer) }
     let line = std.mem.replace(mut state.command_line, CommandLine {})
     state.mode = line.mode_before
-    if line.cursors_before is .Some(cursors) { state.cursors = cursors.clone() }
     state.search.typed = .None
     state.search.found = .None
     line
@@ -111,11 +159,13 @@ priv fn close_line(mut state: State) -> CommandLine {
 
 /// Enter
 priv fn finish_line(mut state: State, mut buffer: edit.Buffer) -> Outcome {
-    let line = close_line(mut state)
-    state.history.add(line.kind, line.text)
+    let line = close_line(mut state, buffer)
+    // Only what people type themselves is worth finding again, and not what `:norm` types.
+    if state.lines_at_work == 0 { state.history.add(line.kind, line.text) }
+    if line.kind == .Name { return .Done }
     let .Some(waiting) = line.waiting else {
-        if !line.text.is_empty() { state.last_command = .Some(line.text.clone()) }
-        return .Run { command: line.text.clone() }
+        if !line.text.is_empty() && state.lines_at_work == 0 { state.last_command = .Some(line.text.clone()) }
+        return run_commands(mut state, mut buffer, line.text)
     }
     let typed = waiting.keys.clone()
     // It was complete before the line has opened.

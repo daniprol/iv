@@ -1,0 +1,98 @@
+namespace iv
+
+/// How often a file was given to the workers, and the last text.
+priv fn written(editor: Editor) -> (u64, str) {
+    let count: u64 = 0
+    let last = ""
+    for request in editor.requests { if request is .WriteFile { text, .. } { count += 1; last = text.to_str() } }
+    (count, last)
+}
+
+/// An editor with the changed text `xabc`, whose file is about to be saved with `line`. Scripts are next.
+priv fn about_to_save(line: str) -> Editor needs { Plugins } {
+    let editor = editor_with_file()
+    editor.insert("x")
+    editor.run(line)
+    editor.save_prepared([])
+    assert written(editor).0 == 0
+    editor.announce()
+    assert editor.has_told_saves()
+    editor
+}
+
+test "what scripts change before a save is saved with it, in one go" {
+    provide { Plugins.Last } {
+        let editor = about_to_save("w")
+        assert editor.script_events.contains(ScriptEvent { name: BEFORE_SAVE, buffer: 2, path: .Some("a.txt") })
+        let _ = editor.change(2, edit.Edit.insert(0, "y"))
+        editor.save_prepared([])
+        assert written(editor) == (1, "yxabc\n")
+        editor.receive(saved(editor.buffers[0].revision))
+        assert !editor.buffers[0].is_changed()
+    }
+}
+
+test ":wq waits for a script that waits, and saves what somebody has typed meanwhile" {
+    provide { Plugins.Last } {
+        let editor = about_to_save("wq")
+        editor.save_prepared([2])
+        assert written(editor).0 == 0 && editor.quitting == .WhenSaved
+        editor.insert("y")
+        editor.run("w")
+        editor.announce()
+        editor.save_prepared([2])
+        assert written(editor).0 == 0
+        editor.save_prepared([])
+        assert written(editor) == (1, "xyabc\n")
+        editor.receive(saved(editor.buffers[0].revision))
+        assert editor.quitting == .Now
+    }
+}
+
+test "a script that never ends holds up a save only for a while" {
+    provide { Plugins.Last } {
+        let editor = about_to_save("w")
+        editor.save_prepared([2])
+        let assert .Pause { pause, .. } = editor.requests.pop()?
+        editor.receive(.PauseEnded { pause: pause + 1 })
+        editor.save_prepared([2])
+        assert written(editor).0 == 0
+        editor.receive(.PauseEnded { pause })
+        editor.save_prepared([2])
+        assert written(editor) == (1, "xabc\n")
+        editor.receive(saved(1))
+        assert editor.message == "Saved a.txt. Changing it before that took too long, so it is saved as you see it."
+    }
+}
+
+test "what somebody saves is safe when iv ends, or its window closes, while a script still works" {
+    provide { Plugins.Last } {
+        let editor = about_to_save("w")
+        editor.save_prepared([2])
+        editor.run("q!")
+        editor.end()
+        assert written(editor) == (1, "xabc\n")
+
+        let editor = about_to_save("w")
+        editor.run("split")
+        editor.run("e b.txt")
+        editor.receive(.FileMissing { buffer: 3 })
+        editor.go_to_window(1)
+        editor.save_prepared([2])
+        editor.run("q!")
+        assert written(editor) == (1, "xabc\n")
+    }
+}
+
+test "a save waits for the language server that formats the text" {
+    provide { Plugins.Last } {
+        let editor = about_to_save("w")
+        let question = ask_about(mut editor, 2, 0, .Format)
+        editor.save_prepared([])
+        assert written(editor).0 == 0
+        let change = FileChange { path: "a.txt", buffer: .Some(2), revision: editor.buffers[0].revision, edit: edit.Edit.insert(4, ";") }
+        editor.receive(.ServerAnswered { question, revision: editor.buffers[0].revision, answer: .Edits { files: [change] } })
+        editor.save_prepared([])
+        assert written(editor) == (1, "xabc;\n")
+    }
+}

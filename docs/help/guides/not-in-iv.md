@@ -8,12 +8,9 @@ What people from Vim and Neovim look for, and what to use instead. The plan for 
 | Name | What to do until then |
 |---|---|
 | Tab pages | Use [windows](windows.md), or [find an open file](picker.md) with `:pick buffers`. |
-| Terminal in iv | Press `Ctrl-Z` to go to your shell, and type `fg` to come back. |
-| Replacing with :s | Search with `/`, change the match with `cgn`, and press `.` for each one after it. See [Searching](search.md). |
 | Sessions | `:pick recent` goes back to a [project or a file](projects.md) that you had open. |
 | Spell checking | Nothing yet. |
-| Plugins of Neovim | They need the functions of `vim`, which iv doesn't have. See how to [write one for iv](lua-plugin.md). |
-| File tree | `:pick files` finds files, also in one folder. |
+| Plugins of Neovim | They need the functions of `vim`, which iv doesn't have. See how to [add one for iv](plugins.md), and how to [write one](lua-plugin.md). |
 
 ## Never
 
@@ -37,7 +34,7 @@ Delete these from your settings. All [options that iv has](../reference/options/
 | list, listchars | Not yet. iv can't show blanks and tabs as signs. |
 | colorcolumn | Not yet. |
 | updatetime | Signs and problems come as soon as they are known. |
-| timeout, timeoutlen, ttimeoutlen | iv waits for the next key as long as you like, and shows which ones there are. |
+| timeout, ttimeoutlen | iv waits for the next key as long as you like, and shows which ones there are. Only if a shorter keymap is there too, `timeoutlen` says how long. |
 | showmode, showcmd, laststatus, ruler, cmdheight | The status line always shows the mode and the place. |
 | foldmethod, foldexpr, foldlevel, foldlevelstart, foldenable, foldcolumn | iv finds [the folds](folds.md) in the code, and all are open at the start. |
 | completeopt, pumheight | The list of [names to complete](completion.md) works the same for everybody. |

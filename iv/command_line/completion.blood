@@ -1,0 +1,148 @@
+/// `Tab` in the `:` line: a list of what could stand there, and keys to choose from it.
+namespace iv
+
+/// The list for the word at the cursor of the `:` line.
+pub struct LineCompletion {
+    /// The line after the last thing that the list did. If it is another one now, the list is over.
+    priv line: str = ""
+    priv word: Option<WordToComplete> = .None
+    /// What fits. Empty while a worker still looks for files.
+    priv words: Vec<LineWord> = []
+    priv chosen: Option<u64> = .None
+    /// The first one that is visible.
+    priv top: u64 = 0
+}
+
+priv const LINE_COMPLETION: str = "line completion"
+priv const LINE_COMPLETION_ROWS: u64 = 10
+
+priv fn LineCompletion.is_open(list: LineCompletion) -> bool { !list.words.is_empty() }
+
+/// Answers whether the key was for the list.
+priv fn press_in_line_completion(mut editor: Editor, key: vim.Key) -> bool {
+    let line = editor.vim.command_line
+    if editor.vim.mode != .CommandLine || line.kind != .Command || !line.pending.is_empty() || editor.vim.is_playing() { return false }
+    close_old_line_completion(mut editor)
+    let is_open = editor.line_completion.is_open()
+    match key.written() {
+        "<Tab>" if !is_open => complete_line(mut editor)
+        "<Tab>" | "<C-n>" | "<Down>" if is_open => choose_in_line(mut editor, true)
+        "<S-Tab>" | "<C-p>" | "<Up>" if is_open => choose_in_line(mut editor, false)
+        "<C-y>" if is_open => close_line_completion(mut editor)
+        "<C-e>" if is_open => {
+            put_in_line(mut editor, .None)
+            close_line_completion(mut editor)
+        }
+        // The name of a folder has one already, so this goes into it.
+        "/" if is_open && is_folder_chosen(editor) => complete_line(mut editor)
+        _ => {
+            close_line_completion(mut editor)
+            return false
+        }
+    }
+    true
+}
+
+/// Opens the list. If only one thing fits, takes it at once.
+priv fn complete_line(mut editor: Editor) {
+    close_line_completion(mut editor)
+    let word = word_to_complete(editor) ?? { return }
+    let typed = word.typed.clone()
+    let needs_files = word.kind == .ShellWord || word.kind == .Argument { completes: .Files }
+    editor.line_completion = LineCompletion { line: editor.vim.command_line.text.clone(), word: .Some(word.clone()) }
+    if needs_files {
+        // No buffer has the number 0, so the answer is for this list.
+        editor.requests.push(.ReadFolder { buffer: 0, path: editor.full_path(folder_part(typed)) })
+    } else {
+        offer_in_line(mut editor, words_that_fit(editor, word))
+    }
+}
+
+/// A worker has read the folder.
+priv fn take_line_files(mut editor: Editor, path: str, entries: Vec<FolderEntry>) {
+    close_old_line_completion(mut editor)
+    let word = editor.line_completion.word.clone() ?? { return }
+    if editor.line_completion.is_open() || editor.full_path(folder_part(word.typed)) != path { return }
+    offer_in_line(mut editor, file_words(word.typed, entries))
+}
+
+priv fn offer_in_line(mut editor: Editor, move words: Vec<LineWord>) {
+    let count = words.len()
+    editor.line_completion.words = move words
+    if count == 0 { return close_line_completion(mut editor) }
+    put_in_line(mut editor, .Some(0))
+    if count == 1 { close_line_completion(mut editor) } else { show_line_completion(mut editor) }
+}
+
+/// After the last one comes what somebody has typed, and then the first one again.
+priv fn choose_in_line(mut editor: Editor, is_next: bool) {
+    let count = editor.line_completion.words.len()
+    let now = editor.line_completion.chosen ?? count
+    let next = (now + if is_next { 1 } else { count }) % (count + 1)
+    put_in_line(mut editor, if next == count { .None } else { .Some(next) })
+    show_line_completion(mut editor)
+}
+
+/// Puts a word of the list in the line, or with nothing what was typed before.
+priv fn put_in_line(mut editor: Editor, row: Option<u64>) {
+    let word = editor.line_completion.word.clone() ?? { return }
+    let text = if row is .Some(chosen) { editor.line_completion.words[chosen].text.clone() } else { word.typed.clone() }
+    let old = editor.vim.command_line.text.clone()
+    let before = "${old[0..word.start]}${written_in_line(text, word.kind)}"
+    let line = "$before${old[editor.vim.command_line.cursor..old.len()]}"
+    editor.vim.command_line.cursor = before.len()
+    editor.vim.command_line.text = line.clone()
+    editor.line_completion.line = line
+    editor.line_completion.chosen = row
+}
+
+priv fn is_folder_chosen(editor: Editor) -> bool {
+    if editor.line_completion.chosen is .Some(row) { editor.line_completion.words[row].text.ends_with("/") } else { false }
+}
+
+priv fn show_line_completion(mut editor: Editor) {
+    let list = editor.line_completion
+    let word = list.word ?? { return }
+    if list.chosen is .Some(row) { list.top = std.num.clamp(list.top, std.u64.saturating_sub(row + 1, LINE_COMPLETION_ROWS), row) }
+    let end = std.num.min(list.top + LINE_COMPLETION_ROWS, list.words.len())
+    // The folder is in the line already.
+    let hidden = if word.kind == .Command { 0 } else { folder_part(word.typed).len() }
+    let widest: u64 = 0
+    for row in list.top..end { widest = std.num.max(widest, vim.cells(list.words[row].text[hidden..list.words[row].text.len()].clone()).to_u64()) }
+    let box = FloatingBox {
+        name: LINE_COMPLETION, lines: [], is_list: true, anchor: .CommandLine { column: 1 + vim.cells(editor.vim.command_line.text[0..word.start].clone()).to_u64() }
+        rows: LINE_COMPLETION_ROWS + 2, columns: 100
+        selected: list.chosen.map { move row => row - list.top }
+        part_of: .Some(ListPart { first: list.top, total: list.words.len() })
+    }
+    for row in list.top..end {
+        let LineWord { text, about } = list.words[row]
+        let name = text[hidden..text.len()].clone()
+        let gap = widest - vim.cells(name).to_u64() + 2
+        let shown = if about.is_empty() { name.clone() } else { "$name${" ".repeat(gap)}${short_about(about)}" }
+        for part in typed_parts(word.typed[hidden..word.typed.len()].clone(), name) {
+            box.highlights.push(Highlight { line: row - list.top, start: part.start, end: part.end, tone: .Matched })
+        }
+        box.highlights.push(Highlight { line: row - list.top, start: name.len(), end: shown.len(), tone: .Comment })
+        box.lines.push(shown)
+    }
+    editor.line_completion.top = list.top
+    editor.show_box(box)
+}
+
+priv fn close_line_completion(mut editor: Editor) {
+    editor.line_completion = LineCompletion {}
+    editor.close_box(LINE_COMPLETION)
+}
+
+/// A script or the mouse can change the line too, or leave it.
+priv fn close_old_line_completion(mut editor: Editor) {
+    if editor.line_completion.word is .None { return }
+    if editor.vim.mode != .CommandLine || editor.vim.command_line.text != editor.line_completion.line { close_line_completion(mut editor) }
+}
+
+/// The first sentence is enough on its own.
+priv fn short_about(about: str) -> str {
+    let end = about.find(". ") ?? std.u64.saturating_sub(about.len(), if about.ends_with(".") { 1 } else { 0 })
+    about[0..end].clone()
+}

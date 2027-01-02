@@ -1,0 +1,179 @@
+namespace workers
+
+/// Answers of a worker that runs one terminal. `inputs` is what somebody types as soon as `mark` is on the screen.
+priv fn in_terminal(command: str, mark: str, move requests: Vec<iv.Request>, folders: Folders = Folders {}) -> Vec<iv.Reply>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys } {
+    let to_workers = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(to_workers)
+    let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(from_workers)
+    let all: Vec<iv.Reply> = []
+    scope {
+        let working = fork { work(to_workers, from_workers, folders, { => }) }
+        let ground = iv.Ground { letters: 0xFFFFFF, background: 0x102030 }
+        let _ = to_workers.try_send(.StartTerminal { buffer: 1, command: command.clone(), folder: "/", rows: 5, columns: 40, ground })
+        let waits = !requests.is_empty()
+        while next_reply_within(from_workers, 10_000) is .Some(answer) {
+            let is_end = answer is .TerminalEnded { .. }
+            if waits && answer is .TerminalChanged { output, .. } && output.screen.any({ line => line.text.contains(mark) }) {
+                waits = false
+                submit(mut requests, to_workers)
+            }
+            all.push(move answer)
+            if is_end { break }
+        }
+        std.sync.Channel.close(to_workers)
+        std.tasks.Task.join_ok(move working)
+    }
+    all
+}
+
+/// All lines that a program has shown in the end, also those that have left the screen.
+priv fn shown_lines(replies: Vec<iv.Reply>) -> Vec<str> {
+    let lines: Vec<str> = []
+    let screen: Vec<str> = []
+    for answer in replies {
+        let .TerminalChanged { output, .. } = answer else { continue }
+        if output.scrolled.len() == output.history { lines.clear() }
+        for line in output.scrolled { lines.push(line.text.clone()) }
+        screen = output.screen.map { line => line.text.clone() }
+    }
+    while !screen.is_empty() && screen[screen.len() - 1].is_empty() { screen.truncate(screen.len() - 1) }
+    lines.append_move(move screen)
+    lines
+}
+
+priv fn end_of(replies: Vec<iv.Reply>) -> Option<iv.ProgramEnd> {
+    for answer in replies { if answer is .TerminalEnded { end, .. } { return .Some(end.clone()) } }
+    .None
+}
+
+test "a program writes more lines than the screen has, and ends" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
+        let replies = in_terminal("for i in 1 2 3 4 5 6 7 8; do echo line $$i; done; exit 3", "", [])
+        assert shown_lines(replies) == ["line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8"]
+        assert end_of(replies) == .Some(iv.ProgramEnd.WithCode { code: 3 })
+    }
+}
+
+test "a program gets keys, pasted text and its new size" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
+        let replies = in_terminal("echo ready; read a; stty size; read b; echo got $$a and $$b", "ready", [
+            .ResizeTerminal { buffer: 1, rows: 9, columns: 50 }
+            .TypeInTerminal { buffer: 1, input: .Key { key: vim.Key.new("x") } }
+            .TypeInTerminal { buffer: 1, input: .Key { key: vim.Key.new("Enter") } }
+            .TypeInTerminal { buffer: 1, input: .Paste { text: "some text" } }
+            .TypeInTerminal { buffer: 1, input: .Key { key: vim.Key.new("Enter") } }
+        ])
+        let lines = shown_lines(replies)
+        assert lines.contains("9 50")
+        assert lines[lines.len() - 1] == "got x and some text"
+    }
+}
+
+test "closing a terminal ends its program" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
+        let timer = std.time.Timer.start()
+        let to_workers = std.sync.Channel.unbounded<iv.Request>()
+        defer std.sync.Channel.release(to_workers)
+        let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+        defer std.sync.Channel.release(from_workers)
+        scope {
+            let working = fork { work(to_workers, from_workers, Folders {}, { => }) }
+            for buffer in 1..4 {
+                let ground = iv.Ground { letters: 0, background: 0xFFFFFF }
+                let _ = to_workers.try_send(.StartTerminal { buffer, command: "echo here; sleep 100", folder: "/", rows: 5, columns: 40, ground })
+            }
+            let count: u64 = 0
+            while count < 3 && next_reply_within(from_workers, 10_000) is .Some(_) { count += 1 }
+            assert count == 3
+            let _ = to_workers.try_send(.Closed { buffer: 2 })
+            // The others end with iv.
+            std.sync.Channel.close(to_workers)
+            std.tasks.Task.join_ok(move working)
+        }
+        assert timer.elapsed_ms() < 20_000
+    }
+}
+
+test "a shell that doesn't exist has a reason" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
+        let replies = in_terminal("", "", [], Folders { shell: "/none/sh" })
+        assert end_of(replies) == .Some(iv.ProgramEnd.NotStarted { problem: "Can't run /none/sh: there is no such file or folder." })
+    }
+}
+
+/// The first row of a terminal after a program has written this.
+priv fn first_line(written: str) -> iv.TerminalLine {
+    let screen = new_screen(3, 20, iv.Ground { letters: 0, background: 0xFFFFFF })
+    screen.feed_str(written)
+    let reader = ScreenReader {}
+    reader.read(mut screen).screen[0].clone()
+}
+
+test "colours and styles become parts of a line" {
+    let line = first_line("ab\x1b[1;31mred\x1b[0m \x1b[38;5;208mo\x1b[38;2;1;2;3mx")
+    assert line.text == "abred ox"
+    assert line.parts == [
+        iv.LookPart { start: 2, end: 5, look: iv.Look { letters: .Named { number: 1 }, is_bold: true } }
+        iv.LookPart { start: 6, end: 7, look: iv.Look { letters: .Exact { rgb: 0xFF8700 } } }
+        iv.LookPart { start: 7, end: 8, look: iv.Look { letters: .Exact { rgb: 0x010203 } } }
+    ]
+}
+
+test "empty cells with a background are spaces" {
+    // Goes to column 4, makes the background blue, and clears the rest of the line.
+    let line = first_line("a\x1b[1;4H\x1b[44m\x1b[K")
+    assert line.text == "a${" ".repeat(19)}"
+    assert line.parts == [iv.LookPart { start: 3, end: 20, look: iv.Look { background: .Named { number: 4 } } }]
+}
+
+test "lines above the screen are sent once, and again after a new size" {
+    let screen = new_screen(2, 10, iv.Ground { letters: 0, background: 0xFFFFFF })
+    let reader = ScreenReader {}
+    screen.feed_str("1\r\n2\r\n3\r\n4")
+    let first = reader.read(mut screen)
+    assert first.scrolled.map({ line => line.text.clone() }) == ["1", "2"] && first.history == 2
+    screen.feed_str("\r\n5")
+    let second = reader.read(mut screen)
+    assert second.scrolled.map({ line => line.text.clone() }) == ["3"] && second.history == 3
+    assert reader.read(mut screen).scrolled.is_empty()
+    reader.start_again()
+    assert reader.read(mut screen).scrolled.len() == 3
+}
+
+test "a program on the second screen leaves the lines above the first one alone" {
+    let screen = new_screen(2, 10, iv.Ground { letters: 0, background: 0xFFFFFF })
+    let reader = ScreenReader {}
+    screen.feed_str("1\r\n2\r\n3")
+    let _ = reader.read(mut screen)
+    screen.feed_str("\x1b[?1049h\x1b[HFULL")
+    let full = reader.read(mut screen)
+    assert full.screen[0].text == "FULL" && full.scrolled.is_empty() && full.history == 1
+    screen.feed_str("\x1b[?1049l")
+    let after = reader.read(mut screen)
+    assert after.screen[0].text == "2" && after.scrolled.is_empty() && after.history == 1
+}
+
+test "a title goes with the program that has chosen it" {
+    let screen = new_screen(2, 10, iv.Ground { letters: 0, background: 0xFFFFFF })
+    let reader = ScreenReader {}
+    let titles: Vec<str> = []
+    for written in ["\x1b]0;shell\x07", "\x1b[?1049h\x1b]0;vim\x07", "\x1b[?1049l", "\x1b]0;src\x07"] {
+        screen.feed_str(written)
+        titles.push(reader.read(mut screen).title.clone())
+    }
+    assert titles == ["shell", "vim", "shell", "src"]
+}
+
+test "keys have the codes that programs expect" {
+    let screen = new_screen(3, 20, iv.Ground { letters: 0, background: 0xFFFFFF })
+    for (written, codes) in [
+        ("a", "a"), ("Ä", "Ä"), ("<Space>", " "), ("<CR>", "\r"), ("<Esc>", "\x1b"), ("<BS>", "\x7f"), ("<Tab>", "\t"), ("<S-Tab>", "\x1b[Z")
+        ("<C-c>", "\x03"), ("<C-\\>", "\x1c"), ("<M-b>", "\x1bb"), ("<Up>", "\x1b[A"), ("<C-Right>", "\x1b[1;5C"), ("<F1>", "\x1bOP"), ("<F12>", "\x1b[24~")
+        ("<PageDown>", "\x1b[6~"), ("<Del>", "\x1b[3~"), ("<Home>", "\x1b[H")
+    ] {
+        let sent = bytes_of_key(vim.keys(written)[0], screen)
+        assert "$written: ${std.bytes.Bytes.into_str_lossy(move sent)}" == "$written: $codes"
+    }
+}

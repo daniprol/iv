@@ -11,6 +11,7 @@ mkdir -p "$XDG_CONFIG_HOME/iv" "$pictures"
 trap 'rm -rf "$folder"' EXIT
 
 write() { osascript -e "tell application \"System Events\" to keystroke \"$1\"" -e "delay 0.5"; }
+escape() { osascript -e 'tell application "System Events" to key code 53' -e "delay 0.3"; }
 press_return() { osascript -e 'tell application "System Events" to key code 36' -e "delay 0.7"; }
 
 for theme in blood blood-light; do
@@ -26,6 +27,7 @@ for theme in blood blood-light; do
     press_return
     write "3jve"
     screencapture -x "$pictures/page-$theme.png"
+    escape
     write ":help sav"
     press_return
     screencapture -x "$pictures/search-$theme.png"

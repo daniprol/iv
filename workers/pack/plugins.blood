@@ -1,0 +1,224 @@
+/// Makes sure that the plugins from Git are there, each with the commit that the lock file says.
+///
+/// At most starts there is nothing to do. We find that out from two small files of each plugin, without starting Git.
+namespace workers
+
+/// How many plugins we get at the same time.
+priv const AT_THE_SAME_TIME: u64 = 8
+
+/// Another iv may be getting the same plugins. We look this often whether it is done.
+priv const LOCK_PAUSE_MS: i64 = 200
+
+/// Answers the requests that are about plugins.
+priv fn look_after_plugins(
+    request: iv.Request, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>,
+    from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    if request is .CheckPlugins { wanted, updates, folder, lock_file } {
+        check_plugins(wanted, updates, folder, lock_file, stopped, programs, from_workers, wake)
+    } else if request is .FindPluginUpdates { wanted, folder } {
+        reply(find_updates(wanted, folder, stopped, folders_of_programs(NO_JOB, stopped, programs)), from_workers, wake)
+    } else if request is .FindUnusedPlugins { used, folder } {
+        reply(.UnusedPluginsFound { names: unused_plugins(used, folder) }, from_workers, wake)
+    } else if request is .DeletePlugins { names, folder, lock_file } {
+        reply(delete_plugins(names, folder, lock_file, stopped, folders_of_programs(NO_JOB, stopped, programs)), from_workers, wake)
+    }
+}
+
+/// What `PluginsChecked` says.
+@derive(Eq, Show)
+priv struct CheckResult { changed: Vec<str> = [], failed: Vec<iv.FailedPlugin> = [], problem: Option<str> = .None }
+
+priv fn CheckResult.add_failed(mut result: CheckResult, name: str, move problem: str) {
+    result.failed.push(iv.FailedPlugin { name: name.clone(), problem })
+}
+
+/// Answers `PluginsChecked`, and before that `PluginsMissing` if there is something to do.
+priv fn check_plugins(
+    wanted: Vec<iv.WantedPlugin>, updates: Vec<iv.PluginUpdate>, folder: str, lock_file: str, stopped: std.sync.Mutex<Stopped>,
+    programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let result = CheckResult {}
+    for plugin in wanted {
+        if plugin.source is .None && !exists(plugin.folder) { result.add_failed(plugin.name, "There is no folder ${plugin.folder} for a plugin.") }
+    }
+    try {
+        let locked = read_locked(lock_file)?
+        let missing = wanted.filter { plugin => plugin.source is .Some(_) && !is_right(plugin, wanted_commit(plugin, updates, locked)) }
+        if !missing.is_empty() {
+            reply(.PluginsMissing { names: missing.map { plugin => plugin.name.clone() } }, from_workers, wake)
+            get_plugins(missing, updates, folder, lock_file, stopped, folders_of_programs(NO_JOB, stopped, programs), mut result)?
+        }
+    } catch {
+        PluginProblem { text } => result.problem = .Some(text)
+        std.sys.IoError { path, kind, .. } => result.problem = .Some("Can't get plugins: $path: ${reason(kind)}.")
+    }
+    let CheckResult { changed, failed, problem } = move result
+    reply(.PluginsChecked { changed, failed, in_blood: plugins_in_blood(wanted), problem }, from_workers, wake)
+}
+
+/// A plugin in Blood has a `package.blood`, as every package of Blood.
+priv fn plugins_in_blood(wanted: Vec<iv.WantedPlugin>) -> Vec<iv.BloodPlugin> needs { std.sys.Fs } {
+    let found: Vec<iv.BloodPlugin> = []
+    for plugin in wanted {
+        if !exists("${plugin.folder}/package.blood") { continue }
+        let commit = if plugin.source is .Some(_) { commit_in(plugin.folder) ?? "" } else { "" }
+        found.push(iv.BloodPlugin { name: plugin.name.clone(), commit })
+    }
+    found
+}
+
+/// Which commit a plugin should have. Nothing stands for the newest one.
+priv fn wanted_commit(plugin: iv.WantedPlugin, updates: Vec<iv.PluginUpdate>, locked: Vec<iv.LockedPlugin>) -> Option<str> {
+    if updates.find({ update => update.name == plugin.name }) is .Some(update) { return .Some(update.commit.clone()) }
+    iv.locked_commit(locked, plugin)
+}
+
+/// Whether a plugin is there, with this commit.
+priv fn is_right(plugin: iv.WantedPlugin, commit: Option<str>) -> bool needs { std.sys.Fs } {
+    commit is .Some(_) && commit_in(plugin.folder) == commit
+}
+
+/// The commit whose files are in a folder. We never use a branch there, so Git has the commit itself in this file.
+priv fn commit_in(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("$folder/.git/HEAD") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    .Some(text.trim())
+}
+
+/// A missing lock file is the same as an empty one. If we can't read it, we don't touch any plugin: we would get other versions, and then
+/// write over it.
+priv fn read_locked(lock_file: str) -> Vec<iv.LockedPlugin> needs { std.sys.Fs } fails { PluginProblem } {
+    match read_text(lock_file) {
+        .Text { text } => iv.read_lock_file(text)
+        .Missing { .. } => []
+        .Failed { problem } => fail PluginProblem { text: problem.clone() }
+        // Only for other kinds of jobs.
+        .FirstText { .. } | .Written | .Ran { .. } => []
+    }
+}
+
+/// Gets these plugins, and writes down their commits.
+priv fn get_plugins(
+    missing: Vec<iv.WantedPlugin>, updates: Vec<iv.PluginUpdate>, folder: str, lock_file: str, stopped: std.sync.Mutex<Stopped>,
+    programs: ProgramFolders, mut result: CheckResult,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { PluginProblem, std.sys.IoError } {
+    let before = missing.map { plugin => commit_in(plugin.folder) }
+    std.sys.Fs.make_dir_all(folder)?
+    let .Some(lock) = move wait_for_lock("$folder/.lock", stopped)? else { return }
+    defer std.sys.Fs.Lock.release(move lock)
+    // Another iv may have written it while we waited.
+    let locked = read_locked(lock_file)?
+    let results = std.tasks.for_n_bounded(missing.len(), AT_THE_SAME_TIME) { i =>
+        get_plugin(missing[i], wanted_commit(missing[i], updates, locked), stopped, programs)
+    }
+    for i in 0..missing.len() {
+        match results[i] {
+            .Ready { commit } => {
+                if before[i] != .Some(commit.clone()) { result.changed.push(missing[i].name.clone()) }
+                lock_plugin(mut locked, missing[i], commit)
+            }
+            .Failed { problem } => result.add_failed(missing[i].name, "Can't get the plugin ${missing[i].name}: $problem")
+        }
+    }
+    if write_text(lock_file, iv.write_lock_file(locked)) is .Failed { problem } { fail PluginProblem { text: problem.clone() } }
+}
+
+/// Waits until no other iv gets plugins. Nothing means that our iv ends.
+priv fn wait_for_lock(place: str, stopped: std.sync.Mutex<Stopped>) -> Option<std.sys.Fs.Lock>
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    while !stopped.with({ stopped => stopped.everything }) {
+        let lock = std.sys.Fs.lock_path_within(place, std.time.millis(LOCK_PAUSE_MS)) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            other => fail other
+        }
+        return .Some(move lock)
+    }
+    .None
+}
+
+priv fn lock_plugin(mut locked: Vec<iv.LockedPlugin>, plugin: iv.WantedPlugin, commit: str) {
+    locked.retain { old => old.name != plugin.name }
+    locked.push(iv.LockedPlugin {
+        name: plugin.name.clone(), commit: commit.clone(), version: plugin.version.clone(), source: plugin.source.clone() ?? ""
+    })
+}
+
+// ---- One plugin ----
+
+priv enum GetResult { Ready { commit: str }, Failed { problem: str } }
+
+priv fn get_plugin(
+    plugin: iv.WantedPlugin, commit: Option<str>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
+) -> GetResult needs { std.sys.Fs, std.sys.Process } {
+    if is_right(plugin, commit) { return .Ready { commit: commit_in(plugin.folder) ?? "" } }
+    try {
+        let folder = plugin.folder
+        if exists(folder) && is_from(folder, plugin.source.clone() ?? "", stopped, programs)? {
+            take_version(folder, plugin.version, commit, stopped, programs)?
+        } else {
+            // It gets its place when it is complete, so that a half one never counts.
+            let new = "${std.path.parent(folder) ?? ""}/.new-${plugin.name}"
+            download(new, plugin, commit, stopped, programs)?
+            std.sys.Fs.rename(new, folder)?
+        }
+        .Ready { commit: commit_in(folder) ?? "" }
+    } catch {
+        PluginProblem { text } => .Failed { problem: text }
+        std.sys.IoError { path, kind, .. } => .Failed { problem: "$path: ${reason(kind)}." }
+    }
+}
+
+/// Whether the folder of a plugin comes from this source. If not, it makes room. It never deletes what somebody has changed.
+priv fn is_from(folder: str, source: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { PluginProblem, std.sys.IoError } {
+    if !exists("$folder/.git") { fail PluginProblem { text: "there is something else in $folder." } }
+    if has_changes(folder, stopped, programs)? {
+        fail PluginProblem { text: "you have changed its files in $folder. Copy them somewhere else, and delete that folder." }
+    }
+    let address = run_git(folder, ["remote", "get-url", "origin"], stopped, programs)?.trim()
+    if address == source { return true }
+    std.sys.Fs.remove_tree(folder)?
+    false
+}
+
+/// Whether somebody has changed files of a plugin, or even made a commit there. Git keeps a list of where each commit that was ever
+/// in the folder came from, and only those made there say `commit`.
+priv fn has_changes(folder: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> bool
+    needs { std.sys.Fs, std.sys.Process } fails { PluginProblem } {
+    if !run_git(folder, ["status", "--porcelain"], stopped, programs)?.is_empty() { return true }
+    let commits = run_git(folder, ["log", "--walk-reflogs", "--grep-reflog=^commit", "--max-count=1", "--format=%h"], stopped, programs)?
+    !commits.trim().is_empty()
+}
+
+priv fn download(
+    folder: str, plugin: iv.WantedPlugin, commit: Option<str>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
+) needs { std.sys.Fs, std.sys.Process } fails { PluginProblem, std.sys.IoError } {
+    // What is left from an iv that ended too early.
+    if exists(folder) { std.sys.Fs.remove_tree(folder)? }
+    std.sys.Fs.make_dir_all(folder)?
+    let _ = run_git(folder, ["init", "--quiet"], stopped, programs)?
+    let _ = run_git(folder, ["remote", "add", "--", "origin", plugin.source.clone() ?? ""], stopped, programs)?
+    take_version(folder, plugin.version, commit, stopped, programs)?
+}
+
+/// Puts the files of a commit into the folder, or of the newest one of `version` if there is no commit.
+priv fn take_version(
+    folder: str, version: Option<str>, commit: Option<str>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
+) needs { std.sys.Fs, std.sys.Process } fails { PluginProblem } {
+    let target = commit.clone() ?? fetch(folder, version.clone() ?? "HEAD", stopped, programs)?
+    if commit is .Some(known) {
+        let _ = fetch(folder, known, stopped, programs) catch {
+            // Some servers only give branches and tags. Then the commit is hopefully in there.
+            PluginProblem { .. } => fetch(folder, version.clone() ?? "HEAD", stopped, programs)?
+        }
+    }
+    let _ = run_git(folder, ["checkout", "--quiet", "--force", "--detach", target], stopped, programs)?
+}
+
+/// Gets a branch, a tag or a commit, with its history. Answers the commit.
+priv fn fetch(folder: str, version: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { PluginProblem } {
+    // With this filter, Git leaves out old files until somebody looks at them.
+    let _ = run_git(folder, ["fetch", "--quiet", "--force", "--no-tags", "--filter=blob:none", "origin", version.clone()], stopped, programs)?
+    run_git(folder, ["rev-parse", "FETCH_HEAD^{commit}"], stopped, programs)?.trim()
+}

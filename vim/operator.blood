@@ -44,6 +44,7 @@ priv fn operator_words() -> Vec<Word> {
         operator("zq", "Places many cursors: one wherever this motion leads, again and again. `zqw` is at every word from here on.", Operator {
             changes: false, run: { mut _state, mut _buffer, _area, _command => .Failed }
         })
+        operator("!", "Sends lines through a program, and takes what it writes. `!ip` and then `sort` sorts a paragraph.", Operator { run: start_filter, changes: false })
         operator("g@", "Picks a part of the text for a script.", Operator { run: pick, changes: false })
     ]
 }
@@ -77,7 +78,8 @@ priv fn copy_without_spaces(mut state: State, mut buffer: edit.Buffer, area: Are
 }
 
 priv fn copy_content(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command, content: Content) -> Outcome {
-    store_copied(mut state.registers, command.register, content)
+    store_copied(mut state.registers, chosen_register(state, command), content)
+    if command.register is .None && state.options.clipboard == .Copied { copy_to_clipboard(mut state.registers, content) }
     mark_range(mut buffer, std.num.min(area.start, area.end), std.num.max(area.start, area.end), area.shape == .Block)
     move_cursor(mut state, buffer, area.cursor)
     .Done
@@ -121,7 +123,7 @@ priv fn move_after_lines(mut state: State, buffer: edit.Buffer, area: Area, line
 priv fn keep_deleted(mut state: State, text: edit.Text, area: Area, command: Command) {
     // These motions count as large, even inside one line.
     let is_large = command.word.keys is "%" | "(" | ")" | "`" | "/" | "?" | "n" | "N" | "*" | "#" | "g*" | "g#" | "{" | "}"
-    store_deleted(mut state.registers, command.register, content_of(text, area, state.options.tabstop), is_large)
+    store_deleted(mut state.registers, chosen_register(state, command), content_of(text, area, state.options.tabstop), is_large)
 }
 
 /// Deletes whole lines. If the last line has no newline, the one before the lines goes away instead.
@@ -129,9 +131,7 @@ priv fn delete_lines(mut state: State, mut buffer: edit.Buffer, area: Area) {
     let start = area.start
     let ends_with_newline = area.end > start && buffer.text.byte(area.end - 1) == '\n'
     if area.end == buffer.text.len() && start > 0 && !ends_with_newline { start -= 1 }
-    // A text that ended with a newline still does, even if no line is left.
-    let added = if start == 0 && area.end == buffer.text.len() && ends_with_newline { "\n" } else { "" }
-    apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end: area.end, added }] })
+    apply(mut state, mut buffer, edit.Edit.delete(start, area.end))
 }
 
 priv fn change(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
@@ -233,6 +233,13 @@ priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Co
     let times = if command.operator is .None { command.count ?? 1 } else { 1 }
     // After a motion such as `}`, the lines start at the cursor. An object such as `i{` may start elsewhere.
     let column = if area.became_lines { Column.Cell(cells_at(buffer.text, area.cursor, state.options.tabstop).0) } else { column_of(state, buffer.text) }
+    shift_lines(mut state, mut buffer, first, last, times, right)
+    move_to_line(mut state, buffer, first, column)
+    .Done
+}
+
+/// Moves the lines from `first` to `last`, each by `times` steps.
+priv fn shift_lines(mut state: State, mut buffer: edit.Buffer, first: u64, last: u64, times: u64, right: bool) {
     let changes: Vec<edit.Change> = []
     for line in first..=last {
         let start = buffer.text.line_start(line)
@@ -244,8 +251,6 @@ priv fn shift(mut state: State, mut buffer: edit.Buffer, area: Area, command: Co
     }
     if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
     touch(mut state, buffer.text.line_start(first), buffer.text.line_end(last))
-    move_to_line(mut state, buffer, first, column)
-    .Done
 }
 
 /// In a block, only what is to the right of its left edge moves.

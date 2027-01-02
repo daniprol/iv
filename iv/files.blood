@@ -1,11 +1,11 @@
-/// Saving, quitting, and what the workers answer.
+/// The commands for saving and quitting, and what the workers answer. `saving.blood` has the rest of saving.
 namespace iv
 
 priv fn file_commands() -> Vec<Command> {
     [
         Command {
-            name: "write", short: "w", run: write_command
-            description: "Saves the file. With a name, saves the text under that name."
+            name: "write", short: "w", completes: .Files, run: write_command, takes_lines: true, takes_program: true
+            description: "Saves the file. With a name, saves the text under that name, and with lines in front only those. `:w !wc` gives the text to a program."
         }
         Command {
             name: "writeall", short: "wa", run: write_all_command
@@ -24,7 +24,7 @@ priv fn file_commands() -> Vec<Command> {
             description: "Goes back to the shell. The command fg brings iv back. Ctrl-Z does the same."
         }
         Command {
-            name: "wquit", short: "wq", run: write_and_quit_command
+            name: "wquit", short: "wq", completes: .Files, run: write_and_quit_command
             description: "Saves the file, and then quits."
         }
         Command {
@@ -39,7 +39,23 @@ priv fn file_commands() -> Vec<Command> {
 }
 
 priv fn write_command(mut editor: Editor, arguments: Arguments) {
+    if arguments.text.starts_with("!") { return write_to_program(mut editor, arguments.text[1..arguments.text.len()].trim(), arguments.lines) }
+    if arguments.lines is .Some(lines) { return write_lines(mut editor, lines, arguments) }
     let _ = write(mut editor, editor.current(), arguments)
+}
+
+/// `:2,4w part.txt`: a file with only these lines.
+priv fn write_lines(mut editor: Editor, lines: vim.TypedLines, arguments: Arguments) {
+    if arguments.text.is_empty() { return editor.show_problem("Say where to save these lines, such as :2,4w part.txt") }
+    let path = editor.full_path(arguments.text)
+    let current = editor.current()
+    let format = editor.buffers[current].format
+    if editor.buffers[current].path == .Some(path.clone()) { return editor.show_problem("This file would lose all other lines. Choose another name.") }
+    // No buffer has the number 0, so none of them counts as saved.
+    editor.requests.push(.WriteFile {
+        buffer: 0, revision: 0, path, text: edit.Text.from_str(text_of_lines(editor, lines)), format
+        replace: if arguments.force { .Anything } else { .Nothing }
+    })
 }
 
 priv fn write_all_command(mut editor: Editor, arguments: Arguments) {
@@ -52,7 +68,7 @@ priv fn write_all_command(mut editor: Editor, arguments: Arguments) {
 priv fn quit_command(mut editor: Editor, arguments: Arguments) {
     // A preview without its text makes no sense.
     close_preview_with(mut editor, editor.windows[editor.active].id)
-    if editor.windows.len() == 1 {
+    if editor.layout.windows().len() == 1 && !is_in_tree(editor) || is_last_text(editor) {
         quit_all_command(mut editor, arguments)
     } else {
         editor.close_window(editor.windows[editor.active].id, arguments.force)
@@ -70,6 +86,7 @@ priv fn quit_all_command(mut editor: Editor, arguments: Arguments) {
             return
         }
     }
+    if has_running_program(mut editor) { return }
     editor.quitting = .WhenSaved
     quit_if_saved(mut editor)
 }
@@ -85,7 +102,7 @@ priv fn exit_command(mut editor: Editor, arguments: Arguments) {
 
 priv fn about_file(editor: Editor) -> str {
     let buffer = editor.buffers[editor.current()]
-    let name = buffer.path.clone() ?? "This text has no name"
+    let name = buffer.path.clone() ?? editor.terminal_name(buffer.id) ?? "This text has no name"
     if editor.image_of(buffer.id) is .Some(image) {
         return if image.file is .Some(file) { "$name, ${file.format}, ${file.width} × ${file.height} pixels" } else { name }
     }
@@ -100,12 +117,16 @@ priv fn unsaved_name(editor: Editor, buffer: u64) -> Option<str> {
     let .Some(index) = editor.index_of(buffer) else { return .None }
     let open = editor.buffers[index]
     // What is being saved right now will be safe in a moment.
-    let is_safe = !open.is_changed() || open.saving_revision == .Some(open.text_revision())
+    let is_safe = !open.is_changed() || is_about_to_be_saved(editor, open)
     if is_safe { .None } else { .Some(shown_name(open)) }
 }
 
-/// Asks the workers to save a buffer: its place in `editor.buffers`. Answers whether there was a name to save it under.
+/// Saves a buffer: its place in `editor.buffers`. Answers whether there was a name to save it under.
 priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
+    if editor.is_tree(editor.buffers[current].id) {
+        editor.message = "There is nothing to save in the tree of files."
+        return false
+    }
     if editor.image_of(editor.buffers[current].id) is .Some(_) {
         // Its buffer has an empty text, which must never take the place of the image.
         editor.message = if arguments.text.is_empty() { "iv shows images and doesn't change them, so there is nothing to save." } else { "iv can't save images." }
@@ -124,14 +145,20 @@ priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
     }
     // Another file that exists may have a text that somebody still needs.
     let replace: Replace = if arguments.force { .Anything } else if is_own { .OwnFile } else { .Nothing }
-    let buffer = editor.buffers[current].id
-    let revision = editor.buffers[current].text_revision()
-    let text = editor.buffers[current].text.clone()
-    send_edits(mut editor)
-    let format = editor.buffers[current].format
-    if is_own || own_path is .None { editor.buffers[current].saving_revision = .Some(revision) }
-    editor.requests.push(.WriteFile { buffer, revision, path, text, format, replace })
+    ask_to_save(mut editor, Save { buffer: editor.buffers[current].id, path, replace, is_own: is_own || own_path is .None })
     true
+}
+
+/// A text as it goes to its file. An empty one has no line that could end.
+priv fn with_last_line(text: edit.Text, ends_last_line: bool) -> edit.Text {
+    let text = text.clone()
+    if ends_last_line && text.len() > 0 && !text.ends_with_newline() {
+        text.append("\n")
+    } else if !ends_last_line && text.ends_with_newline() {
+        // Keys such as `o` have put it there.
+        text.replace(text.len() - 1, text.len(), "")
+    }
+    text
 }
 
 /// What to do with the answer of a worker.
@@ -146,7 +173,10 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .ImageFailed { buffer, version: .None, problem } => open_image(mut editor, buffer, .None, problem)
         .PageMade { version, page } => take_page(mut editor, version, move page)
         .ImageDrawn { order, bytes } => take_pixels(mut editor, order, bytes)
-        .ReadFailed { buffer, problem } => fail_loading(mut editor, buffer, problem)
+        .ReadFailed { buffer, problem } => if editor.is_tree(buffer) {
+            stop_reading_tree(mut editor)
+            editor.show_problem(problem)
+        } else { fail_loading(mut editor, buffer, problem) }
         .FileChanged { buffer } => follow_file(mut editor, buffer)
         .TextWanted { buffer } => {
             if editor.index_of(buffer) is .Some(index) && editor.buffers[index].is_changed() { keep_text(mut editor, index) }
@@ -159,12 +189,17 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
             stay_open(mut editor)
             editor.show_problem(problem)
         }
-        .SearchFound { search, items, matching, total, is_done } => {
+        .SearchFound { search, items, matching, total, is_done, problem } => {
+            if search == editor.picker.search { editor.picker.problem = problem }
             take_results(mut editor, search, items, matching, total, is_done)
         }
         .PathsFound { files, folders, window, pasted } => open_found(mut editor, files, folders, window, pasted)
         .NotificationClicked { number } => run_clicked(mut editor, number)
-        .PauseEnded { pause } => end_pause(mut editor, pause)
+        .PauseEnded { pause } => {
+            if pause == editor.help.pause { end_pause(mut editor) }
+            if pause == editor.saves_pause { stop_preparing(mut editor) }
+            if pause == editor.keymaps.pause { stop_waiting_for_key(mut editor) }
+        }
         .PreviewRead { path, line, lines, first_line } => take_preview(mut editor, path, line, lines, first_line)
         .ColoursFound { window, buffer, revision, start, end, parts } => {
             take_colours(mut editor, window, buffer, revision, start, end, parts)
@@ -182,29 +217,42 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
             if change_files(mut editor, files) is .Some(count) { tell_changes(mut editor, "Changed", count) }
         }
         .RecentFound { recent } => take_recent(mut editor, recent)
+        .PluginsMissing { names } => tell_missing(mut editor, names)
+        .PluginsChecked { changed, failed, in_blood, problem } => take_plugins(mut editor, changed, failed, in_blood, problem)
+        .PluginUpdatesFound { updates, problems } => take_updates(mut editor, updates, problems)
+        .UnusedPluginsFound { names } => take_unused(mut editor, names)
+        .PluginsDeleted { names, problems } => tell_deleted(mut editor, names, problems)
         .FolderMissing { path } => leave_missing_folder(mut editor, path)
         .WatchedFileChanged { path } => {
             if editor.files_of_look.contains(path) { editor.requests.push(.FindLook) }
+            follow_tree_folder(mut editor, path)
             editor.events.push(.FileChanged { path })
         }
         .LookFound { is_light, files } => follow_look(mut editor, is_light, files)
+        .CopyFailed { problem } => editor.show_problem(problem)
+        .ClipboardRead { question, text } => take_clipboard(mut editor, question, text)
         .ObjectsFound { question, revision, objects } => take_objects(mut editor, question, revision, objects)
         .FoldsFound { question, revision, folds } => take_folds(mut editor, question, revision, folds)
         .IndentsFound { question, revision, lines } => take_indents(mut editor, question, revision, lines)
         .DesktopFailed { problem } => editor.message = move problem
-        // Nobody asks for one yet.
-        .FolderRead { .. } => {}
+        .FolderRead { buffer, path, entries, .. } => if buffer == 0 { take_line_files(mut editor, path, entries) } else { take_tree_folder(mut editor, path, entries) }
         .StepsChecked { question, details, problem } => show_checked_steps(mut editor, question, details, problem)
         .StepsDone { question, trashed, problem } => finish_changes(mut editor, question, trashed, problem)
         .JobWrote { job, lines } => editor.job_lines.push(JobLines { job, lines })
-        .JobEnded { job, result } => editor.ended_jobs.push(EndedJob { job, result })
+        .TerminalChanged { buffer, output } => show_terminal_output(mut editor, buffer, output)
+        .TerminalEnded { buffer, end } => finish_terminal(mut editor, buffer, end)
+        .JobEnded { job, result } => {
+            if take_program_result(mut editor, job, result) is .Some(other) { editor.ended_jobs.push(EndedJob { job, result: other }) }
+        }
     }
 }
 
 priv fn finish_writing(
     mut editor: Editor, buffer: u64, revision: u64, path: str, format: edit.FileFormat,
 ) {
-    editor.message = "Saved ${editor.shown_path(path)}."
+    let saved = "Saved ${editor.shown_path(path)}."
+    // Maybe a script had a problem just before, and nobody has read that yet.
+    if editor.has_problem() { editor.show_problem("$saved ${editor.message}") } else { editor.message = saved }
     let .Some(index) = editor.index_of(buffer) else { return }
     if editor.buffers[index].path is .None { editor.buffers[index].path = .Some(path.clone()) }
     if editor.buffers[index].path != .Some(path.clone()) { return }
@@ -220,7 +268,7 @@ priv fn finish_writing(
 
 /// The second half of quitting, when the last file is saved.
 priv fn quit_if_saved(mut editor: Editor) {
-    if editor.quitting != .WhenSaved { return }
+    if editor.quitting != .WhenSaved || !editor.saves.is_empty() { return }
     for buffer in editor.buffers {
         if buffer.saving_revision is .Some(_) { return }
     }

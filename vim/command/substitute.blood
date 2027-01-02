@@ -1,0 +1,207 @@
+/// `:s`: replaces what a pattern finds.
+///
+/// `replacement.blood` reads the second part of it, and `ask.blood` has the questions of the flag `c`.
+namespace vim
+
+/// The last `:s`, for `&` and the like.
+priv struct LastSubstitute { search: LastSearch, flags: SubstituteFlags }
+
+/// The letters after `:s/pattern/replacement/`.
+@derive(Copy, Eq, Show)
+priv struct SubstituteFlags {
+    /// `g`: all matches in a line, and not only the first one.
+    all: bool = false
+    /// `c`
+    asks: bool = false
+    /// `e`: it is fine if there is no match.
+    is_quiet: bool = false
+    /// `n`
+    only_counts: bool = false
+    /// `i` and `I`. Without them, the options decide.
+    ignores_case: Option<bool> = .None
+}
+
+/// A `:s` that is ready to run.
+priv struct Substitution {
+    pattern: patterns.Pattern
+    replacement: Vec<ReplacementPart>
+    flags: SubstituteFlags
+    around: patterns.Around
+}
+
+/// How far a `:s` has come.
+@derive(Copy)
+priv struct SubstituteWalk {
+    /// The next match begins here or later, and before `end`.
+    from: u64
+    end: u64
+    last_end: Option<u64> = .None
+}
+
+priv fn substitute_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let read = read_substitute(mut state, typed)?
+    let lines = with_count(typed.lines, read.count, buffer)?
+    let compiled = compile_with_case(state, read.search, read.flags.ignores_case)?
+    let parts = read_replacement(read.replacement)?
+    remember_substitute(mut state, read)
+    // This is the way to join lines without spaces, and a faster one.
+    let only_joins = read.search.pattern == "\\n" && read.replacement.is_empty() && !read.flags.asks && !read.flags.only_counts
+    let last = std.num.min(lines.last, shown_lines(buffer.text) - 1)
+    if only_joins && lines.first <= last {
+        join_lines(mut state, mut buffer, lines.first - 1, last, false)
+        return .Done
+    }
+    let substitution = Substitution { pattern: compiled, replacement: parts, flags: read.flags, around: around(state, buffer, [read.search]) }
+    let walk = SubstituteWalk { from: buffer.text.line_start(lines.first - 1), end: buffer.text.line_end(lines.last - 1) + 1 }
+    if read.flags.asks { return start_asking(mut state, mut buffer, substitution, walk) }
+    replace_rest(mut state, mut buffer, substitution, walk, 0)
+}
+
+/// Replaces all matches that are left, in one edit. `done` is how many were replaced before.
+priv fn replace_rest(mut state: State, mut buffer: edit.Buffer, substitution: Substitution, move walk: SubstituteWalk, done: u64) -> Outcome {
+    let changes: Vec<edit.Change> = []
+    let lines: u64 = 0
+    let last_line: Option<u64> = .None
+    while next_to_replace(mut walk, buffer.text, substitution) is .Some(found) {
+        changes.push(change_for(buffer.text, found, substitution))
+        let line = buffer.text.line_at(found.begin)
+        if last_line != .Some(line) { lines += 1 }
+        last_line = .Some(line)
+    }
+    let count = changes.len()
+    if count + done == 0 {
+        // In `:g`, it is usual that not every line has a match.
+        if substitution.flags.is_quiet || !state.waiting_lines.is_empty() { return .Done }
+        tell_problem(mut state, "There is no ${(last_pattern(state.search) ?? LastSearch { pattern: "" }).pattern} in ${if walk.end > buffer.text.len() { "this text" } else { "these lines" }}.")
+        return .Failed
+    }
+    if substitution.flags.only_counts { return .Say { message: "${counted(count, "match", "matches")} in ${counted(lines, "line", "lines")}." } }
+    if count > 0 {
+        let _ = add_jump_here(mut state, mut buffer)
+        let last = changes[count - 1].end
+        let change = edit.Edit { changes: move changes }
+        let place = change.move_position(last, .After)
+        apply(mut state, mut buffer, move change)
+        move_to_first_character(mut state, buffer, buffer.text.line_at(std.num.min(place, text_end(buffer.text))))
+    }
+    if count > MANY_CHANGES && state.notice is .None { state.notice = .Some(Notice { message: "Replaced ${counted(count, "match", "matches")} in ${counted(lines, "line", "lines")}." }) }
+    .Done
+}
+
+/// Fewer changes than that, and people see all of them without a message.
+priv const MANY_CHANGES: u64 = 2
+
+priv fn counted(count: u64, one: str, many: str) -> str { "$count ${if count == 1 { one } else { many }}" }
+
+/// The change that replaces a match. The newline at the end of the text stays, whatever the pattern says.
+priv fn change_for(text: edit.Text, found: patterns.Found, substitution: Substitution) -> edit.Change {
+    let end = text_end(text)
+    edit.Change { start: std.num.min(found.start, end), end: std.num.min(found.end, end), added: replacement_for(text, found, substitution.replacement) }
+}
+
+/// The next match to replace.
+priv fn next_to_replace(mut walk: SubstituteWalk, text: edit.Text, substitution: Substitution) -> Option<patterns.Found> {
+    let Substitution { pattern, flags, around, .. } = substitution
+    while walk.from < walk.end {
+        let found = pattern.next(text, walk.from, walk.end, around) ?? { break }
+        let line_end = text.line_end(text.line_at(found.begin))
+        let is_empty = found.start == found.end
+        // Nothing right behind a match is not a match of its own: `:s/o*/X/g` makes one `X` out of each `o`.
+        let counts = !(is_empty && walk.last_end == .Some(found.start))
+        walk.from = if is_empty { text.next(found.end) } else { found.end }
+        let is_line_done = counts && !flags.all || walk.from >= line_end && !pattern.can_cross_lines()
+        if is_line_done && walk.from <= line_end || found.end == line_end && is_empty { walk.from = line_end + 1 }
+        walk.last_end = .Some(found.end)
+        if counts { return .Some(found) }
+    }
+    walk.from = walk.end
+    .None
+}
+
+/// What somebody has typed after `:s`, with everything from before that they have left out.
+priv struct ReadSubstitute { search: LastSearch, replacement: str, flags: SubstituteFlags, count: str }
+
+priv fn read_substitute(mut state: State, typed: TypedCommand) -> ReadSubstitute fails { CommandProblem } {
+    let text = typed.text.clone()
+    let old_flags = state.search.substitute.clone().map({ move last => last.flags }) ?? SubstituteFlags {}
+    if typed.name is "&" | "~" || !starts_with_delimiter(text) {
+        let last = state.search.substitute.clone() ?? { fail CommandProblem { message: "Nothing was replaced yet. Type :s/old/new/" } }
+        let (flags, uses_last_search, count) = read_flags(state, text, old_flags)
+        let search = if typed.name == "~" || uses_last_search { last_pattern(state.search) ?? last.search } else { last.search.clone() }
+        return ReadSubstitute { search, replacement: state.search.replacement.clone(), flags, count }
+    }
+    let delimiter = text.byte(0)
+    let pattern_stop = pattern_end(text, 1, delimiter)
+    let search = pattern_or_last(state, without_escapes(text[1..pattern_stop].clone(), delimiter))?
+    let start = std.num.min(pattern_stop + 1, text.len())
+    let end = replacement_end(text, start, delimiter)
+    let replacement = with_last_replacement(without_escapes(text[start..end].clone(), delimiter), state.search.replacement)
+    let (flags, _, count) = read_flags(state, text[std.num.min(end + 1, text.len())..text.len()], old_flags)
+    ReadSubstitute { search, replacement, flags, count }
+}
+
+/// Where the replacement ends that starts at `start`.
+priv fn replacement_end(text: str, start: u64, delimiter: u8) -> u64 {
+    let at = start
+    while at < text.len() && text.byte(at) != delimiter { at += if text.byte(at) == '\\' { 2 } else { 1 } }
+    std.num.min(at, text.len())
+}
+
+/// Every sign that can't be a flag or a count can stand between the parts, if it is a single byte.
+priv fn starts_with_delimiter(text: str) -> bool {
+    let byte = byte_at(text, 0)
+    byte < 0x80 && !(byte is 0 | ' ' | '\t' | '&' | '"' | '|' | '\\') && !std.text.is_ascii_alpha(byte) && !std.text.is_ascii_digit(byte)
+}
+
+/// Reads letters such as `g` and `c`. Answers them, whether the pattern of the last search is wanted, and the rest, which
+/// is a count.
+priv fn read_flags(state: State, text: str, old: SubstituteFlags) -> (SubstituteFlags, bool, str) {
+    let trimmed = text.trim_start().clone()
+    let flags = if trimmed.starts_with("&") { old } else { SubstituteFlags { all: state.options.gdefault } }
+    let uses_last_search = false
+    let at: u64 = if trimmed.starts_with("&") { 1 } else { 0 }
+    while at < trimmed.len() {
+        match trimmed.byte(at) {
+            // With the option `gdefault`, `g` means the opposite.
+            'g' => flags.all = !flags.all
+            'c' => flags.asks = !flags.asks
+            'e' => flags.is_quiet = !flags.is_quiet
+            'n' => flags.only_counts = true
+            'i' => flags.ignores_case = .Some(true)
+            'I' => flags.ignores_case = .Some(false)
+            'r' => uses_last_search = true
+            _ => break
+        }
+        at += 1
+    }
+    (flags, uses_last_search, trimmed[at..trimmed.len()].clone())
+}
+
+priv fn compile_with_case(state: State, search: LastSearch, ignores_case: Option<bool>) -> patterns.Pattern fails { CommandProblem } {
+    let options = pattern_options(state, search.is_word)
+    if ignores_case is .Some(ignores) { options = patterns.Options { ignorecase: ignores, smartcase: false, ..options } }
+    patterns.Pattern.new(search.pattern, options) catch { patterns.Problem { message } => fail CommandProblem { message: message.clone() } }
+}
+
+priv fn remember_substitute(mut state: State, read: ReadSubstitute) {
+    remember_command_pattern(mut state, read.search)
+    state.search.replacement = read.replacement.clone()
+    state.search.substitute = .Some(LastSubstitute { search: read.search.clone(), flags: SubstituteFlags { only_counts: false, ..read.flags } })
+}
+
+/// Remembers the pattern of `:s` or `:g`.
+priv fn remember_command_pattern(mut state: State, search: LastSearch) {
+    state.search.of_command = .Some(search.clone())
+    state.search.command_was_last = true
+    remember_pattern(mut state.registers, search.pattern)
+}
+
+/// Where `:s` ends, in the text after its name. A `|` in the pattern or the replacement belongs to those.
+priv fn end_of_substitute(text: str) -> u64 {
+    let start = after_blanks(text, 0)
+    if !starts_with_delimiter(text[start..text.len()]) { return end_at_bar(text) }
+    let delimiter = text.byte(start)
+    let middle = std.num.min(pattern_end(text, start + 1, delimiter) + 1, text.len())
+    let end = std.num.min(replacement_end(text, middle, delimiter) + 1, text.len())
+    end + end_at_bar(text[end..text.len()])
+}

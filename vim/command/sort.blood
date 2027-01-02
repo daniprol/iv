@@ -1,0 +1,148 @@
+/// `:sort`
+namespace vim
+
+/// What somebody has typed after `:sort`.
+priv struct Sorting {
+    by: SortKey = SortKey.Text
+    ignores_case: bool = false
+    leaves_out_doubles: bool = false
+    pattern: Option<patterns.Pattern> = .None
+    /// Compares what the pattern finds, and not what comes after that.
+    by_match: bool = false
+}
+
+@derive(Copy, Eq, Show)
+priv enum SortKey {
+    Text
+    /// Whole numbers, in tens or with another base.
+    Number { base: u64 }
+    /// Numbers such as `-1.5e3`.
+    Float
+}
+
+/// One line, and what counts for its place.
+priv struct LineToSort { line: str, text: str = "", number: Option<f64> = .None }
+
+priv fn sort_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let TypedLines { first, last } = typed.lines
+    let sorting = read_sorting(mut state, typed.text)?
+    if first == last { return .Done }
+    let old = buffer.text.lines(first - 1, last)
+    let lines = old.map { line => key_of_line(line, sorting) }
+    lines.sort_by { a, b => order(a, b) }
+    if typed.force { lines.reverse() }
+    let sorted: Vec<str> = []
+    for entry in lines {
+        if sorting.leaves_out_doubles && !sorted.is_empty() && is_double(sorted[sorted.len() - 1], entry.line, sorting) { continue }
+        sorted.push(entry.line.clone())
+    }
+    let start = buffer.text.line_start(first - 1)
+    if sorted != old {
+        let added = std.text.join(sorted, "\n")
+        let end = start + added.len()
+        apply(mut state, mut buffer, edit.Edit { changes: [edit.Change { start, end: buffer.text.line_end(last - 1), added }] })
+        touch(mut state, start, end + 1)
+    }
+    move_to_first_character(mut state, buffer, first - 1)
+    .Done
+}
+
+/// Lines without a number come first.
+priv fn order(a: LineToSort, b: LineToSort) -> std.Ordering {
+    let number_a = a.number ?? { return if b.number is .Some(_) { .Less } else { a.text.cmp(b.text) } }
+    let number_b = b.number ?? { return .Greater }
+    if number_a < number_b { .Less } else if number_a > number_b { .Greater } else { .Equal }
+}
+
+priv fn is_double(line: str, next: str, sorting: Sorting) -> bool {
+    line == next || sorting.ignores_case && std.text.lower(line) == std.text.lower(next)
+}
+
+/// Reads letters such as `n` and `u`, and `/pattern/` between them.
+priv fn read_sorting(mut state: State, text: str) -> Sorting fails { CommandProblem } {
+    let sorting = Sorting {}
+    let at: u64 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        at += 1
+        match byte {
+            ' ' | '\t' => {}
+            'n' => sorting.by = .Number { base: 10 }
+            'x' => sorting.by = .Number { base: 16 }
+            'o' => sorting.by = .Number { base: 8 }
+            'b' => sorting.by = .Number { base: 2 }
+            'f' => sorting.by = .Float
+            'i' => sorting.ignores_case = true
+            'u' => sorting.leaves_out_doubles = true
+            'r' => sorting.by_match = true
+            _ => {
+                if !starts_with_delimiter(text[at - 1..text.len()]) { fail unexpected(text[at - 1..text.len()]) }
+                let end = pattern_end(text, at, byte)
+                let search = pattern_or_last(state, without_escapes(text[at..end].clone(), byte))?
+                sorting.pattern = .Some(compile_for_command(state, search)?)
+                at = std.num.min(end + 1, text.len())
+            }
+        }
+    }
+    sorting
+}
+
+priv fn key_of_line(line: str, sorting: Sorting) -> LineToSort {
+    let compared = compared_part(line, sorting)
+    match sorting.by {
+        .Text => LineToSort { line: line.clone(), text: if sorting.ignores_case { std.text.lower(compared) } else { compared } }
+        .Number { base } => LineToSort { line: line.clone(), number: whole_number_in(compared, base) }
+        .Float => LineToSort { line: line.clone(), number: float_at_start(compared) }
+    }
+}
+
+priv fn compared_part(line: str, sorting: Sorting) -> str {
+    let pattern = sorting.pattern ?? { return line.clone() }
+    let found = pattern.in_line(edit.Text.from_str(line), 0, patterns.Around {})
+    // Without a match, the line has no number, but its text still counts.
+    if found.is_empty() { return if sorting.by_match || sorting.by != .Text { "" } else { line.clone() } }
+    let end = std.num.min(found[0].end, line.len())
+    line[if sorting.by_match { found[0].start } else { end }..if sorting.by_match { end } else { line.len() }].clone()
+}
+
+/// The first whole number in a text. A `-` right before it belongs to it, and so does `0x` or `0b` at its start.
+priv fn whole_number_in(text: str, base: u64) -> Option<f64> {
+    // `9` is no octal digit, but for Vim, a number starts there all the same.
+    let start = std.text.skip_bytes(text, 0) { byte => !is_digit(byte, if base == 8 { 10 } else { base }) }
+    if start == text.len() { return .None }
+    let is_negative = start > 0 && text.byte(start - 1) == '-'
+    let digits = start + prefix_length(text[start..text.len()], base)
+    let value = 0.0
+    for byte in std.bytes.of_str(text[digits..text.len()]) {
+        if !is_digit(byte, base) { break }
+        value = value * base.to_f64() + value_of_digit(byte).to_f64()
+    }
+    .Some(if is_negative { 0.0 - value } else { value })
+}
+
+priv fn prefix_length(text: str, base: u64) -> u64 {
+    if text.len() < 3 || text.byte(0) != '0' || !is_digit(text.byte(2), base) { return 0 }
+    let letter = text.byte(1)
+    let has_prefix = base == 16 && (letter is 'x' | 'X') || base == 2 && (letter is 'b' | 'B') || base == 8 && (letter is 'o' | 'O')
+    if has_prefix { 2 } else { 0 }
+}
+
+/// A number such as `1.5e3` at the start of a text. Other texts count as 0, and an empty one comes before all.
+priv fn float_at_start(text: str) -> Option<f64> {
+    let trimmed = text.trim_start().clone()
+    if trimmed.starts_with("+") { trimmed = trimmed[1..trimmed.len()].trim_start().clone() }
+    if trimmed.is_empty() { return .None }
+    let sign_length: u64 = if trimmed.starts_with("-") { 1 } else { 0 }
+    if prefix_length(trimmed[sign_length..trimmed.len()], 16) > 0 { return whole_number_in(trimmed, 16) }
+    let end = std.text.skip_bytes(trimmed, 0) { byte => std.text.is_ascii_digit(byte) || (byte is '+' | '-' | '.' | 'e' | 'E') }
+    // The longest start that is a number, so that `1.5-2` is 1.5.
+    while end > 0 {
+        return .Some(std.num.parse_f64(trimmed[0..end]) catch {
+            std.Malformed { .. } => {
+                end -= 1
+                continue
+            }
+        })
+    }
+    .Some(0.0)
+}

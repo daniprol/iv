@@ -1,0 +1,119 @@
+/// One editor in a web page. It does the work of `main_loop.Session`, without threads: whatever the editor asks for is answered at once.
+namespace web
+
+/// Where the files of the page are. There is no disk, so nobody has other files here.
+priv const HOME: str = "/home/you"
+priv const SETTINGS: str = "/home/you/.config/iv"
+priv const FOLDER: str = "/home/you/drip"
+
+pub struct Session {
+    priv editor: iv.Editor
+    priv engine: script.Engine
+    priv code: workers.DirectCode
+    priv files: Files
+    /// What is on the screen now, to know what somebody clicks on.
+    priv picture: view.Picture = view.Picture { windows: [], last_line: view.LastLine { text: "" }, boxes: [] }
+    priv pauses: Vec<Pause> = []
+    /// In milliseconds. There is no clock here, so the main loop sets it before each event.
+    priv now: u64 = 0
+}
+
+/// The editor wants to hear when this time has come.
+@derive(Copy)
+priv struct Pause { number: u64, end: u64 }
+
+/// What the last line says at first. A page has no other way out for those who only use the keyboard, so this names it.
+priv const HINT: str = "Press i to write and Esc to stop. Ctrl-P finds files, :help explains, :q leaves iv."
+
+/// How often the editor may ask for something more because of an answer.
+priv const MAX_ROUNDS: u64 = 100
+
+priv fn start(
+    files: Vec<PageFile>, path: str, settings: str, theme: str, columns: u64, rows: u64,
+) -> Session needs { iv.Plugins, parser.TreeSitter } {
+    let in_memory = Files {}
+    for file in files { in_memory.write(std.path.join(FOLDER, file.path), file.text) }
+    in_memory.write("$SETTINGS/init.lua", settings)
+    let editor = iv.Editor.new()
+    editor.folder = FOLDER.clone()
+    editor.home = HOME.clone()
+    editor.resize(columns, rows)
+    editor.open(std.path.join(FOLDER, path))
+    let folders = script.Folders { settings: SETTINGS.clone(), home: .Some(HOME.clone()) }
+    let jobs = script.ask_for_settings(folders, mut editor)
+    let engine = script.Engine.start(move folders, jobs, mut editor)
+    let session = Session { editor: move editor, engine: move engine, code: workers.DirectCode.new(), files: move in_memory }
+    session.catch_up()
+    set_theme(mut session.editor, theme)
+    iv.Plugins.on_event(mut session.editor, .Started)
+    session.catch_up()
+    if session.editor.message.is_empty() { session.editor.message = HINT.clone() }
+    session
+}
+
+/// Runs what the last keys have caused, and answers what the editor asks for, until it asks for nothing more.
+pub fn Session.catch_up(mut session: Session) needs { iv.Plugins, parser.TreeSitter } {
+    // There is no shell to go back to.
+    session.editor.pausing = false
+    for _ in 0..MAX_ROUNDS {
+        session.run_scripts()
+        // While a macro plays, nobody can stop it. The texts here are short, so that is soon over.
+        while !session.is_over() && session.editor.play_next_key() { session.run_scripts() }
+        session.editor.announce()
+        session.run_scripts()
+        session.editor.announce_scripts()
+        // One of them may have saved a file, and another one wants to change that before.
+        if session.editor.has_told_saves() { continue }
+        let requests = std.mem.take(mut session.editor.requests)
+        if requests.is_empty() { return }
+        for reply in move session.code.answer(requests) { session.editor.receive(reply) }
+        for request in requests {
+            if request is .Pause { pause, milliseconds } { session.pauses.push(Pause { number: pause, end: session.now + milliseconds }) }
+            if session.files.answer(request) is .Some(reply) { session.editor.receive(reply) }
+        }
+    }
+}
+
+/// Runs what scripts have to do after a key, and then what had to wait for that: saving a file, or the keys after a keymap.
+priv fn Session.run_scripts(mut session: Session) needs { iv.Plugins } {
+    loop {
+        session.engine.run_calls(mut session.editor)
+        session.editor.save_prepared(session.engine.buffers_before_save())
+        if !session.editor.press_again() { return }
+    }
+}
+
+/// How long the page should wait for something to happen, in milliseconds. 0 means for ever.
+pub fn Session.pause_length(session: Session) -> u64 {
+    if session.pauses.is_empty() { return 0 }
+    let first = session.pauses[0].end
+    for pause in session.pauses { first = std.num.min(first, pause.end) }
+    std.num.max(std.u64.saturating_sub(first, session.now), 1)
+}
+
+/// Tells the editor which of its pauses are over, the shortest one first.
+pub fn Session.end_pauses(mut session: Session) needs { iv.Plugins } {
+    let now = session.now
+    let over = session.pauses.filter { pause => pause.end <= now }
+    session.pauses.retain { pause => pause.end > now }
+    over.sort_by_key { pause => pause.end }
+    for pause in over { session.editor.receive(.PauseEnded { pause: pause.number }) }
+}
+
+/// Somebody has typed `:q`.
+pub fn Session.is_over(session: Session) -> bool { session.editor.quitting == .Now }
+
+/// Drawing finds out which colours are missing. The answers are there at once, so the second picture has them.
+pub fn Session.draw_now(mut session: Session) -> Drawing needs { iv.Plugins, parser.TreeSitter } {
+    session.picture = view.picture(mut session.editor, 1.0, 0, cells)
+    if !session.editor.requests.is_empty() {
+        session.catch_up()
+        session.picture = view.picture(mut session.editor, 1.0, 0, cells)
+    }
+    session.engine.rest()
+    let copied = std.mem.take(mut session.editor.vim.registers.copied)
+    drawing_of(session.picture, session.editor, copied)
+}
+
+/// How many cells a text takes. Chinese characters and most emoji take two.
+priv fn cells(text: str) -> f64 { ui.tokens.str_width_with(text, .Unicode).to_f64() }

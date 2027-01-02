@@ -1,0 +1,172 @@
+namespace web
+
+/// A session with two files, after these events. Keys are written as in settings.
+priv fn session_after(keys: str) -> Session needs { iv.Plugins, parser.TreeSitter } {
+    session_with("
+iv.keymap.set('n', '<Space>x', function() print('from Lua') end, { desc = 'Say it' })
+iv.keymap.set('n', '<Space>w', ':write<CR>', { desc = 'Save' })
+", keys)
+}
+
+priv fn session_with(settings: str, keys: str) -> Session needs { iv.Plugins, parser.TreeSitter } {
+    let files: Vec<PageFile> = [
+        PageFile { path: "src/one.ts", text: "const one = 1\nconst two = 2\n" }, PageFile { path: "notes.md", text: "Some notes\n" }
+    ]
+    let session = start(files, "src/one.ts", settings, "nord", 60, 10)
+    type_keys(mut session, keys)
+    session
+}
+
+priv fn type_keys(mut session: Session, keys: str) needs { iv.Plugins, parser.TreeSitter } {
+    for key in move vim.keys(keys) {
+        session.handle(.Key { name: key.name.clone(), ctrl: key.ctrl, alt: key.alt, shift: key.shift, cmd: key.cmd })
+    }
+}
+
+/// All texts of the picture.
+priv fn shown(mut session: Session) -> str needs { iv.Plugins, parser.TreeSitter } {
+    let texts: Vec<str> = []
+    for piece in session.draw_now().pieces { texts.push(piece.text.clone()) }
+    std.text.join(texts, "|")
+}
+
+priv fn text_of(session: Session) -> str { session.editor.buffers[session.editor.current()].text.to_str() }
+
+test "iv opens a file of the page, with its colours" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_after("")
+        let drawing = session.draw_now()
+        let .Some(theme) = session.editor.theme() else { assert false; return }
+        assert drawing.pieces.any { piece => piece.text.contains("const") && piece.colour == theme.keyword }
+        assert session.editor.options.theme_name() == "nord"
+    }
+}
+
+test "keys change the text, and :w writes it in memory" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_after("dd:w<CR>")
+        assert text_of(session) == "const two = 2\n"
+        assert session.files.texts.get("$FOLDER/src/one.ts")? == "const two = 2\n"
+    }
+}
+
+test "the settings of the page run" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_after("<Space>x")
+        assert session.editor.message == "from Lua"
+    }
+}
+
+test "the picker finds files and text" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let files = session_after("<C-p>notes")
+        assert shown(mut files).contains("1 of 2")
+        type_keys(mut files, "<CR>")
+        assert text_of(files) == "Some notes\n"
+        let lines = session_after(":pick text<CR>two")
+        assert shown(mut lines).contains("src/one.ts:2")
+    }
+}
+
+test "a click puts the cursor there, and dragging selects" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_after("")
+        let _ = session.draw_now()
+        session.handle(.Press { column: 6, row: 1, clicks: 1 })
+        assert session.editor.windows[0].selections.head() == 20
+        let _ = session.draw_now()
+        session.handle(.Drag { column: 8, row: 1 })
+        type_keys(mut session, "d")
+        assert text_of(session) == "const one = 1\nconst  = 2\n"
+    }
+}
+
+test "what is copied reaches the page once" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_after("\"+yy")
+        assert session.draw_now().copied == .Some("const one = 1\n")
+        assert session.draw_now().copied is .None
+    }
+}
+
+/// Nothing happens until the next pause is over.
+priv fn wait(mut session: Session) needs { iv.Plugins, parser.TreeSitter } {
+    session.now += session.pause_length()
+    session.handle(.Quiet)
+}
+
+test "a short keymap waits for a longer one" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let keymaps = "iv.keymap.set('n', 'gz', 'x')\niv.keymap.set('n', 'gzz', 'dd')"
+        let session = session_with(keymaps, "gz")
+        assert text_of(session).starts_with("const one")
+        for _ in 0..3 { if session.pause_length() > 0 { wait(mut session) } }
+        assert text_of(session).starts_with("onst one")
+        assert session.pause_length() == 0
+        assert text_of(session_with(keymaps, "gzz")).starts_with("const two")
+    }
+}
+
+test "a script changes a text before it is saved" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_with("iv.on('before_save', function(event) event.buffer:replace(0, 5, 'let') end)", "Gox<Esc>:w<CR>")
+        assert session.files.texts.get_cloned("$FOLDER/src/one.ts") == .Some("let one = 1\nconst two = 2\nx\n")
+    }
+}
+
+test "the keys that go on from here show when nothing happens for a moment" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_after("<Space>")
+        assert !shown(mut session).contains("Say it")
+        assert session.pause_length() > 0
+        wait(mut session)
+        assert shown(mut session).contains("Say it")
+    }
+}
+
+test "programs say that they can't run here" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let files = Files {}
+        let reply = files.answer(.StartJob { job: 1, work: .Run { program: iv.Program { name: "git" } } })
+        let .Some(.JobEnded { result: .Failed { problem }, .. }) = reply else { assert false; return }
+        assert problem == "Can't run git. This iv is in a web page, which has no programs."
+    }
+}
+
+test ":q ends it, and a changed text has to be given up first" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        assert session_after(":q<CR>").is_over()
+        assert !session_after("x:q<CR>").is_over()
+        assert session_after("x:q!<CR>").is_over()
+        let typing = session_after("ihello")
+        typing.handle(.End)
+        assert typing.is_over()
+    }
+}
+
+test "a screen without room for anything is no problem" {
+    provide { iv.Plugins.Last, parser.TreeSitter } {
+        let session = session_after(":vsplit<CR><C-p>")
+        for size in [0u64, 1, 2, 3, 5] {
+            session.handle(.Resize { columns: size, rows: size })
+            let _ = session.draw_now()
+        }
+        session.handle(.Resize { columns: 84, rows: 25 })
+        assert shown(mut session).contains("2 of 2")
+    }
+}
+
+test "folders are there as long as files are in them" {
+    let files = Files {}
+    for path in ["/a/two.md", "/a/Three.md", "/a/src/one.ts"] { files.write(path, "") }
+    let .Some(.FolderRead { entries, .. }) = files.answer(.ReadFolder { buffer: 1, path: "/a/" }) else { assert false; return }
+    assert entries.map { entry => entry.name.clone() } == ["src", "Three.md", "two.md"]
+    assert files.has_folder("/a/src")
+    assert !files.has_folder("/a/two.md")
+}
+
+test "events come as JSON" {
+    assert std.json.encode<PageEvent>(.Quiet) == "\"Quiet\""
+    let .Press { column, row, clicks } = std.json.decode<PageEvent>("{\"Press\":{\"column\":1,\"row\":2,\"clicks\":3}}")? else { assert false; return }
+    assert (column, row, clicks) == (1, 2, 3)
+}

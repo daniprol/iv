@@ -1,0 +1,72 @@
+/// The page that `:plugins` opens. It is a page of the help that iv makes itself, as those about options and commands.
+namespace iv
+
+priv const PLUGINS_PAGE: str = "reference/plugins.md"
+
+priv fn plugins_page(editor: Editor) -> ReferencePage {
+    let page = new_page(
+        PLUGINS_PAGE, "Your plugins"
+        "The plugins that your settings have added, and what is new in them. The guide is [Adding plugins](../guides/plugins.md)."
+    )
+    if editor.pack.plugins.is_empty() {
+        page.source.push("\nThere are none yet.\n")
+        return page
+    }
+    page.source.push("\n| Plugin | State | Version | Loads with |\n|---|---|---|---|\n")
+    let unbuilt = unbuilt_plugins(editor.pack)
+    for plugin in editor.pack.plugins {
+        let version = if plugin.source is .None { "your folder" } else if plugin.version is .Some(version) { in_cell(version) } else { "newest" }
+        page.source.push("| ${in_cell(plugin.name)} | ${state_in_words(plugin, unbuilt)} | $version | ${triggers_in_words(plugin)} |\n")
+    }
+    add_problems(mut page, editor.pack)
+    add_updates(mut page, editor.pack)
+    page
+}
+
+priv fn state_in_words(plugin: LuaPlugin, unbuilt: Vec<str>) -> str {
+    if plugin.problem is .Some(_) { return "has a problem" }
+    if unbuilt.contains(plugin.name) { return "needs `iv build`" }
+    match plugin.state {
+        .Waiting => if plugin.waits() { "waits" } else { "not there yet" }
+        .Loading => "loading"
+        .Loaded => "loaded"
+        .Failed => "failed"
+    }
+}
+
+/// What makes the plugin load, such as `gc`, `:table` or files of a kind.
+priv fn triggers_in_words(plugin: LuaPlugin) -> str {
+    if !plugin.waits() { return "the start of iv" }
+    let all = plugin.keys.map { keys => in_cell(vim.written(keys)) }
+    for command in plugin.commands { all.push(in_cell(":$command")) }
+    for filetype in plugin.filetypes { all.push("files of ${in_cell(filetype)}") }
+    std.text.join(all, ", ")
+}
+
+priv fn add_problems(mut page: ReferencePage, pack: Pack) {
+    if !pack.plugins.any({ plugin => plugin.problem is .Some(_) }) { return }
+    page.source.push("\n## Problems\n")
+    for plugin in pack.plugins {
+        if plugin.problem is .Some(problem) { page.source.push("\n### ${plugin.name}\n\n${as_example(problem.lines())}") }
+    }
+}
+
+priv fn add_updates(mut page: ReferencePage, pack: Pack) {
+    page.source.push("\n## Updates\n\n")
+    let .Some(updates) = pack.updates else {
+        page.source.push("`:pluginupdate` looks for newer versions.\n")
+        return
+    }
+    if updates.is_empty() {
+        page.source.push("Your plugins are up to date.\n")
+        return
+    }
+    page.source.push("`:pluginupdate!` takes all of this. With a name, it takes only that plugin.\n")
+    for update in updates {
+        page.source.push("\n### ${update.name}\n\n")
+        page.source.push(if update.changes.is_empty() { "Another version, without new changes.\n" } else { as_example(update.changes) })
+    }
+}
+
+/// Lines that others have written. As an example, they can't have links or headings.
+priv fn as_example(lines: Vec<str>) -> str { std.text.join(lines.map({ line => "    $line\n" }), "") }

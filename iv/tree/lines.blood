@@ -1,0 +1,105 @@
+/// The text of the tree: one line for each file and folder, indented as deep as it is.
+namespace iv
+
+pub struct TreeLine {
+    /// The whole path. Empty for a file that has no name yet.
+    pub path: str
+    pub is_folder: bool
+    pub is_unfolded: bool = false
+    /// 0 for the folder at the top, and 1 for what is directly in it.
+    pub depth: u64
+}
+
+/// Where a name starts. To the left of it there is room for the sign of a folder, and for the lines of the folders around it.
+pub fn TreeLine.indent(line: TreeLine) -> u64 { 1 + 2 * line.depth }
+
+/// These are never worth a line.
+priv fn is_never_shown(name: str) -> bool { name == ".git" || name == ".DS_Store" }
+
+/// The line of the tree with this number.
+pub fn Editor.tree_line(editor: Editor, number: u64) -> Option<TreeLine> { editor.tree.lines.get_cloned(number) }
+
+/// Makes the text again. The cursor stays on its file, or in the same place if that is gone.
+priv fn write_tree(mut editor: Editor) {
+    let .Some(w) = tree_index(editor) else { return }
+    let before = selected_line(editor).map { move line => line.path.clone() }
+    let number = selected_number(editor, w)
+    let lines = [TreeLine { path: editor.tree.root.clone(), is_folder: true, is_unfolded: true, depth: 0 }].to_vec()
+    add_lines(mut lines, editor, editor.tree.root, 1)
+    let text = ""
+    for line in lines { text.push("${" ".repeat(line.indent())}${shown_name_of(line.path)}\n") }
+    let buffer = edit.Buffer.new(editor.windows[w].buffer, text)
+    buffer.locked = true
+    if editor.index_of(buffer.id) is .Some(index) { editor.buffers[index] = move buffer }
+    editor.tree.lines = move lines
+    let same: Option<u64> = if before is .Some(path) { line_of(editor, path) } else { .None }
+    select_line(mut editor, same ?? number)
+}
+
+/// A name with a newline would take two lines.
+priv fn shown_name_of(path: str) -> str { short_name(path).replace("\n", "?") }
+
+priv fn add_lines(mut lines: Vec<TreeLine>, editor: Editor, folder: str, depth: u64) {
+    // The line for a new name is the first one in its folder, where people look at already.
+    if editor.tree.naming is .Some(.New { folder: here, .. }) && here == folder { lines.push(TreeLine { path: "", is_folder: false, depth }) }
+    for entry in editor.tree.entries.lookup(folder) ?? [] {
+        let path = std.path.join(folder, entry.name)
+        if is_never_shown(entry.name) || editor.tree.hides_some && is_hidden(editor, path) { continue }
+        let is_unfolded = entry.is_folder && editor.tree.unfolded.contains(path)
+        lines.push(TreeLine { path: path.clone(), is_folder: entry.is_folder, is_unfolded, depth })
+        if is_unfolded { add_lines(mut lines, editor, path, depth + 1) }
+    }
+}
+
+priv fn is_hidden(editor: Editor, path: str) -> bool { short_name(path).starts_with(".") || editor.is_ignored(path) }
+
+priv fn line_of(editor: Editor, path: str) -> Option<u64> { editor.tree.lines.find_index { line => line.path == path } }
+
+/// The line with the cursor of the tree. It is there too while somebody works in another window.
+priv fn selected_line(editor: Editor) -> Option<TreeLine> {
+    let w = tree_index(editor)?
+    editor.tree_line(selected_number(editor, w))
+}
+
+priv fn selected_number(editor: Editor, w: u64) -> u64 {
+    let .Some(index) = editor.index_of(editor.windows[w].buffer) else { return 0 }
+    editor.buffers[index].text.line_at(editor.windows[w].selections.head())
+}
+
+/// The cursor is always on the first letter of a name, so that it doesn't get lost in the empty space on the left.
+priv fn select_line(mut editor: Editor, number: u64) {
+    let .Some(w) = tree_index(editor) else { return }
+    let .Some(index) = editor.index_of(editor.windows[w].buffer) else { return }
+    if editor.tree.lines.is_empty() { return }
+    let chosen = std.num.min(number, editor.tree.lines.len() - 1)
+    let start = editor.buffers[index].text.line_start(chosen)
+    editor.windows[w].selections = edit.Selections.one(start + editor.tree.lines[chosen].indent())
+}
+
+/// The first and the last line that keys are for. In the Visual modes, that can be several.
+pub fn Editor.chosen_in_tree(editor: Editor) -> (u64, u64) {
+    let .Some(w) = tree_index(editor) else { return (0, 0) }
+    let .Some(index) = editor.index_of(editor.windows[w].buffer) else { return (0, 0) }
+    let selections = editor.windows[w].selections
+    let text = editor.buffers[index].text
+    let selection = selections.all[selections.main]
+    (text.line_at(selection.start()), text.line_at(selection.end()))
+}
+
+priv fn tree_highlights(editor: Editor, text: edit.Text, lines: Vec<u64>) -> Vec<Vec<Highlight>> {
+    // While somebody is in the tree, the file where they were.
+    let current: Option<str> = if is_in_tree(editor) { .Some(editor.tree.followed.clone()) } else { editor.path_of(editor.windows[editor.active].buffer) }
+    lines.map { number =>
+        let .Some(line) = editor.tree.lines.get_cloned(number) else { return [] }
+        let tone: Tone = if line.depth == 0 || current == .Some(line.path.clone()) {
+            .Bold
+        } else if editor.is_ignored(line.path) || will_move(editor, line.path) {
+            .Comment
+        } else if line.is_folder {
+            .Type
+        } else {
+            return []
+        }
+        [Highlight { line: number, start: 0, end: text.line_end(number) - text.line_start(number), tone }].to_vec()
+    }
+}

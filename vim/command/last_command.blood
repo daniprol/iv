@@ -1,0 +1,50 @@
+/// Finds the command in the `:` line that somebody is typing right now. Nothing runs, so it only looks at the signs.
+namespace vim
+
+/// Where the last command of a line starts, after its range: the `w` in `2,4d | 1,5w name`. In `:g/one/d`, that is the `d`.
+pub fn start_of_last_command(line: str) -> u64 {
+    let at: u64 = 0
+    loop {
+        let start = after_typed_range(line, at)
+        let name = name_at_start(line[start..line.len()].clone())
+        let after_name = start + name.len()
+        if name.is_empty() || after_name >= line.len() { return start }
+        if byte_at(line, after_name) == '!' { after_name += 1 }
+        let text = line[after_name..line.len()].clone()
+        let command = line_command(name)
+        let end = if command is .Some(known) {
+            match known.text_ends {
+                .AtBar => end_at_bar(text)
+                .AfterPattern => end_after_pattern(text)
+                .AfterReplacement => end_of_substitute(text)
+                .AtLineEnd => end_of_global_pattern(known, text) ?? { return start }
+            }
+        } else {
+            bar_in(text)
+        }
+        if end >= text.len() { return start }
+        at = after_name + end + 1
+    }
+}
+
+/// `:g` has a command behind its pattern, and `:norm` only keys.
+priv fn end_of_global_pattern(command: LineCommand, text: str) -> Option<u64> {
+    let start = after_blanks(text, 0)
+    if command.does != .Global || !starts_with_delimiter(text[start..text.len()]) { return .None }
+    .Some(pattern_end(text, start + 1, text.byte(start)))
+}
+
+/// The place after the lines that a command is for, such as `2,$`, `'<,'>` or `/one/+1`.
+priv fn after_typed_range(line: str, start: u64) -> u64 {
+    let at = start
+    while at < line.len() {
+        match line.byte(at) {
+            '\'' => at += 1 + character_at(line, at + 1).len()
+            '/' | '?' => at = pattern_end(line, at + 1, line.byte(at)) + 1
+            '\\' => at += 2
+            '%' | '*' | '.' | '$' | ',' | ';' | '+' | '-' | ' ' | '\t' | ':' => at += 1
+            byte => if std.text.is_ascii_digit(byte) { at += 1 } else { break }
+        }
+    }
+    std.num.min(at, line.len())
+}

@@ -1,0 +1,54 @@
+/// `:g`: runs a command on every line with a match, and `:v` on all others.
+namespace vim
+
+priv fn global_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
+    let text = typed.text.clone()
+    if !starts_with_delimiter(text) { fail CommandProblem { message: "Say which lines, such as :g/pattern/d" } }
+    let lines = typed.lines
+    // Inside another `:g`, it only looks at the line where that one is.
+    if !state.waiting_lines.is_empty() {
+        if typed.given > 0 { fail CommandProblem { message: "Inside `:g`, another `:g` can't have lines of its own." } }
+        let here = buffer.text.line_at(cursor(state)) + 1
+        lines = TypedLines { first: here, last: here }
+    }
+    let delimiter = text.byte(0)
+    let end = pattern_end(text, 1, delimiter)
+    let search = pattern_or_last(state, without_escapes(text[1..end].clone(), delimiter))?
+    let compiled = compile_for_command(state, search)?
+    remember_command_pattern(mut state, search)
+    let wants_match = !(typed.force || typed.name.starts_with("v"))
+    let starts = lines_with_match(buffer.text, compiled, around(state, buffer, [search.clone()]), lines, wants_match)
+    if starts.is_empty() {
+        if !state.waiting_lines.is_empty() { return .Done }
+        if wants_match { fail CommandProblem { message: "There is no ${search.pattern} in this text." } }
+        fail CommandProblem { message: "Every line has a match of ${search.pattern}." }
+    }
+    let _ = add_jump_here(mut state, mut buffer)
+    let line = text[std.num.min(end + 1, text.len())..text.len()].clone()
+    let visit = visit_lines(mut state, starts)
+    while visit_next(mut state, buffer, visit) {
+        if line.trim().is_empty() { continue }
+        let outcome = run_each(mut state, mut buffer, line)?
+        if outcome is .Run { .. } | .Window { .. } | .OtherBuffer { .. } | .ShowHistory { .. } { fail CommandProblem { message: "Only commands that change the text work in `:g`." } }
+    }
+    if line.trim().is_empty() { move_to_first_character(mut state, buffer, buffer.text.line_at(cursor(state))) }
+    .Done
+}
+
+/// Where the lines start that have a match, or that have none.
+priv fn lines_with_match(text: edit.Text, pattern: patterns.Pattern, around: patterns.Around, lines: TypedLines, wants_match: bool) -> Vec<u64> {
+    let all: Vec<u64> = []
+    let end = text.line_end(lines.last - 1) + 1
+    let line = lines.first - 1
+    while line < lines.last {
+        // Goes straight to the next match, however many lines are in between.
+        let next = match pattern.next(text, text.line_start(line), end, around) {
+            .Some(found) => text.line_at(found.begin)
+            .None => lines.last
+        }
+        if !wants_match { for other in line..next { all.push(text.line_start(other)) } }
+        if wants_match && next < lines.last { all.push(text.line_start(next)) }
+        line = next + 1
+    }
+    all
+}

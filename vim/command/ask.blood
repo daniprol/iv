@@ -1,0 +1,101 @@
+/// The flag `c` of `:s`: asks about each match, and waits for the answer.
+namespace vim
+
+/// A question that waits for an answer.
+priv struct Asking {
+    substitution: Substitution
+    walk: SubstituteWalk
+    /// The match in question.
+    found: patterns.Found
+    /// How many were replaced so far.
+    done: u64 = 0
+    was_shown: bool
+    /// The text that the places are for.
+    buffer: u64
+    revision: u64
+}
+
+/// Whether the next key answers a question. Keymaps shouldn't see it.
+pub fn State.is_asking(state: State) -> bool { state.asking is .Some(_) }
+
+priv fn start_asking(mut state: State, mut buffer: edit.Buffer, substitution: Substitution, move walk: SubstituteWalk) -> Outcome {
+    let found = next_to_replace(mut walk, buffer.text, substitution) ?? { return replace_rest(mut state, mut buffer, substitution, walk, 0) }
+    let _ = add_jump_here(mut state, mut buffer)
+    let was_shown = state.search.is_shown
+    state.search.is_shown = true
+    ask_about(mut state, buffer, Asking {
+        substitution: substitution.clone(), walk, found, was_shown, buffer: buffer.id, revision: buffer.revision
+    })
+    .Done
+}
+
+/// Shows a match, and asks.
+priv fn ask_about(mut state: State, buffer: edit.Buffer, move asking: Asking) {
+    move_cursor(mut state, buffer, asking.found.start)
+    state.search.found = .Some((asking.found.start, asking.found.end))
+    let new = replacement_for(buffer.text, asking.found, asking.substitution.replacement)
+    state.notice = .Some(Notice { message: "Replace with ${shown_replacement(new)}? y yes, n no, a all, l this one and stop, q stop" })
+    state.asking = .Some(move asking)
+}
+
+/// Fits in a message.
+priv fn shown_replacement(text: str) -> str {
+    if text.is_empty() { return "nothing" }
+    let line = text.replace("\n", "\\r").replace("\t", "\\t")
+    let at: u64 = 0
+    for _i in 0..30 { if at < line.len() { at = std.text.next_grapheme(line, at) } }
+    if at < line.len() { "${line[0..at]}…" } else { line }
+}
+
+priv fn press_answer(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
+    let asking = std.mem.take(mut state.asking) ?? { return .Unknown }
+    // Somebody went to another text, or a script has changed this one.
+    if asking.buffer != buffer.id || asking.revision != buffer.revision { return stop_asking(mut state, buffer, asking, false) }
+    match key.written() {
+        "y" | "l" => {
+            replace_found(mut state, mut buffer, mut asking)
+            if key.written() == "l" { return stop_asking(mut state, buffer, asking, true) }
+            go_on_asking(mut state, mut buffer, asking, true)
+        }
+        "n" => go_on_asking(mut state, mut buffer, asking, false)
+        "a" => {
+            replace_found(mut state, mut buffer, mut asking)
+            let _ = stop_asking(mut state, buffer, asking, true)
+            replace_rest(mut state, mut buffer, asking.substitution, asking.walk, asking.done)
+        }
+        "q" | "<Esc>" | "<C-c>" => stop_asking(mut state, buffer, asking, false)
+        // Anything else is no answer, so the question stays.
+        _ => {
+            ask_about(mut state, buffer, asking)
+            .Done
+        }
+    }
+}
+
+priv fn replace_found(mut state: State, mut buffer: edit.Buffer, mut asking: Asking) {
+    let change = change_for(buffer.text, asking.found, asking.substitution)
+    let size = change.end - change.start
+    let added = change.added.len()
+    asking.walk.from = asking.walk.from + added - size
+    asking.walk.end = asking.walk.end + added - size
+    asking.walk.last_end = .Some(change.start + added)
+    asking.done += 1
+    apply(mut state, mut buffer, edit.Edit { changes: [change] })
+    asking.revision = buffer.revision
+    place_cursor(mut state, asking.found.start + added)
+}
+
+priv fn go_on_asking(mut state: State, mut buffer: edit.Buffer, move asking: Asking, was_replaced: bool) -> Outcome {
+    let next = next_to_replace(mut asking.walk, buffer.text, asking.substitution) ?? { return stop_asking(mut state, buffer, asking, was_replaced) }
+    asking.found = next
+    ask_about(mut state, buffer, asking)
+    .Done
+}
+
+/// After a change, the cursor goes to the start of the line, as after every `:s`. Otherwise it stays at the match.
+priv fn stop_asking(mut state: State, buffer: edit.Buffer, asking: Asking, was_replaced: bool) -> Outcome {
+    state.search.found = .None
+    state.search.is_shown = asking.was_shown
+    if was_replaced { move_to_first_character(mut state, buffer, buffer.text.line_at(std.num.min(cursor(state), text_end(buffer.text)))) }
+    .Done
+}

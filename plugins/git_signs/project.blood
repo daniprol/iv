@@ -1,0 +1,110 @@
+/// Which files of a whole project have changed, for the tree of files. Nothing here runs before somebody opens the tree.
+///
+/// 1. The tree says which folder it shows. We ask Git where its repository is, and watch that.
+/// 2. We ask for everything that differs from the last commit, and tell the tree.
+/// 3. We ask again after each sign of a change, but never twice at the same time. In a large repository, an answer takes a while.
+namespace git_signs
+
+priv struct Project {
+    /// The folder that the tree shows.
+    folder: str = ""
+    /// The top folder of its repository. Empty until we know it, or if there is none.
+    top: str = ""
+    /// Where the index is. It changes with each commit, and when somebody stages something.
+    index: str = ""
+    /// What Git works on now.
+    job: Option<ProjectJob> = .None
+    /// Something has changed since Git has started to answer.
+    is_late: bool = false
+}
+
+@derive(Copy)
+priv enum ProjectJob { FindTop { job: u64 }, FindChanges { job: u64 } }
+
+/// The tree shows this folder, or has read it again.
+priv fn look_at_project(mut project: Project, mut editor: iv.Editor, folder: str) {
+    if project.folder == folder { return ask_about_project(mut project, mut editor) }
+    if !project.index.is_empty() { editor.unwatch(project.index) }
+    let program = git_in(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index"])
+    project = Project { folder: folder.clone(), job: .Some(.FindTop { job: editor.start_job(.Run { program }) }) }
+}
+
+priv fn ask_about_project(mut project: Project, mut editor: iv.Editor) {
+    if project.job is .Some(_) {
+        project.is_late = true
+        return
+    }
+    if project.top.is_empty() { return }
+    // Without the option at the start, Git may write the index, and we would hear of that and ask again.
+    let program = git_in(project.folder, ["--no-optional-locks", "status", "--porcelain=v1", "--branch", "-z", "--ignored", "--", "."])
+    program.time_limit_ms = 60_000
+    project.job = .Some(.FindChanges { job: editor.start_job(.Run { program }) })
+}
+
+priv fn git_in(folder: str, arguments: Vec<str>) -> iv.Program {
+    let all: Vec<str> = ["-c", "core.fsmonitor=false", "--no-pager"]
+    for argument in arguments { all.push(argument.clone()) }
+    iv.Program { name: "git", arguments: all, folder: .Some(folder.clone()) }
+}
+
+priv fn take_project(mut project: Project, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let output = if result is .Ran { exit_code: 0, output, .. } { output.clone() } else { "" }
+    match project.job {
+        .Some(.FindTop { job: wanted }) if wanted == job => {
+            project.job = .None
+            let lines = output.trim().lines()
+            if lines.len() < 2 { return }
+            project.top = lines[0].clone()
+            project.index = lines[1].clone()
+            editor.watch(project.index)
+            ask_about_project(mut project, mut editor)
+        }
+        .Some(.FindChanges { job: wanted }) if wanted == job => {
+            project.job = .None
+            if !output.is_empty() { editor.set_file_marks(read_status(output, project.folder, project.top)) }
+            if std.mem.replace(mut project.is_late, false) { ask_about_project(mut project, mut editor) }
+        }
+        _ => {}
+    }
+}
+
+/// The answer of `git status` has parts that end with a zero byte: `## main...origin/main`, ` M src/main.ts`, or after `R  new.ts` the
+/// old name in a part of its own. Paths start at the top of the repository.
+priv fn read_status(answer: str, folder: str, top: str) -> iv.FileMarks {
+    let marks = iv.FileMarks { folder: folder.clone() }
+    let parts = answer.split("\0")
+    let next: u64 = 0
+    while next < parts.len() {
+        let part = parts[next]
+        next += 1
+        if part.len() < 4 { continue }
+        let kind = part[0..2].clone()
+        let rest = part[3..part.len()].clone()
+        if kind == "##" {
+            marks.note = branch_of(rest)
+            continue
+        }
+        // Here comes the old name.
+        if kind.contains("R") || kind.contains("C") { next += 1 }
+        let path = std.path.normalize(std.path.join(top, rest))
+        if kind == "!!" { marks.ignored.push(path) } else { marks.changes.push(iv.FileMark { path, change: change_of(kind) }) }
+    }
+    marks
+}
+
+/// The first letter is about the index, and the second one about the file on the disk.
+priv fn change_of(kind: str) -> iv.FileState {
+    match kind {
+        "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => .Conflict
+        "??" => .New
+        _ => if kind.contains("D") { .Deleted } else if kind.contains("R") { .Renamed } else if kind.contains("A") { .New } else { .Changed }
+    }
+}
+
+/// `main...origin/main [ahead 1]` is `main`. Without a branch, Git says `HEAD (no branch)`, and before the first commit
+/// `No commits yet on main`.
+priv fn branch_of(line: str) -> str {
+    if line.starts_with("HEAD ") { return "no branch" }
+    let name = line.strip_prefix("No commits yet on ") ?? line.clone()
+    (name.split("...").get_cloned(0) ?? "").split(" ").get_cloned(0) ?? ""
+}
