@@ -1,0 +1,123 @@
+/// Which computer does what, while iv works on the files of another one.
+namespace workers
+
+@derive(Copy, Eq, Show)
+priv enum Side {
+    /// This computer, with the editor.
+    Here
+    /// The other one, with the files.
+    There
+    Both
+    Nobody
+}
+
+/// The other computer has the files of the project, its programs and its language servers. Here we have the settings and plugins,
+/// the clipboard, and everything that only needs the text: colours, comparing, and recovery files. So those go on without a
+/// connection.
+priv fn side_of(request: iv.Request, is_served: u64 -> bool) -> Side {
+    match request {
+        .ReadFile { path, .. } | .WriteFile { path, .. } | .RecognizeFile { path, .. } | .FileMoved { path, .. } => side_of_path(path)
+        .WatchFile { path } | .UnwatchFile { path } | .MakeFolder { path } | .ReadFolder { path, .. } => side_of_path(path)
+        .CheckFolder { path } | .RememberProject { path } | .RememberFile { path } | .ReadPreview { path, .. } => side_of_path(path)
+        .StartJob { work, .. } => match work {
+            .Run { program } => side_of_path(program.folder ?? "")
+            .ReadText { path } | .WriteText { path, .. } => side_of_path(path)
+            .ReadFirstText { paths } => if paths.is_empty() { .Here } else { side_of_path(paths[0]) }
+        }
+        // Language servers there follow some texts. Nobody else there needs every key.
+        .Edited { buffer, .. } => if is_served(buffer) { .Both } else { .Here }
+        .Closed { .. } | .StopJob { .. } | .StopSearch => .Both
+        .KeepText { .. } | .FindLostText { .. } | .DeleteLostText { .. } | .ForgetKeptText { .. } => .Here
+        .Compare { .. } | .StopComparing { .. } | .MakePage { .. } => .Here
+        .FollowCode { .. } | .FindColours { .. } | .FindObjects { .. } | .FindFolds { .. } | .FindIndents { .. } => .Here
+        .Copy { .. } | .ReadClipboard { .. } | .FindLook | .ShowNotification { .. } | .Pause { .. } | .EndPause { .. } => .Here
+        .CheckPlugins { .. } | .FindPluginUpdates { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. } => .Here
+        // The paths in these lists are those of the other computer.
+        .FindRecent | .RememberMark { .. } | .FindMark { .. } => .There
+        .Search { start, .. } => side_of_path(start)
+        .FindFile { .. } | .FindPaths { .. } | .DrawImage { .. } => .There
+        .CheckSteps { .. } | .DoSteps { .. } => .There
+        // A language server for a file here would mix its answers with those of the other computer.
+        .StartServers { path, .. } => if iv.is_here(path) { .Nobody } else { .There }
+        .LeaveServers { .. } | .TellSaved { .. } | .AskServers { .. } | .RestartServers { .. } | .TrustProject { .. } => .There
+        .AskMoves { .. } | .TellMoves { .. } => .There
+        .StartTerminal { .. } | .ResizeTerminal { .. } | .TypeInTerminal { .. } => .There
+        .OpenDesktop { .. } => .Nobody
+    }
+}
+
+priv fn side_of_path(path: str) -> Side { if iv.is_here(path) { .Here } else { .There } }
+
+/// A request for the workers of this computer, with the paths that they know.
+priv fn for_this_computer(move request: iv.Request, address: Address) -> iv.Request {
+    match move request {
+        .ReadFile { buffer, path } => .ReadFile { buffer, path: path_here(path) }
+        .WriteFile { buffer, revision, path, text, format, replace } => {
+            .WriteFile { buffer, revision, path: path_here(path), text, format, replace }
+        }
+        .FileMoved { buffer, path } => .FileMoved { buffer, path: path_here(path) }
+        .WatchFile { path } => .WatchFile { path: path_here(path) }
+        .UnwatchFile { path } => .UnwatchFile { path: path_here(path) }
+        .MakeFolder { path } => .MakeFolder { path: path_here(path) }
+        .ReadFolder { buffer, path } => .ReadFolder { buffer, path: path_here(path) }
+        .CheckFolder { path } => .CheckFolder { path: path_here(path) }
+        .RememberProject { path } => .RememberProject { path: path_here(path) }
+        .RememberFile { path } => .RememberFile { path: path_here(path) }
+        .ReadPreview { path, line } => .ReadPreview { path: path_here(path), line }
+        .StartJob { job, work } => .StartJob { job, work: job_here(work) }
+        .Search { search, kind, start, folder, query, most, recent, open, unsaved } => {
+            .Search { search, kind, start: path_here(start), folder, query, most, recent, open, unsaved }
+        }
+        // A recovery file says for which file it is, and on which computer that is.
+        .KeepText { buffer, path, text } => .KeepText { buffer, path: path.map { move path => path_with_computer(path, address) }, text }
+        .CheckPlugins { wanted, updates, folder, lock_file } => {
+            .CheckPlugins { wanted: plugins_here(wanted), updates, folder: path_here(folder), lock_file: path_here(lock_file) }
+        }
+        .FindPluginUpdates { wanted, folder } => .FindPluginUpdates { wanted: plugins_here(wanted), folder: path_here(folder) }
+        .FindUnusedPlugins { used, folder } => .FindUnusedPlugins { used, folder: path_here(folder) }
+        .DeletePlugins { names, folder, lock_file } => .DeletePlugins { names, folder: path_here(folder), lock_file: path_here(lock_file) }
+        other => other
+    }
+}
+
+/// `here:/home/ada/notes.txt` is `/home/ada/notes.txt` for the workers.
+priv fn path_here(path: str) -> str { path.strip_prefix(iv.HERE) ?? path.clone() }
+
+priv fn path_with_computer(path: str, address: Address) -> str { if iv.is_here(path) { path_here(path) } else { with_computer(address, path) } }
+
+priv fn job_here(move work: iv.Job) -> iv.Job {
+    match move work {
+        .Run { program } => .Run { program: iv.Program { folder: program.folder.clone().map { move folder => path_here(folder) }, ..program } }
+        .ReadText { path } => .ReadText { path: path_here(path) }
+        .ReadFirstText { paths } => .ReadFirstText { paths: paths.map { path => path_here(path) } }
+        .WriteText { path, text } => .WriteText { path: path_here(path), text }
+    }
+}
+
+priv fn plugins_here(wanted: Vec<iv.WantedPlugin>) -> Vec<iv.WantedPlugin> {
+    wanted.map { plugin => iv.WantedPlugin { folder: path_here(plugin.folder), ..plugin.clone() } }
+}
+
+/// A reply of the workers of this computer, with paths as the editor knows them.
+priv fn from_this_computer(move reply: iv.Reply) -> iv.Reply {
+    match move reply {
+        .FileWritten { buffer, revision, path, format } => .FileWritten { buffer, revision, path: "${iv.HERE}$path", format }
+        .WatchedFileChanged { path } => .WatchedFileChanged { path: "${iv.HERE}$path" }
+        .FolderRead { buffer, path, entries, unreadable } => .FolderRead { buffer, path: "${iv.HERE}$path", entries, unreadable }
+        .PreviewRead { path, line, lines, first_line } => .PreviewRead { path: "${iv.HERE}$path", line, lines, first_line }
+        .FolderMissing { path } => .FolderMissing { path: "${iv.HERE}$path" }
+        .LookFound { is_light, files } => .LookFound { is_light, files: files.map { file => "${iv.HERE}$file" } }
+        other => other
+    }
+}
+
+/// Whether the other computer has to do with this. It has no business with our plugins, for example, so an iv there that somebody
+/// has tampered with can't tell us anything about those.
+priv fn may_come_from_there(reply: iv.Reply) -> bool {
+    // The next save goes where the last one went.
+    if reply is .FileWritten { path, .. } && iv.is_here(path) { return false }
+    !(reply is .LostTextFound { .. } | .TextWanted { .. } | .RecoveryFailed { .. } | .Compared { .. } | .PageMade { .. } | .ColoursFound { .. }
+        | .ObjectsFound { .. } | .FoldsFound { .. } | .IndentsFound { .. } | .ClipboardRead { .. } | .CopyFailed { .. } | .LookFound { .. }
+        | .NotificationClicked { .. } | .PauseEnded { .. } | .PluginsMissing { .. } | .PluginsChecked { .. } | .PluginUpdatesFound { .. }
+        | .UnusedPluginsFound { .. } | .PluginsDeleted { .. } | .DesktopFailed { .. } | .ConnectionChanged { .. })
+}

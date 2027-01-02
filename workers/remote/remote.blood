@@ -1,0 +1,211 @@
+/// The workers for files on another computer. To the editor, they look like those of `workers.blood`: requests go in, and replies come out.
+///
+///     editor ── requests ──> work_remotely ──> the workers here: colours, recovery files, settings, clipboard
+///                                 │
+///                                ssh ────────> `iv --serve` there, with the same workers: files, search, programs
+///
+/// - `address.blood` reads `ssh://ada@web/srv/app`.
+/// - `ssh.blood` starts ssh, and moves bytes between it and us.
+/// - `messages.blood` has what travels. `sides.blood` says which computer does what.
+/// - `client.blood` remembers what has to survive a break, and `unanswered.blood` what the editor waits for.
+namespace workers
+
+/// ssh, with an iv at its other end that is ready. It is `linear`, so Blood makes sure that we end the program.
+pub linear struct Connection { child: std.sys.IoChild, talk: Talk, address: Address, pub welcome: Welcome }
+
+/// Connects, and waits for it. ssh may ask for a password in the meantime, so call this before the screen belongs to iv. `tell` gets what
+/// ssh says on the way. `program` is an iv to put there first.
+pub fn connect(place: RemotePlace, version: str, program: Option<std.bytes.Bytes>, tell: str -> ()) -> Connection
+    needs { std.sys.Process, std.sys.Clock } fails { NotConnected } {
+    let program_bytes: Option<u64> = if program is .Some(bytes) { .Some(bytes.len()) } else { .None }
+    let child = start_ssh(place.address, command_there(version, program_bytes), true) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail NotConnected.Failed { problem: "the program ssh isn't installed on this computer" }
+        std.sys.IoError { kind, .. } => fail NotConnected.Failed { problem: "can't start ssh, ${reason(kind)}" }
+    }
+    errdefer std.sys.IoChild.abort(move child)
+    let talk = Talk {}
+    if program is .Some(bytes) { talk.outbox.push_bytes(bytes.view_of()) }
+    let has_greeted = false
+    loop {
+        let has_moved = try move_bytes_through(mut child, mut talk, version)
+        let words = std.text.from_utf8_lossy(talk.last_words)
+        if !words.is_empty() {
+            tell(words)
+            talk.last_words.clear()
+        }
+        // What ssh has said is on the screen already.
+        if has_moved is .Err(.Failed { .. }) && !words.is_empty() { fail NotConnected.Failed { problem: "ssh has ended" } }
+        let has_moved = has_moved?
+        // That saves a way there and back on a slow line. But `head` may read more than the program that comes first.
+        if !has_greeted && (talk.is_ready || program is .None) {
+            send_to(mut talk, .Hello { path: place.path.clone() })
+            has_greeted = true
+        }
+        if next_from(mut talk)? is .Some(.Welcome { welcome }) { return Connection { child: move child, talk: move talk, address: place.address.clone(), welcome } }
+        if !has_moved { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+}
+
+pub fn Connection.close(move connection: Connection) needs { std.sys.Process } {
+    let Connection { child, .. } = move connection
+    std.sys.IoChild.abort(move child)
+}
+
+priv fn next_from(mut talk: Talk) -> Option<FromRemote> fails { NotConnected } {
+    talk.mailbox.next<FromRemote>() catch {
+        Misunderstood {} => fail NotConnected.Failed { problem: "the iv there doesn't speak like this one, although it has the same version" }
+    }
+}
+
+/// Like `work`, for files on another computer. `connections` has the connection. It comes through a channel, because that is the only way in
+/// which a thread can take it over.
+pub fn work_remotely(
+    connections: std.sync.Channel<Connection>, version: str,
+    to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, wake: () -> (),
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys } {
+    let for_here = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_here)
+    let from_here = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(from_here)
+    scope {
+        let working_here = fork { work(for_here, from_here, folders, { => }) }
+        let passing_on = fork { pass_on(from_here, from_workers, wake) }
+        match move connections.try_recv() {
+            .Ok(connection) => look_after_connection(move connection, version, to_workers, for_here, from_workers, wake)
+            .Err(_) => {}
+        }
+        std.sync.Channel.close(for_here)
+        std.tasks.Task.join_ok(move working_here)
+        std.sync.Channel.close(from_here)
+        std.tasks.Task.join_ok(move passing_on)
+    }
+}
+
+/// The thread for what the workers of this computer answer.
+priv fn pass_on(from_here: std.sync.Channel<iv.Reply>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ()) {
+    while true {
+        let answer = from_here.recv() catch { std.sync.ChannelClosed { .. } => return }
+        reply(from_this_computer(answer), from_workers, wake)
+    }
+}
+
+/// The thread for the connection. It goes on until the channel is closed and empty.
+priv fn look_after_connection(
+    move connection: Connection, version: str, to_workers: std.sync.Channel<iv.Request>, for_here: std.sync.Channel<iv.Request>,
+    from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Clock, std.sys.Process } {
+    let Connection { child, talk, address, .. } = move connection
+    let client = Client { address, talk }
+    // One while there is a connection or we try to get one, and none in between.
+    let running = Vec.new_linear<std.sys.IoChild>()
+    running.push_linear(child)
+    let started = std.time.Timer.start()
+    let active_ms: u64 = 0
+    let sent_ms: u64 = 0
+    let retry = Retry {}
+    while true {
+        let now_ms = started.elapsed_ms()
+        match to_workers.recv_timeout(pause_of_connection(client, retry, now_ms - active_ms) * 1_000_000) {
+            .Ok(request) => {
+                take_from_editor(mut client, request.clone())
+                while to_workers.try_recv().ok() is .Some(next) { take_from_editor(mut client, next) }
+            }
+            .Err(.Timeout) => {}
+            .Err(.Closed) => break
+        }
+        now_ms = started.elapsed_ms()
+        if client.is_connected && now_ms - sent_ms > SILENCE_MS { send_to(mut client.talk, .StillHere) }
+        if client.talk.outbox.len() > 0 { sent_ms = now_ms }
+        if running.is_empty_linear() && retry.is_due(now_ms) { try_again(mut client, mut running, mut retry, version, now_ms) }
+        if exchange(mut client, mut running, mut retry, version, now_ms) { active_ms = now_ms }
+        hand_out(mut client, for_here, from_workers, wake)
+    }
+    finish_saves(mut client, mut running, mut retry, version)
+    hand_out(mut client, for_here, from_workers, wake)
+    running.drain_with { move child => std.sys.IoChild.abort(move child) }
+}
+
+priv fn take_from_editor(mut client: Client, move request: iv.Request) {
+    note_revision(mut client, request)
+    take_request_for_remote(mut client, move request)
+}
+
+priv fn hand_out(mut client: Client, for_here: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> ()) {
+    for request in move std.mem.take(mut client.for_here) { let _ = for_here.try_send(move request) }
+    for answer in move std.mem.take(mut client.replies) { reply(move answer, from_workers, wake) }
+}
+
+/// When to try again. The pauses get longer, so that a computer that is gone for the night isn't asked every second.
+@derive(Copy)
+priv struct Retry { failed: u64 = 0, next_ms: u64 = 0, has_given_up: bool = false }
+
+priv const RETRY_SECONDS: [u64; 5] = [1, 2, 5, 10, 30]
+
+priv fn Retry.is_due(retry: Retry, now_ms: u64) -> bool { !retry.has_given_up && now_ms >= retry.next_ms }
+
+priv fn wait_longer(mut retry: Retry, now_ms: u64) {
+    retry.next_ms = now_ms + RETRY_SECONDS[std.num.min(retry.failed, RETRY_SECONDS.len() - 1)] * 1000
+    retry.failed += 1
+}
+
+/// Starts ssh once more. What it says comes later, like everything that it says.
+priv fn try_again(mut client: Client, mut running: Vec<std.sys.IoChild>, mut retry: Retry, version: str, now_ms: u64) needs { std.sys.Process } {
+    client.talk = Talk {}
+    match try start_ssh(client.address, command_there(version, .None), false) {
+        .Ok(child) => running.push_linear(child)
+        .Err(_) => wait_longer(mut retry, now_ms)
+    }
+}
+
+/// Moves bytes and takes the messages that are complete. Answers whether anything has happened.
+priv fn exchange(mut client: Client, mut running: Vec<std.sys.IoChild>, mut retry: Retry, version: str, now_ms: u64) -> bool needs { std.sys.Process } {
+    let has_moved = false
+    let problem: Option<NotConnected> = .None
+    for child in mut running {
+        try {
+            has_moved = move_bytes_through(mut child, mut client.talk, version)?
+            if client.talk.is_ready && !client.is_connected {
+                greet_again(mut client)
+                retry = Retry {}
+            }
+            while next_from(mut client.talk)? is .Some(message) {
+                if message is .Tell { reply } { take_reply_of_remote(mut client, reply.clone()) }
+            }
+        } catch { other => problem = .Some(other) }
+    }
+    let .Some(problem) = problem else { return has_moved }
+    let ended = std.mem.replace(mut running, Vec.new_linear<std.sys.IoChild>())
+    ended.drain_with { move child => std.sys.IoChild.abort(move child) }
+    let words = match problem {
+        .Missing { .. } => "iv $version isn't there any more"
+        .Failed { problem } => problem.clone()
+    }
+    // Trying again would only fail again, and some computers shut out who fails too often.
+    retry.has_given_up = problem is .Missing { .. } || words.contains("ermission denied") || words.contains("erification failed")
+    wait_longer(mut retry, now_ms)
+    lose_connection(mut client, words, !retry.has_given_up)
+    true
+}
+
+/// iv ends, but what somebody has saved has to arrive.
+priv fn finish_saves(mut client: Client, mut running: Vec<std.sys.IoChild>, mut retry: Retry, version: str) needs { std.sys.Clock, std.sys.Process } {
+    let started = std.time.Timer.start()
+    while client.is_connected && client.unanswered.any({ unanswered => unanswered.changes_files }) && started.elapsed_ms() < GOODBYE_TO_REMOTE_MS {
+        let _ = exchange(mut client, mut running, mut retry, version, 0)
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+}
+
+/// How long we wait for that.
+priv const GOODBYE_TO_REMOTE_MS: u64 = 10_000
+
+/// After this time without a word from us, we say that we are still here. The iv there ends if it hears nothing for much longer.
+priv const SILENCE_MS: u64 = 60_000
+
+/// How long to wait for a request before we look at ssh again. Blood can't wait for a program and a channel at the same time. So we look
+/// often while something is going on, and rarely if not. A request from the editor never waits.
+priv fn pause_of_connection(client: Client, retry: Retry, quiet_ms: u64) -> u64 {
+    if !client.is_connected { return if retry.has_given_up { 1000 } else { 20 } }
+    if quiet_ms == 0 { return 0 }
+    if !client.unanswered.is_empty() || client.talk.sent < client.talk.outbox.len() || quiet_ms < 1_000 { 2 } else if quiet_ms < 20_000 { 20 } else { 100 }
+}

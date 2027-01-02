@@ -92,7 +92,8 @@ so `iv-window` is a program of its own, and `iv --window` starts it.
 |:--|:--|
 | `iv notes.txt` | iv in the terminal |
 | `iv --window notes.txt` | iv in a window. The menu of the desktop and the file manager start the same |
-| `iv --headless -c '%s/a/b/' -c w notes.txt` | iv without a screen, for scripts and tests. Later also the server for editing over SSH |
+| `iv --headless -c '%s/a/b/' -c w notes.txt` | iv without a screen, for scripts and tests |
+| `iv ssh://ada@web/srv/app` | The files of another computer, through SSH: [remote.md](remote.md) |
 
 **The name `iv` is the public API.** A Blood plugin writes `iv.Editor` and `iv.Plugins`, and a Lua plugin writes `iv.opt`.
 Blood has no imports, so a package name is part of every call. Names stay short, and no package has the name of an obvious
@@ -354,8 +355,9 @@ We keep these in mind, but don't build for them yet.
   it: a window shows a buffer through a list of excerpts, which has one entry until then. Narrowing to one function is the same thing.
 - **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. Agents that speak the Agent Client
   Protocol send their edits, which you review as such a buffer and accept with Vim keys.
-- **Remote.** First `iv ssh://host/path`: iv runs there without a screen and talks through the SSH connection, which already is encrypted and
-  knows who you are. What travels is buffers and edits, and not pictures, so clients can have different sizes. A browser is a client too.
+- **Remote.** `iv ssh://host/path` is there: the editor stays on this computer, and only the workers run on the other one, through the program `ssh` that somebody
+  has set up already. So no key waits for the line, and a broken connection takes no text with it. [remote.md](remote.md) says why this is better than what
+  we had planned here, to run all of iv there. A browser can talk to the same workers later.
   We don't start with QUIC: Blood's package wraps C libraries, and its clients can't move between networks yet.
 
 ## Speed

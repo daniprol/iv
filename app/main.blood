@@ -11,6 +11,9 @@ priv const USAGE: str = "iv: a text editor
     iv FILE:12     goes to line 12. iv +12 FILE does the same
     iv +/WORD FILE goes to the first line with this word. After the + can be any command
     iv -           takes the text from a pipe, as in: git diff | iv -
+    iv ssh://ada@web/srv/app/main.py
+                   works on the files of another computer, through ssh.
+                   ssh://web is the home folder there, and ssh://web/~/app a folder in it
     iv --clean     without your settings
     iv --window    the same in a window of its own
     iv --headless  iv without a screen, for scripts: see below
@@ -51,6 +54,8 @@ pub fn main() -> u8 {
             let options = arguments[1..arguments.len()]
             if arguments[0] == "--window" { return run_window(arguments) }
             if arguments[0] == "--headless" { return run_headless(options) }
+            // ssh starts this on another computer, for `iv ssh://computer/file`. People don't.
+            if arguments[0] == "--serve" { return serve() }
             if arguments[0] == "update" { return update(options) }
             if arguments[0] == "uninstall" { return uninstall(options) }
             if arguments[0] == "build" { return build(options) }
@@ -61,7 +66,13 @@ pub fn main() -> u8 {
         let opening = main_loop.read_arguments(arguments) catch {
             main_loop.WrongArguments { problem } => return explain("$problem\n\n$USAGE")
         }
-        run(opening)
+        // Empty for files on this computer.
+        let connections = std.sync.Channel.unbounded<workers.Connection>()
+        defer std.sync.Channel.close_drain(move connections) { move connection => connection.close() }
+        if opening.files.any({ name => workers.is_address(name) }) {
+            opening = connect_first(opening, connections) catch { NoRemote { exit_code } => return exit_code }
+        }
+        run(opening, connections)
     }
 }
 

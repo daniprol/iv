@@ -14,6 +14,7 @@
 | `iv -c 'set nowrap' notes.txt` | Runs a [command](command-line.md) as soon as the file is open. You can write `-c` several times |
 | `iv --clean` | Leaves your settings and plugins out, to find out whether a problem comes from them |
 | `iv --window` | Opens [a window of its own](window.md). Everything above works there too |
+| `iv ssh://web/srv/app/main.py` | Opens a file [on another computer](remote.md) |
 | `iv --headless` | Edits files [without a screen](headless.md), for scripts |
 | `iv -- -x.txt` | Opens a file whose name begins with a `-` or a `+` |
 

@@ -1,0 +1,87 @@
+/// `iv ssh://ada@web/srv/app/main.py`: connects to the other computer before the screen belongs to iv, because ssh may have questions.
+namespace app
+
+/// There will be no editor. Somebody knows why already.
+@derive(Copy)
+priv struct NoRemote { exit_code: u8 }
+
+/// Connects to the computer of these files, puts iv there if somebody wants that, and adds what iv there says to `opening`. The connection
+/// goes into `connections`.
+priv fn connect_first(opening: main_loop.Opening, connections: std.sync.Channel<workers.Connection>) -> main_loop.Opening
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { NoRemote } {
+    let (place, paths) = places_of(opening.files) catch { workers.WrongAddress { problem } => fail NoRemote { exit_code: explain(problem) } }
+    let connection = match move try connect(place, .None) {
+        .Ok(connection) => move connection
+        .Err(.Failed { problem }) => fail NoRemote { exit_code: explain("Can't connect to ${place.address.name()}: $problem.") }
+        .Err(.Missing { system }) => {
+            let program = program_for(system, place.address.name())?
+            connect(place, .Some(program)) catch {
+                workers.NotConnected.Failed { problem } => fail NoRemote { exit_code: explain("Can't connect to ${place.address.name()}: $problem.") }
+                workers.NotConnected.Missing { .. } => {
+                    fail NoRemote { exit_code: explain("iv is on ${place.address.name()} now, in ~/.cache/iv/$VERSION, but it doesn't run there.") }
+                }
+            }
+        }
+    }
+    let welcome = connection.welcome.clone()
+    // This channel has room for everything, and nobody has closed it.
+    match move connections.try_send(move connection) {
+        .Ok(_) => {}
+        .Err(.Full { item }) => item.close()
+        .Err(.Closed { item }) => item.close()
+    }
+    main_loop.Opening {
+        files: paths, commands: opening.commands.clone(), has_settings: opening.has_settings
+        remote: .Some(main_loop.RemoteStart { name: place.address.name(), welcome })
+    }
+}
+
+priv fn connect(place: workers.RemotePlace, program: Option<std.bytes.Bytes>) -> workers.Connection
+    needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { workers.NotConnected } {
+    workers.connect(place, VERSION, program, { words => std.sys.Stdio.write_err_bytes(std.bytes.of_str(words)) ?? () })?
+}
+
+/// All files have to be on the same computer. Answers the first place, and the paths of all.
+priv fn places_of(files: Vec<str>) -> (workers.RemotePlace, Vec<str>) fails { workers.WrongAddress } {
+    let first = workers.read_address(files.find({ name => workers.is_address(name) }) ?? "")?
+    let paths: Vec<str> = []
+    for name in files {
+        let place = workers.read_address(name)?
+        if !workers.is_address(name) || place.address != first.address {
+            fail workers.WrongAddress { problem: "One iv works on one computer, so all files have to be on ${first.address.name()}. Open another iv for $name." }
+        }
+        // The home folder is a folder like any other.
+        if !place.path.is_empty() || files.len() > 1 { paths.push(place.path.clone()) }
+    }
+    (first, paths)
+}
+
+/// An iv of our version for the other computer, if somebody wants to put it there.
+priv fn program_for(system: str, computer: str) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { NoRemote } {
+    let question = "There is no iv $VERSION on $computer. Put it there, in ~/.cache/iv/$VERSION? Nothing else changes. [y/N] "
+    if !std.sys.Stdio.is_tty(0) { fail NoRemote { exit_code: explain("There is no iv $VERSION on $computer, and nobody can say here whether it may go there.") } }
+    if !says_yes(question) {
+        print("Nothing was changed. iv needs iv $VERSION there, in the PATH or in ~/.local/bin.\n")
+        fail NoRemote { exit_code: 1 }
+    }
+    try {
+        // Our own program runs there too if it is the same system. That also works with an iv that somebody has built.
+        let path = if system == own_system() { std.sys.Process.self_path()? } else { download(system)? }
+        std.bytes.Bytes.from_vec(std.sys.Fs.read(path)?)
+    } catch {
+        std.sys.IoError { path, kind, .. } => fail NoRemote { exit_code: explain("Can't read $path: ${kind.message()}.") }
+        _ => ?
+    }
+}
+
+/// As `uname` says it, like the other computer: `Linux x86_64`.
+priv fn own_system() -> str needs { std.sys.Process } {
+    // Windows has no uname, and no other computer that we could help has our program then.
+    let uname = std.sys.command("uname")
+    std.sys.arg(mut uname, "-sm")
+    try { std.sys.Process.run(uname)?.stdout.trim() } catch {
+        std.sys.Nonzero { .. } => "no system that we know"
+        std.sys.IoError { .. } => "no system that we know"
+    }
+}

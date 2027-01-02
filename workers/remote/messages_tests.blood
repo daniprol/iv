@@ -1,0 +1,32 @@
+namespace workers
+
+test "messages arrive whole, however they are cut" {
+    let sent = packed(ToRemote.Ask { request: .ReadFile { buffer: 3, path: "/srv/ä.txt" } })
+    sent.push_bytes(packed(ToRemote.StillHere).view_of())
+    let mailbox = Mailbox {}
+    let arrived: Vec<ToRemote> = []
+    for i in 0..sent.len() {
+        mailbox.add(sent.view_range(i, i + 1))
+        while mailbox.next<ToRemote>()? is .Some(message) { arrived.push(message) }
+    }
+    assert arrived.len() == 2
+    let assert .Ask { request: .ReadFile { buffer: 3, path } } = arrived[0]
+    assert path == "/srv/ä.txt"
+    assert arrived[1] is .StillHere
+}
+
+test "a text keeps its lines on the way" {
+    let text = edit.Text.from_str("one\ntwo\n".repeat(10_000))
+    let mailbox = Mailbox {}
+    mailbox.add(packed(FromRemote.Tell { reply: .FileRead { buffer: 1, text: text.clone() } }).view_of())
+    let assert .Some(.Tell { reply: .FileRead { text: arrived, .. } }) = mailbox.next<FromRemote>()?
+    assert arrived.to_str() == text.to_str()
+    assert arrived.line_start(20_000) == 80_000
+}
+
+test "nonsense is no message, and doesn't stop iv" {
+    let mailbox = Mailbox {}
+    mailbox.add([3u8, 0u8, 0u8, 0u8, 250u8, 250u8, 250u8])
+    let is_misunderstood = try { let _ = mailbox.next<FromRemote>()?; false } catch { Misunderstood {} => true }
+    assert is_misunderstood
+}

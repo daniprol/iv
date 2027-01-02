@@ -1,0 +1,185 @@
+/// What iv here knows about its work on another computer: who gets a request, what comes back, and what happens if the connection breaks
+/// and comes back.
+///
+/// Nothing here waits or touches the system, so tests need no second computer. `remote.blood` moves the bytes.
+namespace workers
+
+priv struct Client {
+    address: Address
+    talk: Talk = Talk {}
+    is_connected: bool = true
+    /// The files of open buffers, as we know them. After a break, this tells whether somebody else has changed one in the meantime.
+    files: Vec<RemoteFile> = []
+    unanswered: Vec<Unanswered> = []
+    /// Files that plugins or iv itself watch there.
+    watched: Vec<str> = []
+    /// Buffers that a language server there follows.
+    served: Vec<u64> = []
+    /// What the editor and the workers of this computer get next.
+    replies: Vec<iv.Reply> = []
+    for_here: Vec<iv.Request> = []
+}
+
+priv struct RemoteFile {
+    buffer: u64
+    path: str
+    /// Of the text that was in the file when we last read or saved it. Nothing if there was no file.
+    hash: Option<u64> = .None
+    /// The number of the latest edit.
+    revision: u64 = 0
+    /// Texts on their way to the file.
+    saves: Vec<SentSave> = []
+}
+
+@derive(Copy)
+priv struct SentSave {
+    revision: u64
+    hash: u64
+    format: edit.FileFormat
+    /// The connection broke before we heard whether this has worked.
+    is_in_doubt: bool = false
+}
+
+/// Passes on what the editor asks for.
+priv fn take_request_for_remote(mut client: Client, move request: iv.Request) {
+    let served = client.served.clone()
+    match side_of(request, { buffer => served.contains(buffer) }) {
+        .Here => client.for_here.push(for_this_computer(move request, client.address))
+        .There => ask_there(mut client, move request)
+        .Both => {
+            // If a buffer closes while nobody there hears us, its recovery file stays. So `:qa!` loses nothing that we couldn't save.
+            if client.is_connected || !(request is .Closed { .. }) { client.for_here.push(request.clone()) }
+            ask_there(mut client, move request)
+        }
+        .Nobody => if request is .OpenDesktop { .. } {
+            client.replies.push(.DesktopFailed { problem: "iv can't open a window for a folder on another computer yet." })
+        }
+    }
+}
+
+priv fn ask_there(mut client: Client, move request: iv.Request) {
+    note_request(mut client, request)
+    let why = "there is no connection to ${client.address.name()}"
+    if answer_without_connection(request, why) is .Some(unanswered) {
+        if client.is_connected { client.unanswered.push(unanswered) } else { client.replies.push(unanswered.otherwise.clone()) }
+    }
+    // What nobody waits for can be forgotten, or is in `watched` and the like.
+    if client.is_connected { send_to(mut client.talk, .Ask { request: move request }) }
+}
+
+/// Keeps what we need if the connection breaks.
+priv fn note_request(mut client: Client, request: iv.Request) {
+    match request {
+        .ReadFile { buffer, path } => {
+            if client.files.any({ file => file.buffer == buffer && file.path == path }) { return }
+            client.files.retain { file => file.buffer != buffer }
+            client.files.push(RemoteFile { buffer, path: path.clone() })
+        }
+        .WriteFile { buffer, revision, path, text, format, .. } => {
+            // A new text gets its file with the first save. A copy under another name isn't the file of the buffer.
+            if buffer != 0 && !client.files.any({ file => file.buffer == buffer }) {
+                client.files.push(RemoteFile { buffer, path: path.clone(), revision })
+            }
+            let save = SentSave { revision, hash: hash_of(text.to_str()), format }
+            for file in mut client.files { if client_owns(file, buffer, path) { file.saves.push(save) } }
+        }
+        .FileMoved { buffer, path } => for file in mut client.files { if file.buffer == buffer { file.path = path.clone() } }
+        .Closed { buffer } => {
+            client.files.retain { file => file.buffer != buffer }
+            client.served.retain { other => other != buffer }
+        }
+        .StartServers { buffer, .. } => if !client.served.contains(buffer) { client.served.push(buffer) }
+        .LeaveServers { buffer } => client.served.retain { other => other != buffer }
+        .WatchFile { path } => client.watched.push(path.clone())
+        .UnwatchFile { path } => if client.watched.find_index({ other => other == path }) is .Some(place) {
+            let _ = client.watched.remove(place) catch { std.NotFound { .. } => return }
+        }
+        _ => {}
+    }
+}
+
+priv fn client_owns(file: RemoteFile, buffer: u64, path: str) -> bool { file.buffer == buffer && file.path == path }
+
+/// Each edit goes through here, also if the other computer doesn't get it.
+priv fn note_revision(mut client: Client, request: iv.Request) {
+    let .Edited { buffer, revision, .. } = request else { return }
+    for file in mut client.files { if file.buffer == buffer { file.revision = revision } }
+}
+
+/// What the workers there have answered.
+priv fn take_reply_of_remote(mut client: Client, move reply: iv.Reply) {
+    if !may_come_from_there(reply) { return }
+    if key_of(reply) is .Some(key) && client.unanswered.find_index({ other => other.key == key }) is .Some(place) {
+        let _ = client.unanswered.remove(place) catch { std.NotFound { .. } => return }
+    }
+    match reply {
+        .FileRead { buffer, text, .. } => note_text(mut client, buffer, .Some(text.clone()))
+        .FileMissing { buffer } => note_text(mut client, buffer, .None)
+        .FileWritten { buffer, revision, .. } => note_saved(mut client, buffer, revision)
+        .WriteFailed { buffer, .. } => for file in mut client.files {
+            // Answers come in the order of the saves.
+            if file.buffer == buffer && !file.saves.is_empty() { let _ = file.saves.remove(0) catch { std.NotFound { .. } => return } }
+        }
+        .FileRecognized { buffer, hash } => return take_recognized(mut client, buffer, hash)
+        _ => {}
+    }
+    client.replies.push(move reply)
+}
+
+/// This is in the file of a buffer now. Nothing stands for a missing file.
+priv fn note_text(mut client: Client, buffer: u64, text: Option<edit.Text>) {
+    for file in mut client.files {
+        if file.buffer != buffer { continue }
+        file.hash = if text is .Some(now) { .Some(hash_of(now.to_str())) } else { .None }
+        // Recovery files are on this computer, so the connection can't keep us from writing one.
+        client.for_here.push(.FindLostText { buffer, path: .Some(with_computer(client.address, file.path)), now: text.clone() })
+    }
+}
+
+priv fn note_saved(mut client: Client, buffer: u64, revision: u64) {
+    let is_all_saved = false
+    for file in mut client.files {
+        if file.buffer != buffer { continue }
+        for save in file.saves { if save.revision == revision { file.hash = .Some(save.hash) } }
+        file.saves.retain { other => other.revision != revision }
+        is_all_saved = file.revision <= revision
+    }
+    // If somebody has typed since then, the recovery file has to stay.
+    if is_all_saved { client.for_here.push(.ForgetKeptText { buffer }) }
+}
+
+/// The connection is gone. Everybody who waits for an answer gets one.
+priv fn lose_connection(mut client: Client, problem: str, tries_again: bool) {
+    if client.is_connected {
+        client.is_connected = false
+        for file in mut client.files { for save in mut file.saves { save.is_in_doubt = true } }
+        for unanswered in move std.mem.take(mut client.unanswered) { client.replies.push(unanswered.otherwise.clone()) }
+        client.served.clear()
+    }
+    client.replies.push(.ConnectionChanged { connection: .Broken { problem: problem.clone(), tries_again } })
+}
+
+/// A new iv has started there, and knows nothing. It hears which files we look after.
+priv fn greet_again(mut client: Client) {
+    client.is_connected = true
+    for file in client.files {
+        let hashes: Vec<Option<u64>> = [file.hash]
+        for save in file.saves { hashes.push(.Some(save.hash)) }
+        send_to(mut client.talk, .Ask { request: .RecognizeFile { buffer: file.buffer, path: file.path.clone(), hashes } })
+    }
+    for path in client.watched { send_to(mut client.talk, .Ask { request: .WatchFile { path: path.clone() } }) }
+    client.replies.push(.ConnectionChanged { connection: .Connected })
+}
+
+/// What the file of a buffer has after a break.
+priv fn take_recognized(mut client: Client, buffer: u64, hash: Option<u64>) {
+    let .Some(file) = client.files.find({ file => file.buffer == buffer }) else { return }
+    if file.saves.find({ save => save.is_in_doubt && hash == .Some(save.hash) }) is .Some(save) {
+        // The connection broke after a save had worked, but before we heard of it.
+        note_saved(mut client, buffer, save.revision)
+        client.replies.push(.FileWritten { buffer, revision: save.revision, path: file.path.clone(), format: save.format })
+    } else if hash != file.hash {
+        client.replies.push(.FileChanged { buffer })
+    }
+    for file in mut client.files { if file.buffer == buffer { file.saves.retain { save => !save.is_in_doubt } } }
+}

@@ -2,10 +2,11 @@
 namespace iv
 
 /// Linux also has a clipboard for what is selected, without copying it. Elsewhere, both are the same.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, bind.Pack)
 pub enum InClipboard { Copied, Selected }
 
 /// What the editor asks for. It goes on without waiting for the reply.
+@derive(bind.Pack)
 pub enum Request {
     /// The reply is `FileRead`, `FileMissing`, `ImageFound`, `ImageFailed` or `ReadFailed`. If the file is large,
     /// `FirstPartRead` comes before it.
@@ -22,8 +23,15 @@ pub enum Request {
     /// The whole text of a buffer with unsaved edits, for its recovery file. Edits that are told later belong
     /// to this text. Answers `TextWanted`.
     KeepText { buffer: u64, path: Option<str>, text: edit.Text }
-    /// There is a new buffer without a file. If an iv that crashed had such a text, `LostTextFound` comes.
-    FindLostText { buffer: u64 }
+    /// Nobody has saved this text yet, or its file is on another computer. If an iv that crashed had another text for the same `path`
+    /// than `now`, `LostTextFound` comes. New buffers without a file have neither.
+    FindLostText { buffer: u64, path: Option<str> = .None, now: Option<edit.Text> = .None }
+    /// The text of this buffer is saved, but on another computer, so the worker for files here doesn't know. Its recovery file can go.
+    /// No reply.
+    ForgetKeptText { buffer: u64 }
+    /// For a connection that was broken: the worker there should know the file of this buffer again. `hashes` are the texts that iv
+    /// may have seen in it, and nothing stands for a missing file. The reply is `FileRecognized`.
+    RecognizeFile { buffer: u64, path: str, hashes: Vec<Option<u64>> }
     /// Deletes what `LostTextFound` was about. The user has it back, or doesn't want it.
     DeleteLostText { buffer: u64 }
     /// Compares `text`, which is revision `revision` of a buffer, with `old`. Answers `Compared` now, and after each
@@ -153,14 +161,15 @@ pub enum Request {
 }
 
 /// What a search looks for. `Files` matches their paths, and `Text` their lines.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, bind.Pack)
 pub enum SearchKind { Files, Text }
 
 /// A text that is open and that nobody has saved yet.
+@derive(bind.Pack)
 pub struct UnsavedText { pub path: str, pub text: edit.Text }
 
 /// What saving may replace.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, bind.Pack)
 pub enum Replace {
     /// The file must not exist.
     Nothing
@@ -171,6 +180,7 @@ pub enum Replace {
 }
 
 /// What came back. The buffer may have changed in the meantime, or may be closed.
+@derive(bind.Pack)
 pub enum Reply {
     /// The start of a large file, to have something to show. The whole text follows.
     FirstPartRead { buffer: u64, text: edit.Text }
@@ -189,6 +199,10 @@ pub enum Reply {
     /// `format` is how it was written.
     FileWritten { buffer: u64, revision: u64, path: str, format: edit.FileFormat = edit.FileFormat {} }
     WriteFailed { buffer: u64, problem: str }
+    /// What the file has now. If that isn't one of the `hashes`, saving fails until somebody decides which text is right.
+    FileRecognized { buffer: u64, hash: Option<u64> }
+    /// For an iv that works on another computer. Nobody has asked for this reply.
+    ConnectionChanged { connection: ConnectionState }
     /// Another program has changed the file of this buffer. Nobody has asked for this reply.
     FileChanged { buffer: u64 }
     /// Somebody has begun to change this buffer, and its recovery file needs the text. The answer is `KeepText`.

@@ -1,0 +1,70 @@
+/// Working on the files of another computer: `iv ssh://ada@web/srv/app/main.py`.
+///
+/// The editor is always here, with the text, undo, the settings and the colours, so a key never waits for the other computer. Only
+/// those workers that need its files and programs run there. The editor asks them as always, and `workers/remote` takes the requests
+/// to the right place. So little in the package `iv` has to know of it: every path belongs to the other computer, unless it starts
+/// with `here:`.
+namespace iv
+
+/// Stands in front of the path of a file on this computer, while iv works on another one: `here:/home/ada/notes.txt`.
+pub const HERE: str = "here:"
+
+/// The other computer.
+@derive(Eq, Show)
+pub struct Remote {
+    /// As somebody has typed it, and as messages say it: `ada@web`.
+    pub name: str
+    /// The home folder on this computer, for `here:~/notes.txt`. `Editor.home` is the one over there.
+    pub home_here: str = ""
+    pub connection: ConnectionState = ConnectionState.Connected
+}
+
+@derive(Eq, Show, bind.Pack)
+pub enum ConnectionState {
+    Connected
+    /// `problem` is for the user, as the end of a sentence. With `tries_again`, the connection may come back by itself.
+    Broken { problem: str, tries_again: bool }
+}
+
+/// Whether this is the path of a file on this computer, while iv works on another one.
+pub fn is_here(path: str) -> bool { path.starts_with(HERE) }
+
+/// The name of the folder that iv works in, for lists that iv keeps on this computer. Two computers can have the same folders.
+pub fn Editor.folder_with_computer(editor: Editor) -> str {
+    if editor.remote is .Some(remote) { "ssh://${remote.name}${editor.folder}" } else { editor.folder.clone() }
+}
+
+/// Whether the other computer doesn't hear us right now.
+pub fn Editor.is_cut_off(editor: Editor) -> bool {
+    if editor.remote is .Some(remote) { remote.connection is .Broken { .. } } else { false }
+}
+
+/// The connection has ended, or is there again.
+priv fn take_connection(mut editor: Editor, connection: ConnectionState) {
+    let .Some(remote) = editor.remote.clone() else { return }
+    let was_cut_off = editor.is_cut_off()
+    editor.remote = .Some(Remote { connection: connection.clone(), ..remote.clone() })
+    match connection {
+        .Connected => {
+            if !was_cut_off { return }
+            editor.message = "iv is connected to ${remote.name} again."
+            // The language servers there have started anew, and know nothing of our texts.
+            editor.language.followed.clear()
+        }
+        .Broken { problem, tries_again } => {
+            editor.language.servers.clear()
+            // Only the first time. After that, the status line says it.
+            if was_cut_off && tries_again { return }
+            editor.show_problem(if tries_again {
+                "No connection to ${remote.name}: $problem. You can go on typing. iv tries to connect again."
+            } else {
+                "No connection to ${remote.name}: $problem. To keep this text, save it here: :w ${HERE}~/${kept_name(editor)}"
+            })
+        }
+    }
+}
+
+/// A name for the text in this window, if somebody saves it on this computer.
+priv fn kept_name(editor: Editor) -> str {
+    if editor.buffers[editor.current()].path is .Some(path) { short_name(path) } else { "text.txt" }
+}

@@ -220,9 +220,9 @@ says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a
 
 - **Text from several files in one buffer:** results of a search, references, renames before they happen.
 - **Agents:** `iv ctl`, then review of an agent's edits in such a buffer, through the Agent Client Protocol.
-- **`iv --headless`** is done: iv without a screen, which runs keys, commands and Lua on files. `app/headless.blood` is its main loop. The server for the next point
-  would be another loop around the same `main_loop.Session`.
-- **Remote** over SSH, with several clients on one session. Then the browser.
+- **`iv --headless`** is done: iv without a screen, which runs keys, commands and Lua on files. `app/headless.blood` is its main loop.
+- **Remote** over SSH is done for one person in a terminal: open, edit, save, search, programs and language servers on another computer. [remote.md](remote.md) says how it
+  works, and what comes later: the window, the browser, and several clients on one text.
 
 We plan these in detail when step 3 is close. Each gets a page in `docs/` first.
 

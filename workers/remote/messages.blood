@@ -1,0 +1,89 @@
+/// What two iv say to each other over ssh. One of them has the editor, and the other one the files.
+///
+/// Both are always the same version, so what they say may change from one version to the next. It is `iv.Request` and `iv.Reply`, as bytes.
+/// `bind.Pack` writes the code that turns them into bytes and back: each type that travels has `@derive(bind.Pack)`.
+///
+/// Before the first message, the iv with the files writes a line of text, see `ready_line`. What the shell of somebody prints
+/// before that is not for us.
+namespace workers
+
+@derive(bind.Pack)
+pub enum ToRemote {
+    /// Comes first. `path` is what somebody wants to open, and may start with `~/`. The answer is `Welcome`.
+    Hello { path: str }
+    Ask { request: iv.Request }
+    /// Nobody has asked for anything in a while, but we are still here.
+    StillHere
+}
+
+@derive(bind.Pack)
+pub enum FromRemote {
+    Welcome { welcome: Welcome }
+    Tell { reply: iv.Reply }
+}
+
+/// What the editor has to know of the other computer.
+@derive(Eq, Show, bind.Pack)
+pub struct Welcome {
+    pub home: str
+    /// Where iv works: the project of the file, or the folder that somebody has named.
+    pub folder: str
+    /// The whole path of the file to open. Nothing for a folder.
+    pub file: Option<str>
+}
+
+/// The two sides don't understand each other.
+@derive(Copy, Eq, Show)
+pub struct Misunderstood {}
+
+/// Only for lines that the shell on the other computer can't print by chance.
+pub fn ready_line(version: str) -> str { "iv $version is ready for ssh\n" }
+
+/// A file may have 1 GB, and there is a little more in the message with it.
+priv const LONGEST_MESSAGE: u64 = 1_100_000_000
+
+/// The length of a message comes before it, in 4 bytes.
+priv const LENGTH_BYTES: u64 = 4
+
+/// A message as it travels.
+pub fn packed<T: bind.Pack>(message: T) -> std.bytes.Bytes {
+    let content: buf<u8> = std.buf.new()
+    bind.Pack.pack(message, mut content)
+    let all = std.bytes.Bytes.with_capacity(content.len() + LENGTH_BYTES)
+    all.push_u32_le(content.len().to_u32())
+    all.push_bytes(content.view_of())
+    all
+}
+
+/// Puts messages together from the pieces in which they arrive.
+pub struct Mailbox { priv bytes: std.bytes.Bytes = std.bytes.Bytes.new(), priv read: u64 = 0 }
+
+pub fn Mailbox.add(mut mailbox: Mailbox, bytes: [u8]) {
+    // Only now, and not after each message, because this moves all that is left.
+    mailbox.bytes.consume(mailbox.read)
+    mailbox.read = 0
+    mailbox.bytes.push_bytes(bytes)
+}
+
+pub fn Mailbox.empty() -> Mailbox { Mailbox {} }
+
+/// The next message, or nothing if it isn't complete.
+pub fn Mailbox.next<T: bind.Pack>(mut mailbox: Mailbox) -> Option<T> fails { Misunderstood } {
+    let left = mailbox.bytes.view_range(mailbox.read, mailbox.bytes.len())
+    if left.len() < LENGTH_BYTES { return .None }
+    let length: u64 = 0
+    for i in 0..LENGTH_BYTES { length += left[i].to_u64() << (8 * i) }
+    if length > LONGEST_MESSAGE { fail Misunderstood {} }
+    if left.len() - LENGTH_BYTES < length { return .None }
+    let content = left[LENGTH_BYTES..LENGTH_BYTES + length]
+    try {
+        let reader = bind.reader_with_limit(content, LONGEST_MESSAGE)?
+        let message: T = bind.Pack.unpack(content, mut reader)?
+        bind.finished(content, reader)?
+        mailbox.read += LENGTH_BYTES + length
+        .Some(message)
+    } catch {
+        std.Malformed { .. } => fail Misunderstood {}
+        bind.TooLarge { .. } => fail Misunderstood {}
+    }
+}

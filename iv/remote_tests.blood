@@ -1,0 +1,55 @@
+namespace iv
+
+priv fn editor_on_web() -> Editor {
+    let editor = Editor.new()
+    editor.folder = "/srv/app"
+    editor.home = "/home/web"
+    editor.remote = .Some(Remote { name: "web", home_here: "/home/ada" })
+    editor
+}
+
+test "paths belong to the other computer, unless they start with here" {
+    let editor = editor_on_web()
+    let cases = [
+        ("a.txt", "/srv/app/a.txt", "a.txt"), ("~/a.txt", "/home/web/a.txt", "~/a.txt"), ("/etc/hosts", "/etc/hosts", "/etc/hosts")
+        ("here:~/a.txt", "here:/home/ada/a.txt", "here:~/a.txt"), ("here:a.txt", "here:/home/ada/a.txt", "here:~/a.txt")
+        ("here:/etc/hosts", "here:/etc/hosts", "here:/etc/hosts")
+    ]
+    for (name, path, shown) in cases {
+        assert editor.full_path(name) == path.clone()
+        assert editor.shown_path(path) == shown.clone()
+    }
+    editor.remote = .None
+    assert editor.full_path("here:a.txt") == "/srv/app/here:a.txt"
+}
+
+test "a broken connection is said once, and then the status line has it" {
+    provide { Plugins.Last } {
+        let editor = editor_on_web()
+        editor.receive(.ConnectionChanged { connection: .Broken { problem: "it has ended", tries_again: true } })
+        assert editor.is_cut_off()
+        assert editor.message.starts_with("No connection to web: it has ended.")
+        editor.message = ""
+        editor.receive(.ConnectionChanged { connection: .Broken { problem: "refused", tries_again: true } })
+        assert editor.message == ""
+        editor.receive(.ConnectionChanged { connection: .Connected })
+        assert !editor.is_cut_off()
+        assert editor.message == "iv is connected to web again."
+    }
+}
+
+test "if iv gives up, it says how to keep the text" {
+    provide { Plugins.Last } {
+        let editor = editor_on_web()
+        editor.open("notes.txt")
+        editor.receive(.ConnectionChanged { connection: .Broken { problem: "Permission denied", tries_again: false } })
+        assert editor.message == "No connection to web: Permission denied. To keep this text, save it here: :w here:~/notes.txt"
+    }
+}
+
+test "lists that iv keeps here know which computer a folder is on" {
+    let editor = editor_on_web()
+    assert editor.folder_with_computer() == "ssh://web/srv/app"
+    editor.remote = .None
+    assert editor.folder_with_computer() == "/srv/app"
+}
