@@ -1,0 +1,67 @@
+/// `:gitmenu rebase`, and what the commit at the cursor is.
+namespace git_tools
+
+/// A commit that somebody has the cursor on, on any of our pages.
+priv struct CommitAtCursor { hash: str, short: str, title: str }
+
+priv fn commit_at_cursor(state: State, editor: iv.Editor) -> Option<CommitAtCursor> {
+    let page = if editor.is_on_page(PAGE) { PAGE } else if editor.is_on_page(LOG) { LOG } else { return .None }
+    let ids = editor.chosen_on_page(page)
+    if ids.len() != 1 { return .None }
+    if page == LOG {
+        let commit = logged_commit(state.log, ids[0])?
+        return .Some(CommitAtCursor { hash: commit.hash.clone(), short: commit.short.clone(), title: commit.title.clone() })
+    }
+    let commit = state.status.surroundings.commits.find({ commit => "commit:${commit.hash}" == ids[0] })?
+    .Some(CommitAtCursor { hash: commit.hash.clone(), short: commit.short.clone(), title: commit.title.clone() })
+}
+
+/// What `r o` can take without asking: the branch at the cursor.
+priv fn branch_at_cursor(state: State, editor: iv.Editor) -> Option<str> {
+    if editor.is_on_page(PAGE) {
+        let ids = editor.chosen_on_page(PAGE)
+        return if ids.len() == 1 { (try ids[0].strip_prefix("branch:")).ok().map({ move name => name.clone() }) } else { .None }
+    }
+    let here = commit_at_cursor(state, editor)?
+    let commit = logged_commit(state.log, id_of_logged(here.hash))?
+    let point = commit.names.find({ point => point.kind is .Branch | .OnServer })?
+    .Some(point.name.clone())
+}
+
+/// The letters `i`, `c` and `a` are those of the proposal, and the others those of the steps.
+priv fn open_rebase_menu(state: State, mut editor: iv.Editor) {
+    let items: Vec<iv.KeyMenuItem> = []
+    let commit = commit_at_cursor(state, editor)
+    let onto = branch_at_cursor(state, editor)
+    if commit is .Some(CommitAtCursor { hash, short, title }) {
+        items.push(iv.KeyMenuItem { keys: "i", command: "gitrebase from $hash", description: "change all commits from $short on, in a list" })
+        items.push(iv.KeyMenuItem { keys: "r", command: "gitrebase reword $hash", description: "another message for: $title" })
+        items.push(iv.KeyMenuItem { keys: "e", command: "gitrebase edit $hash", description: "stop at it, to change what is in it" })
+        items.push(iv.KeyMenuItem { keys: "d", command: "gitrebase drop $hash", description: "leave it out" })
+    } else {
+        items.push(iv.KeyMenuItem { keys: "i", command: "gitrebase", description: "change the commits of this branch, in a list" })
+    }
+    if onto is .Some(name) {
+        items.push(iv.KeyMenuItem { keys: "o", command: "gitrebase onto $name", description: "put your branch on top of $name" })
+    } else {
+        items.push(iv.KeyMenuItem { keys: "o", command: "gitrebase onto", description: "put your branch on top of another one ..." })
+    }
+    items.push(iv.KeyMenuItem { keys: "c", command: "gitcontinue", description: "go on, if Git has stopped" })
+    items.push(iv.KeyMenuItem { keys: "s", command: "gitrebase skip", description: "go on without the commit where it has stopped" })
+    items.push(iv.KeyMenuItem { keys: "a", command: "gitabort", description: "stop it all, and go back to how it was" })
+    editor.open_key_menu(iv.KeyMenu { title: "Rebase", items })
+}
+
+/// `:gitpick` and `:gitrevert`: a new commit that does the same as another one, or the opposite.
+priv fn repeat_commit(mut state: State, mut editor: iv.Editor, command: str, name: str) {
+    let what = if name.is_empty() && commit_at_cursor(state, editor) is .Some(commit) { commit.hash } else { name.trim() }
+    let verb = if command == "revert" { "revert" } else { "pick" }
+    if what.is_empty() || what.starts_with("-") || what.contains(" ") { return editor.show_problem("Which commit? Type its name, such as :git$verb a1b2c3d, or press c on it in :gitlog!") }
+    let folder = folder_of_commit(state, editor)
+    let short = short_hash(what)
+    let words = if command == "revert" { "A new commit takes $short back. :gitundo takes that back too." } else { "$short is in your branch too now. :gitundo takes that back." }
+    let arguments: Vec<str> = ["can_stop", "The branch is as it was before that commit.", "git", command.clone(), "--no-edit", what]
+    // `git cherry-pick` has no such option, and never asks.
+    if command != "revert" { arguments.retain { argument => argument != "--no-edit" } }
+    let _ = run_rebase(mut state, mut editor, folder, with_rebase(folder, arguments), words)
+}

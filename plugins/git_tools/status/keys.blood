@@ -2,17 +2,21 @@
 namespace git_tools
 
 /// The line at the bottom has the keys with a `hint`, as far as there is room. Beside the code, that is enough for three.
-priv fn keys_of_status(place: iv.PagePlace) -> Vec<iv.PageKey> {
+priv fn keys_of_status(place: iv.PagePlace, is_under_way: bool) -> Vec<iv.PageKey> {
     let stage = iv.PageKey { keys: "s", command: "gitstage", description: "stages the file, the change or the selected lines", hint: "stage" }
     let unstage = iv.PageKey { keys: "u", command: "gitunstage", description: "takes them out of the next commit again", hint: "unstage" }
     let commit = iv.PageKey { keys: "c", command: "gitmenu commit", description: "commits what is staged, and more about commits", hint: "commit" }
     let keys: Vec<iv.PageKey> = match place { .Whole => [stage, unstage, commit], .Left => [stage, commit, unstage] }
+    // Then this is what somebody wants to know.
+    if is_under_way { keys.push(iv.PageKey { keys: "C", command: "gitcontinue", description: "goes on with the merge or rebase", hint: "go on" }) }
     for more in [
         iv.PageKey { keys: "x", command: "gitrestore", description: "throws changes away. U brings them back", hint: "throw away" }
         iv.PageKey { keys: "<Tab>", description: "shows the changes of a file, or folds a section", hint: if place == .Whole { "show changes" } else { "" } }
         iv.PageKey { keys: "<CR>", description: "opens the file, or shows the commit" }
         iv.PageKey { keys: "U", command: "gitundo", description: "undoes the last thing that could lose work" }
         iv.PageKey { keys: "d", command: "gitreview", description: "reviews all changes as one text" }
+        iv.PageKey { keys: "l", command: "gitlog!", description: "shows the history, with lines for the branches" }
+        iv.PageKey { keys: "r", command: "gitmenu rebase", description: "changes older commits, or puts the branch on top of another one" }
         iv.PageKey { keys: "A", command: "gitabort", description: "stops a merge or a rebase" }
         iv.PageKey { keys: "]c", command: "gitnext", description: "goes to the next file or change" }
         iv.PageKey { keys: "[c", command: "gitprevious", description: "goes to the one before" }
@@ -22,28 +26,29 @@ priv fn keys_of_status(place: iv.PagePlace) -> Vec<iv.PageKey> {
     keys
 }
 
-/// `:gitmenu commit`. The letters after `c` are the same everywhere.
+/// `:gitmenu commit`, and its friends.
 priv fn open_menu(state: State, mut editor: iv.Editor, name: str) {
-    if name != "commit" { return editor.show_problem(":gitmenu commit is the only menu.") }
+    match name {
+        "commit" => open_commit_menu(state, mut editor)
+        "rebase" => open_rebase_menu(state, mut editor)
+        _ => editor.show_problem("There is a menu for commit, and one for rebase.")
+    }
+}
+
+/// The letters after `c` are the same everywhere.
+priv fn open_commit_menu(state: State, mut editor: iv.Editor) {
     let is_pushed = state.status.changes is .Some(changes) && !changes.upstream.is_empty() && changes.ahead == 0
     let items: Vec<iv.KeyMenuItem> = [
         iv.KeyMenuItem { keys: "c", command: "gitcommit", description: "what is staged" }
         iv.KeyMenuItem { keys: "a", command: "gitcommit amend", description: if is_pushed { "into the last commit, which is pushed already" } else { "into the last commit" } }
         iv.KeyMenuItem { keys: "r", command: "gitcommit reword", description: "only another message for the last commit" }
     ]
-    if commit_here(state.status, editor) is .Some((hash, title)) {
+    if commit_at_cursor(state, editor) is .Some(CommitAtCursor { hash, short, title }) {
         items.push(iv.KeyMenuItem { keys: "f", command: "gitcommit fixup $hash", description: "as a repair of: $title" })
+        items.push(iv.KeyMenuItem { keys: "p", command: "gitpick $hash", description: "take $short over into your branch" })
+        items.push(iv.KeyMenuItem { keys: "v", command: "gitrevert $hash", description: "take $short back, with a new commit" })
     }
     editor.open_key_menu(iv.KeyMenu {
         title: "Commit", items, switches: [iv.KeyMenuSwitch { keys: "-n", argument: "--no-verify", description: "without running hooks" }]
     })
-}
-
-/// The commit at the cursor, if the page is there.
-priv fn commit_here(status: Status, editor: iv.Editor) -> Option<(str, str)> {
-    if !editor.is_on_page(PAGE) { return .None }
-    let ids = editor.chosen_on_page(PAGE)
-    if ids.len() != 1 { return .None }
-    let commit = status.surroundings.commits.find({ commit => "commit:${commit.hash}" == ids[0] }) ?? return .None
-    .Some((commit.short.clone(), commit.title.clone()))
 }

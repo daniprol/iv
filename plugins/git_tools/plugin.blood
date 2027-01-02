@@ -75,8 +75,12 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             finish_solving_job(mut state.unmerged, mut editor, job, result)
             find_files_of_notes(mut state.notes, mut editor, state.files)
             take_note_file(mut state.notes, mut editor, job, result)
+            continue_plan(mut state, mut editor, job, result)
+            end_log(mut state.log, mut editor, job, result)
+            let can_stop = state.step.job == .Some(job) && state.step.can_stop
             let has_ended = continue_step(mut state.step, mut editor, job, result) || was_busy && state.commit.job is .None
             if has_ended { look_everywhere(mut state, mut editor, state.status.index) }
+            if has_ended && can_stop { look_why_it_stopped(mut state, mut editor, result) }
             // Last, because it waits until all of these are done.
             unstage_next(mut state, mut editor)
         }
@@ -85,6 +89,7 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
         .JobWrote { job, lines } => {
             take_points(mut state.points, mut editor, job, lines)
             take_history(mut state.history, mut editor, job, lines)
+            take_log(mut state.log, mut editor, job, lines)
         }
         .PickerUsed { picker, how } => {
             use_points(mut state, mut editor, picker, how)
@@ -96,10 +101,14 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             try_again(mut state.step, mut editor, timer)
         }
         .PageUsed { page: "git", how } => use_status(mut state, mut editor, how)
+        .PageUsed { page: "git log", how } => use_log(mut state, mut editor, how)
+        .PageUsed { page: "git rebase", how } => use_plan(mut state, mut editor, how)
         .NotesAsked { question } => answer_agent(mut state.notes, mut editor, question)
         .Command { name, arguments } => run_command(mut state, mut editor, name, arguments)
         _ => {}
     }
+    if std.mem.replace(mut state.unmerged.goes_on_with_rebase, false) { go_on_with_rebase(mut state, mut editor, state.unmerged.top.clone(), "continue") }
+    give_message_to_rebase(mut state, mut editor)
     wait_for_notes(mut state.notes, mut editor, state.files)
 }
 
@@ -111,6 +120,7 @@ priv fn look_everywhere(mut state: State, mut editor: iv.Editor, index: str) {
     if state.project.index == index { ask_about_project(mut state.project, mut editor) }
     if state.review.index == index { look_at_review(mut state.review, mut editor) }
     if state.status.index == index { look_at_status(mut state.status, mut editor) }
+    if state.log.index == index { look_at_log(mut state.log, mut editor) }
     if state.unmerged.index == index { look_at_conflicts(mut state.unmerged, mut editor, state.unmerged.top) }
 }
 
@@ -119,7 +129,10 @@ priv fn introduce(mut editor: iv.Editor) {
     editor.add_command("gitreview", "Shows all changes of the project that aren't staged as one text that you can change, with the old lines in between. There, `:gitstage` keeps the change at the cursor, and `:gitrestore` takes it back. Both leave the text, until nothing is left. `:gitreview staged` shows what the next commit has, and `:gitreview main` everything since this branch has left `main`.")
     editor.add_command("gitcompare", "Lists branches, tags, stashes and commits, to compare your files with the one that you choose. With a name, compares at once, and with two names, compares those: `:gitcompare main feature`.")
     editor.add_command("gitshow", "Shows a commit as one text, with its message and the old lines: `:gitshow a1b2c3d`. Without a name, the last one. It can only be read.")
-    editor.add_command_for_lines("gitlog", "Lists the commits that have changed this file. With selected lines, only those that have changed these lines. With !, all commits of the project. Enter shows one.")
+    editor.add_command_for_lines("gitlog", "Lists the commits that have changed this file. With selected lines, only those that have changed these lines. With !, all commits of this branch, with lines for the branches, and `:gitlog all` shows all branches. Enter shows a commit.")
+    editor.add_command("gitrebase", "Shows the commits of this branch as a list, to put them in another order, join them, give them other messages or leave them out. Nothing happens before Enter. `:gitrebase onto main` puts the branch on top of `main`. from, reword, edit and drop take the name of a commit, and skip leaves out the one where Git has stopped.")
+    editor.add_command("gitpick", "Takes a commit of another branch over into this one: `:gitpick a1b2c3d`. In Git, this is `cherry-pick`.")
+    editor.add_command("gitrevert", "Makes a new commit that takes an older one back: `:gitrevert a1b2c3d`.")
     editor.add_command("gitnext", "Goes to the next change in this file. After the last one comes the first.")
     editor.add_command("gitprevious", "Goes to the change before the cursor. Before the first one comes the last.")
     editor.add_command("gitpreview", "Shows what the change at the cursor has replaced, in a box.")
@@ -130,7 +143,7 @@ priv fn introduce(mut editor: iv.Editor) {
     editor.add_command("gitnotes", "Lists your notes about the code. With send, they go to your agent in a terminal of iv, or to the clipboard. With copy, always to the clipboard. With clear, all of them go away.")
     editor.add_command("gitcommit", "Opens a text for the message of a commit, with what is staged below it. :wq commits, and :q doesn't. With amend, puts it into the last commit. reword changes only the message of that one, fixup and a commit repairs an older one, and --no-verify runs no hooks.")
     editor.add_command("gitstatus", "Shows what has changed and what goes into the next commit, with keys to stage, unstage and commit. With side, it is beside your code. Typed again, it closes.")
-    editor.add_command("gitmenu", "Opens a menu of keys. :gitmenu commit has everything about commits.")
+    editor.add_command("gitmenu", "Opens a menu of keys. :gitmenu commit has everything about commits, and :gitmenu rebase everything that changes older ones.")
     editor.add_command("gitundo", "Undoes the last step of iv's Git commands that could lose work, such as throwing away the changes of a file. If something has changed since then, it says so and does nothing.")
     editor.add_command("gitabort", "Stops a merge, a rebase, a cherry-pick or a revert, and goes back to what was there before it. :gitundo brings it back.")
     editor.add_side_tab(iv.SideTab { name: PAGE, title: "Git", command: "gitstatus side" })
@@ -168,6 +181,7 @@ priv fn suggest_letters(mut editor: iv.Editor) {
         ("n", "gitnote", "Write a note about this line"), ("N", "gitnotes", "List your notes"), ("a", "gitnotes send", "Give your notes to an agent")
         ("U", "gitundo", "Undo the last Git step"), ("A", "gitabort", "Stop a merge or a rebase")
         ("t", "gitcolumns", "See old and new lines side by side, or in one column")
+        ("r", "gitmenu rebase", "Rebase ...")
         ("D", "gitcompare", "Compare with a branch or commit"), ("l", "gitlog", "See the history of this file")
     ] {
         suggest_key(mut editor, .Normal, "$start$letters", command, description)
@@ -195,7 +209,7 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitcolumns" => change_columns(mut state, mut editor)
         "gitreview" => review_command(mut state.review, mut editor, arguments.text)
         "gitcompare" => {
-            if arguments.text.trim().is_empty() { return open_points(mut state.points, mut editor, .Compare) }
+            if arguments.text.trim().is_empty() { return open_points(mut state.points, mut editor, .Compare, editor.folder) }
             let of = comparison_of(arguments.text) ?? return editor.show_problem(ONE_OR_TWO)
             start_review(mut state.review, mut editor, of, editor.folder)
         }
@@ -218,7 +232,13 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitcontinue" => start_continuing(mut state, mut editor)
         "gitrestore" => act(mut state, mut editor, .Restore { what: which })
         "gitunstage" => act(mut state, mut editor, .Unstage { what: which })
-        "gitcommit" => start_commit(mut state.commit, mut editor, folder_of_commit(state.status, editor), arguments.text)
+        "gitcommit" => {
+            let folder = folder_of_commit(state, editor)
+            start_commit(mut state.commit, mut editor, folder, arguments.text)
+        }
+        "gitrebase" => rebase_command(mut state, mut editor, arguments.text)
+        "gitpick" => repeat_commit(mut state, mut editor, "cherry-pick", arguments.text)
+        "gitrevert" => repeat_commit(mut state, mut editor, "revert", arguments.text)
         "gitstatus" => open_status(mut state.status, mut editor, arguments.text)
         "gitmenu" => open_menu(state, mut editor, arguments.text)
         "gitundo" => start_undo(mut state, mut editor)

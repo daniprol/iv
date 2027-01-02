@@ -20,36 +20,44 @@ priv fn change_all(folder: str, words: str, command: Vec<str>) -> iv.Program {
 }
 
 priv fn start_undo(mut state: State, mut editor: iv.Editor) {
-    let folder = folder_of_commit(state.status, editor)
+    let folder = folder_of_commit(state, editor)
     if run_step(mut state.step, mut editor, folder, [with_undo(folder, ["undo"])], "") && editor.is_on_page(PAGE) { editor.hold_page(PAGE) }
 }
 
 priv fn start_abort(mut state: State, mut editor: iv.Editor) {
-    let folder = folder_of_commit(state.status, editor)
+    let folder = folder_of_commit(state, editor)
+    state.rebase = Rebase {}
     let _ = run_step(mut state.step, mut editor, folder, [with_undo(folder, ["stop"])], "")
 }
 
-/// The script says in one line what has happened: `iv: done src/main.ts is as it was before.`, or `iv: file src/main.ts`.
-priv fn words_of_script(output: str) -> Option<(bool, str)> {
+/// The script says in one line what has happened: `iv: done src/main.ts is as it was before.`, or `iv: file src/main.ts`. This is the first word,
+/// and what comes after it.
+priv fn said_by_script(result: iv.JobResult) -> Option<(str, str)> {
+    let output = if result is .Ran { output, .. } { output.clone() } else { return .None }
     for line in output.lines() {
-        let said = line.strip_prefix("iv: ") ?? continue
-        let parts = said.splitn(" ", 2)
-        let about = parts.get_cloned(1) ?? ""
-        let begun = "so nothing was undone."
-        return .Some(match parts[0] {
-            "done" => (true, match about {
-                "merge" | "rebase" | "cherry-pick" | "revert" | "am" => "The $about is stopped, and everything is as it was before it. :gitundo goes back into it."
-                _ => about
-            })
-            "nothing" => (false, "There is nothing that :gitundo could bring back. In a text, u undoes.")
-            "old" => (false, "This was too long ago. Git has forgotten it.")
-            "file" => (false, "$about has changed since then, $begun")
-            "branch" => (false, "$about has moved since then, $begun")
-            "index" => (false, "Somebody has staged something since then, $begun")
-            "under-way" => (false, "A merge or a rebase has gone on since then, $begun")
-            "nothing-under-way" => (false, "There is no merge or rebase to stop.")
-            _ => (false, "Another program uses this repository. Try again in a moment.")
-        })
+        let parts = (line.strip_prefix("iv: ") ?? continue).splitn(" ", 2)
+        return .Some((parts[0].clone(), parts.get_cloned(1) ?? ""))
     }
     .None
+}
+
+/// The same for people, and whether it is good news.
+priv fn words_of_script(result: iv.JobResult) -> Option<(bool, str)> {
+    let (what, about) = said_by_script(result)?
+    if words_of_rebase(what, about) is .Some(words) { return .Some(words) }
+    let begun = "so nothing was undone."
+    .Some(match what {
+        "done" => (true, match about {
+            "merge" | "rebase" | "cherry-pick" | "revert" | "am" => "The $about is stopped, and everything is as it was before it. :gitundo goes back into it."
+            _ => about
+        })
+        "nothing" => (false, "There is nothing that :gitundo could bring back. In a text, u undoes.")
+        "old" => (false, "This was too long ago. Git has forgotten it.")
+        "file" => (false, "$about has changed since then, $begun")
+        "branch" => (false, "$about has moved since then, $begun")
+        "index" => (false, "Somebody has staged something since then, $begun")
+        "under-way" => (false, "A merge or a rebase has gone on since then, $begun")
+        "nothing-under-way" => (false, "There is no merge or rebase under way.")
+        _ => (false, "Another program uses this repository. Try again in a moment.")
+    })
 }

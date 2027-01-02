@@ -1,0 +1,154 @@
+/// The list of steps of a rebase, and how somebody changes it. Nothing here talks to Git.
+namespace git_tools
+
+@derive(Eq, Show)
+priv struct RebaseStep {
+    kind: StepKind
+    /// The whole name of the commit, or as much as Git has told us.
+    hash: str = ""
+    title: str = ""
+    /// `Ada, 3 hours ago`
+    who_and_when: str = ""
+    /// A line of Git that isn't about one commit, such as `exec make test`. iv can move it and leave it out.
+    line: str = ""
+    /// Where it was in the list at first. So the page knows it again when it has moved.
+    number: u64 = 0
+}
+
+/// The names are those of Git.
+@derive(Copy, Eq, Show)
+priv enum StepKind {
+    Pick
+    /// Takes the commit with another message.
+    Reword
+    /// Stops after it, so that somebody can change what is in it.
+    Edit
+    /// Goes into the commit above, and so does its message.
+    Squash
+    /// The same without its message.
+    Fixup
+    Drop
+    /// See `RebaseStep.line`.
+    Other
+}
+
+priv fn name_of_kind(kind: StepKind) -> str {
+    match kind { .Pick => "pick", .Reword => "reword", .Edit => "edit", .Squash => "squash", .Fixup => "fixup", .Drop => "drop", .Other => "" }
+}
+
+/// Whether the step is a part of the commit above.
+priv fn joins(kind: StepKind) -> bool { kind is .Squash | .Fixup }
+
+/// A line of Git's own list: `pick 9252e8b Add tokens`, or `f 9252e8b # Add tokens`. Nothing for an empty line or a comment.
+priv fn read_step(line: str) -> Option<RebaseStep> {
+    if line.trim().is_empty() || line.starts_with("#") { return .None }
+    let words = line.trim().splitn(" ", 3)
+    let kind: StepKind = match words[0] {
+        "pick" | "p" => .Pick
+        "reword" | "r" => .Reword
+        "edit" | "e" => .Edit
+        "squash" | "s" => .Squash
+        "fixup" | "f" => .Fixup
+        "drop" | "d" => .Drop
+        _ => .Other
+    }
+    // `fixup -C 9252e8b` takes the message of that commit. We have no word for it.
+    let hash = words.get_cloned(1) ?? ""
+    if kind == .Other || hash.is_empty() || hash.starts_with("-") { return .Some(RebaseStep { kind: .Other, line: line.trim() }) }
+    let title = words.get_cloned(2) ?? ""
+    .Some(RebaseStep { kind, hash, title: title.strip_prefix("# ") ?? title.clone() })
+}
+
+/// As Git reads it. Steps without a commit are left out by not being there.
+priv fn written_steps(steps: Vec<RebaseStep>) -> str {
+    let text = ""
+    for step in steps {
+        if step.line.is_empty() { text.push("${name_of_kind(step.kind)} ${step.hash} ${step.title}\n") } else if step.kind != .Drop { text.push("${step.line}\n") }
+    }
+    text
+}
+
+/// Commits such as `fixup! Add tokens` go below the commit that they repair, as with `git rebase --autosquash`. Answers how many.
+priv fn place_repairs(mut steps: Vec<RebaseStep>) -> u64 {
+    let placed: Vec<RebaseStep> = []
+    let count: u64 = 0
+    for step in steps {
+        let found: Option<(StepKind, u64)> = if repaired_by(step.title) is .Some((kind, wanted)) {
+            if step_named(placed, wanted) is .Some(target) { .Some((kind, target)) } else { .None }
+        } else { .None }
+        let (kind, target) = found ?? {
+            placed.push(step.clone())
+            continue
+        }
+        count += 1
+        // Below those that repair the same commit already.
+        let place = target + 1
+        while place < placed.len() && joins(placed[place].kind) { place += 1 }
+        // Never fails, because `place` is at most the end.
+        placed.insert(place, RebaseStep { kind, ..step.clone() }) ?? {}
+    }
+    steps = placed
+    count
+}
+
+/// What `fixup! Add tokens` does, and for which commit. A repair of a repair is for the same one.
+priv fn repaired_by(title: str) -> Option<(StepKind, str)> {
+    for (start, kind) in [("fixup! ", StepKind.Fixup), ("squash! ", .Squash)] {
+        let wanted = title.strip_prefix(start) ?? continue
+        return .Some((kind, if repaired_by(wanted) is .Some((_, inner)) { inner } else { wanted.clone() }))
+    }
+    .None
+}
+
+priv fn step_named(steps: Vec<RebaseStep>, wanted: str) -> Option<u64> {
+    if steps.find_index({ step => step.title == wanted }) is .Some(i) { return .Some(i) }
+    if wanted.len() >= 7 && steps.find_index({ step => step.hash.starts_with(wanted) }) is .Some(i) { return .Some(i) }
+    steps.find_index { step => step.title.starts_with(wanted) }
+}
+
+/// Gives the steps at these places another kind. Answers what is wrong, if it can't be.
+priv fn set_kind(mut steps: Vec<RebaseStep>, places: Vec<u64>, kind: StepKind) -> str {
+    if places.is_empty() { return "There is no commit in this line." }
+    if joins(kind) && places.contains(0) { return "There is no commit above this one to put it into. Ctrl-J moves it down." }
+    for place in places {
+        let is_line = !steps[place].line.is_empty()
+        if is_line && !(kind is .Pick | .Drop) { return "`${steps[place].line}` isn't a commit. d leaves it out." }
+        steps[place].kind = if is_line && kind == .Pick { .Other } else { kind }
+    }
+    ""
+}
+
+@derive(Copy, Eq)
+priv enum StepWay { Up, Down }
+
+/// Moves these steps by one place. They stay together, and stop at the ends.
+priv fn move_steps(mut steps: Vec<RebaseStep>, places: Vec<u64>, way: StepWay) {
+    if places.is_empty() { return }
+    let (first, last) = (places[0], places[places.len() - 1])
+    if way == .Up {
+        if first == 0 { return }
+        for place in places { steps.swap(place - 1, place) }
+    } else {
+        if last + 1 >= steps.len() { return }
+        for i in 0..places.len() {
+            let place = places[places.len() - 1 - i]
+            steps.swap(place, place + 1)
+        }
+    }
+}
+
+/// The step that Git would refuse: one that goes into the commit above, where there is none.
+priv fn step_without_target(steps: Vec<RebaseStep>) -> Option<u64> {
+    for i in 0..steps.len() {
+        if joins(steps[i].kind) { return .Some(i) }
+        if steps[i].kind != .Drop && steps[i].line.is_empty() { return .None }
+    }
+    .None
+}
+
+/// How many commits there will be.
+priv fn commits_after(steps: Vec<RebaseStep>) -> u64 {
+    steps.filter({ step => step.kind is .Pick | .Reword | .Edit }).len()
+}
+
+priv fn commits_in_words(count: u64) -> str { if count == 1 { "1 commit" } else { "$count commits" } }
