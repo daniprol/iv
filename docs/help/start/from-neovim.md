@@ -1,4 +1,4 @@
-<!-- search: neovim, nvim, vim, migrate, switch, move, port, convert, init.lua, init.vim, vim.opt, vim.o, vim.g, vim.keymap.set, vim.cmd, nvim_create_autocmd, nvim_create_user_command, mapleader, lazyvim, kickstart, nvchad, astronvim, undofile, updatetime, timeoutlen, listchars, completeopt, difference -->
+<!-- search: neovim, nvim, vim, migrate, switch, move, port, convert, init.lua, init.vim, vim.opt, vim.o, vim.g, vim.keymap.set, vim.cmd, nvim_create_autocmd, nvim_create_user_command, mapleader, lazyvim, kickstart, nvchad, astronvim, updatetime, listchars, lazy.nvim, stdpath, completeopt, difference, timeoutlen, TextYankPost, highlight on yank, vim.hl.on_yank -->
 # Coming from Neovim
 
 Your fingers know iv already. This page moves your settings, and says what is different.
@@ -21,12 +21,16 @@ Most of a Neovim configuration adds what iv has from the start. So begin with an
 | nvim-treesitter, and its text objects | [Colours](../guides/colours.md), [folds](../guides/folds.md), and keys such as `daf` for [functions and arguments](../guides/code-objects.md) |
 | gitsigns | [Git signs](../guides/git.md) |
 | Comment.nvim, mini.comment | `gcc` and `gc`: [Comments](../guides/comments.md) |
+| nvim-tree, neo-tree | `Ctrl-N`: [Files in a tree](../guides/file-tree.md) |
+| toggleterm | `:terminal`: [Programs in a window](../guides/terminal.md) |
+| lazy.nvim, packer | [`iv.pack.add`](../guides/plugins.md) |
+| conform.nvim | [Formatting a file when you save it](../guides/settings.md#formatting-a-file-when-you-save-it) |
 | which-key | Press a key such as `g` and wait |
 | guess-indent, vim-sleuth | iv indents a file [as it already is](../guides/indentation.md) |
 | tokyonight, catppuccin and others | `:theme`: [Themes](../guides/themes.md) |
 | vim-visual-multi, multicursor | [Typing in many places at once](../guides/many-cursors.md) |
 
-Plugins of Neovim don't run in iv, because they need the functions of `vim`. Two that many people miss at once are there for iv, each in one file: [surround](../../lua/plugins/surround.lua), and [autopairs](../../lua/plugins/autopairs.lua). This gets them, in your shell:
+Plugins of Neovim don't run in iv, because they need the functions of `vim`. Two that many people miss at once are there for iv, each in one file: [surround](../../lua/plugins/surround.lua) and [autopairs](../../lua/plugins/autopairs.lua). This gets them, in your shell:
 
 ```sh
 mkdir -p ~/.config/iv/lua && cd ~/.config/iv/lua
@@ -82,47 +86,34 @@ iv.keymap.set("n", "<C-d>", "<C-d>zz")
 | `vim.cmd.colorscheme("nord")` | `iv.opt.theme = "nord"` |
 | `vim.api.nvim_create_user_command(name, run, {})` | [`iv.command(name, run, { desc = "..." })`](../reference/lua/iv.md#ivcommand) |
 | `vim.api.nvim_create_autocmd("BufWritePost", ...)` | [`iv.on("save", run)`](../reference/lua/iv.md#ivon). There are `open`, `edit`, `before_save` and `save` |
-| `BufWritePre` | [Changing a text when you save it](#changing-a-text-when-you-save-it) |
+| `vim.api.nvim_create_autocmd("BufWritePre", ...)` | [`iv.on("before_save", run)`](../guides/settings.md#commands-and-events), for example to take away the blanks at the ends of lines |
 | `vim.api.nvim_buf_get_lines`, `nvim_buf_set_text` | `buffer:lines`, `buffer:replace`: [Writing a Lua plugin](../guides/lua-plugin.md#the-text) |
 | `vim.api.nvim_put`, `nvim_feedkeys` | `iv.api.insert(text)`, `iv.api.press(keys)` |
+| `vim.hl.on_yank()` after `TextYankPost` | Nothing. iv does that by itself, and [`copyflash`](../reference/options/look.md) says how long |
 | `vim.system`, `vim.fn.system`, `os.execute` | [`iv.run`](../reference/lua/iv.md#ivrun) |
 | `os.date("%Y-%m-%d")` | `iv.run({ "date", "+%Y-%m-%d" }).output` |
 | `vim.lsp.buf.rename`, `vim.lsp.buf.format` | `":rename<CR>"`, `":format<CR>"`, and so on: [all commands](../reference/commands.md#language-servers) |
 | `vim.diagnostic.setloclist` | `":problems<CR>"` |
 | `vim.lsp.config`, `vim.lsp.enable` | `iv.lsp.config`, `iv.lsp.enable`, with the same tables |
+| `{ "ada/surround", keys = "ys" }` of lazy.nvim | [`iv.pack.add("ada/surround", { keys = { "ys" } })`](../guides/plugins.md#loading-a-plugin-when-you-need-it) |
 | `require("options")` | The same, from `~/.config/iv/lua/options.lua` |
 
 The modes `x` and `v` are the same. In a keymap, only `desc` counts. iv ignores `silent`, `noremap` and the like, because keymaps in iv are always so. It has no keymaps for only one buffer.
 
 ## Options
 
-These have the same name and mean the same: `number`, `relativenumber`, `cursorline`, `signcolumn`, `scrolloff`, `sidescrolloff`, `wrap`, `linebreak`, `breakindent`, `ignorecase`, `smartcase`, `hlsearch`, `incsearch`, `wrapscan`, `splitright`, `splitbelow`, `expandtab`, `tabstop`, `shiftwidth`, `softtabstop`, `shiftround`, `autoindent`, `textwidth`, `startofline`, `tildeop` and `guifont`. `mouse` is `true` or `false`.
+These have the same name and mean the same: `number`, `relativenumber`, `cursorline`, `signcolumn`, `list`, `listchars`, `colorcolumn`, `scrolloff`, `sidescrolloff`, `wrap`, `linebreak`, `breakindent`, `ignorecase`, `smartcase`, `hlsearch`, `incsearch`, `wrapscan`, `splitright`, `splitbelow`, `expandtab`, `tabstop`, `shiftwidth`, `softtabstop`, `shiftround`, `autoindent`, `textwidth`, `startofline`, `tildeop`, `timeoutlen`, `undofile` and `guifont`. In iv, `undofile` is on from the start. `mouse` is `true` or `false`, and `formatoptions` only has the letters `r` and `o`.
 
-Everything else can go. iv often does by itself what such an option is for: `termguicolors`, `updatetime` or `foldmethod`, for example. A few are still missing, such as `undofile` and `listchars`. [Options of Neovim](../guides/not-in-iv.md#options-of-neovim) says which is which.
+`clipboard` is different: in iv, `y` copies for other programs from the start, and what you delete stays in iv. `iv.opt.clipboard = ""` is how Neovim starts. See [Copying and pasting](../guides/clipboard.md#choosing-what-goes-to-the-clipboard).
 
-## Changing a text when you save it
-
-`BufWritePre` is `before_save` here. What the function changes is saved with the rest. This one takes away the blanks at the ends of lines:
-
-```lua
-iv.on("before_save", function(event)
-  local buffer, changes = event.buffer, {}
-  for number, line in ipairs(buffer:lines()) do
-    local kept = #line:match("^(.-)%s*$")
-    local start = buffer:line_start(number)
-    if kept < #line then changes[#changes + 1] = { start + kept, start + #line, "" } end
-  end
-  buffer:change(changes)
-end)
-```
+Everything else can go. iv often does by itself what such an option is for: `termguicolors`, `updatetime` or `foldmethod`, for example. A few are still missing. [Options of Neovim](../guides/not-in-iv.md#options-of-neovim) says which is which.
 
 ## What may surprise you
 
 - **A window doesn't close if its text isn't saved** and no other window shows it. `:close!` throws the changes away.
 - **No project can run its own code unasked.** Settings of a project are in `.iv.lua`, and count after [`:trust`](../guides/settings.md#settings-for-one-project).
-- **Keys that iv itself has never wait for each other.** A keymap of yours for `gr` runs at once, though iv has `grn`. Only between two keymaps of yours does iv wait, as Neovim does, and `timeoutlen` says how long.
 - **Lua can't block iv.** There is no `os` or `io`. `iv.run` and `iv.fs` wait without holding you up, and a script with an endless loop stops by itself.
-- **`:set` counts until you quit,** and for all windows. What should stay belongs in `init.lua`. `:lua` runs one line of Lua.
+- **`:set` counts until you quit,** and for all files. `:setlocal` is only for how a text is indented. What should stay belongs in `init.lua`. `:lua` runs one line of Lua.
 - **Vimscript never comes.** What else is missing, for now or for good, is in [Not in iv, or not yet](../guides/not-in-iv.md).
 
 See also: [Your settings](../guides/settings.md), [Using this help](help.md), [Searching](../guides/search.md)

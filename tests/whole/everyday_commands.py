@@ -1,7 +1,9 @@
 """Types commands that people use every day without thinking, and looks at what is on the disk afterwards."""
 
+import shutil
 import subprocess
 import time
+from pathlib import Path
 
 from session import Session
 
@@ -35,9 +37,8 @@ def test_cq_keeps_git_from_making_a_commit(iv, folder):
     git("init", "-q")
     git("config", "user.email", "ada@example.com")
     git("config", "user.name", "Ada")
-    git("config", "core.editor", iv)
-    (folder / "git-commit.sh").write_text("git commit --allow-empty\n")
-    session = Session("/bin/sh", [str(folder / "git-commit.sh")], folder)
+    git("config", "core.editor", Path(iv).as_posix())
+    session = Session(shutil.which("git"), ["commit", "--allow-empty"], folder)
     session.wait_for("Please enter the commit message")
     session.type("ihello\x1b:w\r")
     session.wait_for("Saved")

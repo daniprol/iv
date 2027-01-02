@@ -5,6 +5,7 @@ from pathlib import Path
 
 from files import wait_until
 from session import Session
+from terminals import WINDOWS, make_program
 
 LOGO = (Path(__file__).parents[2] / "art/logo.txt").read_text().splitlines()
 
@@ -49,7 +50,7 @@ def test_goes_back_to_a_project(iv, folder):
     first.wait_for("red")
     first.type(":q\r")
     assert first.exit_code() == 0
-    assert (folder / "state/iv/recent").stat().st_mode & 0o777 == 0o600
+    assert WINDOWS or (folder / "state/iv/recent").stat().st_mode & 0o777 == 0o600
     second = Session(iv, [], folder)
     second.wait_for("garden/")
     second.type("\rg\rtu\r")
@@ -61,12 +62,14 @@ def test_goes_back_to_a_project(iv, folder):
 
 def test_opens_a_project_on_the_desktop(iv, folder):
     """It starts `iv-window` in the folder of the project. This one only writes down where it was started."""
+    if WINDOWS:
+        return  # Only a real program can have this name there. tests/desktop/try_window.ps1 tries that one.
     for name in ["garden", "shed", "programs"]:
         (folder / name).mkdir()
-    window = folder / "programs/iv-window"
-    window.write_text(f'#!/bin/sh\npwd -P > "{folder}/new"\nmv "{folder}/new" "{folder}/started"\n')
-    window.chmod(0o755)
-    session = Session("/usr/bin/env", [f"PATH={folder}/programs:/usr/bin:/bin", str(iv)], folder)
+    new, started = str(folder / "new"), str(folder / "started")
+    make_program(folder / "programs/iv-window", f"import os\nopen({new!r}, 'w').write(os.getcwd())\nos.rename({new!r}, {started!r})\n")
+    os.environ["PATH"] = f"{folder / 'programs'}{os.pathsep}{os.environ['PATH']}"
+    session = Session(iv, [], folder)
     session.wait_for("opens a file")
     for name in ["garden", "shed"]:
         session.type(f":projects ~/{name}\r")
@@ -76,6 +79,6 @@ def test_opens_a_project_on_the_desktop(iv, folder):
     session.wait_for("garden/")
     session.type("garden\x16")
     wait_until((folder / "started").exists)
-    assert (folder / "started").read_text().strip() == os.path.realpath(folder / "garden")
+    assert os.path.realpath((folder / "started").read_text()) == os.path.realpath(folder / "garden")
     session.type(":q\r")
     assert session.exit_code() == 0

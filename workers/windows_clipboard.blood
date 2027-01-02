@@ -1,0 +1,83 @@
+/// The clipboard of Windows. There is no small program that can read it, so here we ask Windows ourselves.
+namespace workers
+
+/// Windows wants texts in UTF-16, in memory that belongs to it. `memory` is the number that it knows such a piece by, and `lock`
+/// answers where that piece is.
+pub shareable extern service WindowsClipboard {
+    @target(os: "windows")
+    priv fn open(window: u64) -> i32 = "OpenClipboard";
+    @target(os: "windows")
+    priv fn close() -> i32 = "CloseClipboard";
+    @target(os: "windows")
+    priv fn clear() -> i32 = "EmptyClipboard";
+    @target(os: "windows")
+    priv fn give(format: u32, memory: u64) -> u64 = "SetClipboardData";
+    @target(os: "windows")
+    priv fn take(format: u32) -> u64 = "GetClipboardData";
+    @target(os: "windows")
+    priv fn allocate(flags: u32, size: u64) -> u64 = "GlobalAlloc";
+    @target(os: "windows")
+    priv fn free(memory: u64) -> u64 = "GlobalFree";
+    @target(os: "windows")
+    priv fn size(memory: u64) -> u64 = "GlobalSize";
+    @target(os: "windows")
+    priv fn lock(memory: u64) -> u64 = "GlobalLock";
+    @target(os: "windows")
+    priv fn unlock(memory: u64) -> i32 = "GlobalUnlock";
+    /// These two copy until the 0 at the end of a text.
+    @target(os: "windows")
+    priv fn write(place: u64, @ptr text: [u16]) -> u64 = "lstrcpyW";
+    @target(os: "windows")
+    priv fn read(@ptr mut text: [u16], place: u64, max: i32) -> u64 = "lstrcpynW";
+}
+
+/// What Windows calls `CF_UNICODETEXT` and `GMEM_MOVEABLE`.
+priv const TEXT_FORMAT: u32 = 13
+priv const MOVABLE: u32 = 2
+
+/// Answers whether the text is in the clipboard now.
+priv fn copy_on_windows(text: str) -> bool needs { std.sys.Clock, WindowsClipboard } {
+    if !(std.os.target() is .Windows) { return false }
+    let units = std.sys.utf8_to_utf16_nul(text)
+    let memory = WindowsClipboard.allocate(MOVABLE, 2 * units.len())
+    let place = WindowsClipboard.lock(memory)
+    if place == 0 { return false }
+    let _ = WindowsClipboard.write(place, units.view_of())
+    let _ = WindowsClipboard.unlock(memory)
+    let is_open = open_clipboard()
+    // From then on, the memory belongs to the clipboard.
+    let is_given = is_open && WindowsClipboard.clear() != 0 && WindowsClipboard.give(TEXT_FORMAT, memory) != 0
+    if is_open { let _ = WindowsClipboard.close() }
+    if !is_given { let _ = WindowsClipboard.free(memory) }
+    is_given
+}
+
+/// Nothing if there is no text in the clipboard.
+priv fn read_on_windows() -> Option<str> needs { std.sys.Clock, WindowsClipboard } {
+    if !(std.os.target() is .Windows) { return .None }
+    if !open_clipboard() { return .None }
+    let memory = WindowsClipboard.take(TEXT_FORMAT)
+    let place = if memory == 0 { 0u64 } else { WindowsClipboard.lock(memory) }
+    let units: Vec<u16> = []
+    if place != 0 {
+        // Two bytes for each, and a 0 at the end.
+        let count = WindowsClipboard.size(memory) / 2 + 1
+        units = Vec.filled(count, 0u16)
+        let all = units.slice_mut(0, count)
+        let _ = WindowsClipboard.read(mut all, place, count.to_i32())
+        let _ = WindowsClipboard.unlock(memory)
+    }
+    let _ = WindowsClipboard.close()
+    if place == 0 { return .None }
+    try { .Some(std.sys.utf16_to_utf8(units)?) } catch { std.sys.Utf16Invalid { .. } => .None }
+}
+
+/// Only one program at a time may have it open, usually for less than a millisecond.
+priv fn open_clipboard() -> bool needs { std.sys.Clock, WindowsClipboard } {
+    if !(std.os.target() is .Windows) { return false }
+    for _ in 0..50 {
+        if WindowsClipboard.open(0) != 0 { return true }
+        std.time.sleep(std.time.millis(2))
+    }
+    false
+}

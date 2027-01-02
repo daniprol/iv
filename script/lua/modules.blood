@@ -2,11 +2,9 @@
 /// wait for that.
 namespace script
 
-/// The first lines take functions out of `iv` that only this text may use, so that no other script sees them.
+/// It gets functions that only this text may use, so that no other script sees them.
 priv const MODULES: str = r#"
-local module_files, read_first = iv.module_files, iv.read_first
-local start_plugin, finish_plugin = iv.start_plugin, iv.finish_plugin
-iv.module_files, iv.read_first, iv.start_plugin, iv.finish_plugin = nil, nil, nil, nil
+local module_files, read_first, start_plugin, finish_plugin = ...
 
 -- What `iv.pack.add` got as the options of each plugin, by its name.
 local options_of = {}
@@ -27,16 +25,16 @@ local function load_plugin(name)
   finish_plugin(name, first_handler, problem)
 end
 
-iv.keep_loader(load_plugin, function(name, load_now, options)
+-- What `iv.pack.add` still has to do when iv knows the plugin.
+local function finish_adding(name, load_now, options)
   if options_of[name] == nil then options_of[name] = options or {} end
   if load_now then load_plugin(name) end
-end)
-iv.keep_loader = nil
+end
 
 -- The `require` that comes with Lua can't wait for a file.
 local loading = {}
 
-function require(name)
+local function require(name)
   if package.loaded[name] ~= nil then return package.loaded[name] end
   if loading[name] then error("the modules '" .. name .. "' and '" .. loading[name] .. "' wait for each other", 2) end
   local make, problem = package.preload[name], nil
@@ -62,15 +60,22 @@ function require(name)
   package.loaded[name] = module
   return module
 end
+
+return { load_plugin = load_plugin, finish_adding = finish_adding, require = require }
 "#
 
-/// The functions behind it. All but `iv.pack.add` are only for the script above.
 priv fn add_plugin_functions(mut vm: luna.Vm<World>) {
+    vm.register("require") { mut vm => try {
+        let part = modules_part(mut vm)?
+        call_in_lua(mut vm, part, "require")?
+    } }
+
     add(
         mut vm, "iv.pack.add", "(source, { keys = { .. }, commands = { .. }, filetypes = { .. }, version = text, options = table })"
         "Adds a plugin, and gets it if it isn't there yet. The source is owner/name for GitHub, another address, or a folder of yours. With keys, commands or file types, iv loads it when you use one of them. Without, it loads at once."
     ) { mut vm => try {
         check_can_wait(mut vm)?
+        let part = modules_part(mut vm)?
         let source: str = vm.arg(1)?
         let given: Option<PluginTable> = vm.arg(2)?
         let table = given ?? PluginTable { settings: PluginSettings {}, options: .Nil }
@@ -80,22 +85,22 @@ priv fn add_plugin_functions(mut vm: luna.Vm<World>) {
             .Err(mistake) => fail vm.fault(mistake.text)
         }
         // It gets these three values, and may wait for files.
-        vm.then_call(vm.pinned(vm.world.functions[vm.world.after_add]))
+        vm.then_call(function_in(vm, part, "finish_adding"))
     } }
+}
 
-    vm.register("iv.keep_loader") { mut vm => try {
-        vm.world.loader = keep_function(mut vm, 1)?
-        vm.world.after_add = keep_function(mut vm, 2)?
-    } }
+/// The functions of the script above.
+priv fn modules_part(mut vm: luna.Vm<World>) -> luna.Value fails { luna.Error } {
+    if vm.world.modules_part is .Some(part) { return vm.pinned(part) }
 
-    vm.register("iv.start_plugin") { mut vm => try {
+    let start_plugin = vm.new_function("start_plugin") { mut vm => try {
         let name: str = vm.arg(1)?
         if vm.world.editor.start_plugin(name) && vm.world.editor.pack.find(name) is .Some(plugin) {
             vm.give(("${vm.world.folders.short_path(plugin.folder)}/init.lua", vm.world.handlers.len()))?
         }
     } }
 
-    vm.register("iv.finish_plugin") { mut vm => try {
+    let finish_plugin = vm.new_function("finish_plugin") { mut vm => try {
         let (name, first_handler): (str, u64) = (vm.arg(1)?, vm.arg(2)?)
         let problem: Option<str> = vm.arg(3)?
         vm.world.editor.finish_plugin(name, problem)
@@ -103,16 +108,24 @@ priv fn add_plugin_functions(mut vm: luna.Vm<World>) {
         if problem is .Some(text) { tell(mut vm.world.editor, text) }
     } }
 
-    vm.register("iv.module_files") { mut vm => try {
+    // These two have the name that somebody should read if they fail.
+    let module_files = vm.new_function("require") { mut vm => try {
         let name: str = vm.arg(1)?
         let files = module_files(vm.world.editor, vm.world.folders, name)
         vm.give((files.map { file => file.path.clone() }, files.map { file => file.plugin.clone() }))?
     } }
 
-    vm.register("iv.read_first") { mut vm => try {
+    let read_first = vm.new_function("require") { mut vm => try {
         let paths: Vec<str> = vm.arg(1)?
         wait_for_job(mut vm, .ReadFirstText { paths: paths.map { path => vm.world.folders.whole_path(path) } })?
     } }
+
+    let part = run_part(mut vm, MODULES, (module_files, read_first, start_plugin, finish_plugin))?
+    vm.world.modules_part = .Some(vm.pin(part))
+    // The editor calls this one itself, when somebody uses a plugin that waits.
+    vm.world.functions.push(vm.pin(function_in(vm, part, "load_plugin")))
+    vm.world.editor.pack.loader = vm.world.functions.len() - 1
+    part
 }
 
 /// The second argument of `iv.pack.add`, with the options as they are.

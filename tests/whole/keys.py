@@ -1,6 +1,7 @@
 """Keys for which terminals send something that can mean two things."""
 
 from session import Session
+from terminals import WINDOWS
 
 BACKSPACE = "\x7f"
 CTRL_H = "\x08"
@@ -12,7 +13,10 @@ def start(iv, folder, backspace):
     (folder / "iv").mkdir()
     (folder / "iv" / "init.lua").write_text(SETTINGS)
     (folder / "a.txt").write_text("one two\n")
-    session = Session("/bin/sh", ["-c", f"stty erase '{backspace}'; exec '{iv}' a.txt"], folder)
+    if WINDOWS:
+        session = Session(iv, ["a.txt"], folder)
+    else:
+        session = Session("/bin/sh", ["-c", f"stty erase '{backspace}'; exec '{iv}' a.txt"], folder)
     session.wait_for("one two")
     return session
 
@@ -35,6 +39,9 @@ def test_ctrl_h_is_not_backspace(iv, folder):
 
 
 def test_backspace_works_if_the_terminal_sends_ctrl_h(iv, folder):
+    if WINDOWS:
+        # No terminal does that there.
+        return
     session = start(iv, folder, "^H")
     session.type(f"$F{CTRL_H}")
     session.type(f"{CTRL_H}iX\x1b")

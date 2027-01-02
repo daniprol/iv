@@ -125,18 +125,18 @@ priv fn text_actions() -> Vec<Word> {
 
         action(".", "Does the last change again.", Action { run: repeat_last, once: true })
         action("u", "Takes the last change back.", Action { once: true, run: { mut state, mut buffer, command =>
-            go_over_steps(mut state, mut buffer, command.count ?? 1, { mut buffer => buffer.undo() })
+            go_over_steps(mut state, mut buffer, command.count ?? 1, .Back, { mut buffer => buffer.undo() })
         } })
         action("<C-r>", "Does a change again that you took back.", Action { once: true, run: { mut state, mut buffer, command =>
-            go_over_steps(mut state, mut buffer, command.count ?? 1, { mut buffer => buffer.redo() })
+            go_over_steps(mut state, mut buffer, command.count ?? 1, .On, { mut buffer => buffer.redo() })
         } })
         short("<Undo>", "u", "Takes the last change back.")
         action("U", "Takes back all changes in the line that was changed last. Again, and they are back.", Action { once: true, run: undo_line })
         action("g-", "Goes back to the text before, in the order of time.", Action { once: true, run: { mut state, mut buffer, command =>
-            go_over_steps(mut state, mut buffer, command.count ?? 1, { mut buffer => if buffer.step() == 0 { .None } else { buffer.go_to_step(buffer.step() - 1) } })
+            go_over_steps(mut state, mut buffer, command.count ?? 1, .Back, { mut buffer => if buffer.step() == 0 { .None } else { buffer.go_to_step(buffer.step() - 1) } })
         } })
         action("g+", "Goes to the text after, in the order of time.", Action { once: true, run: { mut state, mut buffer, command =>
-            go_over_steps(mut state, mut buffer, command.count ?? 1, { mut buffer => buffer.go_to_step(buffer.step() + 1) })
+            go_over_steps(mut state, mut buffer, command.count ?? 1, .On, { mut buffer => buffer.go_to_step(buffer.step() + 1) })
         } })
 
         action("v", "Selects characters. With a count, that many times as much as the last time.", Action { once: true, run: { mut state, mut buffer, command =>
@@ -203,7 +203,7 @@ priv fn replace_characters(mut state: State, mut buffer: edit.Buffer, command: C
     if command.character == "\n" {
         // Any number of characters becomes one new line.
         apply(mut state, mut buffer, edit.Edit.delete(start, end))
-        break_line(mut state, mut buffer)
+        break_line(mut state, mut buffer, .None)
         leave_typing_place(mut state, buffer)
         return .Done
     }
@@ -286,10 +286,14 @@ priv fn join_lines(mut state: State, mut buffer: edit.Buffer, first: u64, last: 
     move_cursor(mut state, buffer, line_start + seam)
 }
 
+@derive(Copy, Eq)
+priv enum UndoWay { Back, On }
+
 /// Goes over `count` steps, each with `step`.
 priv fn go_over_steps(
-    mut state: State, mut buffer: edit.Buffer, count: u64, step: (mut edit.Buffer) -> Option<edit.Restored>,
+    mut state: State, mut buffer: edit.Buffer, count: u64, way: UndoWay, step: (mut edit.Buffer) -> Option<edit.Restored>,
 ) -> Outcome {
+    if state.undo_is_elsewhere { return match way { .Back => .TakeBack { count }, .On => .DoAgain { count } } }
     let last: Option<edit.Restored> = .None
     let step_before = buffer.step()
     for _i in 0..count {

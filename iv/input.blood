@@ -45,39 +45,25 @@ pub enum Input {
     Quit
 }
 
+/// What works at any time comes first. Everything else waits for its turn.
 pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
-    if input is .Scroll { window, rows, direction } {
-        editor.scroll(window, rows, direction)
-        return
+    match input {
+        .Scroll { window, rows, direction } => editor.scroll(window, rows, direction)
+        .ScrollSideways { window, columns, direction } => turn_wheel_sideways(mut editor, window, columns, direction)
+        .MoveBorder { window, direction, to } => editor.move_border(window, direction, to)
+        .MoveImage { window, x, y } => editor.move_image(window, x, y)
+        .ZoomImage { window, direction, x, y } => editor.zoom_image(window, direction, .Some(PixelPoint { x, y }))
+        .FrontChanged { is_in_front } => editor.is_in_front = is_in_front
+        .Quit => editor.run("quitall")
+        _ => handle_in_turn(mut editor, move input)
     }
-    if input is .ScrollSideways { window, columns, direction } {
-        turn_wheel_sideways(mut editor, window, columns, direction)
-        return
-    }
-    if input is .MoveBorder { window, direction, to } {
-        editor.move_border(window, direction, to)
-        return
-    }
-    if input is .MoveImage { window, x, y } {
-        editor.move_image(window, x, y)
-        return
-    }
-    if input is .ZoomImage { window, direction, x, y } {
-        editor.zoom_image(window, direction, .Some(PixelPoint { x, y }))
-        return
-    }
-    if input is .Quit {
-        editor.run("quitall")
-        return
-    }
-    if input is .FrontChanged { is_in_front } {
-        editor.is_in_front = is_in_front
-        return
-    }
+}
+
+/// What somebody types while a macro plays or a file loads comes after that.
+priv fn handle_in_turn(mut editor: Editor, move input: Input) needs { Plugins } {
     if editor.vim.is_playing() || editor.vim.is_in_global() || works_at_places(editor) {
-        // What somebody types while a macro plays comes after it. Only Ctrl-C ends it, and also the Insert mode that it
-        // may be in.
-        if !(input is .Key { key } && key.written() == "<C-c>") {
+        // Only Ctrl-C ends a macro, and also the Insert mode that it may be in.
+        if !is_ctrl_c(input) {
             editor.waiting.push(move input)
             return
         }
@@ -92,6 +78,8 @@ pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
     // What came before is about to be handled.
     if !editor.waiting.is_empty() && !editor.has_to_wait() { editor.waiting.push(move input) } else { record_and_take_in(mut editor, move input) }
 }
+
+priv fn is_ctrl_c(input: Input) -> bool { input is .Key { key } && key.written() == "<C-c>" }
 
 priv fn record_and_take_in(mut editor: Editor, move input: Input) needs { Plugins } {
     // What has to wait comes here again.
@@ -136,12 +124,14 @@ pub fn Editor.has_keys_to_play(editor: Editor) -> bool {
     (editor.vim.is_playing() || editor.vim.is_in_global() || works_at_places(editor) || !editor.waiting.is_empty()) && !editor.has_to_wait()
 }
 
-/// Keys are for a text that is still loading, for what the picker or `gf` is about to open, for what `daf` will leave, or for a plugin.
+/// Keys are for a text that is still loading, or whose steps of undo are, for what the picker or `gf` is about to open, for what
+/// `daf` will leave, or for a plugin.
 priv fn Editor.has_to_wait(editor: Editor) -> bool { editor.waits_for_worker() || editor.picker.held is .Some(_) }
 
 priv fn Editor.waits_for_worker(editor: Editor) -> bool {
-    editor.buffers[editor.current()].loading || editor.wanted_file is .Some(_) || editor.question is .Some(_) || is_loading_for_key(editor)
-        || editor.wanted_mark is .Some(_) || waits_for_tree(editor)
+    let buffer = editor.buffers[editor.current()]
+    buffer.loading || buffer.waits_for_past || editor.wanted_file is .Some(_) || editor.question is .Some(_) || is_loading_for_key(editor)
+        || editor.wanted_mark is .Some(_) || waits_for_tree(editor) || waits_for_excerpts(editor)
 }
 
 /// A key that isn't new has been here before. Plugins have seen it then, and it was for a keymap.
@@ -157,18 +147,7 @@ priv fn take_in(mut editor: Editor, move input: Input, is_new: bool) needs { Plu
         handle_in_picker(mut editor, input)
         return
     }
-    // Not Escape, because that is a part of `cifnew text<Esc>`, and somebody can type faster than the worker answers.
-    if input is .Key { key } && editor.question is .Some(_) && key.written() == "<C-c>" {
-        let is_program = editor.question is .Some(question) && question.waiting is .Program { .. }
-        stop_question(mut editor)
-        if is_program { return }
-    }
-    if input is .Key { key } && is_loading_for_key(editor) && key.written() == "<C-c>" {
-        editor.pack.first_uses = []
-        editor.waiting = []
-    }
-    if input is .Key { key } && key.written() == "<C-c>" && stop_programs(mut editor) { return }
-    if input is .Key { key } && waits_for_tree(editor) && key.written() == "<C-c>" { stop_reading_tree(mut editor) }
+    if is_ctrl_c(input) && stop_waiting(mut editor) { return }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.waits_for_worker() {
         if !(input is .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .PressFileTab { .. } | .ChooseInMenu { .. }) { editor.waiting.push(move input) }
@@ -180,11 +159,7 @@ priv fn take_in(mut editor: Editor, move input: Input, is_new: bool) needs { Plu
     if input is .Key { key } && press_in_menu(mut editor, key) { return }
     let before = start_key(mut editor, if input is .Key { key } { .Some(key.clone()) } else { .None })
     match input {
-        .Key { key } if editor.key_wanted => {
-            editor.key_wanted = false
-            editor.key_for_script = .Some(key.clone())
-        }
-        .Key { key } => if !press_on_page(mut editor, key) && !press_in_tree(mut editor, key) && !(is_new && Plugins.on_key(mut editor, key)) { press(mut editor, key) }
+        .Key { key } => take_key(mut editor, key, is_new)
         .Paste { text } => {
             clear_selected_place(mut editor)
             paste(mut editor, text)
@@ -206,6 +181,23 @@ priv fn take_in(mut editor: Editor, move input: Input, is_new: bool) needs { Plu
     // The next key is for the text as the command of a plugin has left it.
     tell_plugins(mut editor)
     leave_program_if_gone(mut editor)
+}
+
+/// Ctrl-C gives up what the keys wait for. Answers whether that was all that somebody wanted from it. Escape doesn't do this, because it is
+/// a part of `cifnew text<Esc>`, and somebody can type faster than the worker answers.
+priv fn stop_waiting(mut editor: Editor) -> bool {
+    if editor.question is .Some(question) {
+        let is_program = question.waiting is .Program { .. }
+        stop_question(mut editor)
+        if is_program { return true }
+    }
+    if is_loading_for_key(editor) {
+        editor.pack.first_uses = []
+        editor.waiting = []
+    }
+    if stop_programs(mut editor) { return true }
+    if waits_for_tree(editor) { stop_reading_tree(mut editor) }
+    false
 }
 
 /// How things were before a key.
@@ -246,6 +238,18 @@ priv fn typed_character(editor: Editor, key: Option<vim.Key>, revision: u64) -> 
     let start = cursor - character.len()
     let is_there = buffer.text.is_between_characters(start) && buffer.text.slice(start, cursor) == character
     if is_there { .Some(character) } else { .None }
+}
+
+/// Many parts of iv can want a key. The first one that does gets it: here, and then in `press`, `press_without_keymap` and `press_in_vim`.
+priv fn take_key(mut editor: Editor, key: vim.Key, is_new: bool) needs { Plugins } {
+    if editor.key_wanted {
+        editor.key_wanted = false
+        editor.key_for_script = .Some(key.clone())
+        return
+    }
+    if press_on_page(mut editor, key) || press_in_tree(mut editor, key) { return }
+    if is_new && Plugins.on_key(mut editor, key) { return }
+    press(mut editor, key)
 }
 
 /// A key goes to the keymaps first, and then to Vim. But `j` in `fj` is only for Vim.
@@ -292,7 +296,8 @@ priv fn stop_waiting_for_key(mut editor: Editor) {
 }
 
 priv fn press_without_keymap(mut editor: Editor, key: vim.Key) {
-    if press_in_places(mut editor, key) || press_in_typed_lines(mut editor, key) || press_in_line_completion(mut editor, key) { return }
+    if press_in_places(mut editor, key) || press_in_excerpts(mut editor, key) { return }
+    if press_in_typed_lines(mut editor, key) || press_in_line_completion(mut editor, key) { return }
     if press_in_completion(mut editor, key) || press_in_snippet(mut editor, key) { return }
     if run_system_key(mut editor, key) { return }
     if press_on_start_screen(mut editor, key) { return }
@@ -331,6 +336,8 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
     editor.vim.options = editor.options.vim
     choose_indentation(mut editor)
     editor.buffers[current].seconds = editor.seconds
+    let before = before_change(editor)
+    editor.vim.undo_is_elsewhere = before is .Some(_)
     let was_in_line = editor.vim.mode == .CommandLine
     let outcome = match input {
         .Key { key } => editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
@@ -338,6 +345,8 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
         .Line { line } => editor.vim.run_line(line, mut editor.buffers[current], mut editor.windows[editor.active].selections)
     }
     follow_new_edits(mut editor, edits_before)
+    follow_excerpts(mut editor, before)
+    show_copied(mut editor)
     if was_in_line {
         if editor.before_line is .Some(view) { go_back_to_view(mut editor, view) }
     } else if editor.vim.mode == .CommandLine {
@@ -356,6 +365,8 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
         .OtherBuffer { buffer, mark } => go_to_mark(mut editor, buffer, mark)
         .ShowHistory { kind, line, cursor } => open_typed_lines(mut editor, kind, line, cursor)
         .RememberedMark { mark, goes_to_line } => find_mark(mut editor, mark, goes_to_line)
+        .TakeBack { count } => take_back(mut editor, count)
+        .DoAgain { count } => do_again(mut editor, count)
         .Say { message } => editor.message = message.clone()
         .Done | .Pending | .Unknown | .Failed => {}
     }

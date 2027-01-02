@@ -6,10 +6,10 @@ import sys
 import time
 
 from session import Session
+from terminals import make_program
 
 # iv starts the program with this name for a file in Go.
-SERVER = """#!{python}
-import sys
+SERVER = """import sys
 sys.path[:0] = {folders!r}
 import completion
 completion.serve()
@@ -50,11 +50,8 @@ def answer_to(method, params=None, **_):
 
 def start(iv, folder, **size):
     """Opens an empty file, and waits for the server."""
-    program = folder / "bin" / "gopls"
-    program.parent.mkdir()
-    program.write_text(SERVER.format(python=sys.executable, folders=sys.path))
-    program.chmod(0o755)
-    os.environ["PATH"] = f"{program.parent}:{os.environ['PATH']}"
+    make_program(folder / "bin/gopls", SERVER.format(folders=sys.path))
+    os.environ["PATH"] = f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}"
     (folder / "main.go").write_text("// a file\n")
     session = Session(iv, ["main.go"], folder, **size)
     session.wait_for("// a file")

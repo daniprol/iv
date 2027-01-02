@@ -7,6 +7,7 @@ import subprocess
 import time
 
 from session import Session
+from terminals import WINDOWS
 
 # Like the real ones on Linux, it leaves something behind that keeps its output open. It has to stay alive when iv ends.
 PRETENDED = """#!/bin/sh
@@ -36,7 +37,44 @@ def wait_for_text(file, text):
         time.sleep(0.02)
 
 
+def powershell(command):
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", f"[Console]::OutputEncoding = [Text.Encoding]::UTF8; {command}"], capture_output=True, check=True,
+    )
+    return result.stdout.decode().rstrip("\r\n")
+
+
+def test_uses_the_clipboard_of_windows(iv, folder):
+    """The real one. Other tests copy too, and may take it away, so this tries a few times."""
+    if not WINDOWS:
+        return
+    (folder / "a.txt").write_text("één\n", encoding="utf-8")
+    session = Session(iv, ["a.txt"], folder)
+    session.wait_for("één")
+
+    def copies():
+        session.type('"+yiw')
+        time.sleep(0.1)
+        return powershell("Get-Clipboard") == "één"
+
+    def pastes():
+        powershell("Set-Clipboard ('zw' + [char]0xF6 + 'lf')")
+        session.type('"+p')
+        session.wait_until(lambda screen: session.screen.lines()[0].strip() != "één", "a text from the clipboard")
+        found = "zwölf" in session.screen.lines()[0]
+        session.type("u")
+        session.wait_until(lambda screen: session.screen.lines()[0].strip() == "één", "the old text")
+        return found
+
+    assert any(copies() for _ in range(5)), powershell("Get-Clipboard")
+    assert any(pastes() for _ in range(5)), session.picture()
+    session.type(":q!\r")
+    assert session.exit_code() == 0
+
+
 def test_copies_to_other_programs(iv, folder):
+    if WINDOWS:
+        return
     (folder / "a.txt").write_text("één two\n")
     session = Session(iv, ["a.txt"], folder, variables=variables_with_clipboard(folder))
     session.wait_for("één two")
@@ -53,6 +91,8 @@ def test_copies_to_other_programs(iv, folder):
 
 def test_pastes_from_other_programs(iv, folder):
     """What was copied elsewhere a moment ago, and not what iv had before."""
+    if WINDOWS:
+        return
     (folder / "a.txt").write_text("")
     session = Session(iv, ["a.txt"], folder, variables=variables_with_clipboard(folder))
     session.wait_for("NORMAL")
@@ -103,3 +143,20 @@ def test_copies_in_tmux_with_its_usual_settings(iv, folder):
         time.sleep(0.02)
         session.read_what_is_there()
     subprocess.run([tmux, "-S", socket, "kill-server"], check=True)
+
+
+def test_shows_for_a_moment_what_was_copied(iv, folder):
+    """Nobody presses another key, so iv has to take the colour away by itself."""
+    (folder / "a.txt").write_text("one two\n")
+    (folder / "iv").mkdir()
+    (folder / "iv/init.lua").write_text('iv.opt.theme = "nord"')
+    session = Session(iv, ["a.txt"], folder, variables={"COLORTERM": "truecolor", **variables_with_clipboard(folder)})
+    session.wait_for("one two")
+    copied, plain = b"48;2;102;97;86mone", b"48;2;46;52;64mone"
+    session.read_what_is_there()
+    session.last_output = b""
+    session.type("yiw")
+    session.wait_until(lambda _: copied in session.last_output, "another colour behind what was copied")
+    session.wait_until(lambda _: plain in session.last_output.split(copied)[-1], "the colour from before")
+    session.type(":q\r")
+    assert session.exit_code() == 0

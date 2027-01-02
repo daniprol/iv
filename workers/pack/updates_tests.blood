@@ -2,10 +2,10 @@
 namespace workers
 
 /// Sends a request about plugins, and answers the first reply.
-priv fn ask_about_plugins(request: iv.Request) -> iv.Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+priv fn ask_about_plugins(request: iv.Request) -> iv.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
-    let programs = std.sync.Mutex.new(ProgramFolders {})
+    let programs = std.sync.Mutex.new(ProgramFolders { variables: all_variables() })
     defer { let _ = std.sync.Mutex.into_inner(move programs) }
     let replies = std.sync.Channel.unbounded<iv.Reply>()
     defer std.sync.Channel.release(replies)
@@ -16,7 +16,7 @@ priv fn ask_about_plugins(request: iv.Request) -> iv.Reply needs { std.sys.Fs, s
 
 /// What is new in these plugins, and what went wrong.
 priv fn look(folder: str, wanted: Vec<iv.WantedPlugin>) -> (Vec<iv.PluginUpdate>, Vec<str>)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let assert .PluginUpdatesFound { updates, problems } = ask_about_plugins(.FindPluginUpdates { wanted: wanted.clone(), folder: "$folder/plugins" })
     (updates.clone(), problems.clone())
 }
@@ -25,7 +25,7 @@ test "an update says what is new, and is only taken when somebody wants it" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         let wanted: Vec<iv.WantedPlugin> = [comment(folder)]
         let _ = check(folder, wanted)
@@ -47,7 +47,7 @@ test "a tag has no updates, and a server that is gone is a problem" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         let wanted: Vec<iv.WantedPlugin> = [comment(folder, .Some("v1"))]
         let _ = check(folder, wanted)
@@ -62,7 +62,7 @@ test "an update that can't be taken doesn't change the lock file" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         let _ = check(folder, [comment(folder)])
         let before = std.sys.Fs.read_text("$folder/plugins.lock")?
@@ -77,7 +77,7 @@ test "only plugins from Git that nobody uses are deleted, and never what somebod
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         let _ = shell_in(folder, "cp -r comment.git old.git && cp -r comment.git changed.git && cp -r comment.git own.git && mkdir -p plugins/notes")
         let plugins = ["comment", "old", "changed", "own"].map { name =>

@@ -1,0 +1,51 @@
+/// Reads what plugins say about themselves, for the help.
+namespace workers
+
+/// Nobody reads more than this, and the help should open fast.
+priv const MOST_PAGES: u64 = 100
+priv const MOST_BYTES_OF_PAGE: u64 = 1_000_000
+
+/// The `README.md` of each plugin, and then the pages in its folder `docs`. A plugin without any of these has no pages.
+priv fn pages_of_plugins(plugins: Vec<iv.WantedPlugin>) -> Vec<iv.HelpSource> needs { std.sys.Fs } {
+    let pages: Vec<iv.HelpSource> = []
+    for plugin in plugins {
+        for path in pages_in(plugin.folder) {
+            if read_page("${plugin.folder}/$path") is .Some(source) {
+                pages.push(iv.HelpSource { path: "plugins/${plugin.name}/$path", source: source.clone() })
+            }
+        }
+    }
+    pages
+}
+
+/// The paths of the pages in the folder of a plugin.
+priv fn pages_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths = names_in(folder).filter { name => std.text.lower(name) == "readme.md" }
+    let options = walk.Options.from_strs(["$folder/docs"])
+    let files = walk.Walk.new(move options)
+    let others: Vec<str> = []
+    while others.len() < MOST_PAGES {
+        let .Some(entry) = files.next() else { break }
+        let path = entry.rel.to_str_lossy()
+        if entry.kind == .File && std.text.lower(path).ends_with(".md") { others.push("docs/$path") }
+    }
+    others.sort()
+    paths.append_move(others)
+    paths
+}
+
+priv fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    // Without the folder, iv is still getting the plugin.
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => [] }
+    entries.map { entry => entry.name.clone() }
+}
+
+/// Nothing if it isn't text, or too much of it.
+priv fn read_page(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.stat(path)?.len > MOST_BYTES_OF_PAGE { return .None }
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => .None
+    }
+}

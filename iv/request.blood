@@ -8,11 +8,13 @@ pub enum InClipboard { Copied, Selected }
 /// What the editor asks for. It goes on without waiting for the reply.
 pub enum Request {
     /// The reply is `FileRead`, `FileMissing`, `ImageFound`, `ImageFailed` or `ReadFailed`. If the file is large,
-    /// `FirstPartRead` comes before it.
+    /// `FirstPartRead` comes before it. `PastFound` may come after the first `FileRead` of a buffer.
     ReadFile { buffer: u64, path: str }
-    /// The reply is `FileWritten` or `WriteFailed`.
+    /// The reply is `FileWritten` or `WriteFailed`. `UndoFailed` may come after it.
     WriteFile {
         buffer: u64, revision: u64, path: str, text: edit.Text, format: edit.FileFormat, replace: Replace
+        /// The steps that undo can go back, to have them when somebody opens the file again. They have led to `text`.
+        past: Option<edit.Past> = .None
     }
     /// A buffer has changed, and this is now its revision. No reply. Requests come in the order in which
     /// things happen: an edit is told before the text that has it is saved.
@@ -34,8 +36,8 @@ pub enum Request {
     /// Keeps a tree of this text for `FindColours`, and follows its edits. No reply.
     FollowCode { buffer: u64, language: str, revision: u64, text: edit.Text }
     /// What the parts of a text are that a window shows, between two positions. Answers `ColoursFound`, if there is a
-    /// grammar for the language. Only the latest request of each window counts.
-    FindColours { window: u64, buffer: u64, start: u64, end: u64 }
+    /// grammar for the language. Only the latest request of each viewer counts.
+    FindColours { viewer: ColourViewer, buffer: u64, start: u64, end: u64 }
     /// The pixels for a part of an image. Answers `ImageDrawn` or `ImageFailed`. Only the latest order for each window and layer
     /// counts.
     DrawImage { order: ImageOrder }
@@ -70,6 +72,9 @@ pub enum Request {
     UnwatchFile { path: str }
     /// See `Editor.start_job`. There is exactly one `JobEnded`. A program with `tells_lines` can cause `JobWrote` before that.
     StartJob { job: u64, work: Job }
+    /// What the parts of this text are between two positions, once. The reply is `TextColoured`, unless a newer request of this kind comes
+    /// first, or there is no such language.
+    ColourText { number: u64, language: str, text: edit.Text, start: u64, end: u64 }
     /// Looks for files or for text in files. The reply is `SearchFound`, maybe several times. A newer search ends this
     /// one. `query` is explained in `picker/matching.blood`. `start` is the folder that iv works in, and `folder` one in there,
     /// or "". The results show paths without `start`. Files that somebody had open come first: those in `recent`, and then those
@@ -137,6 +142,8 @@ pub enum Request {
     CheckPlugins { wanted: Vec<WantedPlugin>, updates: Vec<PluginUpdate>, folder: str, lock_file: str }
     /// Looks for newer versions, and changes nothing. The reply is `PluginUpdatesFound`.
     FindPluginUpdates { wanted: Vec<WantedPlugin>, folder: str }
+    /// Reads what these plugins say about themselves. The reply is `PluginPagesRead`.
+    ReadPluginPages { plugins: Vec<WantedPlugin> }
     /// Looks for plugins from Git that aren't `used`. The reply is `UnusedPluginsFound`.
     FindUnusedPlugins { used: Vec<str>, folder: str }
     /// The reply is `PluginsDeleted`.
@@ -175,7 +182,15 @@ pub enum Reply {
     /// The start of a large file, to have something to show. The whole text follows.
     FirstPartRead { buffer: u64, text: edit.Text }
     /// A `damaged` file has bytes that are no characters. The text shows a � for each.
-    FileRead { buffer: u64, text: edit.Text, format: edit.FileFormat = edit.FileFormat {}, damaged: bool = false }
+    /// With `past_follows`, `PastFound` comes next.
+    FileRead {
+        buffer: u64, text: edit.Text, format: edit.FileFormat = edit.FileFormat {}, damaged: bool = false, past_follows: bool = false
+    }
+    /// The steps of undo from the last time that somebody had this file open. They lead to the text that `FileRead` had.
+    /// Nothing if that text is another one than the last time.
+    PastFound { buffer: u64, past: Option<edit.Past> }
+    /// The steps of undo can't be kept for the next time.
+    UndoFailed { problem: str }
     /// There is no file with this name yet.
     FileMissing { buffer: u64 }
     /// `problem` is for the user: `Can't open notes.txt: no permission.`
@@ -199,7 +214,7 @@ pub enum Reply {
     RecoveryFailed { problem: str }
     Compared { buffer: u64, name: str, revision: u64, differences: Vec<Difference> }
     WatchedFileChanged { path: str }
-    ColoursFound { window: u64, buffer: u64, revision: u64, start: u64, end: u64, parts: Vec<ColouredPart> }
+    ColoursFound { viewer: ColourViewer, buffer: u64, revision: u64, start: u64, end: u64, parts: Vec<ColouredPart> }
     ObjectsFound { question: u64, revision: u64, objects: Vec<vim.CodeObject> }
     FoldsFound { question: u64, revision: u64, folds: Vec<Fold> }
     IndentsFound { question: u64, revision: u64, lines: Vec<vim.LineIndent> }
@@ -243,6 +258,8 @@ pub enum Reply {
     /// `problem` is about all.
     PluginsChecked { changed: Vec<str>, failed: Vec<FailedPlugin>, in_blood: Vec<BloodPlugin>, problem: Option<str> }
     PluginUpdatesFound { updates: Vec<PluginUpdate>, problems: Vec<str> }
+    /// For each plugin the page that it starts with, and then its others.
+    PluginPagesRead { pages: Vec<HelpSource> }
     UnusedPluginsFound { names: Vec<str> }
     PluginsDeleted { names: Vec<str>, problems: Vec<str> }
     /// Only those that exist.
@@ -256,5 +273,8 @@ pub enum Reply {
     PathsFound { files: Vec<str>, folders: Vec<str>, window: Option<u64>, pasted: Option<str> }
     NotificationClicked { number: u64 }
     /// `first_line` is the number of the first of `lines` in the file. If the file can't be shown, `lines` says why.
-    PreviewRead { path: str, line: Option<u64>, lines: Vec<str>, first_line: u64 }
+    /// `text` is the whole text, to find its colours. It's missing if it is larger than `LARGEST_COLOURED_PREVIEW`.
+    PreviewRead { path: str, line: Option<u64>, lines: Vec<str>, first_line: u64, text: Option<edit.Text> = .None }
+    /// Positions count from the `start` of the request.
+    TextColoured { number: u64, end: u64, parts: Vec<ColouredPart> }
 }

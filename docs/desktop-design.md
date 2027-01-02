@@ -121,6 +121,19 @@ it counts as done.
 
 O1, O3, O5 and the images of O4 can go on at the same time. All of them add lines to `window/draw.blood` and `window/wait.blood`, which belong to nobody: keep the lines few, and call a file of your own.
 
+**What Windows is like (tried on Windows Server 2025, which has the desktop of Windows 11).** Blood's `ui` has a window for Windows of its own, with Direct3D and the system's fonts and input methods. iv needs these things besides:
+
+- **Paths have `/` inside iv,** also `C:/Users/ada`. `iv/paths.blood` knows what is different. What comes from outside goes through `iv.with_slashes` once.
+- **Blood's `ui` has no dropped files, and no notifications** there. `desktop/windows/desktop.c` adds them.
+- **Blood only starts `.exe` files.** Many language servers are `.cmd` files, so `workers/programs.blood` starts those with `cmd.exe`.
+- **Writing to a program waits** in Blood until the program reads. A language server that hangs holds up the other servers for ten seconds, and never the editor.
+- **Programs need `vcruntime140.dll`,** which a new Windows doesn't have. It is in our download.
+- **Windows can't pause a program,** so `:suspend` only says that. `:terminal` works, with PowerShell. Nothing there wakes iv when a program in a window writes, so iv looks again and again: every 4 ms while something happens, and otherwise every 40 ms.
+- **There is no `sh`,** unless somebody has Git for Windows in the `PATH`. So `cmd` runs the lines of `:!`.
+- **No small program reads the clipboard,** so iv in a terminal asks Windows itself: `workers/windows_clipboard.blood`.
+
+Missing: a signature for the programs, which costs money each year, Narrator, which nobody has tried, and a program for ARM.
+
 **All of it is done when** somebody who has used Zed or Neovide for a year works in iv's window for a week, and has nothing to complain about that is on this page.
 
 ## What changed from the proposal

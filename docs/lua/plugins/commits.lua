@@ -6,7 +6,7 @@
 
 local function read_commit(line)
   local name, title, about = line:match("^(%S+) (.*)\t(.*)$")
-  return { text = title, detail = about, name = name }
+  return { text = title, detail = about, name = name, filetype = "diff" }
 end
 
 -- Runs git, and shows what it says if something goes wrong.

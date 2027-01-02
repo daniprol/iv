@@ -9,7 +9,8 @@ priv struct Insert {
     /// Keys and text since Insert mode began or a key moved the cursor.
     keys: Vec<Key> = []
     text: str = ""
-    /// The blanks before the cursor come from the line above. If nothing is typed after them, they go away again.
+    /// The blanks before the cursor come from the line above, and maybe the sign of a comment. If nothing is typed after them, the
+    /// blanks go away again.
     has_fresh_indent: bool = false
     /// The indentation that `^ Ctrl-D` took away. The next line gets it back.
     saved_indent: Option<str> = .None
@@ -79,10 +80,10 @@ priv fn open_line(mut state: State, mut buffer: edit.Buffer, command: Command, s
 
 /// Adds a line next to line `line`, and puts the cursor into it.
 priv fn add_line(mut state: State, mut buffer: edit.Buffer, line: u64, side: Side) {
-    let indent = indent_for(state, buffer.text, line, side)
+    let start = start_of_new_line(state, buffer.text, line, side)
     let new = if side == .After { line + 1 } else { line }
-    insert_lines(mut state, mut buffer, new, indent)
-    place_cursor(mut state, buffer.text.line_start(new) + indent.len())
+    insert_lines(mut state, mut buffer, new, start)
+    place_cursor(mut state, buffer.text.line_start(new) + start.len())
 }
 
 priv fn press_in_insert(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
@@ -95,8 +96,10 @@ priv fn press_in_insert(mut state: State, key: Key, mut buffer: edit.Buffer) -> 
             state.pending.clear()
             let .Some(character) = key.character() else { return .Unknown }
             state.insert.keys.push(key.clone())
+            let is_first = state.insert.has_fresh_indent
             type_everywhere(mut state, mut buffer, character)
             let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
+                if is_first && character == "/" { close_comment(mut state, mut buffer) }
                 indent_closing_line(mut state, mut buffer)
                 .Done
             }
@@ -206,11 +209,7 @@ priv fn repeat_insert(mut state: State, mut buffer: edit.Buffer) {
 
 priv fn remove_fresh_indent(mut state: State, mut buffer: edit.Buffer) {
     let _ = for_each_cursor(mut state, mut buffer) { mut state, mut buffer =>
-        let head = cursor(state)
-        let start = buffer.text.line_start(buffer.text.line_at(head))
-        if start < head && is_line_end(buffer.text, head) && is_in_indent(buffer.text, head) {
-            apply(mut state, mut buffer, edit.Edit.delete(start, head))
-        }
+        remove_blanks_before(mut state, mut buffer, false)
         .Done
     }
 }

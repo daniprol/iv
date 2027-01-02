@@ -1,0 +1,105 @@
+/// Saving and closing the joint text. It has no file of its own: what counts are the files that it shows.
+namespace iv
+
+/// `:w`, until the workers have answered for each file.
+priv struct JointSave { waiting: Vec<u64>, saved: u64 = 0, problems: Vec<str> = [] }
+
+/// Saves every file that has changed. Answers whether all of them are on their way.
+priv fn write_files_of_excerpts(mut editor: Editor, arguments: Arguments) -> bool {
+    if !arguments.text.is_empty() {
+        editor.show_problem("This text has parts of several files, and no file of its own. :w saves them all.")
+        return false
+    }
+    let changed: Vec<u64> = []
+    for file in editor.excerpts.files {
+        let index = editor.index_of(file.buffer) ?? { continue }
+        if editor.buffers[index].is_changed() && !is_about_to_be_saved(editor, editor.buffers[index]) { changed.push(file.buffer) }
+    }
+    if changed.is_empty() {
+        editor.message = "Nothing has changed here since the files were saved."
+        return true
+    }
+    editor.excerpts.saving = .Some(JointSave { waiting: changed.clone() })
+    let all_asked = true
+    for buffer in changed {
+        let index = editor.index_of(buffer) ?? { continue }
+        if write(mut editor, index, Arguments { force: arguments.force }) { continue }
+        all_asked = false
+        // `write` has said why.
+        note_saved(mut editor, buffer, .Some(editor.message.clone()))
+    }
+    all_asked
+}
+
+/// A file is saved, or can't be. When all are done, there is one message for them all.
+priv fn note_saved(mut editor: Editor, buffer: u64, problem: Option<str>) {
+    let saving = std.mem.take(mut editor.excerpts.saving) ?? { return }
+    if !saving.waiting.contains(buffer) {
+        editor.excerpts.saving = .Some(saving)
+        return
+    }
+    saving.waiting.retain { other => other != buffer }
+    if problem is .Some(text) { saving.problems.push(text.clone()) } else { saving.saved += 1 }
+    if !saving.waiting.is_empty() {
+        editor.excerpts.saving = .Some(saving)
+        return
+    }
+    let saved = "Saved ${counted_files(saving.saved)}."
+    if saving.problems.is_empty() {
+        // Otherwise, somebody has to read first what a script says.
+        if !editor.has_problem() { editor.message = saved }
+    } else {
+        let others = if saving.problems.len() > 1 { " And ${counted_files(saving.problems.len() - 1)} more." } else { "" }
+        editor.show_problem("${if saving.saved > 0 { "$saved But: " } else { "" }}${saving.problems[0]}$others")
+    }
+}
+
+priv fn counted_files(count: u64) -> str { if count == 1 { "1 file" } else { "$count files" } }
+
+/// Whether a file with changes that aren't saved would be out of sight without the joint text: the name of the first one.
+priv fn unsaved_in_excerpts(editor: Editor) -> Option<str> {
+    for file in editor.excerpts.files {
+        if is_in_window(editor, file.buffer) { continue }
+        if unsaved_name(editor, file.buffer) is .Some(name) { return .Some(name) }
+    }
+    .None
+}
+
+priv fn is_in_window(editor: Editor, buffer: u64) -> bool { editor.windows.any { window => window.buffer == buffer } }
+
+/// `:q`, `:bd` and the like. Windows go back to what they showed before.
+priv fn close_excerpts(mut editor: Editor, force: bool) {
+    let buffer = editor.excerpts.buffer ?? { return }
+    if !force && unsaved_in_excerpts(editor) is .Some(name) {
+        return editor.show_problem("$name isn't saved. Save all files with :w, or close this without saving with :q!")
+    }
+    end_joint_step(mut editor)
+    if force { for file in editor.excerpts.files.clone() { drop_changes(mut editor, file) } }
+    for w in 0..editor.windows.len() { if editor.windows[w].buffer == buffer { show_instead(mut editor, w, buffer) } }
+    let Excerpts { files, saving, .. } = std.mem.take(mut editor.excerpts)
+    // With `:wq`, the workers haven't answered yet.
+    editor.excerpts.saving = saving
+    close_files_of_list(mut editor, files)
+    for window in mut editor.windows { if window.previous_buffer == .Some(buffer) { window.previous_buffer = .None } }
+    if editor.index_of(buffer) is .Some(_) { close_buffer(mut editor, buffer) }
+}
+
+/// `:q!`: takes back what isn't saved since the joint text was opened. What is in a window stays as it is.
+priv fn drop_changes(mut editor: Editor, file: ExcerptFile) {
+    let index = editor.index_of(file.buffer) ?? { return }
+    if !editor.buffers[index].is_changed() || is_in_window(editor, file.buffer) { return }
+    let was_saved_since = editor.buffers[index].saved_revision != file.before.saved_revision
+    let saved = editor.buffers[index].saved_step()
+    let _ = editor.buffers[index].go_to_step(if was_saved_since { saved ?? file.before.step } else { file.before.step })
+}
+
+/// Closes files that were only opened for the list, unless there is something to lose, or a window shows them.
+priv fn close_files_of_list(mut editor: Editor, files: Vec<ExcerptFile>) {
+    for file in files {
+        let index = editor.index_of(file.buffer) ?? { continue }
+        let open = editor.buffers[index]
+        let is_used = open.is_changed() || open.saving_revision is .Some(_) || editor.saves.any({ save => save.buffer == file.buffer })
+            || editor.recent_files.any({ path => open.path == .Some(path.clone()) }) || is_in_window(editor, file.buffer)
+        if file.before.was_closed && !is_used { close_buffer(mut editor, file.buffer) }
+    }
+}

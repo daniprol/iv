@@ -12,12 +12,19 @@ priv const HALF_PICTURE_NS: u64 = 100_000_000
 /// How much we read from one program before it is the turn of the others.
 priv const READ_AT_ONCE: u64 = 262_144
 
+/// Only for Windows: how long we wait before we look again whether a program has written something, and for how long after the last
+/// time it counts as busy.
+priv const LOOK_NS: u64 = 4_000_000
+priv const SLOW_LOOK_NS: u64 = 40_000_000
+priv const BUSY_NS: u64 = 1_000_000_000
+
 priv struct Terminal {
     buffer: u64
     pty: pty.Pty
     /// The same file that `pty` reads and writes, in the form in which the slot wants it.
     file: std.os.Fd
-    source: std.sync.WaitSource
+    /// Tells us when to look at this program. On Windows there is none: see `next_look`.
+    source: Option<std.sync.WaitSource>
     screen: vt.Terminal
     reader: ScreenReader = ScreenReader {}
     /// What the program hasn't taken yet.
@@ -30,6 +37,8 @@ priv struct Terminal {
     last_picture: u64 = 0
     /// Not before this.
     next_picture: u64 = 0
+    /// When the program has written something, or somebody has typed.
+    last_activity: u64 = 0
 }
 
 /// Runs terminals until the channel is closed. Then all their programs end too.
@@ -48,7 +57,7 @@ priv fn run_terminals(
     let terminals = Vec.new_linear<Terminal>()
     while true {
         let sources: Vec<std.sync.WaitSource> = [requests.source()]
-        for terminal in terminals { sources.push(terminal.source) }
+        for terminal in terminals { if terminal.source is .Some(source) { sources.push(source) } }
         let _ = std.sync.wait_any(mut slot, sources, next_deadline(terminals)) ?? .None
         let is_closed = false
         loop {
@@ -72,11 +81,17 @@ priv fn run_terminals(
 priv fn next_deadline(terminals: Vec<Terminal>) -> Option<u64> {
     let first: Option<u64> = .None
     for terminal in terminals {
-        if !terminal.is_changed { continue }
-        let time = picture_time(terminal)
+        let time = if terminal.is_changed { picture_time(terminal) } else if std.os.windows() { next_look(terminal) } else { continue }
         first = .Some(std.num.min(time, first ?? time))
     }
     first
+}
+
+/// Windows can't wake us when a program writes something, so we look again and again: often while something happens, and
+/// seldom if not.
+priv fn next_look(terminal: Terminal) -> u64 {
+    let now = std.sync.wait_clock_ns()
+    now + if now < terminal.last_activity + BUSY_NS { LOOK_NS } else { SLOW_LOOK_NS }
 }
 
 /// When the next picture can go out.
@@ -128,9 +143,12 @@ priv fn start_terminal(
     // `spawn` has opened this file, and `close` closes it. In between, we only borrow it.
     let file = std.os.from_raw(program.wait_handle().as_raw_fd() ?? -1)
     try {
-        // Otherwise a program that reads nothing would stop us when we write.
-        std.os.set_nonblocking(file)?
-        let source = slot.io(file.borrow(), .of(.Readable))?
+        let source: Option<std.sync.WaitSource> = .None
+        if !std.os.windows() {
+            // Otherwise a program that reads nothing would stop us when we write.
+            std.os.set_nonblocking(file)?
+            source = .Some(slot.io(file.borrow(), .of(.Readable))?)
+        }
         Terminal { buffer, pty: move program, file: move file, source, screen: move screen }
     } catch {
         problem => {
@@ -177,10 +195,12 @@ priv fn resize_terminal(mut terminal: Terminal, rows: u64, columns: u64) needs {
 /// Ends the program if it still runs, and answers how it has ended.
 priv fn end_terminal(move terminal: Terminal, mut slot: std.sync.IoSlot) -> iv.ProgramEnd
     needs { std.sys.Poll, std.os.Libc, pty.PtySys } {
-    let Terminal { pty: program, file, source, .. } = move terminal
-    let _ = slot.remove(source) ?? false
+    let Terminal { pty: program, file, source, is_over, .. } = move terminal
+    if source is .Some(source) { let _ = slot.remove(source) ?? false }
     let _ = std.os.into_raw(move file)
-    match program.close() {
+    // On Windows, `close` tells a program nothing, and only waits for two seconds whether it ends.
+    let status = if std.os.windows() && !is_over { program.kill_and_close() } else { program.close() }
+    match status {
         .Exited(code) => .WithCode { code: code.to_u64() }
         .Signaled(signal) => .BySignal { signal: signal.to_u64() }
         .Unknown => .WithCode { code: 0 }
@@ -218,8 +238,8 @@ priv fn output_of(mut terminal: Terminal) -> iv.TerminalOutput { terminal.reader
 priv fn read_output(mut terminal: Terminal) needs { std.os.Libc, pty.PtySys } {
     let output = std.bytes.Bytes.new()
     while output.len() < READ_AT_ONCE {
-        let count = terminal.pty.read_some(mut output) catch {
-            std.sys.IoError { kind: .WouldBlock, .. } => break
+        let count = read_now(mut terminal.pty, mut output) catch {
+            std.sys.IoError { kind: .WouldBlock | .TimedOut, .. } => break
             std.sys.IoError { .. } => 0
         }
         if count == 0 {
@@ -230,10 +250,17 @@ priv fn read_output(mut terminal: Terminal) needs { std.os.Libc, pty.PtySys } {
     if output.is_empty() { return }
     terminal.screen.feed(output.view_of())
     terminal.is_changed = true
+    terminal.last_activity = std.sync.wait_clock_ns()
     // Programs ask their terminal where the cursor is, which colours it has, and so on.
     let events: Vec<vt.Event> = []
     terminal.screen.drain_events(mut events)
     for event in events { if event is .Reply(answer) { terminal.unwritten.push_bytes(answer.view_of()) } }
+}
+
+/// What a program has written by now. Fails if that is nothing.
+priv fn read_now(mut program: pty.Pty, mut output: std.bytes.Bytes) -> u64 needs { std.os.Libc, pty.PtySys } fails { std.sys.IoError } {
+    // There, `read_some` waits until there is something.
+    if std.os.windows() { program.read_within(mut output, std.time.millis(0))? } else { program.read_some(mut output)? }
 }
 
 priv fn write_input(mut terminal: Terminal, mut slot: std.sync.IoSlot) needs { std.sys.Poll, std.os.Libc, pty.PtySys } {
@@ -245,13 +272,14 @@ priv fn write_input(mut terminal: Terminal, mut slot: std.sync.IoSlot) needs { s
         }
         terminal.unwritten.consume(count)
     }
+    let .Some(source) = terminal.source else { return }
     // Only if something is left do we want to hear when there is room again. Otherwise there always is.
     let waits = !terminal.unwritten.is_empty()
     if waits == terminal.waits_to_write { return }
-    let _ = slot.remove(terminal.source) ?? false
+    let _ = slot.remove(source) ?? false
     let interest = std.sys.Interest.of(.Readable)
     if waits { interest = interest.with(.Writable) }
-    terminal.source = slot.io(terminal.file.borrow(), interest) ?? { return }
+    terminal.source = .Some(slot.io(terminal.file.borrow(), interest) ?? { return })
     terminal.waits_to_write = waits
 }
 
@@ -262,4 +290,5 @@ priv fn type_in(mut terminal: Terminal, input: iv.TerminalInput) {
         .Mouse { click } => bytes_of_click(click, terminal.screen)
     }
     terminal.unwritten.push_bytes(bytes.view_of())
+    terminal.last_activity = std.sync.wait_clock_ns()
 }
