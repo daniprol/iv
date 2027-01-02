@@ -24,6 +24,8 @@ These have no cases here. Tests in `vim/` check them.
 - A mark moves along if somebody types before it in the same line. In Neovim it stays in its column.
 - The register `.` has the text that was typed, and no keys such as Backspace.
 - `Ctrl-T` with the cursor inside the indentation only indents the line. Neovim also splits a tab there.
+- In `:g/x/s/a/b/&g`, the flags mean the same in every line. In Neovim, the `g` changes its meaning from one line to the
+  next. After such a command, `U` does nothing, because it was one change in many lines. `u` takes it back.
 - After an undo of lines that broke by themselves (`textwidth`), the cursor is where it was before the change.
 - After a selection made with `v` or `V`, `I` types at its start and `A` at its end. In Neovim 0.13, both go to other
   places: `I` to the start of the line, and `A` mostly before the last character.
