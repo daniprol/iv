@@ -1,0 +1,139 @@
+/// Running the settings again, when one of their files has changed or somebody asks for it.
+///
+/// They run from the start, in an engine of their own, so nothing is left of the old ones. The old engine goes on until they are through: keys do
+/// what they did, and the screen looks as it did. If the new settings have a mistake, the old ones stay.
+namespace script
+
+/// The settings that are running again.
+priv struct Again {
+    engine: Engine
+    /// What they have set until now. The editor only has it while one of their scripts runs.
+    setup: iv.Setup
+    /// What iv says when they are through. Empty if nothing.
+    done: str
+    /// Options that somebody has changed by hand stay as they are.
+    keeps_changes: bool
+    /// iv works in another folder now. So the old settings are wrong there, also if the new ones have a mistake.
+    is_for_new_folder: bool = false
+}
+
+/// What iv says when a change applies.
+priv const NEW_SETTINGS: str = "Your new settings apply."
+
+/// Runs the settings again. If they are doing that already, it was for nothing.
+priv fn start_again(mut engine: Engine, mut editor: iv.Editor, done: str, keeps_changes: bool, is_for_new_folder: bool = false) {
+    let was_for_new_folder = engine.again.any { again => again.is_for_new_folder }
+    stop_again(mut engine, mut editor)
+    let setup = editor.first_setup()
+    editor.exchange(mut setup)
+    let jobs = ask_for_settings(engine.folders, mut editor)
+    let new = Engine.start(engine.folders.clone(), jobs, mut editor)
+    editor.exchange(mut setup)
+    new.is_beside = true
+    new.allowed = engine.allowed.clone()
+    if keeps_changes { new.told_of = engine.told_of.clone() }
+    engine.again.push(Again { engine: new, setup, done: done.clone(), keeps_changes, is_for_new_folder: is_for_new_folder || was_for_new_folder })
+}
+
+/// Nobody needs the settings any more that are running again.
+priv fn stop_again(mut engine: Engine, mut editor: iv.Editor) {
+    let .Some(again) = engine.again.try_pop() else { return }
+    give_up(mut engine, mut editor, again)
+}
+
+/// Lets the settings go on that are running again. Answers whether they have taken over.
+priv fn go_on_again(mut engine: Engine, mut editor: iv.Editor) -> bool {
+    let .Some(again) = engine.again.try_pop() else { return false }
+    editor.exchange(mut again.setup)
+    run_due(mut again.engine, mut editor)
+    editor.exchange(mut again.setup)
+    let is_through = !again.engine.is_starting()
+    let breaks_plugin = editor.breaks_plugin(again.setup)
+    if is_through && !are_worth_it(engine, again, breaks_plugin) {
+        if again.engine.has_mistake || breaks_plugin { tell(mut editor, "Your old settings stay until you repair this.") }
+        give_up(mut engine, mut editor, again)
+        engine.said = editor.message.clone()
+        return false
+    }
+    if !is_through || !editor.can_take_setup() || is_in_use(engine) {
+        engine.again.push(move again)
+        return false
+    }
+    take_over(mut engine, mut editor, again)
+    true
+}
+
+/// Whether a script of this engine is in the middle of something that it has to finish.
+priv fn is_in_use(engine: Engine) -> bool { engine.waits_for_somebody() || !engine.buffers_before_save().is_empty() }
+
+/// Whether the new settings are better than the old ones.
+priv fn are_worth_it(old: Engine, again: Again, breaks_plugin: bool) -> bool {
+    // At the start, what stands before a mistake counts too. So who repairs one mistake after the other gets a little further each time.
+    if again.is_for_new_folder || old.has_mistake || old.has_no_settings || old.is_starting() { return true }
+    // A program that replaces a file may delete it first.
+    let is_gone = again.keeps_changes && again.engine.has_no_settings && !old.has_no_settings
+    !again.engine.has_mistake && !breaks_plugin && !is_gone
+}
+
+/// The old engine goes on. But it also hears when one of the new files changes, because that may repair the mistake.
+priv fn give_up(mut engine: Engine, mut editor: iv.Editor, move again: Again) {
+    let new = move again.engine
+    forget_all(mut new, mut editor)
+    engine.forgotten.append_move(new.forgotten)
+    for path in new.machine.vm.world.watched {
+        if engine.machine.vm.world.watched.contains(path) { editor.unwatch_settings(path) } else { engine.machine.vm.world.watched.push(path.clone()) }
+    }
+}
+
+/// The new engine takes the place of the old one.
+priv fn take_over(mut engine: Engine, mut editor: iv.Editor, move again: Again) {
+    let Again { engine: new, setup, done, keeps_changes, .. } = again
+    forget_all(mut engine, mut editor)
+    for path in engine.machine.vm.world.watched { editor.unwatch_settings(path) }
+    let before: Option<iv.Options> = if keeps_changes { engine.options.clone() } else { .None }
+    editor.take_setup(setup, before)
+    new.is_beside = false
+    new.forgotten.append_move(std.mem.take(mut engine.forgotten))
+    engine = move new
+    if !done.is_empty() && !engine.has_mistake { tell_news(mut editor, done) }
+    engine.said = editor.message.clone()
+}
+
+/// Ends all scripts of this engine that wait, and everything that they wait for.
+priv fn forget_all(mut engine: Engine, mut editor: iv.Editor) {
+    drop_scripts(mut engine, mut editor, engine.waiting.clone())
+    for file in engine.files { engine.forgotten.push(file.job) }
+    engine.files.clear()
+}
+
+// ---- What has changed ----
+
+/// A file has changed. If it belongs to the settings, they run again.
+priv fn follow_change(mut engine: Engine, mut editor: iv.Editor, path: str, by_iv: bool) {
+    let is_new_file = engine.again.any { again => again.engine.machine.vm.world.watched.contains(path) }
+    if !is_new_file && !engine.machine.vm.world.watched.contains(path) { return }
+    if path != engine.project_file {
+        engine.is_out_of_date = true
+    } else if by_iv && !engine.project_is_strange {
+        // You have written this yourself, on top of something that you trust.
+        read_file(mut engine, mut editor, PROJECT_FILE, .TrustProject { may_be_missing: true })
+    } else {
+        // Until we have looked, this could be from anybody.
+        engine.project_is_strange = true
+        read_file(mut engine, mut editor, PROJECT_FILE, .LookAtProject)
+    }
+}
+
+/// Hears of changes of this file from now on.
+priv fn watch(mut watched: Vec<str>, mut editor: iv.Editor, path: str) {
+    // Without a screen, nobody changes the settings while iv runs.
+    if editor.is_headless || watched.contains(path) { return }
+    editor.watch_settings(path)
+    watched.push(path.clone())
+}
+
+priv fn unwatch(mut watched: Vec<str>, mut editor: iv.Editor, path: str) {
+    if !watched.contains(path) { return }
+    editor.unwatch_settings(path)
+    watched.retain { other => other != path }
+}

@@ -10,14 +10,34 @@ pub struct Engine {
     /// Files that the engine itself reads or writes.
     priv files: Vec<FileJob> = []
     priv settings_are_done: bool = false
-    /// They have run, so what they have set is there.
+    /// The whole path of `.iv.lua` in the folder that iv works in.
+    priv project_file: str = ""
+    /// The settings of the project have run, so what they have set is there.
     priv project_has_settings: bool = false
+    /// What the project has now isn't what you have trusted.
+    priv project_is_strange: bool = false
     /// The settings of the project, if they were there before yours were done.
     priv project_source: Option<str> = .None
+    /// What `:trust` has allowed since iv has started, as a line in the list of trusted files. Then we don't have to wait for the list.
+    priv allowed: Option<str> = .None
+    /// The same for the settings that iv has told of. Once is enough.
+    priv told_of: Option<str> = .None
     /// Jobs of scripts that were forgotten. Nobody wants their results any more.
     priv forgotten: Vec<u64> = []
-    /// The settings are running again. This is what to say when they are done.
-    priv reloading: Option<str> = .None
+    /// The options when the settings were through. Nothing before that.
+    priv options: Option<iv.Options> = .None
+    /// The settings have stopped before their end.
+    priv has_mistake: bool = false
+    /// There is no `init.lua`.
+    priv has_no_settings: bool = false
+    /// One of their files has changed since they have run.
+    priv is_out_of_date: bool = false
+    /// The message after they have run again. The next time replaces it, if it's still there.
+    priv said: str = ""
+    /// The settings that are running again, if they are. See `again.blood`. Blood can't take the Lua machine out of an `Option`, but out of a list.
+    priv again: Vec<Again> = []
+    /// This engine is such a one. Until it takes over, another one deals with what people do.
+    priv is_beside: bool = false
 }
 
 @derive(Copy)
@@ -69,22 +89,28 @@ pub fn ask_for_settings(folders: Folders, mut editor: iv.Editor) -> SettingsJobs
 
 /// Gets Lua ready. `run_calls` runs the settings when they are there.
 pub fn Engine.start(move folders: Folders, jobs: SettingsJobs, mut editor: iv.Editor) -> Engine {
-    let engine = Engine { machine: new_machine(folders, editor.is_headless), folders: move folders }
-    editor.script_functions = engine.machine.vm.world.described.clone()
-    editor.pack.folder = engine.folders.plugins.clone() ?? ""
-    editor.pack.lock_file = "${engine.folders.settings}/plugins.lock"
+    let engine = new_engine(folders, mut editor)
     engine.files = [
         FileJob { job: jobs.yours, next: .RunSettings }
         FileJob { job: jobs.project, next: .LookAtProject }
     ]
+    let yours = editor.full_path(settings_file(engine.folders))
+    for path in [yours, engine.project_file.clone()] { watch(mut engine.machine.vm.world.watched, mut editor, path) }
     engine
 }
 
 /// The same, but without anybody's settings.
 pub fn Engine.start_clean(move folders: Folders, mut editor: iv.Editor) -> Engine {
-    let engine = Engine.start(folders, SettingsJobs { yours: 0, project: 0 }, mut editor)
-    engine.files = []
+    let engine = new_engine(folders, mut editor)
     engine.settings_are_done = true
+    engine
+}
+
+priv fn new_engine(move folders: Folders, mut editor: iv.Editor) -> Engine {
+    let engine = Engine { machine: new_machine(folders, editor.is_headless), folders: move folders, project_file: editor.full_path(PROJECT_FILE) }
+    editor.script_functions = engine.machine.vm.world.described.clone()
+    editor.pack.folder = engine.folders.plugins.clone() ?? ""
+    editor.pack.lock_file = "${engine.folders.settings}/plugins.lock"
     engine
 }
 
@@ -93,8 +119,10 @@ pub fn Engine.waits_for_somebody(engine: Engine) -> bool { engine.waiting.any { 
 
 priv fn settings_file(folders: Folders) -> str { "${folders.settings}/init.lua" }
 
-/// Whether settings are still waiting for something, those of the project included.
-pub fn Engine.is_starting(engine: Engine) -> bool {
+/// Whether the settings are still waiting for something, those of the project included.
+pub fn Engine.is_starting(engine: Engine) -> bool { engine.options is .None && waits_for_settings(engine) }
+
+priv fn waits_for_settings(engine: Engine) -> bool {
     engine.files.any({ file => file.next is .RunSettings | .LookAtProject | .CheckTrust { .. } })
         || engine.waiting.any({ waiting => waiting.role is .Settings | .Project | .Items { .. } | .Preview })
 }
@@ -108,13 +136,26 @@ pub fn Engine.run(mut engine: Engine, mut editor: iv.Editor, source: str, name: 
 /// Runs everything that is due: functions of keymaps and commands, what `iv.on` has asked for, and scripts that
 /// have waited long enough.
 pub fn Engine.run_calls(mut engine: Engine, mut editor: iv.Editor) {
+    run_due(mut engine, mut editor)
+    if go_on_again(mut engine, mut editor) { run_due(mut engine, mut editor) }
+}
+
+priv fn run_due(mut engine: Engine, mut editor: iv.Editor) {
     for _ in 0..MAX_ROUNDS {
+        if engine.is_out_of_date {
+            engine.is_out_of_date = false
+            // Somebody who writes them in another program may save many times before they press a key here.
+            if editor.message == engine.said { editor.message = "" }
+            start_again(mut engine, mut editor, NEW_SETTINGS, true)
+        }
         let calls = std.mem.take(mut editor.script_calls)
-        let events = std.mem.take(mut editor.script_events)
+        // New settings hear of them when they have taken over.
+        let events: Vec<iv.ScriptEvent> = if engine.is_beside { [] } else { std.mem.take(mut editor.script_events) }
         let lines = take_lines(mut engine, mut editor)
         let jobs = take_jobs(mut engine, mut editor)
-        let pickers = std.mem.take(mut editor.script_pickers)
-        let key = editor.key_for_script.take()
+        let pickers = take_pickers(engine, mut editor)
+        let wants_key = engine.waiting.any { waiting => waiting.wait is .Key }
+        let key: Option<vim.Key> = if wants_key { editor.key_for_script.take() } else { .None }
         let has_motion = is_motion_over(engine, editor)
         let is_quiet = calls.is_empty() && events.is_empty() && lines.is_empty() && jobs.is_empty() && pickers.is_empty()
         if is_quiet && key is .None && !has_motion { return finish_settling(mut engine, mut editor) }
@@ -162,10 +203,8 @@ priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) 
         .RunFile { path } => {
             read_file(mut engine, mut editor, engine.folders.whole_path(path), .RunFile { name: engine.folders.short_path(path) })
         }
-        .Reload { done } => {
-            start_again(mut engine, mut editor)
-            engine.reloading = .Some(done.clone())
-        }
+        .Reload { done, keeps_changes } => start_again(mut engine, mut editor, done, keeps_changes)
+        .FileChanged { path, by_iv } => follow_change(mut engine, mut editor, path, by_iv)
         .Trust { may_be_missing } => read_file(mut engine, mut editor, PROJECT_FILE, .TrustProject { may_be_missing })
         .EnterFolder => enter_project(mut engine, mut editor)
         .OpenSettings => {
@@ -176,37 +215,27 @@ priv fn do_call(mut engine: Engine, mut editor: iv.Editor, call: iv.ScriptCall) 
     }
 }
 
-/// iv works in another project now. Its settings run after yours, and nothing stays of those of the last project.
+/// iv works in another project now. Nothing stays of the settings of the last one.
 priv fn enter_project(mut engine: Engine, mut editor: iv.Editor) {
-    if engine.project_has_settings {
-        start_again(mut engine, mut editor)
-    } else {
-        read_file(mut engine, mut editor, PROJECT_FILE, .LookAtProject)
-    }
-}
-
-/// Starts again with a new machine, so that nothing is left of the old settings.
-priv fn start_again(mut engine: Engine, mut editor: iv.Editor) {
-    drop_scripts(mut engine, mut editor, engine.waiting.clone())
-    let forgotten = std.mem.take(mut engine.forgotten)
-    for file in engine.files { forgotten.push(file.job) }
-    editor.forget_scripts()
-    let jobs = ask_for_settings(engine.folders, mut editor)
-    engine = Engine.start(engine.folders.clone(), jobs, mut editor)
-    engine.forgotten = move forgotten
+    let file = editor.full_path(PROJECT_FILE)
+    if !engine.again.is_empty() { return start_again(mut engine, mut editor, "", true, true) }
+    if file == engine.project_file { return }
+    if engine.project_has_settings { return start_again(mut engine, mut editor, "", true, true) }
+    unwatch(mut engine.machine.vm.world.watched, mut editor, engine.project_file)
+    watch(mut engine.machine.vm.world.watched, mut editor, file)
+    engine.project_file = move file
+    engine.project_is_strange = false
+    read_file(mut engine, mut editor, PROJECT_FILE, .LookAtProject)
 }
 
 /// Nothing is due any more.
 priv fn finish_settling(mut engine: Engine, mut editor: iv.Editor) {
-    // Before that, more plugins may come.
-    if engine.is_starting() { return }
-    finish_reload(mut engine, mut editor)
-    editor.check_plugins()
-}
-
-priv fn finish_reload(mut engine: Engine, mut editor: iv.Editor) {
-    let .Some(done) = engine.reloading.take() else { return }
-    if editor.message.is_empty() { editor.message = move done }
+    if engine.options is .None {
+        // Before that, more plugins may come.
+        if waits_for_settings(engine) { return }
+        engine.options = .Some(editor.options.clone())
+    }
+    if !engine.is_beside { editor.check_plugins() }
 }
 
 priv fn call_function(mut engine: Engine, mut editor: iv.Editor, function: u64, given: Given) {
@@ -224,6 +253,7 @@ priv fn take_note(mut engine: Engine, mut editor: iv.Editor, progress: Progress,
         .Done { .. } => {}
         .Failed { message } => {
             tell(mut editor, message)
+            if role is .Settings | .Project { engine.has_mistake = true }
             // Otherwise the picker would look as if it still searches.
             if role is .Items { list } { editor.finish_items(list) }
         }
@@ -283,6 +313,16 @@ priv fn tell_picker(mut engine: Engine, mut editor: iv.Editor, used: iv.UsedPick
     drop_scripts(mut engine, mut editor, old)
     if start_picker_function(mut engine.machine, mut editor, used) is .Some(progress) { take_note(mut engine, mut editor, progress, role) }
     if role == .Other { finish_waiting(mut engine, mut editor, .PickerEnd { picker: used.picker }, .Nothing) }
+}
+
+/// Takes what people do with our pickers, and leaves the rest for the other engine, if there are two.
+priv fn take_pickers(engine: Engine, mut editor: iv.Editor) -> Vec<iv.UsedPicker> {
+    if engine.again.is_empty() && !engine.is_beside { return std.mem.take(mut editor.script_pickers) }
+    let ours: Vec<iv.UsedPicker> = []
+    for used in move std.mem.take(mut editor.script_pickers) {
+        if has_picker(engine.machine, used.picker) { ours.push(used) } else { editor.script_pickers.push(used) }
+    }
+    ours
 }
 
 /// Whether a script waits for a motion, and it is there, or somebody has pressed something else.
@@ -355,13 +395,17 @@ priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, resul
     // Nobody has to have settings. Everything else that goes wrong is worth a message.
     let is_missing = result is .Missing { .. }
     match result {
-        .Failed { problem } => tell(mut editor, problem)
+        .Failed { problem } => {
+            tell(mut editor, problem)
+            if next is .RunSettings { engine.has_mistake = true }
+        }
         .Missing { problem } => if !may_be_missing(next) { tell(mut editor, problem) }
         .Text { .. } | .FirstText { .. } | .Written | .Ran { .. } => {}
     }
     let is_there = result is .Text { .. }
     match next {
         .RunSettings => {
+            engine.has_no_settings = is_missing
             if !is_there { return finish_settings(mut engine, mut editor) }
             let name = engine.folders.short_path(settings_file(engine.folders))
             let progress = start_source(mut engine.machine, mut editor, text, name)
@@ -371,26 +415,39 @@ priv fn finish_file(mut engine: Engine, mut editor: iv.Editor, next: Next, resul
         .LookAtProject => if is_there {
             engine.project_source = .Some(text)
             look_at_project(mut engine, mut editor)
+        } else if is_missing {
+            engine.project_is_strange = false
+            // Somebody has deleted them.
+            if engine.project_has_settings { engine.is_out_of_date = true }
         }
         .CheckTrust { source } => {
-            if is_trusted(text, editor.folder_with_computer(), source) {
+            let folder = editor.folder_with_computer()
+            let line = trust_line(folder, source)
+            engine.project_is_strange = !is_trusted(text, folder, source) && engine.allowed != .Some(line.clone())
+            if engine.project_is_strange {
+                if engine.told_of == .Some(line.clone()) { return }
+                engine.told_of = .Some(line)
+                tell_news(mut editor, "This folder has settings for iv in $PROJECT_FILE. Read them with :e $PROJECT_FILE, and allow them with :trust")
+            } else if engine.options is .Some(_) {
+                // Yours have run long ago, maybe with older ones of the project. So both have to run from the start.
+                engine.is_out_of_date = true
+            } else {
                 engine.project_has_settings = true
                 let progress = start_source(mut engine.machine, mut editor, source, PROJECT_FILE)
                 take_note(mut engine, mut editor, progress, .Project)
-            } else {
-                tell_news(mut editor, "This folder has settings for iv in $PROJECT_FILE. Read them with :e $PROJECT_FILE, and allow them with :trust")
             }
         }
         .TrustProject { .. } => if is_there { read_list(mut engine, mut editor, .AddTrust { source: text }) }
         .AddTrust { source } => {
+            let folder = editor.folder_with_computer()
             // If we couldn't read the list, writing it would lose what is in there.
             if (is_there || is_missing) && list_path(engine.folders) is .Some(path) {
-                let list = add_trust(text, editor.folder_with_computer(), source)
-                let job = editor.start_job(.WriteText { path, text: list })
+                let job = editor.start_job(.WriteText { path, text: add_trust(text, folder, source) })
                 engine.files.push(FileJob { job, next: .FinishTrust })
             }
-            engine.project_has_settings = true
-            engine.run(mut editor, source, PROJECT_FILE)
+            engine.allowed = .Some(trust_line(folder, source))
+            engine.project_is_strange = false
+            engine.is_out_of_date = true
         }
         .FinishTrust => {}
     }
