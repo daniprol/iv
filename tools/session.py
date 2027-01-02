@@ -90,8 +90,9 @@ class Session:
     def crash(self):
         """Ends the program without a chance to do anything."""
         self._terminal.kill()
-        self._wait_for_end()
+        # On a Mac, a program only ends when somebody has read what it wrote, or when nobody can any more.
         self._terminal.close()
+        self._wait_for_end()
 
     def close_terminal(self):
         """Closes the window that the program runs in."""
