@@ -6,6 +6,7 @@ from pathlib import Path
 
 from headless import run as run_headless
 from session import Session
+from terminals import WINDOWS
 
 EXPECTED = Path(__file__).parents[1] / "vim/saving/expected.jsonl"
 SETTINGS = {
@@ -58,8 +59,10 @@ def test_undo_files_are_private_and_serve_the_first_key(iv, folder):
     first.type("x:wq\r")
     assert first.exit_code() == 0
     undo = folder / "state/iv/undo"
-    assert undo.stat().st_mode & 0o777 == 0o700
-    assert [file.stat().st_mode & 0o777 for file in undo.iterdir()] == [0o600]
+    # On Windows, the folder of a person is private already.
+    if not WINDOWS:
+        assert undo.stat().st_mode & 0o777 == 0o700
+        assert [file.stat().st_mode & 0o777 for file in undo.iterdir()] == [0o600]
     # Without a screen, nothing gives iv time to read the steps before the key.
     code, _, said = run_headless(iv, folder, "-k", "u", "-c", "w", "file")
     assert code == 0, said
