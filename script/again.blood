@@ -48,9 +48,11 @@ priv fn go_on_again(mut engine: Engine, mut editor: iv.Editor) -> bool {
     run_due(mut again.engine, mut editor)
     editor.exchange(mut again.setup)
     let is_through = !again.engine.is_starting()
-    if is_through && !are_worth_it(engine, again) {
-        if again.engine.has_mistake { tell(mut editor, "Your old settings stay until you repair this.") }
+    let breaks_plugin = editor.breaks_plugin(again.setup)
+    if is_through && !are_worth_it(engine, again, breaks_plugin) {
+        if again.engine.has_mistake || breaks_plugin { tell(mut editor, "Your old settings stay until you repair this.") }
         give_up(mut engine, mut editor, again)
+        engine.said = editor.message.clone()
         return false
     }
     if !is_through || !editor.can_take_setup() || is_in_use(engine) {
@@ -65,12 +67,12 @@ priv fn go_on_again(mut engine: Engine, mut editor: iv.Editor) -> bool {
 priv fn is_in_use(engine: Engine) -> bool { engine.waits_for_somebody() || !engine.buffers_before_save().is_empty() }
 
 /// Whether the new settings are better than the old ones.
-priv fn are_worth_it(old: Engine, again: Again) -> bool {
+priv fn are_worth_it(old: Engine, again: Again, breaks_plugin: bool) -> bool {
     // At the start, what stands before a mistake counts too. So who repairs one mistake after the other gets a little further each time.
     if again.is_for_new_folder || old.has_mistake || old.has_no_settings || old.is_starting() { return true }
     // A program that replaces a file may delete it first.
     let is_gone = again.keeps_changes && again.engine.has_no_settings && !old.has_no_settings
-    !again.engine.has_mistake && !is_gone
+    !again.engine.has_mistake && !breaks_plugin && !is_gone
 }
 
 /// The old engine goes on. But it also hears when one of the new files changes, because that may repair the mistake.
@@ -79,7 +81,7 @@ priv fn give_up(mut engine: Engine, mut editor: iv.Editor, move again: Again) {
     forget_all(mut new, mut editor)
     engine.forgotten.append_move(new.forgotten)
     for path in new.machine.vm.world.watched {
-        if engine.machine.vm.world.watched.contains(path) { editor.unwatch(path) } else { engine.machine.vm.world.watched.push(path.clone()) }
+        if engine.machine.vm.world.watched.contains(path) { editor.unwatch_settings(path) } else { engine.machine.vm.world.watched.push(path.clone()) }
     }
 }
 
@@ -87,13 +89,14 @@ priv fn give_up(mut engine: Engine, mut editor: iv.Editor, move again: Again) {
 priv fn take_over(mut engine: Engine, mut editor: iv.Editor, move again: Again) {
     let Again { engine: new, setup, done, keeps_changes, .. } = again
     forget_all(mut engine, mut editor)
-    for path in engine.machine.vm.world.watched { editor.unwatch(path) }
+    for path in engine.machine.vm.world.watched { editor.unwatch_settings(path) }
     let before: Option<iv.Options> = if keeps_changes { engine.options.clone() } else { .None }
     editor.take_setup(setup, before)
     new.is_beside = false
     new.forgotten.append_move(std.mem.take(mut engine.forgotten))
     engine = move new
     if !done.is_empty() && !engine.has_mistake { tell_news(mut editor, done) }
+    engine.said = editor.message.clone()
 }
 
 /// Ends all scripts of this engine that wait, and everything that they wait for.
@@ -125,12 +128,12 @@ priv fn follow_change(mut engine: Engine, mut editor: iv.Editor, path: str, by_i
 priv fn watch(mut watched: Vec<str>, mut editor: iv.Editor, path: str) {
     // Without a screen, nobody changes the settings while iv runs.
     if editor.is_headless || watched.contains(path) { return }
-    editor.watch(path)
+    editor.watch_settings(path)
     watched.push(path.clone())
 }
 
 priv fn unwatch(mut watched: Vec<str>, mut editor: iv.Editor, path: str) {
     if !watched.contains(path) { return }
-    editor.unwatch(path)
+    editor.unwatch_settings(path)
     watched.retain { other => other != path }
 }
