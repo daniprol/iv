@@ -1,0 +1,95 @@
+/// Bold and italic letters, if the font has them.
+///
+/// Nothing is made up: `ui` could only make upright letters thicker or lean them over, and that looks bad. So what should be italic stays
+/// upright in a font like Fira Code, which has no italic letters.
+///
+/// For bold letters, `ui` has a number. For italic ones it has none, but it finds them by the full name of a font, such as
+/// `JetBrainsMono-Italic`. Nearly all fonts follow the same rule for these names.
+namespace window
+
+/// What `ui` calls the weight of bold letters in code. Between letters that are all equally wide, semibold ones hardly stand out.
+priv const BOLD: u8 = 3
+
+priv const FACE_ITALIC: u8 = ui.FACE_USER + 12
+priv const FACE_BOLD: u8 = ui.FACE_USER + 13
+priv const FACE_PROSE_ITALIC: u8 = ui.FACE_USER + 14
+
+/// What tells us that two fonts belong together.
+@derive(Copy, Eq)
+priv struct FontSize { ascent: f32, descent: f32, cap_height: f32 }
+
+/// Looks for the bold and the italic letters of the font for code. The first picture doesn't wait for that.
+priv fn find_font_styles(mut screen: Screen) needs { ui.WindowHost } {
+    if !screen.has_asked_for_look || screen.has_font_styles { return }
+    screen.has_font_styles = true
+    let names: Vec<str> = if screen.font_name is .Some(name) { [name.clone()] } else { names_of_system_font() }
+    let italic_names = if screen.font_name is .Some(name) { italic_names_of(name) } else { italic_names_of_system_font() }
+    screen.font.bold = find_face(mut screen, FACE_BOLD, names, BOLD, screen.font.face)
+    screen.font.italic = find_face(mut screen, FACE_ITALIC, italic_names, REGULAR, screen.font.face)
+}
+
+/// The italic letters of the font for prose. `name` is nothing if that is the one of the system.
+priv fn find_prose_italic(mut screen: Screen, name: Option<str>, regular: u8) -> Option<u8> needs { ui.WindowHost } {
+    let names = match name { .Some(own) => italic_names_of(own), .None => italic_names_of_system_prose() }
+    find_face(mut screen, FACE_PROSE_ITALIC, names, REGULAR, regular)
+}
+
+/// Gives `slot` to the first of these fonts that belongs to `regular`. Otherwise answers nothing.
+///
+/// We don't know which font the system has chosen for us, so `names` can have those of others. They have other sizes.
+priv fn find_face(mut screen: Screen, slot: u8, names: Vec<str>, weight: u8, regular: u8) -> Option<u8> needs { ui.WindowHost } {
+    for name in names {
+        if screen.window.font(slot, name, weight) && belong_together(screen.window, slot, regular) { return .Some(slot) }
+    }
+    .None
+}
+
+priv fn belong_together(window: ui.Window, face: u8, regular: u8) -> bool needs { ui.WindowHost } {
+    if size_of(window, face) != size_of(window, regular) { return false }
+    // In a font for code, `text` says which row and column are where, so the letters have to be as wide as the upright ones.
+    let is_code = regular == ui.FACE_MONO || regular == ui.FACE_USER
+    !is_code || std.f32.abs(ten_letters(window, face) - ten_letters(window, regular)) < 1.0
+}
+
+priv fn size_of(window: ui.Window, face: u8) -> Option<FontSize> needs { ui.WindowHost } {
+    let .Some(metrics) = window.font_metrics(100.0, face) else { return .None }
+    .Some(FontSize { ascent: metrics.ascent.round(), descent: metrics.descent.round(), cap_height: metrics.cap_height.round() })
+}
+
+priv fn ten_letters(window: ui.Window, face: u8) -> f32 needs { ui.WindowHost } { window.measure_text("MMMMMMMMMM", 100.0, face, "") }
+
+/// What the italic letters of a font are probably called: `JetBrains Mono` has `JetBrainsMono-Italic`.
+priv fn italic_names_of(family: str) -> Vec<str> {
+    // It is the name of one font or of a file already.
+    if family.contains("-Regular") { return [family.replace("-Regular", "-Italic")] }
+    let short = family.replace(" Nerd Font Mono", "NFM").replace(" Nerd Font Propo", "NFP").replace(" Nerd Font", "NF").replace(" ", "")
+    ["$short-Italic", "$short-Oblique", "$short-It"]
+}
+
+priv fn names_of_system_font() -> Vec<str> {
+    if std.os.macos() { [".AppleSystemUIFontMonospaced", ".SF NS Mono", "SF Mono", "Menlo"] }
+    else if std.os.windows() { ["Cascadia Mono", "Consolas"] }
+    else { ["monospace"] }
+}
+
+priv fn italic_names_of_system_font() -> Vec<str> {
+    if std.os.macos() { [".AppleSystemUIFontMonospaced-RegularItalic", ".SFNSMono-RegularItalic", "/System/Library/Fonts/SFNSMonoItalic.ttf", "Menlo-Italic"] }
+    else if std.os.windows() { ["CascadiaMono-Italic", "CascadiaMonoItalic-Regular", "Consolas-Italic"] }
+    else { ["DejaVuSansMono-Oblique", "AdwaitaMono-Italic", "UbuntuMono-Italic", "LiberationMono-Italic", "SourceCodePro-It", "Hack-Italic"] }
+}
+
+priv fn italic_names_of_system_prose() -> Vec<str> {
+    if std.os.macos() { [".AppleSystemUIFontItalic", ".SFNS-RegularItalic", "/System/Library/Fonts/SFNSItalic.ttf"] }
+    else if std.os.windows() { ["SegoeUI-Italic", "Arial-ItalicMT"] }
+    else { ["Inter-Italic", "DejaVuSans-Oblique", "NotoSans-Italic", "AdwaitaSans-Italic", "Ubuntu-Italic", "LiberationSans-Italic", "OpenSans-Italic"] }
+}
+
+/// The font of a span: a bold or an italic one if its tone wants that, or the program that has written it. Nothing if it is the usual one.
+///
+/// If it should be both, it is bold.
+priv fn face_of(span: view.Span, look: Look) -> Option<u8> {
+    let emphasis = look.theme.emphasis_of(span.tone)
+    if span.look is .Some(wanted) { emphasis = iv.Emphasis { is_bold: wanted.is_bold, is_italic: wanted.is_italic } }
+    if emphasis.is_bold && look.font.bold is .Some(bold) { return .Some(bold) }
+    if emphasis.is_italic && look.has_italic { look.font.italic } else { .None }
+}
