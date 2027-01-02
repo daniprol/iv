@@ -54,6 +54,7 @@
 - [Notes for a coding agent](guides/notes.md)
 - [Committing](guides/commit.md)
 - [Comparing branches, and history](guides/history.md)
+- [Changing commits: rebase](guides/rebase.md)
 - [Solving conflicts](guides/conflicts.md)
 
 ## How iv looks

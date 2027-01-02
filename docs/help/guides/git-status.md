@@ -1,4 +1,4 @@
-<!-- search: git status, :Git, fugitive, lazygit, neogit, magit, gitui, stage, unstage, git add, git reset, discard, throw away, checkout, clean, hunk, diff, branch, ahead, behind, log, stash list, worktree, sidebar, source control, undo, abort, merge --abort, rebase --abort, fixup, no-verify -->
+<!-- search: git status, :Git, fugitive, lazygit, neogit, magit, gitui, stage, unstage, git add, git reset, discard, throw away, checkout, clean, hunk, diff, branch, ahead, behind, log, stash list, rebase, git log, worktree, sidebar, source control, undo, abort, merge --abort, rebase --abort, fixup, no-verify -->
 # What has changed: the status of Git
 
 Press `Space g g` for a page with everything that is different since the last commit. From there you stage files or single lines, and commit, without knowing any commands of Git.
@@ -36,6 +36,8 @@ The line at the bottom has the most important keys, and you can click them. `?` 
 | `Tab` | Shows what has changed in the file |
 | `Enter` | Opens the file, or shows the commit |
 | `c` | Opens a menu for [committing](commit.md): `c c` commits what is staged |
+| `r` | Opens a menu for [changing commits](rebase.md): another order, another message, join or leave out |
+| `l` | Shows [all commits](history.md#see-all-commits-with-their-branches), with their branches |
 | `]c` and `[c` | To the next file or change, and back |
 | `d` | [Reviews](review.md) all changes as one text |
 | `e` | Shows the same page beside your code |
@@ -61,6 +63,7 @@ Before iv throws something away, it saves it. **`U` on the page, or `Space g U` 
 
 - files and lines that you have thrown away, also new files that Git doesn't know
 - a merge or a rebase that you have stopped. It goes on where it was, with all conflicts that you had solved.
+- [a rebase](rebase.md), with all its steps at once
 
 If a file has changed since then, iv says which one and does nothing. So it never undoes what somebody else has done in the meantime.
 
@@ -70,7 +73,7 @@ To take back changes in a text, `u` is enough, as always. To undo a commit, ther
 
 ## In the middle of a merge or a rebase
 
-Files with conflicts are at the top, and `Enter` opens one. `A`, or `:gitabort`, stops the merge or the rebase, and everything is as it was before it.
+Files with conflicts are at the top, and `Enter` opens one. A rebase also shows which commit it is at, and which comes next. `C` [goes on](rebase.md#when-git-stops). `A`, or `:gitabort`, stops the merge or the rebase, and everything is as it was before it.
 
 ## Commands
 
@@ -82,4 +85,4 @@ Files with conflicts are at the top, and `Enter` opens one. `A`, or `:gitabort`,
 | `:gitundo` | Undoes the last step |
 | `:gitabort` | Stops a merge, a rebase, a cherry-pick or a revert |
 
-See also: [Git signs](git.md), [Committing](commit.md), [Reviewing changes before a commit](review.md), [Building your own page](own-page.md)
+See also: [Git signs](git.md), [Committing](commit.md), [Changing commits: rebase](rebase.md), [Reviewing changes before a commit](review.md), [Building your own page](own-page.md)
