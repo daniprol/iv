@@ -331,3 +331,65 @@ priv fn paths_in_list(editor: Editor) -> Vec<str> {
 priv fn found_line(path: str, line: u64) -> PickerItem {
     PickerItem { text: "x", detail: "$path:${line + 1}", choice: .GoTo { path: path.clone(), line, column: 0 } }
 }
+
+test "the preview has simple colours at once, and then those of the worker" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<C-p>")
+        answer_search(mut editor, ["a.py", "b.py"], true)
+        editor.receive(preview_read("a.py", "x = 1\n\n# one\ny = 2"))
+        assert coloured(editor).contains("0 Tone.Number:1") && coloured(editor).contains("2 Tone.Comment:# one")
+        let .ColourText { number, language: "python", start: 0, end: 18, .. } = editor.requests.pop()? else { assert false; return }
+        // One part over two lines, as a string can be.
+        editor.receive(.TextColoured { number, end: 18, parts: [ColouredPart { start: 4, end: 12, tone: .Text }] })
+        assert coloured(editor) == ["0 Tone.Text:1", "2 Tone.Text:# one"]
+        // This answer is for the item before.
+        type_keys(mut editor, "<Down>")
+        editor.receive(preview_read("b.py", "z = 3"))
+        editor.receive(.TextColoured { number, end: 18, parts: [ColouredPart { start: 0, end: 1, tone: .Attribute }] })
+        assert !coloured(editor).contains("0 Tone.Attribute:z")
+    }
+}
+
+test "the colours of a part of a file are at the right lines" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.run("pick text")
+        type_keys(mut editor, "x")
+        editor.receive(.SearchFound { search: editor.picker.search, items: [found_line("a.py", 500)], matching: 1, total: 1, is_done: true })
+        let text = edit.Text.from_str("x = 1\n".repeat(1000))
+        editor.requests.clear()
+        editor.receive(.PreviewRead { path: "a.py", line: .Some(500), lines: text.lines(200, 800), first_line: 200, text: .Some(text) })
+        let .ColourText { number, start, end, .. } = editor.requests.pop()? else { assert false; return }
+        assert (start, end) == (1200, 4799)
+        editor.receive(.TextColoured { number, end: 12, parts: [ColouredPart { start: 6, end: 7, tone: .Property }] })
+        assert coloured(editor)[0] == "1 Tone.Property:x"
+        // The worker has only looked at two lines. The others keep their simple colours.
+        assert coloured(editor).contains("2 Tone.Number:1") && !coloured(editor).contains("1 Tone.Number:1")
+    }
+}
+
+test "a text that is too large, or that isn't code, has no colours" {
+    provide { Plugins.Last } {
+        for (path, text) in [("a.py", Option<edit.Text>.None), ("a.nothing", .Some(edit.Text.from_str("x = 1")))] {
+            let editor = Editor.new()
+            type_keys(mut editor, "<C-p>")
+            answer_search(mut editor, [path.clone()], true)
+            editor.requests.clear()
+            editor.receive(.PreviewRead { path: path.clone(), line: .None, lines: ["x = 1"], first_line: 0, text: text.clone() })
+            assert (editor.picker.preview ?? preview_of_text("")).lines == ["x = 1"]
+            assert coloured(editor).is_empty() && editor.requests.is_empty()
+        }
+    }
+}
+
+priv fn preview_read(path: str, source: str) -> Reply {
+    let text = edit.Text.from_str(source)
+    .PreviewRead { path: path.clone(), line: .None, lines: text.lines(0, text.line_count()), first_line: 0, text: .Some(text) }
+}
+
+/// Such as `2 Tone.Comment:# one`, with the place of the line in front.
+priv fn coloured(editor: Editor) -> Vec<str> {
+    let .Some(preview) = editor.picker.preview else { return [] }
+    preview.highlights.map { part => "${part.line} ${part.tone}:${preview.lines[part.line][part.start..part.end]}" }
+}

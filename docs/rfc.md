@@ -305,6 +305,8 @@ themselves if you have no edits, and ask if you do.
    copy of the text and follows the edits. It only colours what a window shows, and some lines above and below.
 3. **While you type:** the colours move along with the text until the worker has answered, about 10 ms later in 1 MB of TypeScript.
 
+The preview of the picker gets its colours in the same two steps. There, the worker reads a text once and keeps no tree of it.
+
 **Indentation** needs no tree. Code is incomplete while somebody types it, and a new line can't wait for a worker. So Vim's keys look at
 the line above, with a small table for each language that says what opens and what closes a block. Tabs or spaces, and how many, iv
 finds out from the file.

@@ -1,0 +1,58 @@
+/// The colours of code in the preview.
+///
+/// The text shows at once, with the simple colours of `syntax/quick.blood`. A worker reads the code and finds the exact ones. They come a
+/// few milliseconds later, and by then somebody may have gone to another item.
+namespace iv
+
+/// In larger texts, reading the code for a short look takes too long.
+pub const LARGEST_COLOURED_PREVIEW: u64 = 1_000_000
+
+/// Shows a preview, and asks for the colours of its lines. `text` is all of the text that they are from, because a comment or a
+/// string may have begun above them. Without it, the lines are all there is.
+priv fn show_in_colour(mut editor: Editor, move preview: Preview, move text: Option<edit.Text> = .None) {
+    let code = text ?? edit.Text.from_str(std.text.join(preview.lines, "\n"))
+    let first = preview.first_line
+    let last = first + preview.lines.len()
+    let start = code.line_start(first)
+    let end = code.line_end(std.u64.saturating_sub(last, 1))
+    if !preview.language.is_empty() && start < end && code.len() <= LARGEST_COLOURED_PREVIEW {
+        for line in quick_highlights(preview.language, code, first, last, true) {
+            for highlight in line { preview.highlights.push(Highlight { line: highlight.line - first, ..highlight }) }
+        }
+        editor.picker.coloured = editor.next_search
+        editor.next_search += 1
+        editor.requests.push(.ColourText {
+            number: editor.picker.coloured, language: preview.language.clone(), text: move code
+            start, end: std.num.min(end, start + MOST_COLOURED)
+        })
+    }
+    editor.picker.preview = .Some(move preview)
+}
+
+/// The worker has answered. Positions count from the start of the preview, and nobody has looked at what comes after `end`.
+priv fn take_preview_colours(mut editor: Editor, number: u64, end: u64, parts: Vec<ColouredPart>) {
+    if editor.picker.coloured != number { return }
+    let .Some(preview) = editor.picker.preview.clone() else { return }
+    let exact: Vec<Highlight> = []
+    let line: u64 = 0
+    let line_start: u64 = 0
+    let next: u64 = 0
+    while line < preview.lines.len() && line_start + preview.lines[line].len() <= end {
+        let line_end = line_start + preview.lines[line].len()
+        while next < parts.len() && parts[next].start < line_end {
+            let part = parts[next]
+            if part.end > line_start && line_start < line_end {
+                exact.push(Highlight { line, start: std.num.max(part.start, line_start) - line_start, end: std.num.min(part.end, line_end) - line_start, tone: part.tone })
+            }
+            // A comment over several lines is a part of the next line too.
+            if part.end > line_end { break }
+            next += 1
+        }
+        line += 1
+        line_start = line_end + 1
+    }
+    preview.highlights.retain { highlight => highlight.line >= line }
+    exact.append_move(std.mem.take(mut preview.highlights))
+    preview.highlights = move exact
+    editor.picker.preview = .Some(move preview)
+}
