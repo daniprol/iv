@@ -38,8 +38,10 @@ pub struct LineOfFile {
 /// Tells a window which lines have other rows beside them, and how high line numbers go. Other windows have nothing
 /// of this.
 priv fn prepare_excerpts(mut editor: Editor, window: u64) {
+    prepare_old_column(mut editor, window)
     if !editor.has_excerpts(editor.windows[window].buffer) { return }
     let most = most_old_rows(editor.windows[window])
+    let old_is_beside = has_old_column(editor, editor.windows[window].id)
     let all: Vec<vim.ExtraRows> = []
     let highest: u64 = 0
     let notes = files_without_lines(editor).len() + if has_nothing_left(editor) { 1 } else { 0 }
@@ -51,7 +53,7 @@ priv fn prepare_excerpts(mut editor: Editor, window: u64) {
         for excerpt in file.excerpts {
             highest = std.num.max(highest, excerpt.first_line + excerpt.lines)
             add_extra_rows(mut all, vim.ExtraRows { line: excerpt.line, above: 1 })
-            while c < file.changes.len() && file.changes[c].position <= excerpt.end {
+            while c < file.changes.len() && file.changes[c].position <= excerpt.end && !old_is_beside {
                 let change = file.changes[c]
                 c += 1
                 if change.position < excerpt.start || change.old_count == 0 { continue }
@@ -106,7 +108,7 @@ priv fn rows_of_excerpts(editor: Editor, window: Window, line: u64) -> (Vec<RowB
         let is_new = if file.old is .Some(old) { old.len() == 0 } else { false }
         above.push(if e > 0 { .Gap } else { .File { path: editor.shown_path(open.path.clone() ?? ""), is_changed: open.is_changed(), is_new } })
     }
-    if file.old is .Some(old) {
+    if file.old is .Some(old) && !has_old_column(editor, window.id) {
         let in_file = excerpt.first_line + line - excerpt.line
         let is_last = line + 1 == excerpt.line + excerpt.lines
         for change in file.changes {
@@ -126,9 +128,9 @@ priv fn add_old_rows(mut rows: Vec<RowBeside>, change: ReviewedChange, old: edit
     if more > 0 { rows.push(.MoreOld { count: more }) }
 }
 
-/// Which line of which file a line of the joint text is. Nothing for all other texts.
+/// Which line of which file a line of the joint text is, or one of the old lines beside a review. Nothing for all other texts.
 pub fn Editor.line_of_file(editor: Editor, buffer: u64, line: u64) -> Option<LineOfFile> {
-    if !editor.has_excerpts(buffer) { return .None }
+    if !editor.has_excerpts(buffer) { return line_in_old_column(editor, buffer, line) }
     let (f, e) = excerpt_at_line(editor.excerpts, line)?
     let file = editor.excerpts.files[f]
     let excerpt = file.excerpts[e]
@@ -198,7 +200,8 @@ priv fn colours_of_excerpts(editor: Editor, lines: Vec<u64>) -> Vec<Vec<Highligh
         while found.len() < count { found.push([]) }
         for i in 0..count {
             for highlight in mut found[i] { highlight.line = lines[first + i] }
-            if file.changes.is_empty() { continue }
+            // In two columns, `difference_at` knows the new words.
+            if file.changes.is_empty() || editor.old_column is .Some(_) { continue }
             let index = editor.index_of(file.buffer) ?? { continue }
             let words = new_words_in_line(file, editor.buffers[index].text, excerpt.first_line + lines[first + i] - excerpt.line)
             found[i] = stand_out(found[i], lines[first + i], words)

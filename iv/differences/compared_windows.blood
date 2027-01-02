@@ -1,0 +1,182 @@
+/// Comparing the texts of windows, as `:diffsplit` does. The one on the right is the main one, and a worker compares the others with it.
+///
+///     :diffsplit old.txt ..... `compare_windows`
+///     update_compared ....... asks a worker, as soon as all files are loaded and after each edit
+///     take_compared_windows . the worker has answered: `keep_in_step`, and the first time, lines far from a difference are folded
+namespace iv
+
+/// Windows whose texts are compared.
+priv struct ComparedWindows {
+    /// The name of a feature, such as `git_tools`. "" for `:diffsplit` and the like, which can have more than two windows.
+    feature: str
+    main: WindowInStep
+    sides: Vec<ComparedSide>
+    /// Lines that are the same in all texts will be folded once the differences are known.
+    wants_folds: bool
+}
+
+priv struct ComparedSide {
+    place: WindowInStep
+    /// The revision of its text that the worker knows.
+    sent: Option<u64> = .None
+    differences: Option<Vec<Difference>> = .None
+}
+
+/// This many lines stay visible around a difference, as in Neovim.
+priv const LINES_AROUND_DIFFERENCE: u64 = 6
+/// Fewer lines than this aren't worth a fold.
+priv const FEWEST_FOLDED: u64 = 4
+
+/// From now on, these windows are compared with each other, and stay in step.
+priv fn compare_windows(mut editor: Editor, feature: str, windows: Vec<u64>, wants_folds: bool) {
+    stop_comparing_windows(mut editor, feature)
+    let places: Vec<WindowInStep> = []
+    for id in editor.layout.windows() { if windows.contains(id) && place_in_step(editor, id) is .Some(place) { places.push(place) } }
+    if places.len() < 2 { return }
+    let main = places[places.len() - 1]
+    places.truncate(places.len() - 1)
+    editor.compared.push(ComparedWindows { feature: feature.clone(), main, sides: places.map { place => ComparedSide { place } }, wants_folds })
+    update_compared(mut editor)
+}
+
+priv fn stop_comparing_windows(mut editor: Editor, feature: str) {
+    for compared in editor.compared.filter({ compared => compared.feature == feature }) { end_comparing(mut editor, compared) }
+    editor.compared.retain { compared => compared.feature != feature }
+}
+
+priv fn end_comparing(mut editor: Editor, compared: ComparedWindows) {
+    for side in compared.sides { if side.sent is .Some(revision) { editor.stop_comparing(compared.main.buffer, comparison_name(side.place, revision)) } }
+    for window in editor.windows_in_step(compared.main.window) {
+        let w = editor.window_index(window) ?? { continue }
+        // They were there for the differences.
+        editor.windows[w].folds = ClosedFolds {}
+        if editor.index_of(editor.windows[w].buffer) is .Some(b) { find_hidden_lines(mut editor.windows[w], editor.buffers[b]) }
+    }
+    editor.stop_step(compared.main.window)
+}
+
+/// An answer for an older text has another name, so nobody takes it for a new one.
+priv fn comparison_name(side: WindowInStep, revision: u64) -> str { "window ${side.window} ${side.buffer} $revision" }
+
+/// Asks for what we don't know yet, and forgets windows that are gone or show something else. The workers hear of this after the edits.
+priv fn update_compared(mut editor: Editor) {
+    if editor.compared.is_empty() && editor.side_texts.is_empty() { return }
+    tidy_side_texts(mut editor)
+    for c in 0..editor.compared.len() {
+        let all = editor.compared[c].clone()
+        let sides = all.sides.filter { side => place_in_step(editor, side.place.window) == .Some(side.place) }
+        if sides.len() == all.sides.len() && place_in_step(editor, all.main.window) == .Some(all.main) { continue }
+        end_comparing(mut editor, all)
+        // If the main one is gone, two others can still be compared, but nobody has asked for that.
+        editor.compared[c].sides = if place_in_step(editor, all.main.window) == .Some(all.main) { sides } else { [] }
+        for side in mut editor.compared[c].sides { side.sent = .None }
+    }
+    editor.compared.retain { compared => !compared.sides.is_empty() }
+    for c in 0..editor.compared.len() {
+        for s in 0..editor.compared[c].sides.len() { compare_side(mut editor, c, s) }
+    }
+}
+
+priv fn compare_side(mut editor: Editor, c: u64, s: u64) {
+    let main = editor.compared[c].main
+    let ComparedSide { place, sent, .. } = editor.compared[c].sides[s].clone()
+    let (old, new) = (editor.index_of(place.buffer) ?? { return }, editor.index_of(main.buffer) ?? { return })
+    let revision = editor.buffers[old].revision
+    if editor.buffers[old].loading || editor.buffers[new].loading || sent == .Some(revision) { return }
+    if sent is .Some(before) { editor.stop_comparing(main.buffer, comparison_name(place, before)) }
+    editor.compared[c].sides[s].sent = .Some(revision)
+    editor.compare(main.buffer, comparison_name(place, revision), editor.buffers[old].text.to_str())
+}
+
+/// A worker has compared two texts. Answers whether that was for windows, and not for something else.
+priv fn take_compared_windows(mut editor: Editor, name: str, differences: Vec<Difference>) -> bool {
+    if !name.starts_with("window ") { return false }
+    for c in 0..editor.compared.len() {
+        let is_ours = false
+        for side in mut editor.compared[c].sides {
+            if side.sent is .Some(revision) && comparison_name(side.place, revision) == name {
+                side.differences = .Some(differences.clone())
+                is_ours = true
+            }
+        }
+        if is_ours { show_compared(mut editor, c) }
+    }
+    true
+}
+
+priv fn show_compared(mut editor: Editor, c: u64) {
+    let ComparedWindows { main, sides, wants_folds, feature } = editor.compared[c].clone()
+    let all: Vec<SideWindow> = []
+    for side in sides { if side.differences is .Some(differences) { all.push(SideWindow { window: side.place.window, differences: differences.clone() }) } }
+    let is_first = !editor.is_in_step(main.window)
+    editor.keep_in_step(main.window, all.clone())
+    if all.len() < sides.len() || !is_first { return }
+    if wants_folds { fold_same_lines(mut editor, main, all) }
+    let count: u64 = 0
+    for side in all { count += side.differences.len() }
+    if !feature.is_empty() { return }
+    editor.message = match count {
+        0 => "These texts are the same."
+        1 => "1 difference. ]c goes there, zR opens all folds."
+        _ => "$count differences. ]c goes to the next one, zR opens all folds."
+    }
+}
+
+/// Folds lines of all windows that aren't near a difference or the cursor.
+priv fn fold_same_lines(mut editor: Editor, main: WindowInStep, sides: Vec<SideWindow>) {
+    let index = editor.index_of(main.buffer) ?? { return }
+    let lines = vim.shown_lines(editor.buffers[index].text)
+    let g = group_in_step(editor, main.window) ?? { return }
+    // The first line and the one after the last, of all that stays visible.
+    let visible: Vec<(u64, u64)> = []
+    for side in sides { for lines in side.differences { visible.push((lines.new_line, lines.new_line + lines.new_count)) } }
+    let active = editor.windows[editor.active].id
+    if group_in_step(editor, active) == .Some(g) {
+        let cursor = line_across(editor, g, active, main.window, cursor_line(editor))
+        visible.push((cursor, cursor + 1))
+    }
+    visible.sort()
+    let folds: Vec<(u64, u64)> = []
+    let first: u64 = 0
+    for (start, end) in visible {
+        let last = std.u64.saturating_sub(start, LINES_AROUND_DIFFERENCE)
+        if last >= first + FEWEST_FOLDED { folds.push((first, last)) }
+        first = std.num.max(first, end + LINES_AROUND_DIFFERENCE)
+    }
+    if lines >= first + FEWEST_FOLDED { folds.push((first, lines)) }
+    fold_lines(mut editor, main.window, folds)
+    for side in sides { fold_lines(mut editor, side.window, folds.map { fold => (line_across(editor, g, main.window, side.window, fold.0), line_across(editor, g, main.window, side.window, fold.1)) }) }
+    // The leader has nothing new to tell the others.
+    if editor.window_index(editor.in_step[g].leader) is .Some(w) { editor.in_step[g].folds_seen = editor.windows[w].folds.hidden.all.clone() }
+}
+
+// ---- For plugins ----
+
+/// Shows an older version of the text in the active window left of it, and keeps both in step. `text` is as in a buffer: see `as_in_buffer`.
+/// `title` is for its status line. Each feature has one such window at a time.
+pub fn Editor.show_beside(mut editor: Editor, feature: str, title: str, text: str) {
+    editor.close_beside(feature)
+    leave_side_text(mut editor)
+    let main = editor.windows[editor.active].id
+    let side = open_side_text(mut editor, main, feature, title, text) ?? { return }
+    compare_windows(mut editor, feature, [side, main], false)
+}
+
+/// There is a newer version of the text beside.
+pub fn Editor.update_beside(mut editor: Editor, feature: str, text: str) {
+    let side = editor.side_texts.find({ side => side.feature == feature }) ?? { return }
+    let index = editor.index_of(side.buffer) ?? { return }
+    if editor.buffers[index].text.to_str() != text { replace_side_text(mut editor, side.window, text) }
+}
+
+pub fn Editor.close_beside(mut editor: Editor, feature: str) {
+    stop_comparing_windows(mut editor, feature)
+    let windows = editor.side_texts.filter { side => side.feature == feature }.map { side => side.window }
+    for window in windows { close_side_text(mut editor, window) }
+}
+
+/// The buffer next to which a feature shows an older version, if it does.
+pub fn Editor.buffer_with_beside(editor: Editor, feature: str) -> Option<u64> {
+    let compared = editor.compared.find({ compared => compared.feature == feature })?
+    .Some(compared.main.buffer)
+}
