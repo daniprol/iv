@@ -171,6 +171,30 @@ def test_history_of_a_file_and_a_commit_to_read(iv, folder):
     quit_without_saving(session)
 
 
+def test_leaves_the_history_after_looking_at_a_commit(iv, folder):
+    work = make_repository(folder)
+    session = start(iv, work)
+    session.type(":e src/cart.txt\r")
+    session.wait_for("value5")
+    for page, title in [(":gitlog!\r", "› History"), (" gg", "Recent commits")]:
+        session.type(page)
+        session.wait_for(title)
+        session.wait_for("Change value5")
+        # The same commit twice, and side by side.
+        for more in ["", " gt"]:
+            session.type("/Change value5\r\r")
+            session.wait_for("Five was too little.")
+            session.type(more)
+            if more:
+                session.wait_for(" Before ")
+            session.type("q")
+            session.wait_for(title)
+        # The page closes, and the commit isn't there again.
+        session.type("q")
+        session.wait_until(lambda screen: "src/cart.txt  " in screen.lines()[-2] and "Five was" not in screen.text(), "the file")
+    quit_without_saving(session)
+
+
 def test_history_of_lines_although_the_file_has_changed(iv, folder):
     work = make_repository(folder)
     write(work, "src/cart.txt", "new above\n" + CART.replace("value5 = 5", "value5 = 55"))
