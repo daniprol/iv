@@ -44,7 +44,8 @@ def prepare(folder, editors):
         settings.parent.mkdir(exist_ok=True)
         settings.write_text(editor.settings)
     (folder / "small.txt").write_text("port = 8080\n" * 20)
-    (folder / "1_mb.txt").write_text(LINE * (1_000_000 // len(LINE)))
+    for name in ["1_mb.txt", "1_mb.ts"]:
+        (folder / name).write_text(LINE * (1_000_000 // len(LINE)))
     (folder / "100_mb.txt").write_text(LINE * (100_000_000 // len(LINE)))
     prepare_plugins(folder / "with_plugins", editors[0].settings)
 
@@ -112,9 +113,9 @@ def start_typing_large(editor, folder):
     return milliseconds
 
 
-def keys(editor, folder):
+def keys(editor, folder, file="1_mb.txt"):
     """Milliseconds from each key until its letter is on the screen."""
-    session = Session(editor.program, ["1_mb.txt"], folder, rows=40, columns=100)
+    session = Session(editor.program, [file], folder, rows=40, columns=100)
     session.wait_for("some_name")
     session.type("i")
     session.wait_for(editor.insert_mode)
@@ -131,6 +132,11 @@ def keys(editor, folder):
         times.append(type_letter(session, typed))
     quit_without_saving(editor, session)
     return times
+
+
+def keys_in_code(editor, folder):
+    """The same in TypeScript, where Tree-sitter reads the text again after each key."""
+    return keys(editor, folder, "1_mb.ts")
 
 
 def keys_at_end(editor, folder):
