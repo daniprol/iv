@@ -1,7 +1,6 @@
 """Rebasing in a real repository: another order, commits that go into others, other messages, and conflicts in between."""
 
 import os
-import time
 
 from git_signs import git
 from git_status import make_repository, open_status, quit, state_of, wait_for_page, write
@@ -43,14 +42,6 @@ def steps_on(session):
     return steps
 
 
-def wait_for_git_to_stop(session):
-    """On Windows, the conflict can be on the screen a second before Git has ended. Until then, iv doesn't go on."""
-    while "is left. ]x goes there." not in session.screen.text():
-        session.type(" gC")
-        session.wait_until(lambda screen: "is left. ]x goes there." in screen.text() or "Git still works" in screen.text(), "an answer")
-        time.sleep(0.1)
-
-
 def test_reorders_joins_and_renames_five_commits_with_a_conflict(iv, folder):
     """Only with what the screen says."""
     project = make_branch(folder)
@@ -76,7 +67,6 @@ def test_reorders_joins_and_renames_five_commits_with_a_conflict(iv, folder):
     session.wait_for("All conflicts are solved")
     session.type(" gC")
     session.wait_for("feat/auth: Limit hours")
-    wait_for_git_to_stop(session)
     session.type(" g1 gs")
     session.wait_for("All conflicts are solved")
     session.type(" gC")
@@ -92,6 +82,31 @@ def test_reorders_joins_and_renames_five_commits_with_a_conflict(iv, folder):
     session.type(" gU")
     session.wait_for("The branch is as it was before the rebase.")
     assert state_of(project) == before
+    quit(session)
+
+
+def test_solves_a_conflict_before_git_has_ended(iv, folder):
+    """Git writes the conflict into the file, and works on for a while. On Windows, that can be seconds."""
+    project = make_branch(folder)
+    # Only what iv saves for `:gitundo` has an index of its own.
+    git(project, "config", "filter.slow.clean", "if [ \"$GIT_INDEX_FILE\" ]; then sleep 2; fi; cat")
+    (project / ".git/info").mkdir(exist_ok=True)
+    (project / ".git/info/attributes").write_text("hours.ts filter=slow\n")
+    session = open_status(iv, folder, project, keys=":gitrebase\r")
+    wait_for_page(session, "Limit hours", "More hours")
+    session.type("/More\r\x0b\x0b\r")
+    session.wait_for("feat/auth: More hours")
+    session.type(" g2 gs")
+    session.wait_for("All conflicts are solved")
+    session.type(" gC")
+    # The file is open already, so iv shows the next conflict at once.
+    session.wait_for("feat/auth: Limit hours")
+    session.type(" g1 gs")
+    session.wait_for("All conflicts are solved")
+    session.type(" gC")
+    session.wait_for("Git still works on the last step. After it, iv goes on.")
+    session.wait_for("The rebase is done.")
+    assert git(project, "show", "HEAD:hours.ts") == "const hours = 8\n"
     quit(session)
 
 

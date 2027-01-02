@@ -27,7 +27,7 @@ class Session:
             "XDG_STATE_HOME": os.path.join(folder, "state"), **variables,
         }
         if WINDOWS:
-            environment.update({"USERPROFILE": str(folder), "LOCALAPPDATA": environment["XDG_STATE_HOME"]})
+            environment.update({"USERPROFILE": environment["HOME"], "LOCALAPPDATA": environment["XDG_STATE_HOME"]})
         self.started = time.perf_counter()
         self._terminal = Terminal(program, arguments, folder, environment, rows, columns, cell)
 
