@@ -28,7 +28,7 @@ This page says how iv does that, and why. The code is in `iv/excerpts/`, and the
   delete them, `yG` doesn't copy them, and `:%s` doesn't change them.
 
 It is a way to look at the list, and not a second list. Whatever fills the list can be edited like this: `:grep`, `:make`, and `Ctrl-Q` in the picker, so also the
-references of a name. `:gitreview` shows changes in the same way, and [that page](agent-edits.md) says what is different there.
+references of a name. `:gitreview` and a rename in several files show changes in the same way, and [that page](agent-edits.md) says what is different there.
 
 ## What others do
 
@@ -91,6 +91,22 @@ file isn't the one that we have read, and refuses. iv saves the other files and 
 `:w` saves every file that has changed, each in the way iv always saves. There is no way to replace several files at the same moment, so a power cut in between can leave some
 new and some old, each of them complete. `:q` refuses while there is something to save. `:q!` throws away only what isn't saved since the joint text was opened.
 
+### A rename before it happens
+
+In one file, `:rename` changes the name at once, and you see it. In nine files you don't see it, and `:wa` would save changes that nobody has looked at. So a server's changes
+in other files than the one at the cursor open as a joint text, with the old lines of [a review](agent-edits.md). That is `server_changes.blood`:
+
+- **iv makes the changes first, and then shows them.** They are in the texts, and nothing is on the disk. So all that we have works: undo, editing, saving, and the next question to
+  the server, which already knows the new name. A list of proposals would need all of that again.
+- **All files or none.** iv waits until the last file is there. If one of them isn't what the server knows, or somebody presses `Ctrl-C`, nothing has changed.
+- **Yes and no are keys that people know:** `:wq` and `:q!`. The second also takes back what a window shows, because a name that is new in some files only would be wrong. What wasn't saved
+  before the rename stays.
+- **`do` leaves out one place.** In Neovim, it gets the old lines of a difference. It also works in `:gitreview`.
+- The cursor is where it was, and its file comes first.
+- If somebody is already typing or has gone to another file when the answer comes, or if there are more than 1,000 files, iv changes the texts out of sight and says how many, as it did before.
+
+In each changed line, the new words have another colour (`new_words.blood`). A rename often changes one word of a long line.
+
 ## Limits
 
 - At most 1,000 files and 10,000 places. The list keeps the others, and iv says how many are missing.
@@ -103,5 +119,4 @@ new and some old, each of them complete. `:q` refuses while there is something t
 
 ## Later
 
-- A rename that shows its places in such a text before it is done.
 - More lines above and below one excerpt, and not only for all of them with `:cedit 5`.

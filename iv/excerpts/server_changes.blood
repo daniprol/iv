@@ -1,0 +1,99 @@
+/// What a language server wants to change in several files, as one text: a new name, or a repair. Nobody sees hidden files, so without this
+/// people would save changes that they have never looked at.
+///
+/// iv makes the changes in the texts, all of them or none, and the review shows each with its old line. Nothing is on the disk yet, so
+/// `:wq` is a yes, `:q!` is a no, and everything in between is editing.
+namespace iv
+
+/// Our name for the review.
+priv const SERVER_CHANGES: str = "server"
+
+/// Makes the changes and shows them in the active window. Answers false if that isn't a good idea: somebody is doing something else there,
+/// there is nothing that they don't see anyway, or it is too much for one text.
+priv fn review_server_changes(mut editor: Editor, title: str, files: Vec<FileChange>) -> bool {
+    let here = place_at_cursor(editor)
+    let is_busy = editor.vim.mode != .Normal || !editor.vim.pending.is_empty() || editor.picker.is_open
+    let is_in_sight = files.all { file => file.buffer == .Some(here.buffer) }
+    if is_busy || is_in_sight || files.len() > MOST_FILES || !is_open_text(editor, here.buffer) { return false }
+    if !can_change_all(mut editor, files) { return true }
+    // People start where they are, and go on from there.
+    let sorted = files.clone()
+    sorted.sort_by_key { file => (file.buffer != .Some(here.buffer), file.path.clone()) }
+    let waiting: Vec<PlacesInFile> = []
+    for file in sorted {
+        let wanted = if buffer_with(editor, file) is .Some(index) { PlacesInFile { buffer: editor.buffers[index].id, was_closed: false } } else { wait_for_file(mut editor, file.path) }
+        waiting.push(PlacesInFile { change: .Some(file.edit.clone()), ..wanted })
+    }
+    let wanted = listed_place(editor, here)
+    leave_bottom(mut editor)
+    show_excerpts(mut editor, Excerpts { waiting, wanted, lines_around: LINES_AROUND_SERVER_CHANGE, title: title.clone(), review: .Some(SERVER_CHANGES) })
+    true
+}
+
+/// Most changes are one word, which says enough with less around it than what a person has written.
+priv const LINES_AROUND_SERVER_CHANGE: u64 = 1
+
+/// Whether this is a file or a new text, and not the help or a list.
+priv fn is_open_text(editor: Editor, buffer: u64) -> bool { if editor.index_of(buffer) is .Some(index) { !editor.buffers[index].locked } else { false } }
+
+priv fn listed_place(editor: Editor, place: FilePlace) -> Option<ListedPlace> {
+    let open = editor.buffers[editor.index_of(place.buffer)?]
+    let line = open.text.line_at(place.position)
+    .Some(ListedPlace { path: open.path.clone()?, line: .Some(line), column: place.position - open.text.line_start(line) })
+}
+
+priv fn waits_for_server_changes(editor: Editor) -> bool { editor.excerpts.waiting.any { file => file.change is .Some(_) } }
+
+/// Makes the changes as soon as all files are there. Answers false if that isn't so yet, or if one of them doesn't fit any more.
+priv fn make_server_changes(mut editor: Editor) -> bool {
+    if !waits_for_server_changes(editor) { return true }
+    for file in editor.excerpts.waiting {
+        let index = editor.index_of(file.buffer) ?? { continue }
+        if editor.buffers[index].loading { return false }
+    }
+    for file in editor.excerpts.waiting {
+        let change = file.change.clone() ?? { continue }
+        if why_not_changeable(editor, file.buffer, change) is .Some(why) {
+            leave_server_changes(mut editor, "$why So nothing has changed anywhere.")
+            return false
+        }
+    }
+    let steps: Vec<StepOfFile> = []
+    for w in 0..editor.excerpts.waiting.len() {
+        let change = std.mem.take(mut editor.excerpts.waiting[w].change) ?? { continue }
+        let PlacesInFile { buffer, was_closed, .. } = editor.excerpts.waiting[w]
+        let index = editor.index_of(buffer) ?? { continue }
+        // What somebody has typed before stays a step of its own.
+        editor.buffers[index].end_step()
+        let before = FileBefore { was_closed, step: editor.buffers[index].step(), saved_revision: editor.buffers[index].saved_revision }
+        editor.excerpts.waiting[w].old = .Some(editor.buffers[index].text.to_str())
+        let _ = editor.change(buffer, change)
+        editor.buffers[index].end_step()
+        editor.excerpts.before.retain { known => known.0 != buffer }
+        editor.excerpts.before.push((buffer, before))
+        steps.push(StepOfFile { buffer, before: before.step, after: editor.buffers[index].step() })
+    }
+    // `u` takes back all of it.
+    editor.excerpts.done.push(JointStep { files: steps })
+    editor.excerpts.undone = []
+    true
+}
+
+priv fn why_not_changeable(editor: Editor, buffer: u64, change: edit.Edit) -> Option<str> {
+    let index = editor.index_of(buffer) ?? { return .Some("One of the files is closed.") }
+    let open = editor.buffers[index]
+    if open.path is .None { return .Some("One of the files can't be read.") }
+    if open.locked || editor.image_of(buffer) is .Some(_) || !change.fits(open.text) { return .Some("${shown_name(open)} isn't what the server knows.") }
+    .None
+}
+
+/// Nothing has changed yet, and nothing will.
+priv fn leave_server_changes(mut editor: Editor, problem: str) {
+    let files = std.mem.take(mut editor.excerpts.waiting)
+    close_excerpts(mut editor, true)
+    for file in files { if file.was_closed { close_unused_file(mut editor, file.buffer) } }
+    editor.show_problem(problem)
+}
+
+/// What to do now. The title says how much has changed.
+priv const SERVER_CHANGES_HINT: str = "Nothing is saved yet. :wq keeps all of it, :q! nothing, do takes back one."

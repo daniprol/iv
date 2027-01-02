@@ -218,8 +218,8 @@ says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a
 
 ## Step 4: beyond
 
-- **Text from several files in one buffer** is done for the list of places, so for searches, compilers and references: `:cedit`, and [how it works](many-files.md). Renames
-  before they happen are missing.
+- **Text from several files in one buffer** is done for the list of places, so for searches, compilers and references: `:cedit`, and [how it works](many-files.md).
+  A rename in several files is shown there before it is saved.
 - **Agents:** [`iv ctl`](iv-ctl.md) is done: `iv/control/`, `workers/connections/` and `app/ctl/`. So is `:gitreview`, which shows all
   changes that aren't staged [in such a buffer](agent-edits.md), for an agent's edits and your own. Next comes the Agent Client Protocol, if people miss it.
 - **`iv --headless`** is done: iv without a screen, which runs keys, commands and Lua on files. `app/headless.blood` is its main loop.

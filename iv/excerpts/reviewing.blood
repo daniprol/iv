@@ -2,7 +2,7 @@
 ///
 /// This knows nothing of Git. Somebody tells us the older versions, and we compare them with the files, also while somebody types:
 ///
-///     Editor.open_review .... which files, and their older versions
+///     Editor.open_review .... which files, and their older versions. `feature` is the name of whoever it is for, such as `git_signs`
 ///     Event.Compared ........ what is different: these lines are in the text, with some lines around them
 ///     Editor.update_review .. other files or versions. What isn't a change any more leaves the text
 ///
@@ -45,23 +45,26 @@ priv const REVIEW: str = "review"
 priv const LINES_AROUND_CHANGE: u64 = 3
 
 /// Shows the changes of these files as one text in the active window. `title` is for the status line.
-pub fn Editor.open_review(mut editor: Editor, title: str, files: Vec<ReviewFile>) {
-    if editor.has_review() {
-        editor.update_review(files)
+pub fn Editor.open_review(mut editor: Editor, feature: str, title: str, files: Vec<ReviewFile>) {
+    if editor.has_review_of(feature) {
+        editor.update_review(feature, files)
         return show_buffer(mut editor, editor.excerpts.buffer ?? 0)
     }
     leave_bottom(mut editor)
-    let all = Excerpts { lines_around: LINES_AROUND_CHANGE, title: title.clone(), is_review: true }
+    let all = Excerpts { lines_around: LINES_AROUND_CHANGE, title: title.clone(), review: .Some(feature.clone()) }
     add_to_review(mut editor, mut all, files)
     show_excerpts(mut editor, all)
     if editor.excerpts.left_out > 0 { editor.show_problem("These are the first $MOST_FILES files. ${counted_files(editor.excerpts.left_out)} more have changes.") }
 }
 
-pub fn Editor.has_review(editor: Editor) -> bool { editor.excerpts.is_review }
+pub fn Editor.has_review(editor: Editor) -> bool { editor.excerpts.review is .Some(_) }
+
+/// There is one review at a time, and it can be that of another feature.
+pub fn Editor.has_review_of(editor: Editor, feature: str) -> bool { editor.excerpts.review == .Some(feature.clone()) }
 
 /// Tells the open review about newer versions. `files` are all files that have changes now.
-pub fn Editor.update_review(mut editor: Editor, files: Vec<ReviewFile>) {
-    if !editor.has_review() { return }
+pub fn Editor.update_review(mut editor: Editor, feature: str, files: Vec<ReviewFile>) {
+    if !editor.has_review_of(feature) { return }
     follow_files_of_excerpts(mut editor)
     let all = std.mem.take(mut editor.excerpts)
     all.left_out = 0
@@ -93,6 +96,43 @@ pub fn Editor.finish_in_review(mut editor: Editor, buffer: u64) {
     let f = editor.excerpts.files.find_index { file => file.buffer == buffer } ?? { return }
     editor.excerpts.files[f].is_done = true
     show_changes_of_file(mut editor, f)
+}
+
+/// `do`, as in Neovim: the old lines of the change at the cursor come back, and the change leaves the review.
+priv fn take_back_change(mut editor: Editor) {
+    if !editor.has_review() || !is_in_excerpts_window(editor) { return editor.show_problem("This only works in a review, such as :gitreview.") }
+    follow_files_of_excerpts(mut editor)
+    let place = place_at_cursor(editor)
+    let file = editor.excerpts.files.find({ file => file.buffer == place.buffer }) ?? { return }
+    let index = editor.index_of(file.buffer) ?? { return }
+    let text = editor.buffers[index].text
+    if file.compared != .Some(editor.buffers[index].revision) { return editor.show_problem("iv is still comparing this file. Try again.") }
+    let line = text.line_at(place.position)
+    let old = file.old.clone() ?? { return }
+    let c = file.changes.find_index({ change => is_change_at(change, text, line) }) ?? {
+        editor.message = "There is no change in this line. ]c goes to the next one."
+        return
+    }
+    let change = file.changes[c]
+    let first = text.line_at(change.position)
+    let end = if change.new_count == 0 { change.position } else { after_line(text, first + change.new_count - 1) }
+    let added = old.slice(old.line_start(change.old_line), old.line_start(change.old_line + change.old_count))
+    // Each one is a step of its own, also if the next comes at once.
+    end_joint_step(mut editor)
+    if !editor.change(file.buffer, edit.Edit { changes: [edit.Change { start: change.position, end, added }] }) { return }
+    end_joint_step(mut editor)
+    // All other changes are still the same, so the next `do` doesn't have to wait for a comparison.
+    let f = editor.excerpts.files.find_index({ known => known.buffer == file.buffer }) ?? { return }
+    let .Ok(_) = try editor.excerpts.files[f].changes.remove(c) else { return }
+    editor.excerpts.files[f].compared = .Some(editor.buffers[index].revision)
+    editor.finish_in_review(file.buffer)
+    editor.message = "The old lines are back. u takes that back."
+}
+
+/// Old lines that have no new ones are above a line, or below the last one.
+priv fn is_change_at(change: ReviewedChange, text: edit.Text, line: u64) -> bool {
+    let first = text.line_at(change.position)
+    line >= first && line < first + std.num.max(change.new_count, 1) || change.position == text.len() && line + 1 == first
 }
 
 priv fn compare_again(mut file: ExcerptFile, mut editor: Editor, old: str) {
@@ -184,12 +224,12 @@ priv fn changes_from(differences: Vec<Difference>, text: edit.Text) -> Vec<Revie
     }
 }
 
-priv fn ranges_of_changes(text: edit.Text, changes: Vec<ReviewedChange>) -> Vec<(u64, u64)> {
+priv fn ranges_of_changes(text: edit.Text, changes: Vec<ReviewedChange>, lines_around: u64) -> Vec<(u64, u64)> {
     let lines = changes.map { change =>
         let first = text.line_at(change.position)
         (first, std.u64.saturating_sub(first + change.new_count, 1))
     }
-    ranges_with_lines(text, lines, LINES_AROUND_CHANGE)
+    ranges_with_lines(text, lines, lines_around)
 }
 
 /// Brings the lines of file `f` up to date with its changes, as soon as we know them: adds those that aren't there, and after an update
@@ -201,7 +241,7 @@ priv fn show_changes_of_file(mut editor: Editor, f: u64) {
     let text = editor.buffers[index].text
     let now = file.excerpts.map { excerpt => (excerpt.start, excerpt.end) }
     if file.is_done && !editor.vim.is_typing() {
-        let wanted = ranges_of_changes(text, file.changes)
+        let wanted = ranges_of_changes(text, file.changes, editor.excerpts.lines_around)
         editor.excerpts.files[f].is_done = false
         return change_ranges(mut editor, f, wanted)
     }
@@ -211,7 +251,7 @@ priv fn show_changes_of_file(mut editor: Editor, f: u64) {
         !now.any { range => range.0 <= change.position && end <= range.1 }
     }
     if missing.is_empty() { return }
-    now.append_move(ranges_of_changes(text, missing))
+    now.append_move(ranges_of_changes(text, missing, editor.excerpts.lines_around))
     now.sort()
     let joined: Vec<(u64, u64)> = []
     for (start, end) in now {

@@ -152,17 +152,39 @@ def test_explains_goes_and_comes_back(iv, folder):
     quit_without_saving(session)
 
 
-def test_renames_in_two_files(iv, folder):
+def rename(iv, folder):
+    """Renames `one` in both files, and waits until iv shows all places."""
     session = start(iv, folder)
     session.wait_for("1 error")
     session.type("grn")
     session.wait_for(":rename one")
     session.type("s\r")
-    session.wait_for("Renamed 3 places in 2 files.")
-    session.type(":wa\r")
+    session.wait_for("Rename to ones  3 changes in 2 files")
+    for line in ["- one two", "- one\n", "other.go [+]", "Nothing is saved yet."]:
+        assert line in session.screen.text(), line
+    assert (folder / "other.go").read_text() == "first\none\n"
+    return session
+
+
+def test_keeps_a_rename_in_two_files(iv, folder):
+    session = rename(iv, folder)
+    session.type(":wq\r")
     session.wait_until(lambda screen: (folder / "other.go").read_text() == "first\nones\n", "the saved file")
-    assert (folder / "main.go").read_text() == "ones two\nbad\nones\n"
+    session.wait_until(lambda screen: (folder / "main.go").read_text() == "ones two\nbad\nones\n", "the other saved file")
+    session.wait_until(lambda screen: "other.go" not in screen.text() and "main.go" in screen.text(), "the file from before")
     quit_without_saving(session)
+
+
+def test_leaves_a_rename_in_two_files(iv, folder):
+    session = rename(iv, folder)
+    session.type("do")
+    session.wait_for("2 changes in 2 files")
+    session.type(":q!\r")
+    session.wait_until(lambda screen: "other.go" not in screen.text() and "one two" in screen.text(), "the file from before")
+    # Nothing is left to save.
+    session.type(":qa\r")
+    assert session.exit_code() == 0
+    assert (folder / "main.go").read_text() == TEXT and (folder / "other.go").read_text() == "first\none\n"
 
 
 def test_makes_every_text_tidy_before_it_is_saved(iv, folder):

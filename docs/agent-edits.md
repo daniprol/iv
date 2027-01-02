@@ -27,7 +27,8 @@ Git is built:** `:gitreview`, with [a page for users](help/guides/review.md). Th
 - Lines with a number are the text of the file, and everything in them works as in any text. Repair a name with `ciw`, and the file has it.
 - Lines with a `-` are only shown, like the names of the files. The cursor doesn't go there, and `yy` doesn't copy them.
 - `]c` and `[c` go from change to change, as they do with Git signs.
-- **Staged means seen.** `:gitstage` keeps a change, and it leaves the text. `:gitrestore` brings the old lines back into the file. Both are the commands of the Git signs.
+- **Staged means seen.** `:gitstage` keeps a change, and it leaves the text. `:gitrestore` brings the old lines back into the file, and so does `do`, as in Neovim.
+  The commands are those of the Git signs.
 - `:w` saves all files, `Enter` goes to the file, and `Ctrl-O` comes back.
 
 We first wanted commands of our own, `:keep` and `:takeback`, and a memory of what somebody has seen. The index of Git is that memory. It is there tomorrow, other programs know it, and
@@ -40,7 +41,7 @@ the next step after a review is a commit anyway. So the review is as useful for 
 | Where | What |
 |:--|:--|
 | `plugins/git_signs/review.blood` | Asks Git which files have changes, and for their versions in the index: two programs for the whole project, and not some for each file |
-| `iv/excerpts/reviewing.blood` | Compares these versions with the files, and decides which lines are in the joint text. It knows nothing of Git, so other kinds of "before" can use it |
+| `iv/excerpts/reviewing.blood` | Compares these versions with the files, and decides which lines are in the joint text. It knows nothing of Git, so other kinds of "before" can use it, such as [a rename](many-files.md#a-rename-before-it-happens) |
 | `iv/excerpts/looks.blood` | Says which rows stand beside a line: names, old lines, files without a text |
 | `vim.ExtraRows` | Tells the ruler how many rows that are, so that scrolling counts them |
 
