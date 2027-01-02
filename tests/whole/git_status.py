@@ -288,7 +288,8 @@ def test_follows_what_others_do(iv, folder):
     session = open_status(iv, folder, project)
     wait_for_page(session, "Nothing has changed since the last commit.")
     write(project, "agent/new.ts", "new\n")
-    session.wait_for("agent/new.ts")
+    # Every two seconds, and every 15 on a computer that is busy.
+    session.wait_for("agent/new.ts", 30)
     git(project, "add", ".")
     git(project, "commit", "-qm", "By an agent")
     wait_for_page(session, "By an agent", "Nothing has changed")
