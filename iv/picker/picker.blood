@@ -18,6 +18,13 @@ pub struct Picker {
     pub keys: Vec<PickerKey> = []
     /// What people should know about it. It stands in front of `keys`.
     pub hint: str = ""
+    /// Where the lists of files and text look. Both change with a key: see `reach.blood`.
+    pub reach: Reach = Reach.Here
+    pub has_everything: bool = false
+    /// The title, and for files and text where we look for them now.
+    pub shown_title: str = ""
+    /// The keys for that.
+    pub hints: Vec<PickerHint> = []
     /// What somebody has typed.
     pub query: str = ""
     /// The best items for the query, in their order. There may be more: see `matching`.
@@ -103,6 +110,8 @@ pub enum Choice {
     OpenProject { path: str }
     /// A file that was open before, maybe in another project.
     OpenRecent { path: str }
+    /// Goes on in the same picker with this query. It is a folder on the way to a file, such as `~/code/`.
+    TypeQuery { query: str }
     /// Starts a command line with this, for the user to complete.
     TypeCommand { line: str }
     /// As if somebody pressed these keys.
@@ -158,6 +167,7 @@ priv fn show_picker(mut editor: Editor, move picker: Picker) {
     close_parameters(mut editor)
     editor.picker = move picker
     editor.picker.is_open = true
+    if looks_at_files(editor.picker.source) && is_nowhere(editor) { editor.picker.reach = .Home }
     find_results(mut editor)
 }
 
@@ -182,8 +192,8 @@ priv fn forget_picker(mut editor: Editor) {
     let old = std.mem.replace(mut editor.picker, Picker {})
     if !old.is_question {
         // Only what we need to start it again. The items may take much memory.
-        let Picker { number, title, source, keys, hint, query, is_of_script, .. } = old.clone()
-        editor.last_picker = .Some(Picker { number, title, source, keys, hint, query, is_of_script, place: old.results.get_cloned(old.selected) })
+        let Picker { number, title, source, keys, hint, query, reach, has_everything, is_of_script, .. } = old.clone()
+        editor.last_picker = .Some(Picker { number, title, source, keys, hint, query, reach, has_everything, is_of_script, place: old.results.get_cloned(old.selected) })
     }
     editor.requests.push(.StopSearch)
 }
@@ -204,6 +214,7 @@ pub fn Picker.has_themes(picker: Picker) -> bool {
 
 /// Looks for what matches the query now.
 priv fn find_results(mut editor: Editor) {
+    describe_reach(mut editor)
     let query = editor.picker.query.clone()
     if editor.picker.source is .Brought { .. } && editor.picker.search > 0 {
         show_brought(mut editor)
@@ -239,10 +250,9 @@ priv fn find_results(mut editor: Editor) {
 
 priv fn ask_workers(mut editor: Editor, kind: SearchKind, folder: str, move unsaved: Vec<UnsavedText>) {
     editor.picker.progress = .Waiting
-    let query = editor.picker.query.clone()
-    if kind == .Files { query = file_and_line(query).file }
+    let WhereToSearch { place, query } = where_to_search(editor, folder)
     editor.requests.push(.Search {
-        search: editor.picker.search, kind, start: editor.folder.clone(), folder: folder.clone(), query, most: editor.picker.most
+        search: editor.picker.search, kind, place, query, most: editor.picker.most
         recent: editor.recent_files.clone(), open: editor.buffers[editor.current()].path.clone() ?? "", unsaved
     })
 }

@@ -1,0 +1,111 @@
+namespace iv
+
+/// iv works in `/home/ada/shop`, and somebody has opened the list of files.
+priv fn files_of_shop() -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.home = "/home/ada"
+    editor.folder = "/home/ada/shop"
+    type_keys(mut editor, "<C-p>")
+    editor
+}
+
+/// The last thing that the workers were asked to look for.
+priv fn last_search(editor: Editor) -> (SearchPlace, str) {
+    let last = (SearchPlace { start: "" }, "")
+    for request in editor.requests {
+        if request is .Search { place, query, .. } { last = (place.clone(), query.clone()) }
+    }
+    last
+}
+
+priv fn hint_keys(editor: Editor) -> Vec<str> { editor.picker.hints.map { hint => "${hint.keys} ${hint.description}" } }
+
+test "Ctrl-G looks in the whole home folder, and back" {
+    provide { Plugins.Last } {
+        let editor = files_of_shop()
+        assert last_search(editor) == (SearchPlace { start: "/home/ada/shop" }, "")
+        assert hint_keys(editor) == ["Ctrl-G everywhere", "Ctrl-E also hidden", "~/ or / a path"]
+        type_keys(mut editor, "zsh<C-g>")
+        assert last_search(editor) == (SearchPlace { start: "/home/ada", shown_start: "~/" }, "zsh")
+        assert editor.picker.shown_title == "Files everywhere in ~" && hint_keys(editor)[0] == "Ctrl-G only here"
+        type_keys(mut editor, "<C-g>")
+        assert last_search(editor) == (SearchPlace { start: "/home/ada/shop" }, "zsh") && editor.picker.shown_title == "Files"
+    }
+}
+
+test "Ctrl-E also finds what is hidden or ignored, in files and text" {
+    provide { Plugins.Last } {
+        for source in [PickerSource.Files { folder: "docs" }, .Text { folder: "docs" }] {
+            let editor = files_of_shop()
+            editor.open_picker("Files", source.clone())
+            type_keys(mut editor, "<C-e>")
+            assert last_search(editor).0 == SearchPlace { start: "/home/ada/shop", folder: "docs", has_everything: true }
+            assert editor.picker.shown_title == "Files, also hidden and ignored"
+            type_keys(mut editor, "<C-e>")
+            assert !last_search(editor).0.has_everything
+        }
+    }
+}
+
+test "without a folder of its own, iv looks in the home folder" {
+    provide { Plugins.Last } {
+        for folder in ["/home/ada", "/"] {
+            let editor = files_of_shop()
+            editor.folder = folder.clone()
+            editor.open_picker("Files", .Files { folder: "" })
+            assert last_search(editor).0 == SearchPlace { start: "/home/ada", shown_start: "~/" }
+            // There is nowhere else to go.
+            assert hint_keys(editor)[0].starts_with("Ctrl-E")
+            type_keys(mut editor, "<C-g>")
+            assert editor.picker.reach == .Home
+        }
+    }
+}
+
+test "a path leads anywhere" {
+    provide { Plugins.Last } {
+        let cases = [
+            ("/etc/ho", "/etc", "/etc/", "ho"), ("~/code/a b", "/home/ada/code", "~/code/", "a b"), ("~/", "/home/ada", "~/", ""), ("/", "/", "/", "")
+            ("/srv/../etc/hosts:12", "/etc", "/srv/../etc/", "hosts")
+        ]
+        for (typed, start, shown_start, query) in cases {
+            let editor = files_of_shop()
+            type_keys(mut editor, typed)
+            let place = SearchPlace { start: start.clone(), shown_start: shown_start.clone(), has_folders: true }
+            assert last_search(editor) == (place, query.clone())
+            assert editor.picker.shown_title == "Files in $shown_start"
+        }
+        let editor = files_of_shop()
+        type_keys(mut editor, "<Esc>:pick files ~/notes<CR>")
+        assert last_search(editor).0.start == "/home/ada/notes"
+        // In text, it is a pattern.
+        type_keys(mut editor, "<Esc>:pick text<CR>/etc/ho")
+        assert last_search(editor) == (SearchPlace { start: "/home/ada/shop" }, "/etc/ho")
+    }
+}
+
+test "Enter and Tab go into a folder, and the picker stays open" {
+    provide { Plugins.Last } {
+        for key in ["<CR>", "<Tab>"] {
+            let editor = files_of_shop()
+            type_keys(mut editor, "~/co")
+            editor.receive(.SearchFound {
+                search: editor.picker.search, matching: 1, total: 1, is_done: true, items: [PickerItem { text: "~/code/", choice: .TypeQuery { query: "~/code/" } }]
+            })
+            assert editor.requests.any { request => request is .ReadPreview { path: "/home/ada/code", .. } }
+            editor.receive(.PreviewRead { path: "/home/ada/code", line: .None, lines: ["shop/", "notes.md"], first_line: 0 })
+            let .Some(preview) = editor.picker.preview else { assert false; return }
+            assert preview.title == "~/code" && preview.lines == ["shop/", "notes.md"] && preview.highlights.len() == 1
+            type_keys(mut editor, key)
+            assert editor.picker.is_open && editor.picker.query == "~/code/" && last_search(editor).0.start == "/home/ada/code"
+        }
+    }
+}
+
+test ":pick last looks in the same place again" {
+    provide { Plugins.Last } {
+        let editor = files_of_shop()
+        type_keys(mut editor, "<C-g><C-e>x<Esc>:pick last<CR>")
+        assert last_search(editor) == (SearchPlace { start: "/home/ada", shown_start: "~/", has_everything: true }, "x")
+    }
+}

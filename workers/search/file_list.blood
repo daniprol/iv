@@ -1,12 +1,14 @@
-/// The files in a folder and everything in it, without those that `.gitignore` names.
+/// The files in a folder and everything in it, without those that nobody wants to see.
+///
+/// In a repository, Git's rules say which ones those are. Elsewhere there are no such rules, and a home folder has far more files
+/// that programs keep for themselves than files that people write. So there, folders such as `.cache` and `node_modules` stay out.
 namespace workers
 
 priv struct FileList {
-    /// Where `folder` is. People don't see this part of a path.
-    start: str = ""
-    /// "" is all of `start`. Nothing means that nobody searches.
-    folder: Option<str>
-    /// From the folder on, so without its name. Those that somebody had open lately are in front.
+    /// Nothing means that nobody searches.
+    place: Option<iv.SearchPlace>
+    /// From the folder of the search on, so without its name. Those that somebody had open lately are in front. Folders end
+    /// with `/`, and are only there if the search wants them.
     paths: Vec<str> = []
     /// Those in front. They are there at once, and we pass over them when we find them.
     recent: Set<str> = Set.new()
@@ -17,24 +19,79 @@ priv struct FileList {
     walk: walk.Walk
 }
 
+/// Folders full of files that programs have made or brought, wherever they are. Names that are hidden too needn't be here.
+priv const FOLDERS_OF_PROGRAMS: [str; 4] = ["node_modules", "target", "venv", "__pycache__"]
+
+/// On Linux, browsers keep everything that they know in `~/.config`, and that can be more than all the rest.
+priv const PROGRAMS_WITH_MANY_FILES: [str; 6] = ["google-chrome", "chromium", "BraveSoftware", "microsoft-edge", "vivaldi", "opera"]
+
+/// These belong to the system of a Mac, or have no text in them. macOS would also ask people whether iv may look at some of them.
+priv const MAC_FOLDERS_AT_HOME: [str; 5] = ["Library", "Pictures", "Music", "Movies", "Applications"]
+
 /// `recent` has whole paths, the last one first.
-priv fn files_in(start: str, folder: str, folders: Folders, recent: Vec<str>) -> FileList needs { std.sys.Fs } {
-    let root = iv.join_path(start, folder)
+priv fn files_in(place: iv.SearchPlace, folders: Folders, recent: Vec<str>) -> FileList needs { std.sys.Fs } {
+    let root = iv.join_path(place.start, place.folder)
     let options = walk.Options.from_strs([if root.is_empty() { "." } else { root.clone() }])
     // Files such as `.bashrc` and `.github/` are for editing too. `.git` stays out.
     options.hidden = true
     // Rules that somebody has for all repositories, often in `~/.config/git/ignore`.
     options.global_ignore = walk.resolve_global_ignore(folders.home, folders.settings)
-    let files = FileList { start: start.clone(), folder: .Some(folder.clone()), walk: walk.Walk.new(move options) }
+    options.no_ignore = place.has_everything
+    let repository = repository_around(root)
+    // Some people keep their settings in a repository that is their whole home folder, and let Git ignore everything else there.
+    let has_rules = repository is .Some(top) && top != folders.home
+    if repository == .Some(folders.home.clone()) { options.gitignore = .Never }
+    if !place.has_everything && !has_rules {
+        options.excludes = unwanted_folders(root == folders.home).map { rule => walk.Glob.parse(rule) }
+    }
+    // The whole disk is never what somebody looks for.
+    if iv.parent_folder(root) is .None && place.has_folders { options.max_depth = .Some(1) }
+    let files = FileList { place: .Some(place.clone()), walk: walk.Walk.new(move options) }
+    let inside_root = if root.ends_with("/") { root.clone() } else { "$root/" }
     for path in recent {
-        let inside = std.text.strip_prefix(path, "$root/") catch { NotFound { .. } => continue }
+        let inside = std.text.strip_prefix(path, inside_root) catch { NotFound { .. } => continue }
         if exists(path) && files.recent.insert(inside.clone()) { files.paths.push(inside) }
+    }
+    if place.has_folders {
+        for name in folders_right_in(root) { files.paths.push("$name/") }
     }
     files
 }
 
+/// What stays out where Git has no say, as rules of a `.gitignore`. Hidden files stay, because most of them are settings.
+priv fn unwanted_folders(is_home: bool) -> Vec<str> {
+    let rules: Vec<str> = [".*/"]
+    for name in FOLDERS_OF_PROGRAMS { rules.push("$name/") }
+    if is_home {
+        // Later rules win.
+        rules.push("!/.config/")
+        for name in PROGRAMS_WITH_MANY_FILES { rules.push("/.config/$name/") }
+        rules.push("/.config/**/*Cache*/")
+        if std.os.macos() { for name in MAC_FOLDERS_AT_HOME { rules.push("/$name/") } }
+    }
+    rules
+}
+
+priv fn repository_around(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let around = folder.clone()
+    loop {
+        if exists(iv.join_path(around, ".git")) { return .Some(around) }
+        around = iv.parent_folder(around) ?? return .None
+    }
+}
+
+/// Their names, the hidden ones at the end. None if we may not look.
+priv fn folders_right_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
+    let names = entries.filter({ entry => is_folder(iv.join_path(folder, entry.name)) }).map { entry => entry.name.clone() }
+    names.sort()
+    let sorted = names.filter { name => !name.starts_with(".") }
+    sorted.append_move(names.filter { name => name.starts_with(".") })
+    sorted
+}
+
 priv fn no_files() -> FileList {
-    FileList { folder: .None, is_complete: true, walk: walk.Walk.new(walk.Options.from_strs([])) }
+    FileList { place: .None, is_complete: true, walk: walk.Walk.new(walk.Options.from_strs([])) }
 }
 
 /// Adds the next file, or notices that there are no more. Folders that we may not read are left out.
@@ -62,7 +119,13 @@ priv fn leads_to_file(link: str) -> bool needs { std.sys.Fs } {
 }
 
 /// The path of a file as people see it in the list.
-priv fn shown_path(files: FileList, index: u64) -> str { iv.join_path(files.folder ?? "", files.paths[index]) }
+priv fn shown_path(files: FileList, index: u64) -> str {
+    let .Some(place) = files.place else { return files.paths[index].clone() }
+    "${place.shown_start}${iv.join_path(place.folder, files.paths[index])}"
+}
 
 /// The path of a file as the editor needs it to open the file.
-priv fn path_of(files: FileList, index: u64) -> str { iv.join_path(files.start, shown_path(files, index)) }
+priv fn path_of(files: FileList, index: u64) -> str {
+    let .Some(place) = files.place else { return files.paths[index].clone() }
+    iv.join_path(place.start, iv.join_path(place.folder, files.paths[index]))
+}

@@ -3,7 +3,7 @@ namespace workers
 /// Searches until the end. Answers the last reply.
 priv fn found_for(kind: iv.SearchKind, folder: str, query: str) -> iv.Reply needs { std.sys.Fs, std.sys.Clock } {
     let searcher = Searcher { files: no_files() }
-    take_search_request(mut searcher, .Search { search: 3, kind, start: "", folder: folder.clone(), query: query.clone() }, Folders { home: "/home" })
+    take_search_request(mut searcher, .Search { search: 3, kind, place: iv.SearchPlace { start: "", folder: folder.clone() }, query: query.clone() }, Folders { home: "/home" })
     let last = reply_of_step(mut searcher)
     while !searcher.search.is_done { last = reply_of_step(mut searcher) }
     last
@@ -59,7 +59,7 @@ test "people see paths without the folder that iv works in" {
         for (kind, folder, text) in cases {
             let searcher = Searcher { files: no_files() }
             let query = if kind == .Files { "a.txt" } else { "word" }
-            take_search_request(mut searcher, .Search { search: 1, kind, start: "/p", folder: folder.clone(), query }, Folders {})
+            take_search_request(mut searcher, .Search { search: 1, kind, place: iv.SearchPlace { start: "/p", folder: folder.clone() }, query }, Folders {})
             let found = reply_of_step(mut searcher)
             assert texts_of(found) == [text.clone()]
             let .SearchFound { items, .. } = found else { assert false; return }
@@ -145,7 +145,7 @@ test "files that somebody had open come first, without the one that is open" {
         ])?
         let searcher = Searcher { files: no_files() }
         let request = iv.Request.Search {
-            search: 1, kind: .Files, start: "/p", folder: "", query: "txt", recent: ["/p/b.txt", "/p/c.txt"], open: "/p/b.txt"
+            search: 1, kind: .Files, place: iv.SearchPlace { start: "/p" }, query: "txt", recent: ["/p/b.txt", "/p/c.txt"], open: "/p/b.txt"
         }
         take_search_request(mut searcher, request, Folders { recent: .Some("/state/recent") })
         // `notes.txt` is ignored by Git, but somebody wanted it.
@@ -189,8 +189,8 @@ test "text that isn't saved yet is found, and not what is in the file" {
         make_files([("/p/a.txt", "old word"), ("/p/b.txt", "other word")])?
         let searcher = Searcher { files: no_files() }
         let unsaved = iv.UnsavedText { path: "/p/a.txt", text: edit.Text.from_str("x\nnew word") }
-        take_search_request(mut searcher, .Search { search: 1, kind: .Text, start: "/p", folder: "", query: "", unsaved: [unsaved] }, Folders {})
-        take_search_request(mut searcher, .Search { search: 2, kind: .Text, start: "/p", folder: "", query: "word" }, Folders {})
+        take_search_request(mut searcher, .Search { search: 1, kind: .Text, place: iv.SearchPlace { start: "/p" }, query: "", unsaved: [unsaved] }, Folders {})
+        take_search_request(mut searcher, .Search { search: 2, kind: .Text, place: iv.SearchPlace { start: "/p" }, query: "word" }, Folders {})
         assert texts_of(reply_of_step(mut searcher)) == ["a.txt:2: new word", "b.txt:1: other word"]
     }
 }
@@ -200,9 +200,69 @@ test "somebody who wants all lines gets them at once, at the end" {
         make_files([("/p/a.txt", "same\n".repeat(iv.MOST_RESULTS)), ("/p/b.txt", "same\n".repeat(iv.MOST_RESULTS))])?
         let searcher = Searcher { files: no_files() }
         for (kind, query, count) in [(iv.SearchKind.Text, "same", 2 * iv.MOST_RESULTS), (.Files, "txt", 2)] {
-            take_search_request(mut searcher, .Search { search: 1, kind, start: "/p", folder: "", query: query.clone(), most: 100_000 }, Folders {})
+            take_search_request(mut searcher, .Search { search: 1, kind, place: iv.SearchPlace { start: "/p" }, query: query.clone(), most: 100_000 }, Folders {})
             while !searcher.search.is_done { search_one_step(mut searcher) }
             assert texts_of(found_until_now(searcher)).len() == count
         }
+    }
+}
+
+/// What a search for files finds in this place, in the order of the alphabet.
+priv fn files_at(place: iv.SearchPlace, query: str = "") -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let searcher = Searcher { files: no_files() }
+    take_search_request(mut searcher, .Search { search: 1, kind: .Files, place: place.clone(), query: query.clone() }, Folders { home: "/home/ada", settings: "/home/ada/.config" })
+    while !searcher.search.is_done { search_one_step(mut searcher) }
+    let found = texts_of(found_until_now(searcher))
+    found.sort()
+    found
+}
+
+test "outside of a repository, folders of programs stay out, and hidden files don't" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_files([
+            ("/home/ada/.zshrc", ""), ("/home/ada/.cache/a", ""), ("/home/ada/.config/iv/init.lua", ""), ("/home/ada/.config/chromium/x", ""), ("/home/ada/.config/Code/User/CachedData/y", ""), ("/home/ada/web/node_modules/b.js", "")
+            ("/home/ada/web/.git/config", ""), ("/home/ada/web/.gitignore", "out/\n"), ("/home/ada/web/out/c.js", ""), ("/home/ada/web/main.js", "")
+            ("/data/target/d", ""), ("/data/.hidden/e", ""), ("/data/f", ""), ("/home/ada/web/src/target/g.js", "")
+        ])?
+        let home = iv.SearchPlace { start: "/home/ada", shown_start: "~/" }
+        assert files_at(home) == ["~/.config/iv/init.lua", "~/.zshrc", "~/web/.gitignore", "~/web/main.js"]
+        assert files_at(iv.SearchPlace { start: "/data" }) == ["f"]
+        // In there, Git knows better.
+        assert files_at(iv.SearchPlace { start: "/home/ada/web" }) == [".gitignore", "main.js", "node_modules/b.js", "src/target/g.js"]
+        let everything = files_at(iv.SearchPlace { has_everything: true, ..home })
+        assert everything.len() == 10 && everything.contains("~/.cache/a") && everything.contains("~/web/out/c.js")
+        assert !everything.contains("~/web/.git/config")
+    }
+}
+
+test "a home folder that is a repository has the same files" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_files([("/home/ada/.git/config", ""), ("/home/ada/.gitignore", "*\n"), ("/home/ada/notes/a.md", ""), ("/home/ada/.cache/b", "")])?
+        assert files_at(iv.SearchPlace { start: "/home/ada" }) == [".gitignore", "notes/a.md"]
+        assert files_at(iv.SearchPlace { start: "/home/ada/notes" }) == ["a.md"]
+    }
+}
+
+test "on the way to a file, the folders are in the list too" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_files([("/etc/hosts", ""), ("/etc/ssh/config", ""), ("/vmlinuz", "")])?
+        let etc = iv.SearchPlace { start: "/etc", shown_start: "/etc/", has_folders: true }
+        assert files_at(etc) == ["/etc/hosts", "/etc/ssh/", "/etc/ssh/config"]
+        // From the root, only what is right there, and never the whole disk.
+        let root = iv.SearchPlace { start: "/", shown_start: "/", has_folders: true }
+        assert files_at(root) == ["/etc/", "/vmlinuz"]
+        let searcher = Searcher { files: no_files() }
+        take_search_request(mut searcher, .Search { search: 1, kind: .Files, place: etc.clone(), query: "ss" }, Folders {})
+        let .SearchFound { items, .. } = reply_of_step(mut searcher) else { assert false; return }
+        let assert .Some(folder) = items.find { item => item.text == "/etc/ssh/" }
+        assert folder.choice == .TypeQuery { query: "/etc/ssh/" } && folder.matched == [iv.MatchedPart { start: 5, end: 7 }]
+    }
+}
+
+test "the preview of a folder has its names, and folders come first" {
+    provide { std.sys.MemFs } {
+        make_files([("/p/b/x", ""), ("/p/.a/x", ""), ("/p/a.txt", "")])?
+        let .PreviewRead { lines, .. } = read_preview(WantedPreview { path: "/p", line: .None }) else { assert false; return }
+        assert lines == ["b/", ".a/", "a.txt"]
     }
 }

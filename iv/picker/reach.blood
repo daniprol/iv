@@ -1,0 +1,118 @@
+/// Where the pickers for files and text look, and what their keys `Ctrl-G` and `Ctrl-E` change about it.
+///
+/// They start with the folder that iv works in. Without one, which is how the window starts, they look in the whole home
+/// folder. A path that somebody types leads anywhere else: `~/code/` or `/etc/hosts`.
+namespace iv
+
+@derive(Copy, Eq, Show)
+pub enum Reach {
+    /// The folder that iv works in.
+    Here
+    Home
+}
+
+/// A key or something to type, and what it does. They stand below the list, so that nobody has to know them.
+pub struct PickerHint { pub keys: str, pub description: str }
+
+priv fn looks_at_files(source: PickerSource) -> bool { source is .Files { .. } | .Text { .. } }
+
+/// Whether iv works in no folder that somebody has chosen, but in the one where the desktop starts every program.
+priv fn is_nowhere(editor: Editor) -> bool { !editor.home.is_empty() && (editor.folder == editor.home || parent_folder(editor.folder) is .None) }
+
+priv fn has_two_reaches(editor: Editor, source: PickerSource) -> bool {
+    looks_at_files(source) && !editor.home.is_empty() && !is_nowhere(editor)
+}
+
+/// `Ctrl-G`: the whole home folder, or only the folder that iv works in.
+priv fn change_reach(mut editor: Editor) {
+    if !has_two_reaches(editor, editor.picker.source) { return }
+    editor.picker.reach = match editor.picker.reach {
+        .Here => .Home
+        .Home => .Here
+    }
+    look_elsewhere(mut editor)
+}
+
+/// `Ctrl-E`: also what is hidden or ignored, or not.
+priv fn change_everything(mut editor: Editor) {
+    if !looks_at_files(editor.picker.source) { return }
+    editor.picker.has_everything = !editor.picker.has_everything
+    look_elsewhere(mut editor)
+}
+
+priv fn look_elsewhere(mut editor: Editor) {
+    editor.picker.selected = 0
+    editor.picker.place = .None
+    find_results(mut editor)
+}
+
+/// What to ask the workers for.
+priv struct WhereToSearch { place: SearchPlace, query: str }
+
+/// `folder` is the one of the picker, for example from `:pick files docs`.
+priv fn where_to_search(editor: Editor, folder: str) -> WhereToSearch {
+    let has_everything = editor.picker.has_everything
+    let query = editor.picker.query.clone()
+    if editor.picker.source is .Files { .. } {
+        query = file_and_line(query).file
+        if typed_folder(editor, query) is .Some(shown_start) {
+            let start = normal_path(editor.full_path(shown_start))
+            query = query[shown_start.len()..query.len()].clone()
+            return WhereToSearch { place: SearchPlace { start, shown_start, has_everything, has_folders: true }, query }
+        }
+    }
+    let place = match editor.picker.reach {
+        .Here => SearchPlace { start: editor.folder.clone(), folder: folder.clone(), has_everything }
+        .Home => SearchPlace { start: editor.home.clone(), shown_start: "~/", has_everything }
+    }
+    WhereToSearch { place, query }
+}
+
+/// The folder at the start of a query that is a path: `/etc/` of `/etc/hosts`.
+priv fn typed_folder(editor: Editor, query: str) -> Option<str> {
+    let is_path = is_whole_path(query) || (!editor.home.is_empty() && query.starts_with("~/"))
+    if !is_path { return .None }
+    let name = query.rsplit_once("/") catch { NotFound { .. } => return .None }
+    .Some("${name.before}/")
+}
+
+/// Says above the list where the picker looks, and below it how to look elsewhere.
+priv fn describe_reach(mut editor: Editor) {
+    let hints = hints_for(editor)
+    editor.picker.shown_title = title_for(editor)
+    editor.picker.hints = move hints
+}
+
+priv fn title_for(editor: Editor) -> str {
+    let picker = editor.picker
+    let (what, typed) = match picker.source {
+        .Files { .. } => ("Files", typed_folder(editor, picker.query))
+        .Text { .. } => ("Text", Option<str>.None)
+        .List { .. } | .Help { .. } | .Projects | .Recent | .Brought { .. } | .Searched { .. } => return picker.title.clone()
+    }
+    let title = if typed is .Some(folder) { "$what in $folder" } else {
+        match picker.reach {
+            .Here => picker.title.clone()
+            .Home => "$what everywhere in ~"
+        }
+    }
+    if picker.has_everything { "$title, also hidden and ignored" } else { title }
+}
+
+priv fn hints_for(editor: Editor) -> Vec<PickerHint> {
+    let picker = editor.picker
+    if !looks_at_files(picker.source) { return [] }
+    let has_paths = picker.source is .Files { .. }
+    let is_path = has_paths && typed_folder(editor, picker.query) is .Some(_)
+    let hints: Vec<PickerHint> = []
+    if !is_path && has_two_reaches(editor, picker.source) {
+        hints.push(PickerHint { keys: "Ctrl-G", description: if picker.reach == .Home { "only here" } else { "everywhere" } })
+    }
+    hints.push(PickerHint { keys: "Ctrl-E", description: if picker.has_everything { "without hidden" } else { "also hidden" } })
+    if is_path {
+        hints.push(PickerHint { keys: "Tab", description: "goes into a folder" })
+    } else if has_paths {
+        hints.push(PickerHint { keys: "~/ or /", description: "a path" })
+    }
+    hints
+}

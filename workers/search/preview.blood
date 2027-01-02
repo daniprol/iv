@@ -3,6 +3,7 @@ namespace workers
 
 priv fn read_preview(wanted: WantedPreview) -> iv.Reply needs { std.sys.Fs } {
     let WantedPreview { path, line } = wanted
+    if is_folder(path) { return preview_of_folder(path) }
     try {
         let bytes = std.sys.Fs.read_regular_bounded(path, MAX_PREVIEWED)?
         if is_binary(bytes) { return no_preview(wanted, "This file isn't text.") }
@@ -13,6 +14,20 @@ priv fn read_preview(wanted: WantedPreview) -> iv.Reply needs { std.sys.Fs } {
         std.sys.IoError { kind, .. } => no_preview(wanted, "Can't read this file: ${reason(kind)}.")
     }
 }
+
+/// The names in a folder, folders first and with a `/` at the end.
+priv fn preview_of_folder(path: str) -> iv.Reply needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(path) catch { std.sys.IoError { kind, .. } => return no_preview(WantedPreview { path: path.clone(), line: .None }, "Can't read this folder: ${reason(kind)}.") }
+    let folders = folders_right_in(path)
+    let files = entries.filter({ entry => !folders.contains(entry.name) }).map { entry => entry.name.clone() }
+    files.sort()
+    let lines = folders.map { name => "$name/" }
+    lines.append_move(files)
+    lines.truncate(MOST_NAMES)
+    .PreviewRead { path: path.clone(), line: .None, lines, first_line: 0 }
+}
+
+priv const MOST_NAMES: u64 = 500
 
 /// The part of a text around a line.
 pub fn preview_of(path: str, line: Option<u64>, source: str) -> iv.Reply {

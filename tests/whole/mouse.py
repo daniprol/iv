@@ -99,7 +99,7 @@ def test_two_clicks_open_a_file_in_the_picker(iv, folder):
     session.wait_for("NORMAL")
     session.type("\x10.txt")
     session.wait_for("this is a.txt")
-    row, line = next((row, line) for row, line in enumerate(session.screen.lines(), 1) if "│ a.txt" in line)
+    row, line = next((row, line) for row, line in enumerate(session.screen.lines(), 1) if "│ ~/a.txt" in line)
     session.type(mouse(line.find("a.txt") + 1, row, WHEEL_DOWN))
     session.wait_for("this is b.txt")
     session.type(mouse(line.find("a.txt") + 1, row + 2) * 2)

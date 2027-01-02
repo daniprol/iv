@@ -1,4 +1,4 @@
-<!-- search: send to quickfix, ctrl-q, pick, picker, fuzzy, find file, open file, telescope, fzf, grep, live grep, ripgrep, search in files, project search, regex, regular expression, glob, include, exclude, file type, resume, buffers, ls, command palette, ctrl-p, gitignore, everywhere -->
+<!-- search: send to quickfix, ctrl-q, pick, picker, fuzzy, find file, open file, telescope, fzf, grep, live grep, ripgrep, search in files, project search, regex, regular expression, glob, include, exclude, file type, resume, buffers, ls, command palette, ctrl-p, ctrl-g, ctrl-e, gitignore, hidden files, ignored, node_modules, everywhere, whole computer, home folder, any file, absolute path -->
 # Finding files and text
 
 Type a few letters of a file, a text or a command, and choose from what iv finds.
@@ -18,6 +18,20 @@ Press `Ctrl-P`, type some letters of the file, and press `Enter`.
 Files that you had open lately come first, also those from last week. So `Ctrl-P` and then `Enter` goes back to the file before this one.
 
 `:pick files docs` and `:pick text docs` look only in the folder `docs`.
+
+## Any file of your computer
+
+The list starts with the folder that iv works in. While it is open, you can look further:
+
+| Keys | Do |
+|:--|:--|
+| `Ctrl-G` | Looks everywhere in your home folder. Again: only in this folder |
+| `Ctrl-E` | Also finds what is hidden and what Git ignores. Again: without those |
+| `~/` or `/`, and more of a path | Goes on from there: `~/code/` or `/etc/hosts`. `Tab` or `Enter` goes into a folder |
+
+What you have typed stays, so you can type a name first, and press `Ctrl-G` when the file isn't here. `Ctrl-G` and `Ctrl-E` are for `:pick text` too.
+
+If iv works in your home folder itself, as it does when you start it from the Dock, the list starts with everywhere.
 
 To have a key for each of them, put this in your `init.lua`:
 
@@ -87,7 +101,9 @@ The patterns are regular expressions as in most languages and in ripgrep, and no
 
 ## What isn't in the list
 
-- Files that Git ignores, unless you had them open, and the folder `.git`. Hidden files such as `.bashrc` are there.
+- In a project with Git: what Git ignores, unless you had it open. Hidden files such as `.github/ci.yml` are there.
+- Elsewhere, and everywhere in your home folder: hidden folders, `node_modules`, `target`, `venv` and `__pycache__`. Hidden files such as `.zshrc` are there, and so is `~/.config`, without what browsers keep in it. On a Mac, `Library`, `Applications`, `Pictures`, `Music` and `Movies` in your home folder stay out too.
+- `Ctrl-E` brings all of these, except the folder `.git`.
 - For text: files that aren't text, and files over 50 MB. What you have typed but not saved is there, if the text has a name.
 - iv shows the 500 best files, and stops after 500 lines of text. Type another word to see fewer, or press `Ctrl-Q` to get all.
 - The preview has no colours for files over 1 MB.
