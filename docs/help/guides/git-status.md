@@ -34,10 +34,13 @@ The line at the bottom has the most important keys, and you can click them. `?` 
 | `u` | Takes it out of the next commit again |
 | `x` | Throws its changes away. `U` brings them back |
 | `Tab` | Shows what has changed in the file |
-| `Enter` | Opens the file, or shows the commit |
+| `Enter` | Opens the file, or shows [the commit](history.md) as one text |
 | `c` | Opens a menu for [committing](commit.md): `c c` commits what is staged |
 | `]c` and `[c` | To the next file or change, and back |
 | `d` | [Reviews](review.md) all changes as one text |
+| `D` | [Compares](history.md) your files with a branch or a commit |
+| `l` | Lists the commits that have changed this file. On any other line, all commits |
+| `N` and `a` | Lists your [notes for a coding agent](notes.md), and sends them |
 | `e` | Shows the same page beside your code |
 | `q` | Closes the page |
 
@@ -70,7 +73,13 @@ To take back changes in a text, `u` is enough, as always. To undo a commit, ther
 
 ## In the middle of a merge or a rebase
 
-Files with conflicts are at the top, and `Enter` opens one. `A`, or `:gitabort`, stops the merge or the rebase, and everything is as it was before it.
+The first line says what is under way, and how much is left:
+
+```text
+ Rebase of feat/refunds onto main   2 files with conflicts left
+```
+
+`Enter` on it goes to the next [conflict](conflicts.md). When all of them are solved, `C` goes on with the merge or the rebase. `A` stops it, and everything is as it was before it. If that was a mistake, `U` brings you back to where you were.
 
 ## Commands
 
@@ -80,6 +89,7 @@ Files with conflicts are at the top, and `Enter` opens one. `A`, or `:gitabort`,
 | `:gitstatus side` | Shows it beside your code |
 | `:gitmenu commit` | Opens the menu for committing |
 | `:gitundo` | Undoes the last step |
-| `:gitabort` | Stops a merge, a rebase, a cherry-pick or a revert |
+| `:gitcontinue` | Goes on with a merge, a rebase, a cherry-pick or a revert |
+| `:gitabort` | Stops it |
 
 See also: [Git signs](git.md), [Committing](commit.md), [Reviewing changes before a commit](review.md), [Building your own page](own-page.md)
