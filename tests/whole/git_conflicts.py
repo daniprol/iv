@@ -81,7 +81,7 @@ def test_a_rebase_with_five_conflicts(iv, folder):
     assert git(folder, "show", "HEAD:a.txt") == numbered({3: "token 3", 20: "other 20"})
     assert git(folder, "show", "HEAD:b.txt") == numbered({5: "other 5\ntoken 5"})
     assert git(folder, "show", "HEAD:c.txt") == numbered({1: "check 1", 29: "check 29"})
-    assert git(folder, "status", "--porcelain") == ""
+    assert (left := git(folder, "status", "--porcelain")) == "", left
     quit_without_saving(session)
 
 
