@@ -1,0 +1,177 @@
+/// `iv --headless`: iv without a screen. It does the steps of its arguments with each file, for scripts and for tests.
+///
+/// Each step waits until the one before it has ended, with all files and programs that it has used. The first one that fails ends
+/// the work on a file, so `-c w` never saves something half done. Each file gets an editor of its own.
+namespace app
+
+/// A larger text from the standard input is refused, like a larger file.
+priv const MOST_INPUT: u64 = 1_000_000_000
+
+/// The steps, with the source of each script.
+priv enum ReadyStep { Command { line: str }, Keys { written: str }, Script { name: str, source: str } }
+
+/// Answers the exit code: 1 if something has failed, and 2 for wrong arguments.
+priv fn run_headless(arguments: [str]) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Poll, std.os.Libc, parser.TreeSitter, pty.PtySys, iv.Plugins
+} {
+    let work = read_headless_arguments(arguments) catch {
+        WrongArguments { problem } => return explain("$problem `iv --help` says what it knows.")
+    }
+    // Before any file changes, so that a wrong name does no harm.
+    let steps: Vec<ReadyStep> = []
+    for step in work.steps {
+        match step {
+            .Command { line } => steps.push(.Command { line: line.clone() })
+            .Keys { written } => steps.push(.Keys { written: written.clone() })
+            .Script { path } => {
+                let source = read_script(path) catch { Unreadable { problem } => return tell_failure(problem) }
+                steps.push(.Script { name: if path == "-" { "standard input" } else { path.clone() }, source })
+            }
+        }
+    }
+    if work.files.is_empty() { return if work_on(.None, steps, work.has_settings) { 0 } else { 1 } }
+    let all_worked = true
+    for file in work.files { if !work_on(.Some(file.clone()), steps, work.has_settings) { all_worked = false } }
+    if all_worked { 0 } else { 1 }
+}
+
+/// `problem` is for the user.
+@derive(Show)
+priv struct Unreadable { problem: str }
+
+priv fn read_script(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { Unreadable } {
+    try {
+        if path == "-" { std.sys.Stdio.read_all_bytes(MOST_INPUT)?.to_str()? } else { std.sys.Fs.read_text(path)? }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Unreadable { problem: "Can't read the script $path: ${kind.message()}." }
+        std.Malformed { .. } => fail Unreadable { problem: "Can't read the script $path: it isn't UTF-8 text." }
+    }
+}
+
+/// Does all steps with one file, or with an empty text. Answers whether that worked.
+priv fn work_on(file: Option<str>, steps: Vec<ReadyStep>, has_settings: bool) -> bool needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, std.sys.Poll, std.os.Libc, parser.TreeSitter, pty.PtySys, iv.Plugins
+} {
+    let to_workers = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(to_workers)
+    let from_workers = std.sync.Channel.unbounded<iv.Reply>()
+    defer std.sync.Channel.release(from_workers)
+    let folders = workers.folders()
+    // What a script has not saved is no loss for anybody, and what it opens is not what somebody works on.
+    folders.recovery = .None
+    folders.recent = .None
+    let has_worked = false
+    // The scope ends when the workers have done everything.
+    scope {
+        // We wait for the replies themselves, so nobody has to wake us.
+        let working = fork { workers.work(to_workers, from_workers, folders, { => }) }
+        has_worked = edit_without_screen(file, steps, has_settings, to_workers, from_workers)
+        std.sync.Channel.close(to_workers)
+        std.tasks.Task.join_ok(move working)
+    }
+    has_worked
+}
+
+priv fn edit_without_screen(
+    file: Option<str>, steps: Vec<ReadyStep>, has_settings: bool,
+    to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, iv.Plugins } {
+    let is_filter = file == .Some("-")
+    let input = if is_filter { read_input() ?? { return false } } else { workers.Content { text: "" } }
+    let editor = iv.Editor.new(input.text)
+    editor.is_headless = true
+    // Otherwise the first key could be one for the start screen.
+    editor.is_untouched = false
+    editor.buffers[0].format = input.format
+    let session = main_loop.start(move editor, if is_filter { .None } else { file }, to_workers, from_workers, has_settings)
+    defer session.end(to_workers)
+    if !finish_work(mut session, "", to_workers, from_workers) { return false }
+    for step in steps {
+        start_step(mut session, step)
+        if !finish_work(mut session, place_of(file, step), to_workers, from_workers) { return false }
+        if session.is_over() { break }
+    }
+    if session.waits_for_somebody() { return tell_failure("A script still waits for a key or a choice, and nobody is there.") == 0 }
+    if is_filter { return write_output(session.editor) }
+    if session.is_over() { return true }
+    // As if somebody typed it, so iv says if something isn't saved.
+    session.handle([.Run { line: "quitall" }])
+    finish_work(mut session, "", to_workers, from_workers)
+}
+
+priv fn start_step(mut session: main_loop.Session, step: ReadyStep) needs { iv.Plugins } {
+    match step {
+        .Command { line } => session.handle([.Run { line: line.clone() }])
+        // Escape ends what isn't complete, so that each step begins in Normal mode.
+        .Keys { written } => session.editor.vim.play("$written<Esc>")
+        .Script { name, source } => session.editor.script_calls.push(.Run { source: source.clone(), name: name.clone() })
+    }
+}
+
+/// Goes on until nothing is left to do for a step, and passes on what scripts print and what iv says. Answers whether it worked.
+/// `place` says in a message where something went wrong.
+priv fn finish_work(
+    mut session: main_loop.Session, place: str, to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+) -> bool needs { std.sys.Clock, std.sys.Stdio, iv.Plugins } {
+    loop {
+        session.catch_up(to_workers, from_workers)
+        let printed = std.mem.take(mut session.editor.printed)
+        if !printed.is_empty() && print(printed) != 0 { return false }
+        if session.is_over() || !session.is_working() { break }
+        session.wait_for_workers(from_workers)
+    }
+    let problem = session.editor.take_problem()
+    for message in session.editor.take_messages() { if problem != .Some(message.clone()) { std.sys.Stdio.eprintln(message) } }
+    if problem is .Some(text) { return tell_failure("$place$text") == 0 }
+    if session.editor.vim.failed_key.take() is .Some(key) {
+        return tell_failure("${place}The key ${key.written()} can't do anything there, so iv has stopped.") == 0
+    }
+    true
+}
+
+/// `a.txt: s/old/new/: `, to stand before a problem. Scripts say themselves in which line it was.
+priv fn place_of(file: Option<str>, step: ReadyStep) -> str {
+    let name = if file is .Some(path) && path != "-" { "$path: " } else { "" }
+    match step {
+        .Command { line } => "$name$line: "
+        .Keys { written } => "$name$written: "
+        .Script { .. } => name
+    }
+}
+
+/// Answers the exit code, like `explain`. That one is for wrong arguments.
+priv fn tell_failure(problem: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(problem)
+    1
+}
+
+/// The text from the standard input, or nothing if that has failed.
+priv fn read_input() -> Option<workers.Content> needs { std.sys.Stdio } {
+    let bytes = std.sys.Stdio.read_all_bytes(MOST_INPUT) catch {
+        std.sys.IoError { kind, .. } => {
+            tell_failure("Can't read the standard input: ${kind.message()}.")
+            return .None
+        }
+    }
+    let content = workers.decode(move bytes)
+    if content.damaged {
+        tell_failure("The standard input has bytes that are no characters.")
+        return .None
+    }
+    .Some(content)
+}
+
+/// Writes the text in the encoding and with the line ends that it came with. Answers whether that worked.
+priv fn write_output(editor: iv.Editor) -> bool needs { std.sys.Stdio } {
+    // The first buffer has the number 1. Only a step that opens something else can close it.
+    let index = editor.index_of(1) ?? {
+        tell_failure("The text from the standard input isn't open any more.")
+        return false
+    }
+    let buffer = editor.buffers[index]
+    let bytes = workers.encode(buffer.text.to_str(), buffer.format) ?? {
+        tell_failure("The standard input was in Latin-1, which doesn't have all characters of this text.")
+        return false
+    }
+    try { std.sys.Stdio.write_out(bytes)?; true } catch { std.sys.IoError { .. } => false }
+}

@@ -1,0 +1,54 @@
+/// Whether anything is still going on. With a screen, nobody has to know: iv draws what is there, and the rest comes later. Without
+/// one, `iv --headless` has to wait until a file is loaded or saved before it goes on.
+namespace main_loop
+
+/// Counts the requests that change what comes next, such as a file to load, and their answers. Colours and problems of language
+/// servers don't count: nobody waits for those.
+@derive(Copy)
+priv struct OpenWork { requests: u64 = 0 }
+
+/// Passes on what the editor asks for.
+priv fn submit(mut work: OpenWork, mut editor: iv.Editor, to_workers: std.sync.Channel<iv.Request>) {
+    for request in editor.requests { if has_to_end(request) { work.requests += 1 } }
+    workers.submit(mut editor.requests, to_workers)
+}
+
+priv fn receive(mut work: OpenWork, mut editor: iv.Editor, move reply: iv.Reply) needs { iv.Plugins } {
+    if ends_request(reply) { work.requests = std.u64.saturating_sub(work.requests, 1) }
+    editor.receive(move reply)
+}
+
+/// Each of these gets exactly one reply for which `ends_request` is true. A new one needs a line in both.
+priv fn has_to_end(request: iv.Request) -> bool {
+    request is .ReadFile { .. } | .WriteFile { .. } | .StartJob { .. } | .FindFile { .. } | .FindPaths { .. } | .FindObjects { .. }
+        | .FindFolds { .. } | .FindIndents { .. } | .CheckSteps { .. } | .DoSteps { .. } | .ReadFolder { .. }
+        | .CheckPlugins { .. } | .FindPluginUpdates { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. } | .ReadClipboard { .. }
+}
+
+priv fn ends_request(reply: iv.Reply) -> bool {
+    // `ImageFailed` with a version is about drawing an image, and not about opening its file.
+    reply is .FileRead { .. } | .FileMissing { .. } | .ReadFailed { .. } | .ImageFound { .. } | .ImageFailed { version: .None, .. }
+        | .FileWritten { .. } | .WriteFailed { .. } | .JobEnded { .. } | .FileFound { .. } | .PathsFound { .. } | .ObjectsFound { .. }
+        | .FoldsFound { .. } | .IndentsFound { .. } | .StepsChecked { .. } | .StepsDone { .. } | .FolderRead { .. } | .PluginsChecked { .. } | .PluginUpdatesFound { .. }
+        | .UnusedPluginsFound { .. } | .PluginsDeleted { .. } | .ClipboardRead { .. }
+}
+
+/// Whether something is still going on that could change a text or a file, or that could fail. Call it after `catch_up`.
+pub fn Session.is_working(session: Session) -> bool {
+    // `:wq` ends iv as soon as the file is saved, or stays if that fails.
+    session.open_work.requests > 0 || session.editor.quitting == .WhenSaved || session.editor.has_saves() || has_more_to_do(session)
+}
+
+/// Waits for an answer of the workers, unless there is something to do without one. Then call `catch_up` again.
+pub fn Session.wait_for_workers(mut session: Session, from_workers: std.sync.Channel<iv.Reply>) needs { iv.Plugins } {
+    if has_more_to_do(session) { return }
+    if workers.next_reply_within(from_workers, 100) is .Some(reply) { receive(mut session.open_work, mut session.editor, reply) }
+}
+
+/// Keys of a macro, or what scripts haven't heard of yet.
+priv fn has_more_to_do(session: Session) -> bool {
+    session.is_busy() || !session.editor.requests.is_empty() || !session.editor.script_calls.is_empty() || !session.editor.script_events.is_empty()
+}
+
+/// Whether a script waits for a key or a choice, which only comes if somebody is there.
+pub fn Session.waits_for_somebody(session: Session) -> bool { session.engine.waits_for_somebody() }

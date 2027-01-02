@@ -29,6 +29,7 @@
 - [Copying and pasting](guides/clipboard.md)
 - [Mouse and the shell](guides/mouse.md)
 - [Programs in a window](guides/terminal.md)
+- [Editing files from a script](guides/headless.md)
 
 ## Code
 

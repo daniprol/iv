@@ -1,0 +1,165 @@
+/// A picture as pieces of text with colours. The JavaScript of the page can paint those without knowing anything about iv.
+///
+/// All numbers are in cells, and colours are 0xRRGGBB. What comes later in a list lies on top.
+namespace web
+
+@derive(std.Json)
+pub struct Drawing {
+    /// Behind everything.
+    pub background: u32
+    pub pieces: Vec<Piece> = []
+    pub cursors: Vec<DrawnCursor> = []
+    pub cursor_colour: u32
+    /// `block`, `line` or `underline`. This is for the main cursor. The others are always blocks.
+    pub cursor_shape: str
+    /// What somebody has just copied, for the clipboard of the system.
+    pub copied: Option<str>
+}
+
+@derive(std.Json)
+pub struct Piece {
+    pub x: u64
+    pub y: u64
+    pub width: u64
+    pub text: str
+    pub colour: u32
+    pub behind: u32
+    pub is_bold: bool
+    pub is_italic: bool
+}
+
+@derive(std.Json, Copy)
+pub struct DrawnCursor { pub x: u64, pub y: u64, pub width: u64, pub is_main: bool }
+
+/// How a piece of text looks.
+@derive(Copy)
+priv struct Style { colour: u32, behind: u32, is_bold: bool = false, is_italic: bool = false }
+
+priv fn drawing_of(picture: view.Picture, editor: iv.Editor, move copied: Option<str>) -> Drawing {
+    let theme = editor.theme() ?? iv.default_theme()
+    let drawing = Drawing { background: theme.background, cursor_colour: theme.cursor, cursor_shape: cursor_shape(editor), copied }
+    for window in picture.windows { draw_window(mut drawing, window, editor.columns, theme) }
+    draw_last_line(mut drawing, picture.last_line, std.u64.saturating_sub(editor.rows, 1), theme)
+    for box in picture.boxes { draw_box(mut drawing, box, theme) }
+    drawing
+}
+
+priv fn cursor_shape(editor: iv.Editor) -> str {
+    if editor.picker.is_open { return "line" }
+    match editor.vim.mode {
+        .Insert | .CommandLine => "line"
+        .Replace | .OperatorPending => "underline"
+        .Normal | .Visual | .VisualLine | .VisualBlock | .Terminal => "block"
+    }
+}
+
+priv fn put(mut drawing: Drawing, x: u64, y: u64, text: str, style: Style) {
+    if text.is_empty() { return }
+    let Style { colour, behind, is_bold, is_italic } = style
+    drawing.pieces.push(Piece { x, y, width: cells(text).to_u64(), text: text.clone(), colour, behind, is_bold, is_italic })
+}
+
+/// Only one cursor is the main one. Where somebody types a command or a search, that is the one there.
+priv fn put_main_cursor(mut drawing: Drawing, x: u64, y: u64, width: u64) {
+    drawing.cursors.retain { cursor => !cursor.is_main }
+    drawing.cursors.push(DrawnCursor { x, y, width, is_main: true })
+}
+
+priv fn draw_window(mut drawing: Drawing, window: view.WindowPicture, all_columns: u64, theme: iv.Theme) {
+    let iv.Place { column, row, columns, rows, .. } = window.place
+    if columns == 0 || rows == 0 { return }
+    let status_row = row + rows - 1
+    for i in 0..std.num.min(window.rows.len(), rows - 1) { draw_row(mut drawing, window.rows[i], column, row + i, columns, theme, theme.background) }
+    if window.has_tildes {
+        for y in row + window.rows.len()..status_row { put(mut drawing, column, y, "~", Style { colour: theme.line_number, behind: theme.background }) }
+    }
+    let frame = Style { colour: theme.frame, behind: theme.background }
+    if !window.contents.is_empty() {
+        for i in 0..window.contents.len() {
+            draw_row(mut drawing, window.contents[i].row, column, row + i, view.CONTENTS_LINE, theme, theme.background)
+        }
+        for y in row..status_row { put(mut drawing, column + view.CONTENTS_LINE, y, "│", frame) }
+    }
+    draw_status(mut drawing, window, status_row, theme)
+    if column + columns < all_columns { for y in row..status_row { put(mut drawing, column + columns, y, "│", frame) } }
+}
+
+priv fn draw_status(mut drawing: Drawing, window: view.WindowPicture, y: u64, theme: iv.Theme) {
+    let iv.Place { column, columns, .. } = window.place
+    let bar = if window.is_active {
+        Style { colour: theme.active_bar_text, behind: theme.active_bar }
+    } else {
+        Style { colour: theme.bar_text, behind: theme.bar }
+    }
+    put(mut drawing, column, y, " ".repeat(columns), bar)
+    put(mut drawing, column, y, window.status.mode, Style { colour: theme.mode_text, behind: theme.mode, is_bold: true })
+    for part in window.status.parts { put(mut drawing, column + part.x.to_u64(), y, part.text, Style { is_bold: part.is_strong, ..bar }) }
+}
+
+priv fn draw_last_line(mut drawing: Drawing, line: view.LastLine, y: u64, theme: iv.Theme) {
+    put(mut drawing, 0, y, line.text, Style { colour: theme.colour_of(line.tone), behind: theme.background })
+    if line.aside is .Some(aside) { put(mut drawing, aside.x.to_u64(), y, aside.text, Style { colour: theme.comment, behind: theme.background }) }
+    if line.cursor_x is .Some(x) { put_main_cursor(mut drawing, x.to_u64(), y, 1) }
+}
+
+priv fn draw_row(mut drawing: Drawing, row: view.Row, column: u64, y: u64, columns: u64, theme: iv.Theme, behind: u32) {
+    let plain = Style { colour: theme.foreground, behind: if row.is_cursor_line { theme.cursor_line } else { behind } }
+    if row.is_cursor_line { put(mut drawing, column, y, " ".repeat(columns), plain) }
+    if row.shade is .Some(shade) {
+        plain = Style { colour: theme.foreground, behind: theme.box_background() }
+        put(mut drawing, column + shade.x.to_u64(), y, " ".repeat(shade.width.to_u64()), plain)
+    }
+    for span in row.spans {
+        // Only language servers find problems in a text, and there are none here. So we don't draw `span.underline`.
+        let style = Style {
+            colour: theme.colour_of(span.tone), is_bold: span.tone is .Matched | .Heading | .Bold, is_italic: span.tone is .Italic | .Quote
+            ..plain
+        }
+        if span.is_selected {
+            style.behind = theme.selection
+        } else if span.found != .No {
+            let (letters, colour) = theme.match_colours(span.found == .Current)
+            style.colour = letters
+            style.behind = colour
+        }
+        put(mut drawing, column + span.x.to_u64(), y, span.text, style)
+    }
+    for cursor in row.cursors {
+        let x = column + std.num.min(cursor.x.to_u64(), std.u64.saturating_sub(columns, 1))
+        let width = std.num.max(cursor.width.to_u64(), 1)
+        if cursor.is_main { put_main_cursor(mut drawing, x, y, width) } else { drawing.cursors.push(DrawnCursor { x, y, width, is_main: false }) }
+    }
+}
+
+priv fn draw_box(mut drawing: Drawing, box: view.BoxPicture, theme: iv.Theme) {
+    let view.BoxPlace { column, row, columns, rows } = box.place
+    // Smaller ones have no room between their edges.
+    if columns < 4 || rows < 2 { return }
+    let behind = theme.box_background()
+    let frame = Style { colour: theme.frame, behind }
+    let line = "─".repeat(columns - 2)
+    // Where the frame goes on from the box before, lines meet.
+    let (top_left, top_right, bottom_left) = match box.shares {
+        .Nothing => ("╭", "╮", "╰")
+        .Left => ("┬", "╮", "┴")
+        .Top => ("├", "┤", "╰")
+    }
+    put(mut drawing, column, row, "$top_left$line$top_right", frame)
+    if !box.title.is_empty() { put(mut drawing, column + 1, row, " ${box.title} ", Style { colour: theme.foreground, behind, is_bold: true }) }
+    for i in 0..rows - 2 {
+        let y = row + 1 + i
+        if box.line_at == .Some(i) {
+            put(mut drawing, column, y, "├$line┤", frame)
+            continue
+        }
+        // The line of a shared edge is there already, and maybe another one ends at it.
+        let start: u64 = if box.shares == .Left { 1 } else { 0 }
+        put(mut drawing, column + start, y, "${if start == 0 { "│" } else { "" }}${" ".repeat(columns - 2)}│", frame)
+        if i >= box.rows.len() { continue }
+        let is_selected = box.selected_row == .Some(i)
+        if is_selected { put(mut drawing, column + 1, y, " ".repeat(columns - 2), Style { colour: theme.foreground, behind: theme.selection }) }
+        draw_row(mut drawing, box.rows[i], column + 2, y, columns - 4, theme, if is_selected { theme.selection } else { behind })
+    }
+    if box.mark is .Some(mark) { for y in mark.row..mark.row + mark.rows { put(mut drawing, column + columns - 1, row + 1 + y, "▐", frame) } }
+    put(mut drawing, column, row + rows - 1, "$bottom_left$line╯", frame)
+}
