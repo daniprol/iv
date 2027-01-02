@@ -140,13 +140,13 @@ pub fn work(
         std.sync.Channel.close(for_code)
         std.sync.Channel.close(for_images)
         std.tasks.Task.join_ok(move images)
-        std.sync.Channel.close(for_servers)
-        std.tasks.Task.join_ok(move serving)
         std.tasks.Task.join_ok(move code)
         std.tasks.Task.join_ok(move comparing)
         std.tasks.Task.join_ok(move files)
         std.tasks.Task.join_ok(move searching)
         stopped.with { mut stopped => stopped.everything = true }
+        std.sync.Channel.close(for_servers)
+        std.tasks.Task.join_ok(move serving)
         jobs.drain_with { move job => std.tasks.Task.join_ok(move job) }
     }
 }
@@ -154,7 +154,7 @@ pub fn work(
 priv fn do_waiting_job(
     waiting: std.sync.Channel<iv.Request>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
     programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     if request is .StartJob { job, work } {
@@ -163,10 +163,10 @@ priv fn do_waiting_job(
     } else if request is .EndPause { pause } {
         reply(.PauseEnded { pause }, from_workers, wake)
     } else if request is .CheckSteps { question, steps, to_trash } {
-        reply(check_steps(question, steps, if to_trash { folders.trash } else { .None }), from_workers, wake)
+        reply(check_steps(question, steps, if to_trash { trash_for(steps, folders) } else { .None }), from_workers, wake)
     } else if request is .DoSteps { question, steps, to_trash } {
         // A large copy takes a while, and here nobody has to wait for it.
-        reply(do_steps(question, steps, if to_trash { folders.trash } else { .None }), from_workers, wake)
+        reply(do_steps(question, steps, if to_trash { trash_for(steps, folders) } else { .None }), from_workers, wake)
     } else if request is .OpenDesktop { folder, path } && open_desktop(folder, path) is .Some(problem) {
         reply(.DesktopFailed { problem }, from_workers, wake)
     } else if request is .ShowNotification { notification } && show_notification(notification, stopped) {
@@ -179,6 +179,10 @@ priv fn do_waiting_job(
     } else if request is .FindFile { paths } {
         reply(.FileFound { path: paths.find { path => is_file(path) } }, from_workers, wake)
     }
+}
+
+priv fn trash_for(steps: [iv.FileStep], folders: Folders) -> Option<Trash> needs { std.sys.Fs, std.sys.Process } {
+    if std.os.windows() { recycle_bin(steps) } else { folders.trash.clone() }
 }
 
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {

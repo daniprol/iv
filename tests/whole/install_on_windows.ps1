@@ -30,8 +30,9 @@ try {
     $output = Install
     $output
     Assert ($output -match "is installed\.") "it installs iv"
-    $logo = [IO.File]::ReadAllLines("$project\art\logo.txt")
-    Assert (!($logo | Where-Object { !$output.Contains($_) })) "it shows the logo"
+    # Colours cut its lines into pieces.
+    $logo = [IO.File]::ReadAllText("$project\art\logo.txt") -replace "\s"
+    Assert (($output -replace "\s").Contains($logo)) "it shows the logo"
     $version = & "$folder\iv.exe" --version
     Assert ((& "$folder\iv-window.exe" --version | Out-String).Trim() -eq $version) "both programs start"
     Assert ((Get-UserPath) -eq "%USERPROFILE%\mine;C:\other;$folder") "iv is in the PATH, and the rest of it is the same"

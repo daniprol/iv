@@ -1,11 +1,15 @@
 /// The trash of the system, where people find deleted files again.
 ///
 /// A Mac has the folder `~/.Trash`. Desktops on Linux have agreed on `~/.local/share/Trash`: the files are in `files`, and for
-/// each there is a note in `info` which says where it was, so that the file manager can put it back.
+/// each there is a note in `info` which says where it was, so that the file manager can put it back. Windows has a Recycle Bin on
+/// each disk, where the files have other names, and the notes are next to them. `recycle_bin.blood` knows it.
 namespace workers
 
 /// Whole paths. Without `info`, nobody wants a note.
-priv struct Trash { files: str, info: Option<str> = .None }
+priv struct Trash { files: str, info: Option<str> = .None, is_recycle_bin: bool = false }
+
+/// Where something goes in the trash.
+priv struct TrashPlace { file: str, note: Option<str> }
 
 /// `data` is what the variable `XDG_DATA_HOME` says, or "".
 priv fn find_trash(home: str, data: str, is_mac: bool) -> Option<Trash> {
@@ -38,33 +42,41 @@ priv fn move_to_trash(mut done: Vec<Done>, path: str, trash: Trash) -> str
     needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     make_private_folder(trash.files)?
     if trash.info is .Some(info) { make_private_folder(info)? }
-    let name = iv.short_name(path)
+    let stat = std.sys.Fs.lstat(path)?
+    let time = std.sys.Clock.wall()
     let number: u64 = 1
     loop {
-        let free = "$name${if number == 1 { "" } else { " $number" }}"
+        let TrashPlace { file, note } = trash.place_for(iv.short_name(path), number, time)
         number += 1
-        let place = "${trash.files}/$free"
         let things_before = done.len()
         try {
             // The note comes first: a file without one doesn't show up in the trash of a desktop.
-            if trash.info is .Some(info) {
-                write_note("$info/$free.trashinfo", path)?
-                done.push(.MadeFile { path: "$info/$free.trashinfo" })
+            if note is .Some(note_path) {
+                let note_text = if trash.is_recycle_bin { recycle_note(path, stat.len, time) } else { trash_note(path, time)? }
+                make_file(note_path, note_text.view_of())?
+                done.push(.MadeFile { path: note_path.clone() })
             }
-            move_to_free_place(path, place)?
-            done.push(.Moved { from: path.clone(), to: place.clone() })
-            return place
+            move_to_free_place(path, file)?
+            done.push(.Moved { from: path.clone(), to: file.clone() })
+            return file
         } catch {
             std.sys.IoError { kind: .Exists, .. } => {
                 // Something with the same name is there already, so we take the next number, and the note goes away.
                 if done.len() > things_before {
                     done.truncate(things_before)
-                    std.sys.Fs.remove("${trash.info ?? ""}/$free.trashinfo") ?? ()
+                    std.sys.Fs.remove(note ?? "") ?? ()
                 }
             }
             other => fail other
         }
     }
+}
+
+/// `number` is another one for each try.
+priv fn Trash.place_for(trash: Trash, name: str, number: u64, time: std.time.Timestamp) -> TrashPlace {
+    if trash.is_recycle_bin { return place_in_bin(trash.files, name, time.ns.to_u64() + number) }
+    let free = if number == 1 { name.clone() } else { "$name $number" }
+    TrashPlace { file: "${trash.files}/$free", note: if trash.info is .Some(info) { .Some("$info/$free.trashinfo") } else { .None } }
 }
 
 priv fn make_private_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -73,16 +85,20 @@ priv fn make_private_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoEr
     std.sys.Fs.create_dir_mode(path, 0o700)?
 }
 
-priv fn write_note(note: str, path: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    let time = std.time.local(std.sys.Clock.wall())?
+/// What a desktop on Linux wants to know about a file in the trash.
+priv fn trash_note(path: str, time: std.time.Timestamp) -> std.bytes.Bytes needs { std.sys.Clock } fails { std.sys.IoError } {
     let parts = path.split("/").map { part => std.enc.percent_encode(std.bytes.of_str(part), .Component) }
-    let text = "[Trash Info]\nPath=${std.text.join(parts, "/")}\nDeletionDate=${std.time.format_civil(time, "%Y-%m-%dT%H:%M:%S")}\n"
-    make_file(note, text)?
+    let when = std.time.format_civil(std.time.local(time)?, "%Y-%m-%dT%H:%M:%S")
+    let note = std.bytes.Bytes.new()
+    note.push_str("[Trash Info]\nPath=${std.text.join(parts, "/")}\nDeletionDate=$when\n")
+    note
 }
 
 /// Somebody has taken this out of the trash again.
 priv fn forget_note(trash: Option<Trash>, path: str) needs { std.sys.Fs } {
-    let .Some(Trash { files, info: .Some(info) }) = trash else { return }
+    let .Some(Trash { files, info: .Some(info), is_recycle_bin }) = trash else { return }
+    if !is_inside(path, files) { return }
+    let note = if is_recycle_bin { note_in_bin(path) } else { "$info/${iv.short_name(path)}.trashinfo" }
     // If the note stays, the file manager ignores it.
-    if is_inside(path, files) { std.sys.Fs.remove("$info/${iv.short_name(path)}.trashinfo") ?? () }
+    std.sys.Fs.remove(note) ?? ()
 }

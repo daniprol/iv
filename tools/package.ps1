@@ -8,11 +8,12 @@ if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
 [void](New-Item -ItemType Directory "$folder\iv\licences")
 # Otherwise, it would need a processor from about 2013 or later.
 $env:BLOOD_CPU = "generic"
-# A new Windows doesn't have VCRUNTIME140.dll, so its few functions become a part of iv. The linker reads this variable.
-$env:LINK = "/NODEFAULTLIB:msvcrt /NODEFAULTLIB:vcruntime /NODEFAULTLIB:libucrt /DEFAULTLIB:libcmt /DEFAULTLIB:libvcruntime /DEFAULTLIB:ucrt"
 Invoke-Checked blood build app.main --release -o "$folder\iv\iv.exe"
 Invoke-Checked blood build app_window.main --release -o "$folder\iv\iv-window.exe"
 Copy-Item app\uninstall.ps1 "$folder\iv"
+# Blood's programs need it, and a new Windows doesn't have it. Microsoft allows programs to bring it along.
+$studio = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+Copy-Item (Resolve-Path "$studio\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\vcruntime140.dll" | Select-Object -Last 1) "$folder\iv"
 
 # The licences of iv, and of what is inside the program.
 Copy-Item LICENSE "$folder\iv\licences\iv.txt"

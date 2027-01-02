@@ -12,7 +12,7 @@ priv struct Stopped { jobs: Set<u64> = Set.new(), everything: bool = false }
 /// Calls `tell` with the lines of a program that wants to tell them while it runs.
 priv fn do_job(
     job: u64, work: iv.Job, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>, tell: Vec<str> -> (),
-) -> iv.JobResult needs { std.sys.Fs, std.sys.Process } {
+) -> iv.JobResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     match work {
         .Run { program } => run_program(job, program, stopped, folders_of_programs(job, stopped, programs), tell)
         .ReadText { path } => read_text(path)
@@ -44,7 +44,7 @@ priv fn write_text(path: str, text: str) -> iv.JobResult needs { std.sys.Fs } {
 
 /// Where programs are. The first one to ask waits for the shell, and the others wait for the first one.
 priv fn folders_of_programs(job: u64, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>) -> ProgramFolders
-    needs { std.sys.Fs, std.sys.Process } {
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     programs.with { mut programs =>
         if programs.shell is .Some(shell) {
             let answer = run_program(job, question(shell), stopped, ProgramFolders { variables: programs.variables.clone() }, { _ => })
@@ -56,7 +56,7 @@ priv fn folders_of_programs(job: u64, stopped: std.sync.Mutex<Stopped>, programs
 
 priv fn run_program(
     job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>, folders: ProgramFolders, tell: Vec<str> -> (),
-) -> iv.JobResult needs { std.sys.Fs, std.sys.Process } {
+) -> iv.JobResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let options = std.sys.SpawnOptions.piped()
     // Programs that it starts end with it.
     options.own_group = true
@@ -108,7 +108,7 @@ priv fn desktop_program() -> str needs { std.sys.Process } {
 /// Gives the program its input and collects its output, until it ends or has to stop.
 priv fn talk(
     mut child: std.sys.IoChild, job: u64, program: iv.Program, stopped: std.sync.Mutex<Stopped>, tell: Vec<str> -> (),
-) -> iv.JobResult needs { std.sys.Process } {
+) -> iv.JobResult needs { std.sys.Process, std.tasks.Tasks } {
     let output = std.bytes.Bytes.new()
     let error_output = std.bytes.Bytes.new()
     // How many bytes the program has written that we have told already.
@@ -117,7 +117,7 @@ priv fn talk(
     let input = std.bytes.of_str(program.input)
     try {
         loop {
-            given = give_input(mut child, input, given)?
+            given = give_input(mut child, input, given, job, stopped, program.time_limit_ms)?
             // While there is more input, we come back soon: the program may have room for it again.
             let pause = if given < input.len() { LOOK_EVERY / 20 } else { LOOK_EVERY }
             let exit = child.wait_within(pause)?
@@ -150,11 +150,12 @@ priv fn talk(
 }
 
 /// Writes as much of the input as the program takes right now. Answers how much it has by now.
-priv fn give_input(mut child: std.sys.IoChild, input: [u8], given: u64) -> u64
-    needs { std.sys.Process } fails { std.sys.IoError } {
+priv fn give_input(
+    mut child: std.sys.IoChild, input: [u8], given: u64, job: u64, stopped: std.sync.Mutex<Stopped>, patience_ms: u64,
+) -> u64 needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     let position = given
     while position < input.len() {
-        position += child.write_some(input[position..input.len()]) catch {
+        position += write_some(mut child, input[position..input.len()], job, stopped, patience_ms) catch {
             std.sys.IoError { kind: .WouldBlock, .. } => return position
             // It doesn't want the rest, as `head` does. That's fine.
             std.sys.IoError { kind: .BrokenPipe, .. } => input.len() - position

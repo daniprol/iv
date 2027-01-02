@@ -9,7 +9,18 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Name Screen -Namespace Iv -MemberDefinition '
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
+    // What the Explorer sends when somebody drops a file at a place in the window: a place, and then the path.
+    public static void Drop(IntPtr window, string path, int x, int y) {
+        var bytes = new System.IO.MemoryStream();
+        var writer = new System.IO.BinaryWriter(bytes);
+        foreach (int number in new[] { 20, x, y, 0, 1 }) writer.Write(number);
+        writer.Write(System.Text.Encoding.Unicode.GetBytes(path + "\0\0"));
+        IntPtr memory = Marshal.AllocHGlobal((int)bytes.Length);
+        Marshal.Copy(bytes.ToArray(), 0, memory, (int)bytes.Length);
+        PostMessageW(window, 0x233, memory, IntPtr.Zero);
+    }'
 [void][Iv.Screen]::SetProcessDPIAware()
 
 $Program = (Resolve-Path $Program).Path
@@ -19,6 +30,14 @@ $env:XDG_CONFIG_HOME = "$folder\config"
 $env:LOCALAPPDATA = "$folder\state"
 $file = "$folder\notes.txt"
 [IO.File]::WriteAllText($file, "world`n")
+[IO.File]::WriteAllText("$folder\one file.txt", "one`n")
+[void](New-Item -ItemType Directory "$folder\config\iv")
+[IO.File]::WriteAllText("$folder\config\iv\init.lua", '
+iv.command("Later", function()
+  iv.run({ "ping", "-n", "3", "127.0.0.1" })
+  iv.notify("The build is done.", { title = "make", on_click = function() iv.cmd("write clicked.txt") end })
+end)
+')
 
 # Waits up to 20 seconds until the block answers true.
 function Wait-Until([string]$what, [scriptblock]$isTrue) {
@@ -57,8 +76,22 @@ try {
     Press "^+z"
     Press "^+s"
     Wait-Until "the paste is undone" { Has-Text "hello world`n" }
+    Press "{ESC}"
+
+    [Iv.Screen]::Drop($editor.MainWindowHandle, "$folder\one file.txt", 100, 100)
+    Wait-Until "a dropped file opens" { $editor.Refresh(); $editor.MainWindowTitle -match "one file.txt" }
+    # Somebody goes to another window, and comes back with a click on the notification. Nobody can click on it from here, so iv only gets
+    # the message that Windows sends then.
+    Press ":Later{ENTER}"
+    $other = Start-Process charmap -PassThru
+    Wait-Until "the other window is in front" { [Iv.Screen]::GetForegroundWindow() -ne $editor.MainWindowHandle }
+    Start-Sleep 5
     Save-Picture
-    Press "{ESC}:wq{ENTER}"
+    [void][Iv.Screen]::PostMessageW($editor.MainWindowHandle, 0x8064, [IntPtr]1, [IntPtr]0x405)
+    Wait-Until "a click on the notification does what belongs to it" { Test-Path "$folder\clicked.txt" }
+    $other.Kill()
+    [void][Iv.Screen]::SetForegroundWindow($editor.MainWindowHandle)
+    Press ":q{ENTER}"
     Wait-Until "the window closes" { $editor.HasExited }
     "iv in a window works here."
 } finally {

@@ -1,7 +1,7 @@
 namespace workers
 
 /// Does one job on this thread.
-priv fn result_of(work: iv.Job, folders: ProgramFolders = ProgramFolders {}) -> iv.JobResult needs { std.sys.Fs, std.sys.Process } {
+priv fn result_of(work: iv.Job, folders: ProgramFolders = ProgramFolders {}) -> iv.JobResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
     let programs = std.sync.Mutex.new(folders.clone())
@@ -15,14 +15,14 @@ priv fn shell(script: str, input: str = "", time_limit_ms: u64 = 10_000) -> iv.J
 }
 
 test "a program gets its input, and answers output, errors and exit code" {
-    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let result = result_of(shell("tr a-z A-Z; echo bad >&2; exit 3", "hello"))
         assert result == .Ran { exit_code: 3, output: "HELLO", error_output: "bad\n" }
     }
 }
 
 test "input and output may be larger than a pipe" {
-    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let input = "0123456789abcdé\n".repeat(100_000)
         let assert .Ran { output, .. } = result_of(shell("cat", input))
         assert output == input
@@ -32,7 +32,7 @@ test "input and output may be larger than a pipe" {
 }
 
 test "a program runs in the folder that we say" {
-    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let program = iv.Program { name: "pwd", folder: .Some("/") }
         // With Git for Windows, the root is the folder of Git's own programs.
         let expected = if std.os.windows() { "/c/Windows\n" } else { "/\n" }
@@ -42,34 +42,34 @@ test "a program runs in the folder that we say" {
 }
 
 test "a program that doesn't exist says so" {
-    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let assert .Failed { problem } = result_of(.Run { program: iv.Program { name: "no-such-program" } })
         assert problem.starts_with("Can't run no-such-program: ")
     }
 }
 
 test "a program that takes too long is stopped, with everything that it started" {
-    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let result = result_of(shell("sleep 1000 & sleep 1000", "", 50))
         assert result == .Failed { problem: "sh was stopped, because it took longer than 50 ms." }
     }
 }
 
 test "what a program leaves running doesn't hold up its result" {
-    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess, std.tasks.PoolTasks } {
         assert result_of(shell("sleep 1000 & echo hi")) == .Ran { exit_code: 0, output: "hi\n", error_output: "" }
     }
 }
 
 test "a program that never stops writing is stopped" {
-    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let assert .Failed { problem } = result_of(.Run { program: iv.Program { name: "yes" } })
         assert problem == "yes was stopped, because it wrote more than 100 MB."
     }
 }
 
 test "a text is written and read" {
-    provide { std.sys.MemFs, std.sys.SystemProcess } {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.tasks.PoolTasks } {
         assert result_of(.WriteText { path: "/a.txt", text: "é" }) == .Written
         assert result_of(.ReadText { path: "/a.txt" }) == .Text { text: "é" }
         assert result_of(.WriteText { path: "/new/folder/c.txt", text: "c" }) == .Written
@@ -80,7 +80,7 @@ test "a text is written and read" {
 }
 
 test "the lines of a program arrive while it runs, whole and in their order" {
-    provide { std.sys.Fs.Empty, std.sys.SystemProcess } {
+    provide { std.sys.Fs.Empty, std.sys.SystemProcess, std.tasks.PoolTasks } {
         let script = r"printf 'one\ntw'; sleep 0.1; printf 'o\nthr\303'; sleep 0.1; printf '\251e\n\nlast'"
         let program = iv.Program { name: "sh", arguments: ["-c", script], tells_lines: true }
         let stopped = std.sync.Mutex.new(Stopped {})

@@ -115,3 +115,37 @@ priv fn is_executable(file: str) -> bool needs { std.sys.Fs } {
         state.kind == .File && (std.os.windows() || state.mode & 0o111 != 0)
     } catch { std.sys.IoError { .. } => false }
 }
+
+/// Gives a program as many bytes as it takes now, and answers how many that are. Fails with `WouldBlock` if that is nothing.
+priv fn write_some(mut child: std.sys.IoChild, bytes: [u8], job: u64, stopped: std.sync.Mutex<Stopped>, patience_ms: u64) -> u64
+    needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    if !std.os.windows() { return child.write_some(bytes)? }
+    // There, Blood waits until the program takes it, and one that hangs never does. So meanwhile a task looks whether to go on, and
+    // cancels everything in this scope if not.
+    let is_late = std.sync.Atomic.new(false)
+    let count: u64 = 0
+    // What went wrong, if something did.
+    let problem: Option<std.sys.IoError> = .None
+    scope {
+        let this_scope = std.tasks.scope_token()
+        let watching = fork { cancel_when_stopped(job, stopped, patience_ms, is_late, this_scope) }
+        count = child.write_some(bytes) catch { failed => { problem = .Some(move failed); 0 } }
+        this_scope.cancel()
+        std.tasks.Task.join_ok(move watching)
+    }
+    let was_late = std.sync.Atomic.into_inner(move is_late)
+    let .Some(std.sys.IoError { kind, path }) = move problem else { return count }
+    fail std.sys.IoError { kind: if was_late { .TimedOut } else if kind == .BrokenPipe { .BrokenPipe } else { .WouldBlock }, path }
+}
+
+priv fn cancel_when_stopped(
+    job: u64, stopped: std.sync.Mutex<Stopped>, patience_ms: u64, is_late: std.sync.Atomic<bool>, scope_around: std.tasks.CancelToken,
+) needs { std.tasks.Tasks } {
+    for _ in 0..patience_ms / 20 {
+        // The program has taken everything, and nobody needs us any more.
+        std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled { .. } => return }
+        if stopped.with({ stopped => stopped.everything || stopped.jobs.contains(job) }) { return scope_around.cancel() }
+    }
+    is_late.store(true, .SeqCst)
+    scope_around.cancel()
+}

@@ -1,0 +1,38 @@
+namespace workers
+
+test "a file gets another name in the Recycle Bin, and a note with its old one" {
+    let time = std.time.Timestamp { ns: 1_000_000_000 }
+    let TrashPlace { file, note } = place_in_bin("C:/$$Recycle.Bin/S-1-5", "notes.old.txt", 36)
+    assert file == "C:/$$Recycle.Bin/S-1-5/$$RABAAAA.txt" && note == .Some("C:/$$Recycle.Bin/S-1-5/$$IABAAAA.txt")
+    // A dot at the start is no ending.
+    assert place_in_bin("C:", ".profile", 0).file == "C:/$$RAAAAAA"
+    let text = recycle_note("C:/é", 258, time)
+    let seconds_until_1970: u64 = 11_644_473_600
+    let expected = std.bytes.Bytes.new()
+    for number in [2u64, 258, (seconds_until_1970 + 1) * 10_000_000] { expected.push_u64_le(number) }
+    expected.push_u32_le(5)
+    let letters: Vec<u16> = ['C', ':', '\\', 0xE9, 0]
+    for letter in letters { expected.push_u16_le(letter) }
+    assert text.view_of() == expected.view_of()
+}
+
+test "on Windows, files go to the Recycle Bin and come back" {
+    if !std.os.windows() { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let temporary = std.r#test.TempDir.with_prefix("iv-bin")?
+        defer std.r#test.TempDir.close_quiet(move temporary)
+        let path = iv.with_slashes("${temporary.path()}/notes.txt")
+        std.sys.write_text(path, "hello")?
+        let steps: Vec<iv.FileStep> = [.Delete { path: path.clone() }]
+        let bin = recycle_bin(steps)
+        // Where nobody has ever deleted a file, such as on a new computer, there may be no bin yet.
+        if bin is .None { return }
+        let assert .StepsChecked { details, problem: .None, .. } = check_steps(1, steps, bin)
+        assert details == ["to the trash"]
+        let assert .StepsDone { trashed, problem: .None, .. } = do_steps(1, steps, bin)
+        assert !std.sys.Fs.exists(path)? && std.sys.Fs.read_text(trashed[0].to)? == "hello"
+        let back: Vec<iv.FileStep> = [.Move { from: trashed[0].to.clone(), to: path.clone() }]
+        let assert .StepsDone { problem: .None, .. } = do_steps(1, back, recycle_bin(back))
+        assert std.sys.Fs.read_text(path)? == "hello" && !std.sys.Fs.exists(note_in_bin(trashed[0].to))?
+    }
+}

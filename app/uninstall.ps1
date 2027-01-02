@@ -14,7 +14,7 @@ if (($path -split ";") -contains $folder) {
 $variables.Close()
 
 # Windows doesn't delete a program that runs, as iv does now. But it can move to the folder for temporary files.
-foreach ($program in Get-ChildItem $folder -File | Where-Object { $_.Extension -in ".exe", ".old" }) {
+foreach ($program in Get-ChildItem $folder -File | Where-Object { $_.Extension -in ".exe", ".dll", ".old" }) {
     Move-Item $program.FullName (Join-Path ([IO.Path]::GetTempPath()) "iv-deleted-$([Guid]::NewGuid().ToString('N'))")
 }
 Remove-Item -Recurse -Force $folder

@@ -1,0 +1,64 @@
+/// The Recycle Bin of Windows.
+///
+/// Each disk has one, with a folder for each user. A deleted file gets a name such as `$R4K2XQ9.txt` there, and its note is called
+/// `$I4K2XQ9.txt`. The Explorer shows what is in the notes, and can put the files back.
+namespace workers
+
+/// The bin for these steps. Nothing if the disk has none, such as one in the network, or if nobody has used it yet.
+priv fn recycle_bin(steps: [iv.FileStep]) -> Option<Trash> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(.Delete { path } | .Move { from: path, .. }) = steps.find({ step => step is .Delete { .. } | .Move { .. } }) else { return .None }
+    // A folder in the network has no disk.
+    if path.starts_with("/") { return .None }
+    let user = user_number() ?? return .None
+    let folder = "${path[0..2]}/$$Recycle.Bin/$user"
+    if !(std.sys.Fs.exists(folder) ?? false) { return .None }
+    .Some(Trash { files: folder.clone(), info: .Some(folder), is_recycle_bin: true })
+}
+
+/// What Windows calls the user inside, such as `S-1-5-21-1004336348-1177238915-682003330-1001`.
+priv fn user_number() -> Option<str> needs { std.sys.Process } {
+    let ask = std.sys.command("whoami")
+    for argument in ["/user", "/fo", "csv", "/nh"] { std.sys.arg(mut ask, argument) }
+    // "computer\\ada","S-1-5-21-..."
+    let answer = std.sys.Process.run(ask) catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } => return .None }
+    let parts = answer.stdout.trim().replace("\"", "").split(",")
+    let .Some(number) = parts.find({ part => part.starts_with("S-1-") }) else { return .None }
+    .Some(number.clone())
+}
+
+/// `seed` is another number for each file, and we make six letters of it.
+priv fn place_in_bin(folder: str, name: str, seed: u64) -> TrashPlace {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    let code = ""
+    let rest = seed
+    for _ in 0..6 {
+        let at = rest % 36
+        code.push(letters[at..at + 1])
+        rest = rest / 36
+    }
+    // The Explorer uses it to show the right icon.
+    let dot = name.rfind(".") ?? 0
+    let ending = if dot == 0 { "" } else { name[dot..name.len()].clone() }
+    let file = "$folder/$$R$code$ending"
+    TrashPlace { note: .Some(note_in_bin(file)), file }
+}
+
+/// The note of a file in the bin.
+priv fn note_in_bin(file: str) -> str {
+    let name = iv.short_name(file)
+    "${file[0..file.len() - name.len()]}$$I${name[2..name.len()]}"
+}
+
+/// Numbers and a text in the way Windows keeps them: the version of the format, the size, the time, and the path with its length.
+priv fn recycle_note(path: str, size: u64, time: std.time.Timestamp) -> std.bytes.Bytes {
+    let note = std.bytes.Bytes.new()
+    note.push_u64_le(2)
+    note.push_u64_le(size)
+    // Windows counts steps of 100 nanoseconds since 1601. We have nanoseconds since 1970.
+    note.push_u64_le(time.ns.to_u64() / 100 + 116_444_736_000_000_000)
+    let letters = std.utf16.utf8_to_utf16(path.replace("/", "\\"))
+    note.push_u32_le(letters.len().to_u32() + 1)
+    for letter in letters { note.push_u16_le(letter) }
+    note.push_u16_le(0)
+    note
+}
