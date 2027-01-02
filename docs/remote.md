@@ -58,7 +58,9 @@ One iv works on one computer. So nobody has to ask which of three computers `mak
 `Request` works over SSH as soon as it has a side. The price is that each version has to be put there once.
 
 `iv ctl`, for agents and scripts, is another protocol: JSON, for everybody, and stable. It goes to the editor, and this one goes to the
-workers, so neither needs the other.
+workers, so neither needs the other. Its socket is on this computer, and so are the files that a program here names: `iv ctl open notes.txt` opens
+`here:/home/ada/notes.txt`. In answers, files of the other computer have its name in front, `ssh://web/srv/app/main.py`. A program can't ask for those yet, and programs on the other
+computer can't reach this iv.
 
 ## Connecting
 
