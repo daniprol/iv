@@ -1,0 +1,241 @@
+/// `:diffsplit` and the other commands for windows with texts that are compared, and the keys `do` and `dp`.
+namespace iv
+
+priv fn difference_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "diffsplit", short: "diffs", completes: .Files, run: split_to_compare
+            description: "Opens a file left of this one and compares both: `:diffsplit old.txt`. Lines that belong together stay next to each other, whoever scrolls or types. `]c` and `[c` go to the next and the last difference. `do` gets the lines of the other window, and `dp` puts yours there. `:diffoff` ends it."
+        }
+        Command {
+            name: "diffthis", short: "difft", run: { mut editor, _ => add_to_compared(mut editor) }
+            description: "Compares this window with others: run it in each of them. `:windo diffthis` compares all windows."
+        }
+        Command {
+            name: "diffoff", short: "diffo", run: { mut editor, arguments => leave_compared(mut editor, arguments.force) }
+            description: "Ends the comparison of this window with the others. With `!`, of all windows."
+        }
+        Command {
+            name: "diffupdate", short: "dif", run: { mut editor, _ => fold_again(mut editor) }
+            description: "Folds again what is the same in all compared windows. iv compares by itself, so there is no other use for it."
+        }
+        Command {
+            name: "diffget", short: "diffg", takes_lines: true, run: { mut editor, arguments => get_lines(mut editor, arguments.lines) }
+            description: "Replaces the difference at the cursor with the lines of the other window. With selected lines, only those. In a text that shows changes, as after `:rename` or `:gitreview`, the old lines come back. `do` does the same."
+        }
+        Command {
+            name: "diffput", short: "diffpu", takes_lines: true, run: { mut editor, arguments => put_lines(mut editor, arguments.lines) }
+            description: "Replaces the difference at the cursor in the other window with the lines of this one. With selected lines, only those. `dp` does the same."
+        }
+    ]
+}
+
+priv fn split_to_compare(mut editor: Editor, arguments: Arguments) {
+    if arguments.text.is_empty() { return editor.show_problem("Say which file to compare this one with, such as :diffsplit old.txt") }
+    leave_help(mut editor)
+    let main = editor.windows[editor.active].id
+    let before = compared_by_vim(editor)
+    let w = editor.active
+    if editor.is_on_image() || editor.windows[w].is_terminal { return editor.show_problem("Only texts can be compared.") }
+    let side = editor.next_window
+    editor.next_window += 1
+    // `Editor.split` would put it where the options say, and the older text is always on the left here.
+    share_equally(mut editor, editor.layout.split(main, side, .Right, true))
+    editor.windows.push(Window { id: side, ..editor.windows[w].clone() })
+    arrange(mut editor)
+    editor.active = editor.window_index(side) ?? editor.active
+    editor.open(arguments.text)
+    // The cursor stays in the text where somebody was.
+    editor.active = w
+    before.push(main)
+    before.push(side)
+    compare_windows(mut editor, "", before, true)
+}
+
+/// The windows that `:diffsplit` and `:diffthis` compare.
+priv fn compared_by_vim(editor: Editor) -> Vec<u64> {
+    let compared = editor.compared.find({ compared => compared.feature.is_empty() }) ?? { return editor.marked_for_diff.clone() }
+    let all: Vec<u64> = compared.sides.map { side => side.place.window }
+    all.push(compared.main.window)
+    all
+}
+
+priv fn add_to_compared(mut editor: Editor) {
+    let active = editor.windows[editor.active].id
+    if editor.is_on_image() || editor.windows[editor.active].is_terminal { return editor.show_problem("Only texts can be compared.") }
+    let windows = compared_by_vim(editor)
+    if windows.contains(active) { return }
+    windows.push(active)
+    windows.retain { window => editor.window_index(window) is .Some(_) }
+    editor.marked_for_diff = windows.clone()
+    if windows.len() < 2 {
+        editor.message = "Run :diffthis in another window too, and iv compares both."
+        return
+    }
+    compare_windows(mut editor, "", windows, true)
+}
+
+priv fn leave_compared(mut editor: Editor, is_all: bool) {
+    let active = editor.windows[editor.active].id
+    let feature: str = if compared_with(editor, active) is .Some(c) { editor.compared[c].feature.clone() } else { "" }
+    if !feature.is_empty() { return editor.close_beside(feature) }
+    let windows = compared_by_vim(editor)
+    windows.retain { window => !is_all && window != active }
+    editor.marked_for_diff = windows.clone()
+    compare_windows(mut editor, "", windows, true)
+}
+
+priv fn fold_again(mut editor: Editor) {
+    let c = compared_with(editor, editor.windows[editor.active].id) ?? { return editor.show_problem(NOT_COMPARED) }
+    let sides: Vec<SideWindow> = []
+    for side in editor.compared[c].sides { if side.differences is .Some(differences) { sides.push(SideWindow { window: side.place.window, differences: differences.clone() }) } }
+    fold_same_lines(mut editor, editor.compared[c].main, sides)
+}
+
+priv const NOT_COMPARED: str = "This window isn't compared with another one. :diffsplit FILE does that."
+
+/// The comparison that a window is a part of: its place in `editor.compared`.
+priv fn compared_with(editor: Editor, window: u64) -> Option<u64> {
+    editor.compared.find_index { compared => compared.main.window == window || compared.sides.any({ side => side.place.window == window }) }
+}
+
+// ---- Differences at the cursor ----
+
+/// Where the differences in the active window start, if it stays in step with others. Where lines are missing, that is the line above.
+pub fn Editor.starts_of_differences(editor: Editor) -> Option<Vec<u64>> {
+    let window = editor.windows[editor.active].id
+    let group = editor.in_step[group_in_step(editor, window)?]
+    let text = editor.buffers[editor.current()].text
+    let lines: Vec<u64> = []
+    for side in group.sides {
+        if group.main.window != window && side.place.window != window { continue }
+        let differences = if side.place.window == window { seen_from_other_side(side.differences) } else { side.differences.clone() }
+        for difference in differences { lines.push(if difference.new_count == 0 { std.u64.saturating_sub(difference.new_line, 1) } else { difference.new_line }) }
+    }
+    lines.sort()
+    let all: Vec<u64> = []
+    for line in lines {
+        let start = text.line_start(std.num.min(line, vim.shown_lines(text) - 1))
+        if all.is_empty() || all[all.len() - 1] != start { all.push(start) }
+    }
+    .Some(all)
+}
+
+/// `do` and `dp`. Answers whether the key was for this.
+priv fn press_in_compared(mut editor: Editor, key: vim.Key) -> bool {
+    if editor.vim.pending != vim.keys("d") || group_in_step(editor, editor.windows[editor.active].id) is .None { return false }
+    match key.written() {
+        "o" => {
+            editor.vim.leave_mode()
+            get_lines(mut editor, .None)
+        }
+        "p" => {
+            editor.vim.leave_mode()
+            put_lines(mut editor, .None)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn get_lines(mut editor: Editor, lines: Option<vim.TypedLines>) {
+    if is_in_excerpts_window(editor) && editor.has_review() { return take_back_change(mut editor) }
+    let (here, other) = two_windows(mut editor) ?? { return }
+    replace_differences(mut editor, here, other, here, lines)
+}
+
+priv fn put_lines(mut editor: Editor, lines: Option<vim.TypedLines>) {
+    if is_in_excerpts_window(editor) && editor.has_review() { return editor.show_problem("The old lines can't be changed. do puts them back into the file.") }
+    let (here, other) = two_windows(mut editor) ?? { return }
+    replace_differences(mut editor, here, here, other, lines)
+}
+
+/// The active window, and the one that it is compared with.
+priv fn two_windows(mut editor: Editor) -> Option<(u64, u64)> {
+    let here = editor.windows[editor.active].id
+    let g = group_in_step(editor, here) ?? {
+        editor.show_problem(NOT_COMPARED)
+        return .None
+    }
+    let group = editor.in_step[g]
+    if group.main.window != here { return .Some((here, group.main.window)) }
+    if group.sides.len() == 1 { return .Some((here, group.sides[0].place.window)) }
+    editor.show_problem("There are two other texts. Go to the one that has the lines you want, and press dp there.")
+    .None
+}
+
+/// Copies lines from one window to another, for the differences at the cursor of window `here`, or in these lines.
+priv fn replace_differences(mut editor: Editor, here: u64, from: u64, to: u64, lines: Option<vim.TypedLines>) {
+    let (w, g) = (editor.window_index(here) ?? { return }, group_in_step(editor, here) ?? { return })
+    let (source, target) = (buffer_of_window(editor, from) ?? { return }, buffer_of_window(editor, to) ?? { return })
+    if editor.buffers[target].locked { return editor.show_problem("The other text is an older version, which can't be changed.") }
+    let text = editor.buffers[editor.index_of(editor.windows[w].buffer) ?? { return }].text
+    let selected = selected_lines(editor, w, text, lines)
+    // Seen from here: the lines of this window are the new ones.
+    let found: Vec<Difference> = []
+    for side in editor.in_step[g].sides {
+        let window = side.place.window
+        if window != from && window != to { continue }
+        let (whole, parts) = if window == here { (seen_from_other_side(side.differences), seen_from_other_side(side.shown)) } else { (side.differences.clone(), side.shown.clone()) }
+        found = if selected is .Some((first, end)) { part_of_differences(parts, first, end) } else { whole.filter { difference => is_difference_at(difference, text.line_at(editor.windows[w].selections.head())) } }
+    }
+    if found.is_empty() {
+        editor.message = "There is no difference in this line. ]c goes to the next one."
+        return
+    }
+    let changes: Vec<edit.Change> = []
+    for difference in found {
+        let taken = if from == here { seen_from_other_side([difference])[0] } else { difference }
+        changes.push(copied_lines(editor.buffers[source].text, editor.buffers[target].text, taken))
+    }
+    let count = changes.len()
+    if editor.vim.mode.is_visual() { editor.vim.leave_mode() }
+    if !editor.change(editor.buffers[target].id, edit.Edit { changes }) { return }
+    editor.message = if count == 1 { "Copied 1 difference. u takes that back${if to == here { "" } else { " in the other window" }}." } else { "Copied $count differences." }
+}
+
+priv fn buffer_of_window(editor: Editor, window: u64) -> Option<u64> { editor.index_of(editor.windows[editor.window_index(window)?].buffer) }
+
+/// The lines that somebody has typed or selected: the first one and the one after the last. Nothing if it is only the cursor.
+priv fn selected_lines(editor: Editor, w: u64, text: edit.Text, lines: Option<vim.TypedLines>) -> Option<(u64, u64)> {
+    if lines is .Some(typed) { return .Some((std.u64.saturating_sub(typed.first, 1), typed.last)) }
+    if !editor.vim.mode.is_visual() { return .None }
+    let edit.Selection { anchor, head } = editor.windows[w].selections.all[editor.windows[w].selections.main]
+    .Some((text.line_at(std.num.min(anchor, head)), text.line_at(std.num.max(anchor, head)) + 1))
+}
+
+/// Where lines are missing, both lines around them count.
+priv fn is_difference_at(difference: Difference, line: u64) -> bool {
+    let Difference { new_line, new_count, .. } = difference
+    if new_count == 0 { line == new_line || line + 1 == new_line } else { new_line <= line && line < new_line + new_count }
+}
+
+/// What these lines have of each difference. Lines of the other text belong to the one at their height, and what is left of them to the last line.
+priv fn part_of_differences(differences: Vec<Difference>, first: u64, end: u64) -> Vec<Difference> {
+    let all: Vec<Difference> = []
+    for difference in differences {
+        let Difference { old_line, old_count, new_line, new_count } = difference
+        if new_count == 0 {
+            if first <= new_line && new_line < end || first < new_line && new_line <= end { all.push(difference) }
+            continue
+        }
+        let (from, to) = (std.num.max(new_line, first), std.num.min(new_line + new_count, end))
+        if from >= to { continue }
+        let old_from = std.num.min(from - new_line, old_count)
+        let old_to = if to == new_line + new_count { old_count } else { std.num.min(to - new_line, old_count) }
+        all.push(Difference { old_line: old_line + old_from, old_count: old_to - old_from, new_line: from, new_count: to - from })
+    }
+    all
+}
+
+/// The change that puts the old lines of a difference in the place of the new ones.
+priv fn copied_lines(old: edit.Text, new: edit.Text, lines: Difference) -> edit.Change {
+    let (start, end) = (start_or_end(new, lines.new_line), start_or_end(new, lines.new_line + lines.new_count))
+    let added = old.slice(start_or_end(old, lines.old_line), start_or_end(old, lines.old_line + lines.old_count))
+    // One of the texts may not end with a newline.
+    if !added.is_empty() && !added.ends_with("\n") && end < new.len() { added.push("\n") }
+    if !added.is_empty() && start == new.len() && new.len() > 0 && !new.ends_with_newline() { added = "\n$added" }
+    edit.Change { start, end, added }
+}
+
+priv fn start_or_end(text: edit.Text, line: u64) -> u64 { if line >= text.line_count() { text.len() } else { text.line_start(line) } }

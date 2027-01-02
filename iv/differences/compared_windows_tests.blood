@@ -1,0 +1,164 @@
+namespace iv
+
+/// Answers as the worker would, which compares after each edit.
+priv fn answer_windows(mut editor: Editor) needs { Plugins } {
+    for compared in editor.compared.clone() {
+        for side in compared.sides {
+            let revision = side.sent ?? { continue }
+            let (old, new) = (buffer_of_window(editor, side.place.window) ?? { continue }, buffer_of_window(editor, compared.main.window) ?? { continue })
+            let differences = differences_between(editor.buffers[old].text.to_str(), editor.buffers[new].text.to_str())
+            editor.receive(.Compared { buffer: compared.main.buffer, name: comparison_name(side.place, revision), revision: editor.buffers[new].revision, differences })
+        }
+    }
+}
+
+priv fn press_in_compared_windows(mut editor: Editor, mut disk: Map<str, str>, keys: str) needs { Plugins } {
+    for key in move vim.keys(keys) {
+        editor.handle(.Key { key })
+        work_on(mut editor, mut disk)
+        answer_windows(mut editor)
+        prepare(mut editor)
+    }
+}
+
+/// An editor with the file `new.txt`, which is compared with `old.txt`.
+priv fn editor_with_diffsplit(mut disk: Map<str, str>, old: str, new: str) -> Editor needs { Plugins } {
+    disk.insert("/p/old.txt", old.clone())
+    disk.insert("/p/new.txt", new.clone())
+    let editor = Editor.new("")
+    editor.folder = "/p"
+    editor.resize(100, 30)
+    editor.open("new.txt")
+    work_on(mut editor, mut disk)
+    press_in_compared_windows(mut editor, mut disk, ":diffsplit old.txt<CR>")
+    editor
+}
+
+/// `a b|a c` is two windows, each with its words.
+priv fn texts_side_by_side(editor: Editor) -> str {
+    std.text.join(editor.layout.windows().map { window => text_of_window(editor, window).trim_end().replace("\n", " ") }, "|")
+}
+
+priv fn numbered(count: u64) -> str {
+    let all: str = ""
+    for i in 1..=count { all.push("line $i\n") }
+    all
+}
+
+test "diffsplit shows the other file on the left, and folds what is the same" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        let old = numbered(60)
+        let editor = editor_with_diffsplit(mut disk, old, old.replace("line 30\n", "line thirty\nline more\n"))
+        assert editor.message == "1 difference. ]c goes there, zR opens all folds."
+        assert editor.buffers[editor.current()].path == .Some("/p/new.txt")
+        let ids = editor.layout.windows()
+        assert editor.windows[editor.active].id == ids[1]
+        assert fault_in_step(editor) == ""
+        // The cursor is in the first line, so some lines stay there too.
+        let folds: Vec<vim.Hidden> = [vim.Hidden { first: 8, last: 22 }, vim.Hidden { first: 38, last: 60 }]
+        assert editor.windows[editor.window_index(ids[1]) ?? 0].folds.hidden.all == folds
+        press_in_compared_windows(mut editor, mut disk, ":diffoff<CR>")
+        assert !editor.is_in_step(ids[1]) && editor.windows[editor.active].folds.hidden.all.is_empty()
+    }
+}
+
+test "do and dp copy lines between the windows, and undo takes that back" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        let editor = editor_with_diffsplit(mut disk, "a\nb\ngone\nc\n", "a\nB\nc\nd\n")
+        press_in_compared_windows(mut editor, mut disk, "jdo")
+        assert texts_side_by_side(editor) == "a b gone c|a b gone c d"
+        press_in_compared_windows(mut editor, mut disk, "u")
+        assert texts_side_by_side(editor) == "a b gone c|a B c d"
+        press_in_compared_windows(mut editor, mut disk, "dp")
+        assert texts_side_by_side(editor) == "a B c|a B c d"
+        press_in_compared_windows(mut editor, mut disk, "G<C-w>hdo")
+        assert texts_side_by_side(editor) == "a B c d|a B c d"
+        press_in_compared_windows(mut editor, mut disk, "do")
+        assert editor.message == "There is no difference in this line. ]c goes to the next one."
+    }
+}
+
+test "do and dp take only the selected lines" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        let editor = editor_with_diffsplit(mut disk, "a\n1\n2\n3\nz\n", "a\n4\n5\n6\nz\n")
+        press_in_compared_windows(mut editor, mut disk, "jjV:diffget<CR>")
+        assert texts_side_by_side(editor) == "a 1 2 3 z|a 4 2 6 z"
+        press_in_compared_windows(mut editor, mut disk, ":4diffput<CR>")
+        assert texts_side_by_side(editor) == "a 1 2 6 z|a 4 2 6 z"
+    }
+}
+
+test "a text without a newline at its end can be copied too" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        let editor = editor_with_diffsplit(mut disk, "a\nb", "a\n")
+        press_in_compared_windows(mut editor, mut disk, "do")
+        assert text_of_window(editor, editor.layout.windows()[1]).trim_end() == "a\nb"
+        editor = editor_with_diffsplit(mut disk, "a\nb\n", "a")
+        press_in_compared_windows(mut editor, mut disk, "do")
+        assert text_of_window(editor, editor.layout.windows()[1]).trim_end() == "a\nb"
+    }
+}
+
+test "diffthis compares windows that are open, also three" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.txt", "a\nb\n")
+        disk.insert("/p/b.txt", "a\nB\n")
+        disk.insert("/p/c.txt", "a\nb\nc\n")
+        let editor = Editor.new("")
+        editor.folder = "/p"
+        editor.options.splitright = true
+        editor.open("a.txt")
+        work_on(mut editor, mut disk)
+        press_in_compared_windows(mut editor, mut disk, ":diffthis<CR>")
+        assert editor.message == "Run :diffthis in another window too, and iv compares both."
+        press_in_compared_windows(mut editor, mut disk, ":vsplit b.txt<CR>:diffthis<CR>")
+        assert editor.in_step.len() == 1 && editor.in_step[0].sides.len() == 1
+        press_in_compared_windows(mut editor, mut disk, ":vsplit c.txt<CR>:diffthis<CR>")
+        assert editor.in_step.len() == 1 && editor.in_step[0].sides.len() == 2
+        assert fault_in_step(editor) == ""
+        press_in_compared_windows(mut editor, mut disk, "do")
+        assert editor.message.starts_with("There are two other texts.")
+        // Closing a window ends its part only.
+        press_in_compared_windows(mut editor, mut disk, "<C-w>h:q<CR>")
+        assert editor.in_step.len() == 1 && editor.in_step[0].sides.len() == 1
+        press_in_compared_windows(mut editor, mut disk, ":diffoff!<CR>")
+        assert editor.in_step.is_empty() && editor.compared.is_empty()
+    }
+}
+
+test "a feature can show an older text beside a file" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.txt", "a\nb\n")
+        let editor = Editor.new("")
+        editor.folder = "/p"
+        editor.open("a.txt")
+        work_on(mut editor, mut disk)
+        editor.show_beside("test", "a.txt (staged)", "a\n")
+        press_in_compared_windows(mut editor, mut disk, "j")
+        assert texts_side_by_side(editor) == "a|a b"
+        assert editor.buffer_with_beside("test") == .Some(editor.windows[editor.active].buffer)
+        press_in_compared_windows(mut editor, mut disk, "dp")
+        assert editor.message == "The other text is an older version, which can't be changed."
+        editor.update_beside("test", "a\nb\nc\n")
+        press_in_compared_windows(mut editor, mut disk, "k")
+        assert texts_side_by_side(editor) == "a b c|a b"
+        assert fault_in_step(editor) == ""
+        // A file that is opened on the left comes on the right, and then nothing is compared any more.
+        press_in_compared_windows(mut editor, mut disk, "<C-w>h")
+        assert editor.page_name(editor.windows[editor.active].buffer) == .Some("a.txt (staged)")
+        press_in_compared_windows(mut editor, mut disk, ":e b.txt<CR>")
+        assert editor.buffer_with_beside("test") is .None && editor.windows.len() == 1
+        editor.open("a.txt")
+        work_on(mut editor, mut disk)
+        editor.show_beside("test", "a.txt (staged)", "a\n")
+        // Closing the file closes both.
+        press_in_compared_windows(mut editor, mut disk, ":q<CR>")
+        assert editor.quitting == .Now
+    }
+}
