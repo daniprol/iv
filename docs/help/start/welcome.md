@@ -3,7 +3,7 @@
 
 <img src="../../../art/logo.svg" width="240" alt="iv">
 
-iv is an editor with the keys of Vim. It starts at once, and you set it up in Lua.
+iv is an editor with the keys of Vim. Completion, search, Git and a terminal are already inside, so you can start with your work.
 
 ## The first minute
 
@@ -25,4 +25,5 @@ The left end of the line at the bottom says what keys do now: `NORMAL`, or `INSE
 - You want another look: type `:theme`, or read [Themes](../guides/themes.md).
 - You want your own keys and options: read [Your settings](../guides/settings.md).
 - You want to find a file: press `Ctrl-P`, or read [Finding files and text](../guides/picker.md).
+- You want to see what you have changed, and commit it: press `Space g g`, or read [The status of Git](../guides/git-status.md).
 - You want to know how this help works: read [Using this help](help.md).
