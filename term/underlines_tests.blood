@@ -9,13 +9,17 @@ priv fn coloured(output: str, styles: Styles) -> str { std.text.from_utf8_lossy(
 test "marks become colours, and everything else stays as it is" {
     let cases = [
         ("no codes at all", "no codes at all")
-        ("\u{1b}[5;4:3mx\u{1b}[25;24my", "\u{1b}[58:5:1;4:3mx\u{1b}[59;24my")
+        ("\u{1b}[5;4:3mx\u{1b}[25;24my", "\u{1b}[4:3;58:5:1mx\u{1b}[59;24my")
         // A warning right after an error.
-        ("\u{1b}[25;8mx", "\u{1b}[59;58:5:3mx")
-        ("\u{1b}[0;53;4:3mx", "\u{1b}[0;58:5:8;4:3mx")
+        ("\u{1b}[25;8mx", "\u{1b}[59;4:3;58:5:3mx")
+        // Advice after a warning: the line goes on, and has another shape.
+        ("\u{1b}[28;53mx", "\u{1b}[59;4:4;58:5:8mx")
+        ("\u{1b}[0;53;4:3mx", "\u{1b}[0;4:4;58:5:8mx")
+        // A wave without a mark.
+        ("\u{1b}[4:3mx", "\u{1b}[4:3mx")
         // These numbers are parts of colours.
         ("\u{1b}[38;5;5;48;2;5;8;53;1mx", "\u{1b}[38;5;5;48;2;5;8;53;1mx")
-        ("\u{1b}[38;5;8;5mx", "\u{1b}[38;5;8;58:5:1mx")
+        ("\u{1b}[38;5;8;5mx", "\u{1b}[38;5;8;4:3;58:5:1mx")
         // Other codes, and one that isn't finished.
         ("\u{1b}[5;8H\u{1b}[5Xé\u{1b}[", "\u{1b}[5;8H\u{1b}[5Xé\u{1b}[")
         ("\u{1b}[mx\u{1b}[5", "\u{1b}[mx\u{1b}[5")
@@ -25,12 +29,26 @@ test "marks become colours, and everything else stays as it is" {
 
 test "lines have the colours of the theme" {
     let styles = Styles { theme: .Some(iv.default_theme()), ..wavy_styles() }
-    assert coloured("\u{1b}[5m", styles) == "\u{1b}[58:2::255:176:160m"
+    assert coloured("\u{1b}[5m", styles) == "\u{1b}[4:3;58:2::255:176:160m"
 }
 
-test "a terminal that may not know wavy lines gets straight ones without any mark" {
+test "without wavy lines, a straight one and its letters have the colour of the problem" {
     let straight = Styles { has_wavy_lines: false, ..wavy_styles() }
-    assert straight.underlined(straight.of(.Plain), .Problem).attr == terminal.ATTR_UNDERLINE
+    let style = straight.underlined(straight.of(.Keyword), .Problem)
+    assert style.attr == terminal.ATTR_UNDERLINE && style.fg == straight.of(.Problem).fg
+    let wavy = wavy_styles().underlined(wavy_styles().of(.Link), .Problem)
+    assert wavy.fg == wavy_styles().of(.Link).fg && !terminal.attr_has(wavy.attr, terminal.ATTR_UNDERLINE)
+}
+
+test "who answers with a wavy line has one" {
+    let cases = [
+        ("\u{1b}P1$$r0;4:3m\u{1b}\\", true), ("\u{1b}P1$$r4:3m\u{1b}\\", true), ("\u{1b}P1$$r0;4m\u{1b}\\", false)
+        ("\u{1b}P0$$r\u{1b}\\", false), ("\u{1b}[24:3u", false), ("", false)
+    ]
+    for (answer, has_waves) in cases { assert (answer.clone(), has_answered_wavy(answer)) == (answer.clone(), has_waves) }
+}
+
+test "iv knows some terminals with wavy lines by their name" {
     let terminals = [("xterm", false), ("xterm-256color", false), ("linux", false), ("screen", false), ("xterm-kitty", true), ("alacritty", true), ("foot", true)]
     for (name, is_wavy) in terminals {
         assert (name.clone(), has_wavy_lines(terminal.caps_for(name, "", .None, .None), name)) == (name.clone(), is_wavy)

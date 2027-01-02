@@ -78,7 +78,7 @@ class Session:
             if time.perf_counter() > end:
                 self._terminal.kill()
                 raise AssertionError(f"The program did not quit. The screen:\n{self.picture()}")
-            time.sleep(0.001)
+            self._terminal.rest()
         self._terminal.close()
         return self._terminal.exit_code()
 
@@ -96,7 +96,7 @@ class Session:
 
     def _wait_for_end(self):
         while not self._terminal.has_ended():
-            time.sleep(0.001)
+            self._terminal.rest()
 
     def _read(self, seconds):
         """Waits for output and puts it on the screen. Answers False if none came, or if the program is gone."""

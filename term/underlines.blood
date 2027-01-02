@@ -1,26 +1,38 @@
-/// The lines under what is wrong in the text: wavy and in a colour of their own, or straight where a terminal can't do that.
+/// The lines under what is wrong in the text: a wave for errors and warnings, and dots for advice, each in a colour of its own.
 ///
-/// `tui` can draw wavy lines, but not give them a colour: then they have that of the letter. So we mark letters with looks that iv
-/// never uses, such as blinking, and put the colour in place of the mark before the terminal gets to see it. It does see
-/// "from here on, blinking" and "no longer blinking" exactly where the colour has to start and to end.
+/// `tui` can draw wavy lines, but not give them a colour, and it has no dots. So we mark letters with looks that iv never uses, such as
+/// blinking, and put the line in place of the mark before the terminal gets to see it. It does see "from here on, blinking" and
+/// "no longer blinking" exactly where the line has to start and to end.
 namespace term
 
-/// The code that switches one of these looks on, the one that switches it off, and the tone that it stands for.
-priv struct UnderlineMark { attr: terminal.Attr, on: str, off: str, tone: iv.Tone }
+/// The code that switches one of these looks on, the one that switches it off, and the line that it stands for: its tone and its shape.
+priv struct UnderlineMark { attr: terminal.Attr, on: str, off: str, tone: iv.Tone, shape: str }
+
+/// What terminals call a wavy line and a dotted one.
+priv const WAVY: str = "4:3"
+priv const DOTTED: str = "4:4"
 
 priv fn underline_marks() -> Vec<UnderlineMark> {
     [
-        UnderlineMark { attr: terminal.ATTR_BLINK, on: "5", off: "25", tone: .Problem }
-        UnderlineMark { attr: terminal.ATTR_HIDDEN, on: "8", off: "28", tone: .Warning }
-        UnderlineMark { attr: terminal.ATTR_OVERLINE, on: "53", off: "55", tone: .Hint }
+        UnderlineMark { attr: terminal.ATTR_BLINK, on: "5", off: "25", tone: .Problem, shape: WAVY }
+        UnderlineMark { attr: terminal.ATTR_HIDDEN, on: "8", off: "28", tone: .Warning, shape: WAVY }
+        UnderlineMark { attr: terminal.ATTR_OVERLINE, on: "53", off: "55", tone: .Hint, shape: DOTTED }
     ]
 }
 
-/// Whether the terminal knows wavy lines. Nobody can ask it, and some show rubbish when they get a code that they don't know. So
-/// this is a list of those that do. The others get a straight line, which even the oldest can draw.
+/// Asks the terminal whether it has wavy lines: it should use one, say what it uses now, and stop that again. Neovim asks in the same way.
+/// Who doesn't understand the question doesn't answer.
+priv const ASK_FOR_WAVY_LINES: [u8] = b"\x1b[4:3m\x1bP$qm\x1b\\\x1b[m"
+
+/// Whether this is the answer of a terminal that has them, such as `\x1bP1$r0;4:3m\x1b\\`.
+priv fn has_answered_wavy(answer: [u8]) -> bool {
+    std.bytes.find(answer, 0, answer.len(), b"$r") < answer.len() && std.bytes.find(answer, 0, answer.len(), b"4:3") < answer.len()
+}
+
+/// Whether we know that the terminal has wavy lines, without its answer. Some that have them don't know the question, and the answer of
+/// others comes after the first picture.
 ///
-/// Some say who they are in the variable TERM, which is `terminal_name`. Others tell it a moment after the start, so the first
-/// pictures can have straight lines.
+/// Some say who they are in the variable TERM, which is `terminal_name`. Others tell it a moment after the start.
 priv fn has_wavy_lines(caps: terminal.Caps, terminal_name: str) -> bool {
     if caps.mux is .None {
         for name in ["alacritty", "foot", "wezterm", "xterm-ghostty", "xterm-kitty"] {
@@ -30,20 +42,24 @@ priv fn has_wavy_lines(caps: terminal.Caps, terminal_name: str) -> bool {
     match caps.kind {
         // `tmux` makes a straight line of it if the terminal around it has no wavy ones.
         .Tmux => true
-        .Ghostty | .Libghostty | .Kitty | .WezTerm | .Foot | .ITerm2 | .Alacritty | .Vte | .XTermJs | .VSCode => caps.mux is .None
+        .Ghostty | .Libghostty | .Kitty | .WezTerm | .Foot | .ITerm2 | .Alacritty | .Vte | .XTermJs | .VSCode | .WindowsTerminal => caps.mux is .None
         _ => false
     }
 }
 
-/// The same look with a line under it, in the colour of `tone` if the terminal can do that.
+/// The same look with the line of `tone` under it. Where a terminal has only straight lines in the colour of the letters, the letters take the
+/// colour of the problem too. A white line would look like a link.
 pub fn Styles.underlined(styles: Styles, style: terminal.Style, tone: iv.Tone) -> terminal.Style {
-    if !styles.has_wavy_lines { return terminal.Style { attr: terminal.attr_with(style.attr, terminal.ATTR_UNDERLINE), ..style } }
-    let attr = terminal.attr_with(style.attr, terminal.ATTR_UNDERCURL)
+    if !styles.has_wavy_lines {
+        return terminal.Style { fg: styles.of(tone).fg, attr: terminal.attr_with(style.attr, terminal.ATTR_UNDERLINE), ..style }
+    }
+    // Only one of the two lines can be there.
+    let attr = terminal.attr_with(terminal.attr_without(style.attr, terminal.ATTR_UNDERLINE), terminal.ATTR_UNDERCURL)
     for mark in underline_marks() { if mark.tone == tone { attr = terminal.attr_with(attr, mark.attr) } }
     terminal.Style { attr, ..style }
 }
 
-/// Puts colours in place of the marks, in everything that `tui` wants to write. The code for a look is a list of numbers
+/// Puts lines in place of the marks, in everything that `tui` wants to write. The code for a look is a list of numbers
 /// such as `\x1b[1;5;38;2;255;0;0m`.
 priv fn colour_underlines(output: [u8], styles: Styles) -> std.bytes.Bytes {
     let coloured = std.bytes.Bytes.with_capacity(output.len() + 64)
@@ -71,6 +87,8 @@ priv fn is_in_list(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte == ';'
 
 priv fn push_numbers(mut output: std.bytes.Bytes, list: str, styles: Styles) {
     let numbers = list.split(";")
+    // `tui` asks for a wavy line after the mark. The mark knows better which line it is.
+    if numbers.any({ number => underline_marks().any { mark => mark.on == number } }) { numbers.retain { number => number != WAVY } }
     let i: u64 = 0
     while i < numbers.len() {
         if i > 0 { output.push_byte(';') }
@@ -83,7 +101,7 @@ priv fn push_numbers(mut output: std.bytes.Bytes, list: str, styles: Styles) {
             5
         }
         if length == 1 {
-            output.push_str(colour_for_mark(numbers[i], styles))
+            output.push_str(line_for_mark(numbers[i], styles))
         } else {
             let end = std.num.min(i + length, numbers.len())
             output.push_str(std.text.join(numbers.slice(i, end), ";"))
@@ -92,17 +110,18 @@ priv fn push_numbers(mut output: std.bytes.Bytes, list: str, styles: Styles) {
     }
 }
 
-/// The code for the colour of lines, if `number` switches one of our marks on or off. 59 means the colour of the letters again.
-priv fn colour_for_mark(number: str, styles: Styles) -> str {
+/// The code for a line, if `number` switches one of our marks on or off. 59 means that a line has the colour of the letters again.
+priv fn line_for_mark(number: str, styles: Styles) -> str {
     for mark in underline_marks() {
         if number == mark.off { return "59" }
         if number == mark.on {
-            return match styles.of(mark.tone).fg {
+            let colour = match styles.of(mark.tone).fg {
                 // Colons and the empty place belong to the standard.
                 .Rgb { r, g, b } => "58:2::$r:$g:$b"
                 .Ansi { idx } | .Palette { idx } => "58:5:$idx"
                 .Default => "59"
             }
+            return "${mark.shape};$colour"
         }
     }
     number.clone()

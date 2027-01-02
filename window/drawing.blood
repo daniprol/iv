@@ -20,11 +20,12 @@ priv struct Label {
     size: Option<f32> = .None
 }
 
-/// Within a layer, all texts are on top of all boxes.
+/// Within a layer, all texts are on top of all boxes, and the waves are on top of the texts.
 @derive(Eq, Show)
 priv struct Layer {
     boxes: Vec<Box> = []
     labels: Vec<Label> = []
+    waves: Vec<Wave> = []
     /// This box has a soft shadow, so that the layer stands above those behind it.
     raised: Option<Box> = .None
 }
@@ -55,6 +56,8 @@ priv struct Look {
     is_picking: bool = false
     /// What somebody types is in the tree of files, and not in the last line.
     is_naming: bool = false
+    /// The option `italic`.
+    has_italic: bool = true
     scroll: Scroll = Scroll {}
     /// What an input method hasn't finished yet. It stands at the main cursor.
     composing: str = ""
@@ -193,15 +196,16 @@ priv fn add_row(
         }
         if behind is .Some(colour) { layer.boxes.push(Box { x: x + span.x, y, width: span.width(measure), height: marked_height, colour }) }
         if span.underline is .Some(tone) {
-            add_wave(mut layer, x + span.x, y, span.width(measure), height, look.theme.colour_of(tone))
+            add_problem_line(mut layer, x + span.x, y, span.width(measure), look.font, look.theme, tone)
         }
-        if span.look is .Some(wanted) { add_look_lines(mut layer, wanted, x + span.x, y, span.width(measure), height, letters) }
-        add_span(mut layer, span, x + span.x, y, letters, look.font, measure)
+        add_span(mut layer, span, x + span.x, y, letters, look, measure)
     }
 }
 
-/// The text of a span. `x` is where it starts, and `y` the top of its row.
-priv fn add_span(mut layer: Layer, span: view.Span, x: f64, y: f64, colour: u32, font: Font, measure: str -> f64) {
+/// The text of a span, and the lines that belong to its letters. `x` is where it starts, and `y` the top of its row.
+priv fn add_span(mut layer: Layer, span: view.Span, x: f64, y: f64, colour: u32, look: Look, measure: str -> f64) {
+    let font = look.font
+    add_letter_lines(mut layer, span, x, y, colour, look, measure)
     // Spaces don't need to be drawn.
     if span.text.trim().is_empty() { return }
     let height = font.line_height
@@ -213,7 +217,17 @@ priv fn add_span(mut layer: Layer, span: view.Span, x: f64, y: f64, colour: u32,
             return
         }
     }
-    add_text(mut layer, span.text, x, y, height, colour, measure)
+    add_text(mut layer, span.text, x, y, height, colour, measure, face_of(span, look))
+}
+
+/// The line under a link, the one through what should not be used any more, and those that a program in a terminal wants.
+priv fn add_letter_lines(mut layer: Layer, span: view.Span, x: f64, y: f64, colour: u32, look: Look, measure: str -> f64) {
+    let (is_underlined, is_struck) = match span.look {
+        .Some(wanted) => (wanted.is_underlined, wanted.is_struck)
+        .None => (span.tone == .Link, span.is_struck)
+    }
+    if is_underlined { add_underline(mut layer, x, y, span.width(measure), look.font, colour) }
+    if is_struck { add_strike(mut layer, x, y, span.width(measure), look.font, colour) }
 }
 
 /// The character at `x`, as a span of its own.
@@ -223,7 +237,7 @@ priv fn letter_at(row: view.Row, x: f64, measure: str -> f64) -> Option<view.Spa
         let at: u64 = 0
         while at < span.text.len() && left <= x + NEARLY {
             let next = std.text.next_grapheme(span.text, at)
-            let letter = view.Span { x: left, text: span.text[at..next].clone(), tone: span.tone, face: span.face }
+            let letter = view.Span { x: left, text: span.text[at..next].clone(), tone: span.tone, face: span.face, is_struck: span.is_struck, look: span.look }
             if !span.places.is_empty() { letter.places = span.places.slice(at, next + 1).map { place => place - span.places[at] } }
             if (left - x).abs() < NEARLY { return .Some(move letter) }
             left += letter.width(measure)
@@ -247,7 +261,7 @@ priv fn add_cursor(mut layer: Layer, look: Look, mode: vim.Mode, covered: Option
         .Insert | .CommandLine => Box { width: 2.0, ..block }
         .Replace | .OperatorPending => Box { y: block.y + block.height - 2.0, height: 2.0, ..block }
         .Normal | .Visual | .VisualLine | .VisualBlock | .Terminal => {
-            if covered is .Some(letter) { add_span(mut layer, letter, block.x, block.y, look.theme.background, look.font, measure) }
+            if covered is .Some(letter) { add_span(mut layer, letter, block.x, block.y, look.theme.background, look, measure) }
             block
         }
     }
@@ -275,12 +289,15 @@ priv fn add_status(mut bars: Layer, window: view.WindowPicture, look: Look, meas
     if !window.status.mode.is_empty() {
         let mode_end = left + measure(window.status.mode)
         bars.boxes.push(Box { x: start, y, width: mode_end - start, height: look.font.line_height, colour: theme.mode })
-        bars.labels.push(Label { text: window.status.mode.clone(), x: left, y, colour: theme.mode_text })
+        bars.labels.push(Label { text: window.status.mode.clone(), x: left, y, colour: theme.mode_text, face: look.font.bold })
     }
     for part in window.status.parts {
-        bars.labels.push(Label { text: part.text.clone(), x: left + part.x, y, colour: text_colour })
+        bars.labels.push(Label { text: part.text.clone(), x: left + part.x, y, colour: text_colour, face: strong_face(part, look) })
     }
 }
+
+/// Bold letters, if this part of a bar should have them.
+priv fn strong_face(part: view.StatusPart, look: Look) -> Option<u8> { if part.is_strong { look.font.bold } else { .None } }
 
 /// The names of the open files. The one in front has the background of the text, as if it were a part of it.
 priv fn add_file_bar(mut bars: Layer, bar: view.FileBar, look: Look) {
@@ -297,7 +314,7 @@ priv fn add_file_bar(mut bars: Layer, bar: view.FileBar, look: Look) {
         if tab.is_active { bars.boxes.push(Box { x, y, width: tab_end - x, height, colour: look.theme.background }) }
         let colour = if tab.is_active { look.theme.foreground } else { look.theme.bar_text }
         let first = left + tab.column.to_f64() * look.font.column_width
-        for part in tab.parts { bars.labels.push(Label { text: part.text.clone(), x: first + part.x, y, colour }) }
+        for part in tab.parts { bars.labels.push(Label { text: part.text.clone(), x: first + part.x, y, colour, face: strong_face(part, look) }) }
     }
 }
 
@@ -383,7 +400,7 @@ priv fn add_box(mut drawing: Drawing, box: view.BoxPicture, frame: Option<view.B
         layer.boxes.push(Box { x: place.x + place.width - 6.0, y, width: 3.0, height: mark.rows.to_f64() * line_height, radius: 1.5, ..place })
     }
     let text_x = x_of(look, box.place.column + 2)
-    layer.labels.push(Label { text: box.title.clone(), x: text_x, y: place.y, colour: look.theme.foreground })
+    layer.labels.push(Label { text: box.title.clone(), x: text_x, y: place.y, colour: look.theme.foreground, face: look.font.bold })
     for i in 0..box.rows.len() {
         let y = y_of(look, box.place.row + 1 + i)
         if box.line_at == .Some(i) { layer.boxes.push(Box { y: (y + line_height / 2.0).floor(), height: 1.0, ..place }) }
@@ -395,7 +412,7 @@ priv fn add_box(mut drawing: Drawing, box: view.BoxPicture, frame: Option<view.B
             add_text(mut layer, "•", text_x - look.font.column_width, y, line_height, look.theme.colour_of(.Matched), measure)
         }
         for span in box.rows[i].spans {
-            add_span(mut layer, span, text_x + span.x, y, look.theme.colour_of(span.tone), look.font, measure)
+            add_span(mut layer, span, text_x + span.x, y, look.theme.colour_of(span.tone), look, measure)
         }
         for cursor in box.rows[i].cursors {
             let x = text_x + cursor.x

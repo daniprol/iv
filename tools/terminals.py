@@ -40,6 +40,10 @@ class UnixTerminal:
         except OSError:
             return b""
 
+    def rest(self):
+        """Waits for a millisecond."""
+        time.sleep(0.001)
+
     def write(self, data):
         os.write(self.terminal, data)
 
@@ -102,7 +106,12 @@ class WindowsTerminal:
                 return b""
             if time.perf_counter() >= end:
                 return b""
-            time.sleep(0.001)
+            self.rest()
+
+    def rest(self):
+        """Waits for a millisecond. Not with `time.sleep`: after a terminal is closed, that sometimes never comes back (8 of 332 times). It
+        waits for a timer of Windows, and something seems to close the timer meanwhile. This needs nothing that can be closed."""
+        self._system.Sleep(1)
 
     def write(self, data):
         self._pty.write(data.decode())
