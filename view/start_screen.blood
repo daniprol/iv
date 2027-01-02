@@ -11,11 +11,11 @@ priv const FIRST_STEPS: [(str, str); 5] = [
     (":q", "quits")
     ("F1", "finds help")
 ]
-/// Stands above the list of what was open lately.
-priv const RECENT_STEP: (str, str) = ("Enter", "goes back to")
+/// Stands above what was open lately.
+priv const RECENT_STEP: (str, str) = ("Enter", "opens this list")
 /// The longest keys, and a gap of three.
 priv const KEYS_COLUMNS: u64 = 15
-priv const STEPS_COLUMNS: u64 = 28
+priv const STEPS_COLUMNS: u64 = 30
 
 /// An empty row between the logo and the first steps.
 priv const ALL_ROWS: u64 = 14
@@ -24,9 +24,15 @@ priv const ROWS_BEFORE_RECENT: u64 = 2
 priv const MOST_RECENT: u64 = 8
 /// Longer names are cut.
 priv const MOST_NAME_COLUMNS: u64 = 30
+/// The least for a name, and a gap of two before its folder.
+priv const LEAST_NAME_COLUMNS: u64 = 12
+/// Less of a folder says nothing.
+priv const LEAST_FOLDER_COLUMNS: u64 = 4
 
-/// The rows below the first one, which stays free for the cursor. None if there is a text, or if the window is too
-/// small.
+/// A project or a file that was open lately. `group` is the word in front of the first one of its kind, where the other rows have keys.
+priv struct RecentPlace { group: str, place: iv.NameAndFolder, opens: iv.Choice }
+
+/// The rows below the first one, which stays free. None if there is a text, or if the window is too small.
 priv fn start_rows(editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) -> Vec<Row> {
     let is_typing = editor.vim.mode == .Insert || editor.vim.mode == .Replace
     if !editor.is_untouched || is_typing || editor.windows.len() > 1 { return [] }
@@ -48,8 +54,8 @@ priv fn start_rows(editor: iv.Editor, window: iv.Window, column_width: f64, meas
     }
     if !recent.is_empty() {
         rows[top + ALL_ROWS + 1].spans = step_spans(RECENT_STEP, steps_left, column_width)
-        let list = recent_spans(recent, steps_left, window.columns, column_width, measure)
-        for i in 0..list.len() { rows[top + ALL_ROWS + ROWS_BEFORE_RECENT + i].spans = list[i].clone() }
+        let list = recent_rows(recent, steps_left, window.columns, column_width, measure)
+        for i in 0..list.len() { rows[top + ALL_ROWS + ROWS_BEFORE_RECENT + i] = list[i].clone() }
     }
     rows
 }
@@ -60,36 +66,47 @@ priv fn step_spans(step: (str, str), left: u64, column_width: f64) -> Vec<Span> 
 }
 
 /// Projects and then files that were open lately, as many as there is room for. If there are many of both, each gets half.
-priv fn recent_places(editor: iv.Editor, room: u64) -> Vec<iv.NameAndFolder> {
+priv fn recent_places(editor: iv.Editor, room: u64) -> Vec<RecentPlace> {
     let projects = editor.other_projects()
     let files = editor.other_files()
     let rows_for_projects = std.num.max((room + 1) / 2, std.u64.saturating_sub(room, files.len()))
-    let places: Vec<iv.NameAndFolder> = []
+    let places: Vec<RecentPlace> = []
     for path in projects {
-        if places.len() < rows_for_projects { places.push(editor.project_name(path)) }
+        let group = if places.is_empty() { "Projects" } else { "" }
+        if places.len() < rows_for_projects { places.push(RecentPlace { group, place: editor.file_name(path), opens: .OpenProject { path: path.clone() } }) }
     }
+    let first_file = places.len()
     for path in files {
-        if places.len() < room { places.push(editor.file_name(path)) }
+        let group = if places.len() == first_file { "Files" } else { "" }
+        if places.len() < room { places.push(RecentPlace { group, place: editor.file_name(path), opens: .OpenRecent { path: path.clone() } }) }
     }
     places
 }
 
-/// One row for each place. The folders start below the meanings of the keys, unless a name is too long for that.
-priv fn recent_spans(places: Vec<iv.NameAndFolder>, left: u64, columns: u64, column_width: f64, measure: str -> f64) -> Vec<Vec<Span>> {
+/// One row for each place. The names start below the meanings of the keys.
+priv fn recent_rows(places: Vec<RecentPlace>, left: u64, columns: u64, column_width: f64, measure: str -> f64) -> Vec<Row> {
     let widest = 0.0
-    for place in places { widest = std.num.max(widest, measure(place.name)) }
-    let name_columns = std.num.clamp((widest / column_width).ceil().to_u64() + 2, KEYS_COLUMNS, std.num.min(columns - left, MOST_NAME_COLUMNS))
+    for recent in places { widest = std.num.max(widest, measure(recent.place.name)) }
+    let names_left = left + KEYS_COLUMNS
     // One column stays free at the right edge.
-    let folder_columns = std.u64.saturating_sub(columns, left + name_columns + 1)
-    let all: Vec<Vec<Span>> = []
-    for place in places {
-        let name = start_of(place.name, (name_columns - 2).to_f64() * column_width, measure)
-        let folder = shortened(place.folder, folder_columns.to_f64() * column_width, measure)
-        let row: Vec<Span> = [span_at(left, column_width, name, .Plain)]
-        if !folder.is_empty() { row.push(span_at(left + name_columns, column_width, folder, .Quiet)) }
-        all.push(row)
+    let room = std.u64.saturating_sub(columns, names_left + 1)
+    let name_columns = std.num.min(std.num.clamp((widest / column_width).ceil().to_u64() + 2, LEAST_NAME_COLUMNS, MOST_NAME_COLUMNS), room)
+    let folder_columns = room - name_columns
+    places.map { recent =>
+        let name = start_of(recent.place.name, std.u64.saturating_sub(name_columns, 2).to_f64() * column_width, measure)
+        let folder = if folder_columns < LEAST_FOLDER_COLUMNS { "" } else { shortened(recent.place.folder, folder_columns.to_f64() * column_width, measure) }
+        let row = Row { line: 0, start: 0, spans: [], opens: .Some(recent.opens.clone()) }
+        if !recent.group.is_empty() { row.spans.push(span_at(left, column_width, recent.group, .Heading)) }
+        row.spans.push(span_at(names_left, column_width, name, .Plain))
+        if !folder.is_empty() { row.spans.push(span_at(names_left + name_columns, column_width, folder, .Quiet)) }
+        row
     }
-    all
+}
+
+/// What a click on a row of the start screen opens. Nothing if there is no project and no file at this place of the screen.
+pub fn Picture.recent_at(picture: Picture, column: u64, row: u64) -> Option<iv.Choice> {
+    let window = picture.windows[picture.window_at(column, row)?]
+    window.rows.get_cloned(row - window.place.row)?.opens
 }
 
 priv fn logo_spans(i: u64, left: u64, column_width: f64) -> Vec<Span> {

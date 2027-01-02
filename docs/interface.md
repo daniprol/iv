@@ -109,10 +109,27 @@ One step that loses nothing, such as another name for one file, happens without 
 - **Names stay in line.** Signs between the arrow and the name, as in other trees, push names around when something changes. So each kind of sign has a column of its own at the right edge: first what is wrong, then what Git says.
 - **One sign for each kind, the worst one.** Four signs next to a folder say less than one. The last line has the rest in words: `src  has changes, 2 errors, 1 warning`.
 - **The signs for changes are those of GitHub,** since most people know them already: `●` changed, `+` new, `−` deleted, `→` renamed. A letter such as `M` or `U` has to be learned.
-- **Names of changed files have the colour of their sign,** and folders always have `.Type`. What Git ignores, or what somebody has cut, is `.Quiet`. The file that you were in is bold.
+- **Names of changed files have the colour of their sign,** and folders always have `.Type`. What Git ignores, or what somebody has cut, is `.Quiet`. The file that you were in is bold, also in the colour of its sign: `Span.is_strong`.
+- **The lines that show how deep a file is** are as pale as signs for blanks. In the window they are one thin line from the first file to the last, without gaps between the rows.
 - **A name is typed where it will stand,** with the cursor in the line. What Enter and Escape do is in the last line, and also why a name doesn't work, before somebody presses Enter.
 - **Names are cut, and signs never are.** The tree doesn't scroll to the side, or nobody could see how deep a file is.
 - Icons for kinds of files are an option, because no program can find out which font a terminal has. Without one they would be empty boxes, and the extension says the same.
+
+## The start screen
+
+```
+     i              starts typing
+     F1             finds help
+
+     Enter          opens this list
+     Projects       garden     ~
+                    shop       ~/work
+     Files          notes.txt  ~
+```
+
+- **One grid for all of it:** keys and the words `Projects` and `Files` on the left, and what people read on the right. The kind stands only in front of the first of its kind.
+- It has no cursor of its own, because the logo has one. The first key that changes the text makes everything go away.
+- A click on a project or a file opens it. The list stays away in a window with fewer than 17 rows.
 
 ## The row of open files
 
@@ -133,6 +150,10 @@ It is off until somebody sets the option `bufferline`, because the text needs th
 In the window, a page of the help, a card and documentation have proportional letters: `Span.face` says which ones, and `Span.places` where they stand. In the terminal the same pages have the same words.
 
 - A line of prose is at most 66 columns wide, about 75 letters. Tables and examples may use the whole page.
+- **The title of a page** has large letters in the window. In a terminal it has a line in the empty row below it, which isn't in the text, so nobody copies it: `view/titles.blood`.
+  Headings of the third level and deeper are bold, without a colour.
+- **Tables** keep the sides that `:--:` and `--:` ask for.
+- **Tasks** are `[x]` and `[ ]` without a dot in front. In the window, real boxes stand in their place.
 - An example has a box behind it with round corners, in the colour of other boxes. In a card, it has none.
 - Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. Words in italics are italic, or bold if the font for prose has no such letters.
 

@@ -22,9 +22,10 @@ priv fn add_table(mut writer: Writer, source: [u8], heads: Vec<md.TableColumn>, 
     }
     let widths = column_widths(head, rows, line_room(writer), writer.letters)
     let cells = column_cells(head, rows, widths, writer.letters)
+    let aligns = heads.map { column => column.align }
     start_block(mut writer, true)
     if head.any({ cell => !cell.text.is_empty() }) {
-        add_row(mut writer, head, widths, cells)
+        add_row(mut writer, head, widths, cells, aligns)
         let rule = 0.0
         for width in widths { rule += width / writer.letters.column + COLUMN_GAP.to_f64() }
         add_styled(mut writer, "─".repeat(std.num.max((rule - 0.01).ceil().to_u64(), COLUMN_GAP) - COLUMN_GAP), .LineNumber, .Code)
@@ -33,7 +34,7 @@ priv fn add_table(mut writer: Writer, source: [u8], heads: Vec<md.TableColumn>, 
     for row in rows {
         let others = std.text.join(row.slice(1, row.len()).map { cell => cell.text.clone() }, " ").trim()
         writer.page.rows.push(NamedRow { name: row[0].text.clone(), about: others, position: writer.page.text.len() })
-        add_row(mut writer, row, widths, cells)
+        add_row(mut writer, row, widths, cells, aligns)
     }
 }
 
@@ -69,8 +70,8 @@ priv fn longest_line(cell: Flow, width: f64, letters: Letters) -> u64 {
     longest
 }
 
-/// One row of a table can take several lines.
-priv fn add_row(mut writer: Writer, row: Vec<Flow>, widths: Vec<f64>, cells: Vec<u64>) {
+/// One row of a table can take several lines. Spaces before a cell move it to the right, and on the desktop also its stop.
+priv fn add_row(mut writer: Writer, row: Vec<Flow>, widths: Vec<f64>, cells: Vec<u64>, aligns: Vec<md.Align>) {
     let wrapped: Vec<Vec<(u64, u64)>> = []
     let height: u64 = 0
     for i in 0..widths.len() {
@@ -83,14 +84,20 @@ priv fn add_row(mut writer: Writer, row: Vec<Flow>, widths: Vec<f64>, cells: Vec
         let x = left_edge(writer)
         for i in 0..widths.len() {
             writer.stop = .Some(x)
-            let used: u64 = 0
+            let left = cells[i]
             if line < wrapped[i].len() {
                 let (start, end) = wrapped[i][line]
+                let places = flow_places(row[i], writer.letters)
+                let free = std.num.max(widths[i] - (places[end] - places[start]), 0.0)
+                // A blank at the end of a line may stand beyond the column.
+                left = std.u64.saturating_sub(cells[i], columns_of(row[i].text[start..end]))
+                let (before, moved) = match aligns[i] { .None | .Left => (0u64, 0.0f64), .Center => (left / 2, (free / 2.0).floor()), .Right => (left, free) }
+                writer.gap += before
+                writer.stop = .Some(x + moved)
                 add_part(mut writer, row[i], start, end)
-                used = columns_of(row[i].text[start..end])
+                left -= before
             }
-            // A blank at the end of a line may stand beyond the column.
-            writer.gap += std.u64.saturating_sub(cells[i], used) + COLUMN_GAP
+            writer.gap += left + COLUMN_GAP
             x += widths[i] + COLUMN_GAP.to_f64() * writer.letters.column
         }
         end_line(mut writer)
