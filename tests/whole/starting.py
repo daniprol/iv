@@ -104,6 +104,7 @@ def test_goes_back_to_the_shell(iv, folder):
     signal.signal(signal.SIGTSTP, signal.SIG_DFL)
     (folder / "a.txt").write_text("some text")
     for line in ["iv a.txt", "echo some text | iv"]:
+        # `read` waits for Enter. Otherwise iv could cover the word again before we have seen it.
         session = start_in_shell(iv, folder, "set -m; " + line + "; echo back; read answer; fg >/dev/null; echo end")
         session.wait_for("some text")
         # iv starts Git now. If Ctrl-Z comes in the same thousandth of a second, Linux stops the two halfway, and the shell
@@ -111,7 +112,7 @@ def test_goes_back_to_the_shell(iv, folder):
         time.sleep(0.5)
         session.type("\x1a")
         session.wait_for("back")
-        session.type("\n")
+        session.type("\r")
         session.wait_for("some text")
         session.resize(20, 70)
         session.type("ihello ")

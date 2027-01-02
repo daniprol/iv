@@ -1,0 +1,80 @@
+/// A row above the text with the names of all open files, for people who like to see them. It is off at first, because it takes a row
+/// from the text, and `Ctrl-P` and `:ls` find a file without it.
+namespace iv
+
+/// When the row is there: the option `bufferline`.
+@derive(Copy, Eq, Show)
+pub enum BufferLine {
+    Never
+    /// With two files or more.
+    Multiple
+    Always
+}
+
+/// On a lower screen, the text needs the row more.
+priv const LEAST_ROWS: u64 = 8
+
+/// Makes room for the row, or takes it away. A frontend calls this before it draws.
+pub fn Editor.update_file_bar(mut editor: Editor) {
+    let is_wanted = editor.rows >= LEAST_ROWS && match editor.options.bufferline {
+        .Never => false
+        .Multiple => editor.open_files().len() > 1
+        .Always => true
+    }
+    if is_wanted == editor.has_file_bar { return }
+    editor.has_file_bar = is_wanted
+    arrange(mut editor)
+}
+
+/// Where the row is. It is above all windows but the tree.
+pub fn Editor.file_bar_place(editor: Editor) -> Option<Place> {
+    if !editor.has_file_bar { return .None }
+    let columns = layout_columns(editor)
+    .Some(Place { window: 0, column: editor.columns - columns, row: 0, columns, rows: 1 })
+}
+
+/// The first row of the windows, without the tree.
+priv fn layout_top(editor: Editor) -> u64 { if editor.has_file_bar { 1 } else { 0 } }
+
+/// How many rows they share. The last one of the screen is for messages.
+priv fn layout_rows(editor: Editor) -> u64 { std.u64.saturating_sub(editor.rows, 1 + layout_top(editor)) }
+
+/// The file that somebody works on. In the tree, that is the one next to it.
+pub fn Editor.file_in_front(editor: Editor) -> u64 {
+    if !is_in_tree(editor) { return editor.windows[editor.active].buffer }
+    let others = editor.layout.windows()
+    let window = if others.contains(editor.previous_window) { editor.previous_window } else { others[0] }
+    if editor.window_index(window) is .Some(w) { editor.windows[w].buffer } else { editor.windows[editor.active].buffer }
+}
+
+/// Short names for these files: `main.ts`, or `lib/index.ts` and `app/index.ts` if two have the same name.
+pub fn Editor.short_titles(editor: Editor, files: Vec<u64>) -> Vec<str> {
+    let paths = files.map { file => editor.file_title(file) }
+    let same: Map<str, Vec<str>> = Map.new()
+    for path in paths {
+        let others = same.get_cloned(short_name(path)) ?? []
+        others.push(path.clone())
+        same.insert(short_name(path), others)
+    }
+    paths.map { path => shortest_end(path, same.get_cloned(short_name(path)) ?? []) }
+}
+
+/// The name with as many folders before it as it takes to tell it from all others.
+priv fn shortest_end(path: str, others: Vec<str>) -> str {
+    let end = short_name(path)
+    while end.len() < path.len() && others.any({ other => other != path && other.ends_with("/$end") }) {
+        let folder = path[0..path.len() - end.len() - 1].clone()
+        end = "${folder[(folder.rfind("/") ?? { return path.clone() }) + 1..folder.len()]}/$end"
+    }
+    end
+}
+
+/// A click on a name in the row shows the file, and the middle button closes it.
+priv fn press_file_tab(mut editor: Editor, buffer: u64, closes: bool) {
+    if editor.vim.mode == .CommandLine || editor.index_of(buffer) is .None { return }
+    stop_command(mut editor)
+    if closes { return editor.close_file(buffer, false) }
+    if editor.vim.is_typing() { press_in_vim(mut editor, vim.Key.new("Escape")) }
+    leave_tree(mut editor)
+    show_buffer(mut editor, buffer)
+}

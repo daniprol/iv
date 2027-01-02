@@ -112,7 +112,7 @@ Everything else can go. iv often does by itself what such an option is for: `ter
 - **A window doesn't close if its text isn't saved** and no other window shows it. `:close!` throws the changes away.
 - **No project can run its own code unasked.** Settings of a project are in `.iv.lua`, and count after [`:trust`](../guides/settings.md#settings-for-one-project).
 - **Lua can't block iv.** There is no `os` or `io`. `iv.run` and `iv.fs` wait without holding you up, and a script with an endless loop stops by itself.
-- **`:set` counts until iv ends**, and for all files. `:setlocal` is only for how a text is indented. To keep a value, write it in your settings.
+- **`:set` counts until you quit,** and for all files. `:setlocal` is only for how a text is indented. What should stay belongs in `init.lua`. `:lua` runs one line of Lua.
 - **Vimscript never comes.** What else is missing, for now or for good, is in [Not in iv, or not yet](../guides/not-in-iv.md).
 
 See also: [Your settings](../guides/settings.md), [Using this help](help.md), [Searching](../guides/search.md)

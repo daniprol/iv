@@ -1,4 +1,4 @@
-<!-- search: file tree, tree, explorer, file explorer, sidebar, side bar, nvim-tree, neo-tree, nerdtree, netrw, Ex, Explore, Lexplore, oil, drawer, ctrl-n, new file, create file, rename file, move file, delete file, copy file, new folder, mkdir, mv, rm, touch, trash, git status, icons, nerd font -->
+<!-- search: file tree, tree, explorer, file explorer, sidebar, side bar, nvim-tree, neo-tree, nerdtree, netrw, Ex, Explore, Lexplore, oil, drawer, ctrl-n, new file, create file, rename file, rename imports, update imports, move file, delete file, copy file, new folder, mkdir, mv, rm, touch, trash, git status, icons, nerd font -->
 # Files in a tree
 
 See the files of your project at the left, with what Git and the language servers say about them, and change them there.
@@ -50,6 +50,12 @@ A closed folder shows the signs of what is in it. What Git ignores is pale. The 
 - Deleted files go to the trash of your system, and `u` brings them back. If there is no trash for this disk, the question says "for good". The option `trash` turns the trash off.
 - Before iv deletes something or changes several files, it lists what will happen, and waits for `y`.
 - Files that are open follow their new names, with everything that you haven't saved.
+
+## Imports follow
+
+Rename or move a file while a [language server](language-servers.md) runs, and the imports of it in other files change too. iv opens those files and saves none, so you can look first. `:wa` saves them all. `u` in the tree gives the file its old name back, and the imports with it.
+
+Not every server can do this. Those for TypeScript and Rust can. iv waits at most three seconds for the answer, and then renames the file alone and says so.
 
 ## Make it yours
 

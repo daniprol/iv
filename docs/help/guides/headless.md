@@ -1,4 +1,4 @@
-<!-- search: headless, batch, script, shell, pipe, filter, stdin, stdout, standard input, ci, automation, command line, exit code, sed, argdo, nvim -es, nvim -l, ex mode, silent, without a screen, many files, clean -->
+<!-- search: headless, batch, script, shell, pipe, filter, stdin, stdout, standard input, ci, automation, command line, exit code, sed, argdo, nvim -es, nvim -l, ex mode, silent, without a screen, many files, clean, update plugins -->
 # Editing files from a script
 
 `iv --headless` edits files without opening a screen, with the keys and commands that you know.
@@ -48,6 +48,10 @@ print(buffer:path(), buffer:line_count())
 `iv --headless -l count.lua *.md` prints the length of each file. With `-l -`, the script itself comes from the standard input.
 
 To test a plugin, let your script call `error("what went wrong")`.
+
+## Updating your plugins
+
+`iv --headless -c 'pluginupdate!'` takes the newer versions of [your plugins](plugins.md), and ends when they are there.
 
 ## If something goes wrong
 

@@ -60,7 +60,7 @@ priv fn forget_lines(mut waiting: WaitingLines, first: u64, last: u64) {
 priv fn follow(mut waiting: WaitingLines, text: edit.Text, change: edit.Edit) {
     let first = waiting.first_start() ?? { return }
     let last = waiting.last_start() ?? { return }
-    let is_between = change.changes.any { next => next.end >= first && next.start <= last }
+    let is_between = change.changes.any { next => next.start <= last && !is_above(text, next, first) }
     if !is_between {
         for next in change.changes {
             if next.start > last { break }
@@ -75,6 +75,14 @@ priv fn follow(mut waiting: WaitingLines, text: edit.Text, change: edit.Edit) {
     }
     waiting.added = 0
     waiting.deleted = 0
+}
+
+/// Whether a change only moves the line that starts at `start`. Deleting the whole line above it does that too. This matters for
+/// `:g/x/d` with a hundred thousand matches below each other: each of them would look at all lines that wait.
+priv fn is_above(text: edit.Text, change: edit.Change, start: u64) -> bool {
+    if change.end < start { return true }
+    if change.end > start || change.start == start { return false }
+    change.added.ends_with("\n") || (change.added.is_empty() && is_line_start(text, change.start))
 }
 
 priv fn WaitingLines.first_start(waiting: WaitingLines) -> Option<u64> {
@@ -107,8 +115,7 @@ priv fn line_start_after(text: edit.Text, whole: edit.Edit, start: u64) -> Optio
             if change.end > start || !ends_line { break }
         }
         if change.start < start && change.end >= start {
-            let was_whole_lines = change.added.is_empty() && is_line_start(text, change.start)
-            if change.end > start || !(ends_line || was_whole_lines) { return .None }
+            if !is_above(text, change, start) { return .None }
         }
         added += change.added.len()
         deleted += change.end - change.start

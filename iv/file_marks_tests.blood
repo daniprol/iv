@@ -1,0 +1,68 @@
+namespace iv
+
+priv fn pressed(mut editor: Editor, keys: [str]) needs { Plugins } {
+    for key in keys { editor.handle(.Key { key: vim.Key.new(key.clone()) }) }
+}
+
+priv fn marks_to_remember(mut editor: Editor) -> Vec<Option<MarkedPlace>> {
+    let places: Vec<Option<MarkedPlace>> = []
+    for request in editor.requests { if request is .RememberMark { mark: "A", place } { places.push(place.clone()) } }
+    editor.requests.clear()
+    places
+}
+
+test "a mark is remembered when it is set, and again when its file is saved" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one\ntwo")
+        pressed(mut editor, ["j", "l", "m", "A"])
+        let path = editor.full_path("a.txt")
+        assert marks_to_remember(mut editor) == [.Some(MarkedPlace { path: path.clone(), line: 1, column: 1 })]
+        pressed(mut editor, ["O", "x", "Escape"])
+        assert marks_to_remember(mut editor).is_empty()
+        editor.receive(.FileWritten { buffer: 2, revision: editor.buffers[0].revision, path: "a.txt" })
+        assert marks_to_remember(mut editor) == [.Some(MarkedPlace { path, line: 2, column: 1 })]
+        editor.run("delmarks A")
+        assert marks_to_remember(mut editor) == [.None]
+    }
+}
+
+test "a mark of an earlier time opens its file, and the keys after it wait" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one")
+        pressed(mut editor, ["'", "A", "x"])
+        assert editor.requests.any { request => request is .FindMark { mark: "A" } }
+        editor.receive(.MarkFound { found: .Found { place: MarkedPlace { path: "b.txt", line: 1, column: 5 } } })
+        let buffer = editor.buffers[editor.current()].id
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("first\n  second\n") })
+        while editor.play_next_key() {}
+        assert editor.buffers[editor.current()].text.to_str() == "first\n  econd\n"
+        assert editor.buffers[0].text.to_str() == "one"
+    }
+}
+
+test "without a mark, and without its file, iv says so and stays" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one")
+        pressed(mut editor, ["`", "A"])
+        editor.receive(.MarkFound { found: .NoMark { mark: "A" } })
+        assert editor.message == "There is no mark A. Set it with mA"
+        pressed(mut editor, ["`", "A"])
+        editor.receive(.MarkFound { found: .FileGone { mark: "A", path: "/gone.txt" } })
+        assert editor.message == "The mark A is in /gone.txt, and that file is gone."
+        assert editor.buffers.len() == 1
+        pressed(mut editor, ["x"])
+        while editor.play_next_key() {}
+        assert editor.buffers[0].text.to_str() == "ne"
+    }
+}
+
+test "the marks of a closed file are remembered ones" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one")
+        pressed(mut editor, ["m", "A"])
+        editor.run("bd")
+        editor.requests.clear()
+        pressed(mut editor, ["`", "A"])
+        assert editor.requests.any { request => request is .FindMark { mark: "A" } }
+    }
+}

@@ -60,6 +60,8 @@ pub struct State {
     priv touched: Option<Touched> = .None
     /// The buffers of the marks `A` to `Z`.
     priv file_marks: Map<str, u64> = Map.new()
+    /// Those of them that somebody has just set or deleted. See `State.take_changed_marks`.
+    priv changed_marks: Vec<str> = []
     priv jumps: Vec<Places> = []
     priv changes: Vec<Places> = []
     /// How many places there were so far, for their numbers.
@@ -74,6 +76,10 @@ pub struct State {
     priv asking: Option<Asking> = .None
     /// The lines that `:g` still has to visit, one entry for each `:g` that is at work.
     priv waiting_lines: Vec<WaitingLines> = []
+    /// A long `:g` that has made a pause.
+    priv global_work: Option<GlobalWork> = .None
+    /// Whether the line at work may make a pause: only one that somebody has typed.
+    priv may_pause: bool = false
     /// `:retab 4` also sets the option `tabstop`. Whoever runs Vim takes this out and remembers it.
     pub new_tabstop: Option<u64> = .None
     priv last_visual: Option<LastVisual> = .None
@@ -118,6 +124,9 @@ pub enum Outcome {
     OtherBuffer { buffer: u64, mark: str }
     /// Somebody wants to see what they have typed in the line. `line` is what is in it now.
     ShowHistory { kind: LineKind, line: str, cursor: u64 }
+    /// A mark from `A` to `Z` that no open text has. The editor may remember one from an earlier time. After `'`, the cursor
+    /// goes to the first character of the line.
+    RememberedMark { mark: str, goes_to_line: bool }
     /// Something for people to read, as after `ga`.
     Say { message: str }
 }
@@ -141,6 +150,7 @@ pub fn State.leave_mode(mut state: State) {
     state.mode = .Normal
     state.touched = .None
     state.pending.clear()
+    stop_global(mut state)
 }
 
 /// Whether the next key belongs to what the last one has begun, as the `j` of `fj` does. Keymaps don't get such a key. After a count
@@ -172,7 +182,7 @@ pub fn State.press(mut state: State, key: Key, mut buffer: edit.Buffer, mut sele
 
 /// What every key and every line needs at its end.
 priv fn finish_press(mut state: State, mut buffer: edit.Buffer) {
-    if !state.is_typing() { set_change_marks(mut state, mut buffer) }
+    if !state.is_typing() && !state.is_in_global() { set_change_marks(mut state, mut buffer) }
     state.cursors.merge()
     // The one from before may be gone.
     state.current = state.cursors.main
@@ -205,7 +215,7 @@ priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcom
         // All keys are for the program in the window. Whoever runs Vim gives them to it.
         .Terminal => Outcome.Unknown
     }
-    let is_alone = !state.repeat.is_running && state.playing.is_empty() && state.lines_at_work == 0 && !state.is_asking()
+    let is_alone = !state.repeat.is_running && state.playing.is_empty() && state.lines_at_work == 0 && !state.is_asking() && !state.is_in_global()
     if !state.is_typing() && is_alone { buffer.end_step() }
     if !was_typing && state.pause is .Some(pause) {
         if state.is_typing() {
