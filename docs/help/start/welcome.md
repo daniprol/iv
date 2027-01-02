@@ -20,7 +20,8 @@ The left end of the line at the bottom says what keys do now: `NORMAL`, or `INSE
 
 ## Where to go from here
 
-- You know Vim: almost all keys work as you expect. Read [Not in iv, or not yet](../guides/not-in-iv.md).
+- You have never used Vim: read [Your first ten minutes](first-ten-minutes.md), and do what it says.
+- You know Vim or Neovim: almost all keys work as you expect. [Coming from Neovim](from-neovim.md) moves your settings.
 - You want another look: type `:theme`, or read [Themes](../guides/themes.md).
 - You want your own keys and options: read [Your settings](../guides/settings.md).
 - You want to find a file: press `Ctrl-P`, or read [Finding files and text](../guides/picker.md).
