@@ -1,0 +1,56 @@
+namespace rpc
+
+/// Short forms of messages, to compare them.
+priv fn shown(message: Message) -> str {
+    match message {
+        .Question { id, method, params } => "question $id $method $params"
+        .News { method, params } => "news $method $params"
+        .Answer { id, result } => "answer $id $result"
+        .Refused { id, code, problem } => "refused $id $code $problem"
+    }
+}
+
+priv fn all_of(mut lines: Lines) -> Vec<str> {
+    let all: Vec<str> = []
+    while lines.next() is .Some(message) { all.push(shown(message)) }
+    all
+}
+
+test "what one side writes, the other one reads" {
+    for (written, read) in [
+        (question(7, "open", "{\"a\":[1]}"), "question 7 open {\"a\":[1]}"), (news("edited", "3"), "news edited 3")
+        (answer("7", "{\"b\":null}"), "answer 7 {\"b\":null}"), (answer("7", "null"), "answer 7 null")
+        (refusal("7", UNKNOWN_METHOD, "No \"x\"\nhere."), "refused 7 -32601 No \"x\"\nhere.")
+    ] {
+        let lines = Lines.new()
+        lines.add(as_line(written))
+        assert all_of(mut lines) == [read.clone()]
+    }
+}
+
+test "a message can come in any parts, and several at once" {
+    let text = "${as_line(question(1, "a", "\"ü\""))}no message\n\n${as_line(news("b", "null"))}"
+    let bytes: [u8] = text
+    for size in 1..bytes.len() + 1 {
+        let lines = Lines.new()
+        let read: Vec<str> = []
+        let at: u64 = 0
+        while at < bytes.len() {
+            let end = std.num.min(at + size, bytes.len())
+            lines.add(bytes[at..end])
+            read.append_cloned(all_of(mut lines))
+            at = end
+        }
+        assert read == ["question 1 a \"ü\"", "news b null"]
+    }
+}
+
+test "the start of a message waits for its end" {
+    let lines = Lines.new()
+    lines.add("{\"jsonrpc\":\"2.0\",\"method\":\"a\"}")
+    assert lines.next() is .None
+    lines.add("\n{\"method\"")
+    assert all_of(mut lines) == ["news a null"]
+    lines.add(":\"b\"}\n")
+    assert all_of(mut lines) == ["news b null"]
+}

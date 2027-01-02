@@ -70,8 +70,9 @@ programs, and the compiler checks that.
 | `view` | Which rows are visible and how they look: wrapping, folds, colours | `edit`, `iv` | nothing |
 | `script` | Lua. The only package that knows which Lua we use | `edit`, `vim`, `iv`, luna | nothing |
 | `parser` | Texts as trees, and what to look for in them. With C code, for Tree-sitter | | nothing |
-| `lsp` | What iv and a language server say to each other, without starting one | `edit` | nothing |
-| `workers` | Files, programs, search, diffs, parsing | `edit`, `vim`, `iv`, `lsp`, `parser`, Blood's `walk`, `fuzzy`, `diff`, `image`, `pty` and `vt` | files, programs, clock |
+| `rpc` | Questions and answers between programs, as JSON | | nothing |
+| `lsp` | What iv and a language server say to each other, without starting one | `edit`, `rpc` | nothing |
+| `workers` | Files, programs, search, diffs, parsing | `edit`, `vim`, `iv`, `lsp`, `rpc`, `parser`, Blood's `walk`, `fuzzy`, `diff`, `image`, `pty` and `vt` | files, programs, clock |
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, `desktop`, Blood's `ui` | the screen |
 | `desktop` | What Blood's `ui` doesn't have yet: the menu of a Mac, dropped files, notifications. With Objective-C code | Blood's `ui.desktop` | the system |
