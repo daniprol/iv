@@ -38,6 +38,7 @@ export async function tryIv(element, options = {}) {
         element.replaceChildren(screen.box)
         watcher.observe(element)
         keyboard.focus()
+        performance.mark("iv: has drawn its first picture")
         done()
       }
       screen.show(drawing)
