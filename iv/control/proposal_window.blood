@@ -1,0 +1,217 @@
+/// The window along the bottom with the changes that a program wants to make:
+///
+///     Line 12
+///     - let count = 1
+///     + let count = 2
+///
+/// The cursor never goes there by itself. `:proposal` does that, and the window above then shows each place.
+namespace iv
+
+priv const ROWS_OF_PROPOSAL: u64 = 14
+
+priv fn control_commands() -> Vec<Command> {
+    [Command {
+        name: "proposal", short: "proposal", run: { mut editor, _ => go_to_proposal(mut editor) }
+        description: "Goes to the changes that another program wants to make, as with `iv ctl diff`. There, `y` takes a change and `n` refuses it."
+    }]
+}
+
+priv const HOW_TO_DECIDE: str = "y takes a change, n refuses it. Y and N are for all. q decides later."
+
+/// Tells somebody that there are changes to look at.
+priv fn announce_proposal(mut editor: Editor) {
+    let goes_there = editor.control.goes_to_next
+    editor.control.goes_to_next = false
+    show_proposal(mut editor)
+    if goes_there { return go_to_proposal(mut editor) }
+    let proposal = editor.control.proposals[0].clone()
+    let name = if editor.index_of(proposal.buffer) is .Some(index) { shown_name(editor.buffers[index]) } else { "a file" }
+    editor.notify("iv", "${proposal.program} wants to change $name. Decide with :proposal", .Some(.Command { line: "proposal" }))
+}
+
+/// Opens the window, and leaves the cursor where it is.
+priv fn show_proposal(mut editor: Editor) {
+    let text = written_proposal(editor)
+    let rows = std.num.clamp(text.lines().len(), 3, ROWS_OF_PROPOSAL)
+    if window_with_proposal(editor) is .None { let _ = add_at_bottom(mut editor, .Proposal, "", text, rows) }
+}
+
+priv fn go_to_proposal(mut editor: Editor) {
+    if editor.control.proposals.is_empty() || editor.control.proposals[0].stage != .Deciding {
+        return editor.show_problem("No program wants to change anything. iv ctl diff asks for that.")
+    }
+    show_proposal(mut editor)
+    if window_with_proposal(editor) is .Some(id) { editor.go_to_window(id) }
+    follow_proposal(mut editor)
+    editor.message = HOW_TO_DECIDE
+}
+
+priv fn window_with_proposal(editor: Editor) -> Option<u64> {
+    for window in editor.windows {
+        if bottom_text(editor, window.buffer) is .Some(text) && text.kind == .Proposal { return .Some(window.id) }
+    }
+    .None
+}
+
+/// Everything is decided. If somebody was in the window, they go on with the next proposal there.
+priv fn leave_proposal(mut editor: Editor) {
+    let id = window_with_proposal(editor) ?? { return }
+    let index = editor.window_index(id) ?? { return }
+    editor.control.goes_to_next = index == editor.active && editor.control.proposals.len() > 1
+    close_bottom(mut editor, editor.windows[index].buffer)
+}
+
+/// The differences that are still open. None while the workers compare for the first time.
+priv fn open_differences(editor: Editor) -> Vec<Difference> {
+    if editor.control.proposals.is_empty() { return [] }
+    editor.control.proposals[0].differences.clone() ?? []
+}
+
+priv fn written_proposal(editor: Editor) -> str {
+    if editor.control.proposals.is_empty() { return "" }
+    let proposal = editor.control.proposals[0]
+    let index = editor.index_of(proposal.buffer) ?? return ""
+    let text = editor.buffers[index].text
+    let lines: Vec<str> = []
+    for difference in open_differences(editor) {
+        let Difference { old_line, old_count, new_line, new_count } = difference
+        if !lines.is_empty() { lines.push("") }
+        lines.push(title_of_difference(difference))
+        for line in text.lines(new_line, new_line + new_count) { lines.push("- $line") }
+        for line in proposal.wanted.lines(old_line, old_line + old_count) { lines.push("+ $line") }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn title_of_difference(difference: Difference) -> str {
+    let Difference { old_count, new_line, new_count, .. } = difference
+    if new_count == 0 { return if new_line == 0 { "At the start" } else { "After line $new_line" } }
+    let lines = if new_count == 1 { "Line ${new_line + 1}" } else { "Lines ${new_line + 1} to ${new_line + new_count}" }
+    if old_count == 0 { "$lines would go" } else { lines }
+}
+
+/// The row of the title of each change in the window.
+priv fn rows_of_differences(differences: Vec<Difference>) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    let row: u64 = 0
+    for difference in differences {
+        rows.push(row)
+        row += difference.new_count + difference.old_count + 2
+    }
+    rows
+}
+
+/// The change at the cursor of the window: its place in the list.
+priv fn difference_at_cursor(editor: Editor) -> Option<u64> {
+    let window = editor.windows[editor.active]
+    let row = editor.buffers[editor.current()].text.line_at(window.selections.head())
+    let before = rows_of_differences(open_differences(editor)).filter({ title => title <= row }).len()
+    if before == 0 { .None } else { .Some(before - 1) }
+}
+
+/// Writes the list again, if its window is open. The cursor stays at the same change, or goes to the next one if that is decided.
+priv fn write_proposal(mut editor: Editor) {
+    let id = window_with_proposal(editor) ?? { return }
+    let window = editor.window_index(id) ?? { return }
+    let index = editor.index_of(editor.windows[window].buffer) ?? { return }
+    let text = written_proposal(editor)
+    if editor.buffers[index].text.to_str() == text { return }
+    let row = editor.buffers[index].text.line_at(editor.windows[window].selections.head())
+    let page = edit.Buffer.new(editor.buffers[index].id, text)
+    page.locked = true
+    replace_page(mut editor, page)
+    put_cursor_on_row(mut editor, window, row)
+}
+
+priv fn put_cursor_on_row(mut editor: Editor, window: u64, row: u64) {
+    let index = editor.index_of(editor.windows[window].buffer) ?? { return }
+    let text = editor.buffers[index].text
+    let row = std.num.min(row, vim.shown_lines(text) - 1)
+    editor.windows[window].selections = edit.Selections.one(text.line_start(row))
+    let Window { top_line, rows, .. } = editor.windows[window]
+    if row < top_line || row >= top_line + rows { editor.windows[window].top_line = std.u64.saturating_sub(row, rows / 2) }
+}
+
+/// Lets the window above show the place of the change at the cursor. Call it after each key.
+priv fn follow_proposal(mut editor: Editor) {
+    let id = editor.windows[editor.active].id
+    if window_with_proposal(editor) != .Some(id) { return }
+    let differences = open_differences(editor)
+    let place = difference_at_cursor(editor) ?? { return }
+    if place >= differences.len() { return }
+    let buffer = editor.control.proposals[0].buffer
+    let shown = editor.windows.find({ window => window.buffer == buffer }).map { move window => window.id }
+    let above = shown ?? window_for_files(editor) ?? { return }
+    editor.active = editor.window_index(above) ?? { return }
+    show_buffer(mut editor, buffer)
+    let text = editor.buffers[editor.current()].text
+    let position = text.line_start(std.num.min(differences[place].new_line, vim.shown_lines(text) - 1))
+    editor.windows[editor.active].selections = edit.Selections.one(position)
+    show_cursor(mut editor)
+    editor.active = editor.window_index(id) ?? 0
+}
+
+/// Answers whether the key was for the list, and not for Vim.
+priv fn press_in_proposal(mut editor: Editor, key: vim.Key) -> bool {
+    let window = editor.windows[editor.active]
+    if window_with_proposal(editor) != .Some(window.id) { return false }
+    if editor.vim.mode != .Normal || !editor.vim.pending.is_empty() { return false }
+    match key.written() {
+        "y" => decide_here(mut editor, .Take)
+        "n" => decide_here(mut editor, .Refuse)
+        "Y" => decide_all(mut editor, .Take)
+        "N" => decide_all(mut editor, .Refuse)
+        "q" => {
+            close_bottom(mut editor, window.buffer)
+            editor.message = "The changes wait for you. :proposal shows them again."
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn decide_here(mut editor: Editor, decision: Decision) {
+    let place = difference_at_cursor(editor) ?? { return }
+    if !decide(mut editor, place, decision) {
+        editor.message = "The text has just changed. Press the key again."
+        return
+    }
+    write_proposal(mut editor)
+    let rows = rows_of_differences(open_differences(editor))
+    if rows.is_empty() { return }
+    let window = editor.active
+    put_cursor_on_row(mut editor, window, rows[std.num.min(place, rows.len() - 1)])
+    let verb = if decision == .Take { "Taken" } else { "Refused" }
+    editor.message = "$verb. ${rows.len()} left."
+}
+
+/// From the last one to the first, so that the places of the others stay the same.
+priv fn decide_all(mut editor: Editor, decision: Decision) {
+    let count = open_differences(editor).len()
+    for i in 0..count {
+        if decide(mut editor, count - 1 - i, decision) { continue }
+        editor.message = "The text has just changed. Press the key again."
+        break
+    }
+    write_proposal(mut editor)
+}
+
+/// What the status line says: `claude wants to change src/main.rs  3 changes left`.
+priv fn title_of_proposal(editor: Editor) -> str {
+    if editor.control.proposals.is_empty() { return "No changes" }
+    let proposal = editor.control.proposals[0]
+    let index = editor.index_of(proposal.buffer) ?? return "No changes"
+    let path = editor.shown_path(editor.buffers[index].path.clone() ?? "")
+    let count = open_differences(editor).len()
+    let changes = if count == 1 { "1 change" } else { "$count changes" }
+    "${proposal.program} wants to change $path  $changes"
+}
+
+/// The colours of these rows.
+priv fn colours_of_proposal(text: edit.Text, rows: Vec<u64>) -> Vec<Vec<Highlight>> {
+    rows.map { row =>
+        let line = text.line(row)
+        let tone: Tone = if line.starts_with("- ") { .Removed } else if line.starts_with("+ ") { .Added } else { .LineNumber }
+        [Highlight { line: row, start: 0, end: line.len(), tone }]
+    }
+}

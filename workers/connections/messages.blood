@@ -1,0 +1,171 @@
+/// The questions that programs ask, and our answers, as JSON. Both ends of the line use this file: the iv that runs, and `iv ctl`.
+///
+/// The table in `docs/iv-ctl.md` has all of them. Here, lines and columns count from 1, as in the messages of compilers. Everywhere else
+/// in iv, they count from 0.
+namespace workers
+
+/// Goes up when something changes that older programs would understand in a wrong way.
+pub const PROGRAM_PROTOCOL: u64 = 1
+
+/// The question has a method that we know, but its parameters make no sense.
+priv const WRONG_PARAMETERS: i64 = -32602
+/// We have understood it, and it didn't work.
+priv const DID_NOT_WORK: i64 = 1
+
+@derive(std.Json)
+priv struct OpenParameters { files: Vec<JsonFile> }
+
+@derive(std.Json)
+priv struct JsonFile { path: str, line: Option<u64> = .None, column: Option<u64> = .None }
+
+@derive(std.Json)
+priv struct DiffParameters { path: str, text: str, program: str = "" }
+
+@derive(std.Json)
+priv struct DiagnosticsParameters { paths: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct HelloResult { protocol: u64, folder: str, idle_seconds: u64 }
+
+@derive(std.Json)
+priv struct DiffResult { taken: u64, refused: u64, is_saved: bool }
+
+@derive(std.Json)
+priv struct DiagnosticsResult { problems: Vec<JsonProblem>, not_ready: Vec<str> }
+
+@derive(std.Json)
+priv struct JsonProblem {
+    path: str, line: u64, column: u64, end_line: Option<u64> = .None, end_column: Option<u64> = .None
+    severity: str, message: str, source: str = ""
+}
+
+/// A question that we can't pass on, and why.
+priv struct NotAsked { code: i64, problem: str }
+
+/// What a program asks.
+priv fn read_program_question(method: str, params: str) -> iv.ProgramQuestion fails { NotAsked } {
+    try {
+        match method {
+            "hello" => return .Hello
+            "open" => {
+                let OpenParameters { files } = std.json.decode<OpenParameters>(params)?
+                for file in files { check_path(file.path)? }
+                if files.is_empty() { fail NotAsked { code: WRONG_PARAMETERS, problem: "There is no file to open." } }
+                return .Open { files: files.map { file => file_to_open(file) } }
+            }
+            "diff" => {
+                let DiffParameters { path, text, program } = std.json.decode<DiffParameters>(params)?
+                check_path(path)?
+                // It stands in front of a sentence.
+                let name = first_word(program)
+                return .Propose { path, text, program: if name.is_empty() { "A program" } else { name } }
+            }
+            "diagnostics" => {
+                let DiagnosticsParameters { paths } = std.json.decode<DiagnosticsParameters>(params)?
+                for path in paths { check_path(path)? }
+                return .Problems { paths: paths.map { path => iv.normal_path(path) } }
+            }
+            _ => fail NotAsked { code: rpc.UNKNOWN_METHOD, problem: "This iv doesn't know \"$method\". Maybe it is too old." }
+        }
+    } catch {
+        std.json.Bad { .. } => fail NotAsked { code: WRONG_PARAMETERS, problem: "The parameters of \"$method\" are wrong." }
+        wrong => fail wrong
+    }
+}
+
+/// We don't know in which folder the program works.
+priv fn check_path(path: str) fails { NotAsked } {
+    if !iv.is_whole_path(path) { fail NotAsked { code: WRONG_PARAMETERS, problem: "The path \"$path\" has to start at the root." } }
+}
+
+/// Names of programs are short. A long one, or several lines, would hide what iv says about it.
+priv fn first_word(program: str) -> str {
+    let name = program.trim().replace("\n", " ")
+    name[0..name.floor_char_boundary(std.num.min(name.len(), 30))].clone()
+}
+
+priv fn file_to_open(file: JsonFile) -> iv.FileToOpen {
+    iv.FileToOpen {
+        path: iv.normal_path(file.path), line: file.line.map { move line => std.u64.saturating_sub(line, 1) }
+        column: std.u64.saturating_sub(file.column ?? 1, 1)
+    }
+}
+
+/// The whole message with our answer. `id` is from the question.
+priv fn written_program_answer(id: str, answer: iv.ProgramAnswer) -> str {
+    match answer {
+        .Hello { folder, idle_seconds } => {
+            rpc.answer(id, std.json.encode(HelloResult { protocol: PROGRAM_PROTOCOL, folder: folder.clone(), idle_seconds }))
+        }
+        .Opened => rpc.answer(id, "{}")
+        .Decided { taken, refused, is_saved } => rpc.answer(id, std.json.encode(DiffResult { taken, refused, is_saved }))
+        .Problems { problems, not_ready } => {
+            rpc.answer(id, written_problems(problems, not_ready))
+        }
+        .Refused { problem } => rpc.refusal(id, DID_NOT_WORK, problem)
+    }
+}
+
+/// As JSON, also for what `iv ctl diagnostics --json` prints.
+pub fn written_problems(problems: Vec<iv.ReportedProblem>, not_ready: Vec<str>) -> str {
+    std.json.encode(DiagnosticsResult { problems: problems.map { problem => json_problem(problem) }, not_ready: not_ready.clone() })
+}
+
+priv fn json_problem(problem: iv.ReportedProblem) -> JsonProblem {
+    JsonProblem {
+        path: problem.path.clone(), line: problem.line + 1, column: problem.column + 1, severity: problem.severity.word()
+        end_line: problem.end.map { move end => end.line + 1 }, end_column: problem.end.map { move end => end.column + 1 }
+        message: problem.message.clone(), source: problem.source.clone()
+    }
+}
+
+/// The method and the parameters of a question, for `iv ctl`.
+priv fn written_question(question: iv.ProgramQuestion) -> (str, str) {
+    match question {
+        .Hello => ("hello", "{}")
+        .Open { files } => ("open", std.json.encode(OpenParameters {
+            files: files.map { file => JsonFile { path: file.path.clone(), line: file.line.map { move line => line + 1 }, column: .Some(file.column + 1) } }
+        }))
+        .Propose { path, text, program } => ("diff", std.json.encode(DiffParameters { path: path.clone(), text: text.clone(), program: program.clone() }))
+        .Problems { paths } => ("diagnostics", std.json.encode(DiagnosticsParameters { paths: paths.clone() }))
+    }
+}
+
+/// The answer to `question`, for `iv ctl`.
+priv fn read_program_answer(question: iv.ProgramQuestion, result: str) -> iv.ProgramAnswer fails { std.json.Bad } {
+    match question {
+        .Hello => {
+            let HelloResult { folder, idle_seconds, .. } = std.json.decode<HelloResult>(result)?
+            .Hello { folder, idle_seconds }
+        }
+        .Open { .. } => .Opened
+        .Propose { .. } => {
+            let DiffResult { taken, refused, is_saved } = std.json.decode<DiffResult>(result)?
+            .Decided { taken, refused, is_saved }
+        }
+        .Problems { .. } => {
+            let DiagnosticsResult { problems, not_ready } = std.json.decode<DiagnosticsResult>(result)?
+            .Problems { problems: problems.map { problem => reported_problem(problem) }, not_ready }
+        }
+    }
+}
+
+priv fn reported_problem(problem: JsonProblem) -> iv.ReportedProblem {
+    let end: Option<iv.ProblemEnd> = .None
+    if problem.end_line is .Some(line) && problem.end_column is .Some(column) {
+        end = .Some(iv.ProblemEnd { line: std.u64.saturating_sub(line, 1), column: std.u64.saturating_sub(column, 1) })
+    }
+    iv.ReportedProblem {
+        path: problem.path.clone(), line: std.u64.saturating_sub(problem.line, 1), column: std.u64.saturating_sub(problem.column, 1), end
+        severity: severity_named(problem.severity), message: problem.message.clone(), source: problem.source.clone()
+    }
+}
+
+priv fn severity_named(word: str) -> iv.Severity {
+    match word {
+        "warning" => .Warning
+        "note" => .Information
+        "hint" => .Hint
+        _ => .Error
+    }
+}

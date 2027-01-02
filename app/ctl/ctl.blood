@@ -1,0 +1,126 @@
+/// `iv ctl`: lets a script, an agent or another terminal drive an iv that runs already. `docs/iv-ctl.md` has the design.
+///
+/// This file says what to ask and what to print. `finding.blood` chooses the iv.
+namespace app
+
+priv const CTL_USAGE: str = "iv ctl: drives an iv that is already running
+
+    iv ctl open FILE[:LINE[:COLUMN]] ..
+        shows a file. If somebody is typing in iv, it appears in the window beside
+    iv ctl diff [--from NAME] FILE [NEW]
+        asks the person in iv about a new version of FILE: the text of the file NEW, or what
+        comes from the standard input. Waits until they have decided about every change.
+        NAME is who asks, as in: --from claude
+    iv ctl diagnostics [--json] [FILE ..]
+        prints the errors and warnings of language servers, for FILE or for everything that they
+        know. Waits up to 10 seconds until they are ready
+
+In a terminal inside iv, this talks to that iv. Elsewhere it takes the one that works in the folder of
+the file, or else the one that somebody has used last.
+
+It ends with 0 if it worked, and with 1 if not. 2 means wrong arguments. 3 is only for diff: the person
+has refused all changes.
+"
+
+priv const REFUSED: u8 = 3
+
+/// Answers the exit code.
+priv fn run_ctl(arguments: [str]) -> u8 needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc
+} {
+    let command = read_ctl_arguments(arguments) catch { WrongArguments { problem } => return explain("$problem iv ctl --help says more.") }
+    // Blood has no Unix sockets there.
+    if std.os.windows() && command != .Help { return explain("iv ctl doesn't work on Windows yet.") }
+    try {
+        match command {
+            .Help => print(CTL_USAGE)
+            .Open { files } => {
+                let places = files.map { name => main_loop.place_in(name) }
+                for place in places { if is_folder(place.path) { fail workers.NoAnswer { problem: "${place.path} is a folder, and iv ctl only opens files." } } }
+                let wanted = places.map { place => iv.FileToOpen { path: whole_path(place.path), line: place.line, column: place.column } }
+                let _ = ask_best(wanted[0].path.clone(), .Open { files: wanted })?
+                0
+            }
+            .Diff { file, new, program } => {
+                let path = whole_path(file)
+                if is_folder(path) { fail workers.NoAnswer { problem: "$file is a folder, and iv ctl only compares files." } }
+                let text = read_new_version(new)?
+                // Agents start this and then look at nothing but its output, and people wonder why it doesn't end.
+                std.sys.Stdio.eprintln("Waiting until somebody has decided about the changes in iv.")
+                print_decision(file, ask_best(path, .Propose { path: path.clone(), text, program })?)
+            }
+            .Diagnostics { files, as_json } => {
+                for file in files { if !is_file(file) { fail workers.NoAnswer { problem: "There is no file $file." } } }
+                let paths = files.map { file => whole_path(file) }
+                let near = if paths.is_empty() { whole_path(".") } else { paths[0].clone() }
+                print_problems(ask_best(near, .Problems { paths })?, as_json)
+            }
+        }
+    } catch {
+        workers.NoAnswer { problem } => {
+            std.sys.Stdio.eprintln(problem)
+            1
+        }
+    }
+}
+
+/// iv works in another folder, so it needs paths from the root.
+priv fn whole_path(name: str) -> str needs { std.sys.Fs } {
+    let path = iv.with_slashes(name)
+    if iv.is_whole_path(path) { return iv.normal_path(path) }
+    iv.normal_path(iv.join_path(iv.with_slashes(std.sys.Fs.resolve(".") ?? ""), path))
+}
+
+priv fn is_folder(name: str) -> bool needs { std.sys.Fs } { kind_of(name) == .Some(std.sys.FileKind.Dir) }
+
+priv fn is_file(name: str) -> bool needs { std.sys.Fs } { kind_of(name) == .Some(std.sys.FileKind.File) }
+
+/// Nothing if there is no such file, or if we may not look.
+priv fn kind_of(name: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.stat(name)?.kind) } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn read_new_version(name: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { workers.NoAnswer } {
+    let content = if name == "-" {
+        // It has said itself what is wrong.
+        read_input() ?? fail workers.NoAnswer { problem: "So there is no new version." }
+    } else {
+        try { workers.decode(std.bytes.Bytes.from_vec(std.sys.Fs.read(name)?)) } catch {
+            std.sys.IoError { kind, .. } => fail workers.NoAnswer { problem: "Can't read $name: ${kind.message()}." }
+        }
+    }
+    if content.damaged { fail workers.NoAnswer { problem: "$name has bytes that are no characters." } }
+    content.text.clone()
+}
+
+/// What agents read to know what to do next.
+priv fn print_decision(file: str, answer: iv.ProgramAnswer) -> u8 needs { std.sys.Stdio } {
+    let .Decided { taken, refused, is_saved } = answer else { return 1 }
+    if taken + refused == 0 { return print("$file has this text already.\n") }
+    if taken == 0 {
+        let _ = print("${all_changes(refused)} refused. $file is as it was.\n")
+        return REFUSED
+    }
+    let which = if refused == 0 { "${all_changes(taken)} taken." } else { "${changes(taken)} taken, $refused refused." }
+    print("$which ${if is_saved { "$file is saved." } else { "$file isn't saved yet, because iv has other changes in it." }}\n")
+}
+
+priv fn all_changes(count: u64) -> str { if count == 1 { "The change is" } else { "All $count changes are" } }
+
+priv fn changes(count: u64) -> str { if count == 1 { "1 change" } else { "$count changes" } }
+
+priv fn print_problems(answer: iv.ProgramAnswer, as_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let .Problems { problems, not_ready } = answer else { return 1 }
+    for reason in not_ready { std.sys.Stdio.eprintln(reason) }
+    if as_json { return print("${workers.written_problems(problems, not_ready)}\n") }
+    let start = "${whole_path(".")}/"
+    print(std.text.join(problems.map { problem => line_of_problem(problem, start) }, ""))
+}
+
+/// As compilers write them, so that other programs find the place: `src/main.rs:12:5: error: message [rustc E0308]`.
+priv fn line_of_problem(problem: iv.ReportedProblem, start: str) -> str {
+    let iv.ReportedProblem { path, line, column, severity, message, source, .. } = problem
+    let shown = if path.starts_with(start) { path[start.len()..path.len()].clone() } else { path.clone() }
+    let tool = if source.is_empty() { "" } else { " [$source]" }
+    "$shown:${line + 1}:${column + 1}: ${severity.word()}: ${message.trim().replace("\n", "\n    ")}$tool\n"
+}

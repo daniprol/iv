@@ -8,6 +8,7 @@ import tarfile
 import time
 from pathlib import Path
 
+import ctl
 from other_computer import OtherComputer
 from session import Session
 
@@ -281,6 +282,20 @@ def test_edits_many_files_as_one_text(iv, folder):
     for name in ["main.py", "other.py"]:
         wait_until(lambda: "good morning" in (computer.home / "app/src" / name).read_text())
     quit_without_saving(session)
+
+
+def test_programs_of_this_computer_open_files_of_this_computer(iv, folder):
+    """`iv ctl` runs here. What it calls `local.txt` isn't a file on the other computer, even if there is one."""
+    computer = computer_with_project(folder, iv)
+    (computer.here / "local.txt").write_text("on this computer\n")
+    (computer.home / "local.txt").write_text("on the other one\n")
+    with ctl.sockets() as variables:
+        session = ctl.start(iv, computer.here, ["ssh://web/~/app/notes.txt"], {**computer.variables, **variables})
+        session.wait_for("remember the milk")
+        assert ctl.ctl(iv, computer.here, variables, "open", "local.txt") == (0, "", "")
+        session.wait_for("on this computer")
+        session.wait_for("here:~/local.txt")
+        quit_without_saving(session)
 
 
 def test_settings_are_from_here(iv, folder):

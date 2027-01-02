@@ -1,0 +1,107 @@
+namespace iv
+
+priv fn bad(start: u64, end: u64) -> Problem {
+    Problem { start, end, line: 0, column: 0, severity: .Error, message: "This is bad.\n", source: "fake" }
+}
+
+/// The question to the servers that waits now.
+priv fn asked_server(editor: Editor) -> Option<u64> {
+    for request in editor.requests { if request is .AskServers { question, what: .Problems, .. } { return .Some(question) } }
+    .None
+}
+
+/// A program asks about `/b.go`, which isn't open. The workers have looked at the files and read it.
+priv fn asked_about_closed_file() -> Editor needs { Plugins } {
+    let editor = editor_in_use()
+    ask(mut editor, .Problems { paths: ["/b.go"] })
+    editor.receive(.FileRead { buffer: 3, text: edit.Text.from_str("good\nso bad\n") })
+    editor.receive(.FilesLooked { question: 7 })
+    editor.announce()
+    editor
+}
+
+test "a report comes when the servers have said everything, and leaves no file open" {
+    provide { Plugins.Last } {
+        let editor = asked_about_closed_file()
+        let question = asked_server(editor) ?? 0
+        assert question != 0 && program_answers(mut editor).is_empty()
+        editor.receive(.ProblemsFound { server: "gopls", buffer: .Some(3), path: "/b.go", revision: 0, problems: [bad(8, 11)] })
+        editor.receive(.ServerAnswered { question, revision: 0, answer: .Problems { not_ready: ["gopls is still at work."] } })
+        editor.announce()
+        let found = ReportedProblem {
+            path: "/b.go", line: 1, column: 3, end: .Some(ProblemEnd { line: 1, column: 6 }), severity: .Error, message: "This is bad.", source: "fake"
+        }
+        assert program_answers(mut editor) == [.Problems { problems: [found], not_ready: ["gopls is still at work."] }]
+        assert shown_files(editor) == ["/a.txt*"] && editor.index_of(3) is .None
+    }
+}
+
+test "a report waits for a text that another program has just changed" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        editor.open("/b.go")
+        editor.receive(.FileRead { buffer: 3, text: edit.Text.from_str("old\n") })
+        editor.announce()
+        editor.requests.clear()
+        ask(mut editor, .Problems { paths: ["/b.go"] })
+        assert editor.requests.any { request => request is .LookAtFiles { question: 7 } }
+        editor.receive(.FileChanged { buffer: 3 })
+        editor.receive(.FilesLooked { question: 7 })
+        editor.announce()
+        assert asked_server(editor) is .None
+        editor.receive(.FileRead { buffer: 3, text: edit.Text.from_str("new\n") })
+        editor.announce()
+        // The servers hear of the edit before the question.
+        let edited = editor.requests.find_index { request => request is .Edited { buffer: 3, .. } }
+        let question = editor.requests.find_index { request => request is .AskServers { .. } }
+        assert edited is .Some(first) && question is .Some(second) && first < second
+    }
+}
+
+test "a file without a language server says so" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        ask(mut editor, .Problems { paths: ["/a.txt"] })
+        editor.receive(.FilesLooked { question: 7 })
+        editor.announce()
+        assert program_answers(mut editor) == [.Problems { problems: [], not_ready: ["iv has no language server for a.txt."] }]
+    }
+}
+
+test "without a file, the report is about everything, also files that aren't open" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        editor.receive(.ProblemsFound { server: "gopls", buffer: .None, path: "/z.go", revision: 0, problems: [Problem { line: 4, column: 2, ..bad(0, 0) }] })
+        ask(mut editor, .Problems { paths: [] })
+        editor.receive(.FilesLooked { question: 7 })
+        editor.announce()
+        let answers = program_answers(mut editor)
+        let assert .Problems { problems, .. } = answers[0]
+        assert problems.len() == 1 && problems[0].end is .None
+        assert (problems[0].line, problems[0].column) == (4, 2)
+    }
+}
+
+test "a program that goes away takes its file along" {
+    provide { Plugins.Last } {
+        let editor = asked_about_closed_file()
+        editor.receive(.ProgramLeft { question: 7 })
+        assert editor.index_of(3) is .None
+        editor.announce()
+        assert program_answers(mut editor).is_empty()
+    }
+}
+
+test "servers hear of a file that only a search has opened" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        let _ = open_unseen(mut editor, "/b.go")
+        editor.receive(.FileRead { buffer: 3, text: edit.Text.from_str("so bad\n") })
+        editor.announce()
+        assert !editor.has_server(3)
+        ask(mut editor, .Problems { paths: ["/b.go"] })
+        editor.receive(.FilesLooked { question: 7 })
+        editor.announce()
+        assert editor.has_server(3) && asked_server(editor) is .Some(_)
+    }
+}

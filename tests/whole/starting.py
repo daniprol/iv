@@ -1,11 +1,13 @@
 """What `iv` opens when it starts: several files, a place in a file, a folder, and a text from a pipe."""
 
+import os
 import shlex
 import shutil
 import signal
 import time
 
 from session import Session
+from terminals import WINDOWS
 
 
 def start(iv, folder, *arguments):
@@ -14,6 +16,8 @@ def start(iv, folder, *arguments):
 
 def start_in_shell(iv, folder, line, shell="/bin/sh"):
     """Runs a line of a shell, in which `iv` is the program to test."""
+    if WINDOWS:
+        return Session(os.environ["ComSpec"], ["/c", line.replace("iv", str(iv))], folder)
     return Session(shell, ["-c", line.replace("iv", shlex.quote(str(iv)))], folder)
 
 
@@ -87,7 +91,8 @@ def test_starts_without_settings(iv, folder):
 
 def test_takes_a_text_from_a_pipe(iv, folder):
     """The keys still come from the terminal, and nobody loses the text by mistake."""
-    for line in ["echo from a pipe | iv -", "echo from a pipe | iv"]:
+    # On Windows, `echo` also writes the blank before the `|`.
+    for line in ["echo from a pipe| iv -", "echo from a pipe| iv"]:
         session = start_in_shell(iv, folder, line)
         session.wait_for("from a pipe")
         session.type(":q\r")
@@ -126,11 +131,12 @@ def test_goes_back_to_the_shell(iv, folder):
 
 def test_an_empty_input_is_an_empty_text(iv, folder):
     (folder / "a.txt").write_text("some text")
-    session = start_in_shell(iv, folder, "iv a.txt < /dev/null")
+    nothing = os.devnull
+    session = start_in_shell(iv, folder, f"iv a.txt < {nothing}")
     session.wait_for("some text")
     session.type(":e b.txt\r:q\r")
     assert session.exit_code() == 0
-    session = start_in_shell(iv, folder, "iv < /dev/null")
+    session = start_in_shell(iv, folder, f"iv < {nothing}")
     session.wait_for("1:1")
     session.type(":q\r")
     assert session.exit_code() == 0

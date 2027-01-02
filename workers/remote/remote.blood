@@ -11,11 +11,11 @@
 namespace workers
 
 /// ssh, with an iv at its other end that is ready. It is `linear`, so Blood makes sure that we end the program.
-pub linear struct Connection { child: std.sys.IoChild, talk: Talk, address: Address, pub welcome: Welcome }
+pub linear struct RemoteConnection { child: std.sys.IoChild, talk: Talk, address: Address, pub welcome: Welcome }
 
 /// Connects, and waits for it. ssh may ask for a password in the meantime, so call this before the screen belongs to iv. `tell` gets what
 /// ssh says on the way. `program` is an iv to put there first.
-pub fn connect(place: RemotePlace, version: str, program: Option<std.bytes.Bytes>, tell: str -> ()) -> Connection
+pub fn connect(place: RemotePlace, version: str, program: Option<std.bytes.Bytes>, tell: str -> ()) -> RemoteConnection
     needs { std.sys.Process, std.sys.Clock } fails { NotConnected } {
     let program_bytes: Option<u64> = if program is .Some(bytes) { .Some(bytes.len()) } else { .None }
     let child = start_ssh(place.address, command_there(version, program_bytes), true) catch {
@@ -42,14 +42,14 @@ pub fn connect(place: RemotePlace, version: str, program: Option<std.bytes.Bytes
             has_greeted = true
         }
         if next_from(mut talk)? is .Some(.Welcome { welcome }) {
-            return Connection { child: move child, talk: move talk, address: place.address.clone(), welcome }
+            return RemoteConnection { child: move child, talk: move talk, address: place.address.clone(), welcome }
         }
         if !has_moved { std.sys.Clock.sleep(std.time.millis(2)) }
     }
 }
 
-pub fn Connection.close(move connection: Connection) needs { std.sys.Process } {
-    let Connection { child, .. } = move connection
+pub fn RemoteConnection.close(move connection: RemoteConnection) needs { std.sys.Process } {
+    let RemoteConnection { child, .. } = move connection
     std.sys.IoChild.abort(move child)
 }
 
@@ -62,9 +62,9 @@ priv fn next_from(mut talk: Talk) -> Option<FromRemote> fails { NotConnected } {
 /// Like `work`, for files on another computer. `connections` has the connection. It comes through a channel, because that is the only way in
 /// which a thread can take it over.
 pub fn work_remotely(
-    connections: std.sync.Channel<Connection>, version: str,
+    connections: std.sync.Channel<RemoteConnection>, version: str,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
     let for_here = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_here)
     let from_here = std.sync.Channel.unbounded<iv.Reply>()
@@ -93,10 +93,10 @@ priv fn pass_on(from_here: std.sync.Channel<iv.Reply>, from_workers: std.sync.Ch
 
 /// The thread for the connection. It goes on until the channel is closed and empty.
 priv fn look_after_connection(
-    move connection: Connection, version: str, to_workers: std.sync.Channel<iv.Request>, for_here: std.sync.Channel<iv.Request>,
+    move connection: RemoteConnection, version: str, to_workers: std.sync.Channel<iv.Request>, for_here: std.sync.Channel<iv.Request>,
     from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
 ) needs { std.sys.Clock, std.sys.Process } {
-    let Connection { child, talk, address, welcome } = move connection
+    let RemoteConnection { child, talk, address, welcome } = move connection
     let client = Client { address, home: welcome.home.clone(), talk }
     // One while there is a connection or we try to get one, and none in between.
     let running = Vec.new_linear<std.sys.IoChild>()
@@ -116,7 +116,7 @@ priv fn look_after_connection(
             .Err(.Closed) => break
         }
         now_ms = started.elapsed_ms()
-        if client.is_connected && now_ms - sent_ms > SILENCE_MS { send_to(mut client.talk, .StillHere) }
+        if client.is_connected && now_ms - sent_ms > STILL_HERE_MS { send_to(mut client.talk, .StillHere) }
         if client.talk.outbox.len() > 0 { sent_ms = now_ms }
         if running.is_empty_linear() && retry.is_due(now_ms) { try_again(mut client, mut running, mut retry, version, now_ms) }
         if exchange(mut client, mut running, mut retry, version, now_ms) { active_ms = now_ms }
@@ -203,7 +203,7 @@ priv fn finish_saves(mut client: Client, mut running: Vec<std.sys.IoChild>, mut 
 priv const GOODBYE_TO_REMOTE_MS: u64 = 10_000
 
 /// After this time without a word from us, we say that we are still here. The iv there ends if it hears nothing for much longer.
-priv const SILENCE_MS: u64 = 60_000
+priv const STILL_HERE_MS: u64 = 60_000
 
 /// How long to wait for a request before we look at ssh again. Blood can't wait for a program and a channel at the same time. So we look
 /// often while something is going on, and rarely if not. A request from the editor never waits.

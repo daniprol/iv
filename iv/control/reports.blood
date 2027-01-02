@@ -1,0 +1,123 @@
+/// What language servers find wrong, for a program that asks with `iv ctl diagnostics`.
+///
+/// The program may have changed the files a moment ago. So iv first looks whether the texts are still those on the disk, and then
+/// waits until the servers have said everything about them.
+namespace iv
+
+/// An answer that iv is working on.
+priv struct Report {
+    question: u64
+    /// Whose problems are wanted. Empty means: of all files.
+    buffers: Vec<u64>
+    /// Those that were opened only for this.
+    opened: Vec<u64>
+    progress: ReportProgress = ReportProgress.Looking
+    /// The questions to servers that have no answer yet.
+    asked: Vec<u64> = []
+    not_ready: Vec<str> = []
+}
+
+@derive(Copy, Eq, Show)
+priv enum ReportProgress {
+    /// The workers look whether the files have changed.
+    Looking
+    /// They have. Maybe some are still loading.
+    Looked
+    Asked
+}
+
+priv fn start_report(mut editor: Editor, question: u64, paths: Vec<str>) {
+    let report = Report { question, buffers: [], opened: [] }
+    for path in paths {
+        if buffer_of_file(editor, path) is .None { report.opened.push(open_hidden(mut editor, path)) }
+        if buffer_of_file(editor, path) is .Some(buffer) {
+            report.buffers.push(buffer)
+            // Servers don't know of files that only a search has opened.
+            see_file(mut editor, buffer)
+        }
+    }
+    editor.control.reports.push(report)
+    editor.requests.push(.LookAtFiles { question })
+}
+
+priv fn buffer_of_file(editor: Editor, path: str) -> Option<u64> {
+    editor.buffers.find({ buffer => buffer.path == .Some(path.clone()) }).map { move buffer => buffer.id }
+}
+
+/// Files that have changed are being loaded again now.
+priv fn finish_looking(mut editor: Editor, question: u64) {
+    for report in mut editor.control.reports { if report.question == question { report.progress = .Looked } }
+}
+
+/// Does what is next for each report. Call it when the servers know of all texts.
+priv fn go_on_with_reports(mut editor: Editor) {
+    if editor.control.reports.is_empty() { return }
+    for report in move std.mem.take(mut editor.control.reports) {
+        if report.progress == .Looked && !is_loading_any(editor, report.buffers) { ask_for_report(mut editor, mut report) }
+        // A question is also gone if somebody has closed the text.
+        report.asked.retain { question => editor.language.asked.any({ asked => asked.question == question }) }
+        if report.progress == .Asked && report.asked.is_empty() { finish_report(mut editor, report) } else { editor.control.reports.push(report) }
+    }
+}
+
+priv fn is_loading_any(editor: Editor, buffers: Vec<u64>) -> bool {
+    editor.buffers.any { buffer => buffer.loading && (buffers.is_empty() || buffers.contains(buffer.id)) }
+}
+
+priv fn ask_for_report(mut editor: Editor, mut report: Report) {
+    report.progress = .Asked
+    let wanted = if report.buffers.is_empty() { editor.buffers.map { buffer => buffer.id } } else { report.buffers.clone() }
+    for buffer in wanted {
+        if editor.has_server(buffer) {
+            report.asked.push(ask_about(mut editor, buffer, 0, .Problems))
+        } else if report.buffers.contains(buffer) && editor.index_of(buffer) is .Some(index) {
+            report.not_ready.push("iv has no language server for ${shown_name(editor.buffers[index])}.")
+        }
+    }
+    if wanted.is_empty() || report.buffers.is_empty() && report.asked.is_empty() { report.not_ready.push("No language server runs in this iv.") }
+}
+
+/// The servers have told all problems, as `ProblemsFound`, and this is what was missing.
+priv fn note_not_ready(mut editor: Editor, question: u64, not_ready: Vec<str>) {
+    for report in mut editor.control.reports {
+        if !report.asked.contains(question) { continue }
+        // One server looks after many files, and has to say it only once.
+        for reason in not_ready { if !report.not_ready.contains(reason) { report.not_ready.push(reason.clone()) } }
+    }
+}
+
+priv fn finish_report(mut editor: Editor, report: Report) {
+    let problems: Vec<ReportedProblem> = []
+    for list in editor.language.problems {
+        let is_wanted = if list.buffer is .Some(buffer) { report.buffers.contains(buffer) } else { false }
+        if !report.buffers.is_empty() && !is_wanted { continue }
+        for problem in list.problems { problems.push(reported_problem(editor, list, problem)) }
+    }
+    problems.sort_by { a, b => a.path.cmp(b.path).then(a.line.cmp(b.line)).then(a.column.cmp(b.column)) }
+    answer_program(mut editor, report.question, .Problems { problems, not_ready: report.not_ready.clone() })
+    close_report_files(mut editor, report)
+}
+
+priv fn reported_problem(editor: Editor, list: ProblemList, problem: Problem) -> ReportedProblem {
+    let (line, column) = place_of(editor, list, problem)
+    let end: Option<ProblemEnd> = .None
+    if list.buffer is .Some(buffer) && editor.index_of(buffer) is .Some(index) {
+        let text = editor.buffers[index].text
+        let last = text.line_at(problem.end)
+        end = .Some(ProblemEnd { line: last, column: problem.end - text.line_start(last) })
+    }
+    ReportedProblem {
+        path: list.path.clone(), line, column, end, severity: problem.severity, message: problem.message.trim(), source: problem.source.clone()
+    }
+}
+
+/// Closes the files that somebody would be surprised to find open. Who has come to one of them in the meantime keeps it.
+priv fn close_report_files(mut editor: Editor, report: Report) {
+    for buffer in report.opened {
+        let index = editor.index_of(buffer) ?? { continue }
+        let is_shown = editor.windows.any { window => window.buffer == buffer } || is_in_excerpts(editor, buffer)
+        let is_wanted = editor.control.reports.any { other => other.buffers.contains(buffer) } || has_proposal(editor, buffer)
+        if is_shown || is_wanted || editor.buffers[index].is_changed() { continue }
+        close_buffer(mut editor, buffer)
+    }
+}

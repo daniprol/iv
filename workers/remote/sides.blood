@@ -32,11 +32,13 @@ priv fn side_of(request: iv.Request, is_served: u64 -> bool) -> Side {
         .ColourText { .. } | .FollowCode { .. } | .FindColours { .. } | .FindObjects { .. } | .FindFolds { .. } | .FindIndents { .. } => .Here
         .Copy { .. } | .ReadClipboard { .. } | .FindLook | .ShowNotification { .. } | .Pause { .. } | .EndPause { .. } => .Here
         .CheckPlugins { .. } | .ReadPluginPages { .. } | .FindPluginUpdates { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. } => .Here
+        // The socket is here, where the programs are.
+        .ListenToPrograms | .AnswerProgram { .. } => .Here
         // The paths in these lists are those of the other computer.
         .FindRecent | .RememberMark { .. } | .FindMark { .. } => .There
         .Search { start, .. } => side_of_path(start)
         .FindFile { .. } | .FindPaths { .. } | .DrawImage { .. } => .There
-        .CheckSteps { .. } | .DoSteps { .. } => .There
+        .CheckSteps { .. } | .DoSteps { .. } | .LookAtFiles { .. } => .There
         // A language server for a file here would mix its answers with those of the other computer.
         .StartServers { path, .. } => if iv.is_here(path) { .Nobody } else { .There }
         .LeaveServers { .. } | .TellSaved { .. } | .AskServers { .. } | .RestartServers { .. } | .TrustProject { .. } => .There
@@ -68,6 +70,7 @@ priv fn for_this_computer(move request: iv.Request, address: Address) -> iv.Requ
         .Search { search, kind, start, folder, query, most, recent, open, unsaved } => {
             .Search { search, kind, start: path_here(start), folder, query, most, recent, open, unsaved }
         }
+        .AnswerProgram { question, answer } => .AnswerProgram { question, answer: answer_for_program(answer, address) }
         // A recovery file says for which file it is, and on which computer that is.
         .KeepText { buffer, path, text } => .KeepText { buffer, path: path.map { move path => path_with_computer(path, address) }, text }
         .CheckPlugins { wanted, updates, folder, lock_file } => {
@@ -99,10 +102,32 @@ priv fn plugins_here(wanted: Vec<iv.WantedPlugin>) -> Vec<iv.WantedPlugin> {
     wanted.map { plugin => iv.WantedPlugin { folder: path_here(plugin.folder), ..plugin.clone() } }
 }
 
+/// `iv ctl` runs on this computer, so the files that it names are here.
+priv fn question_of_program(move asked: iv.ProgramQuestion) -> iv.ProgramQuestion {
+    match move asked {
+        .Open { files } => .Open { files: files.map { file => iv.FileToOpen { path: "${iv.HERE}${file.path}", ..file.clone() } } }
+        .Problems { paths } => .Problems { paths: paths.map { path => "${iv.HERE}$path" } }
+        .Propose { path, text, program } => .Propose { path: "${iv.HERE}$path", text, program }
+        other => other
+    }
+}
+
+/// Files of the other computer get its name. Otherwise a program would take `/srv/app` for a folder on this one.
+priv fn answer_for_program(move answer: iv.ProgramAnswer, address: Address) -> iv.ProgramAnswer {
+    match move answer {
+        .Hello { folder, idle_seconds } => .Hello { folder: path_with_computer(folder, address), idle_seconds }
+        .Problems { problems, not_ready } => {
+            .Problems { problems: problems.map { problem => iv.ReportedProblem { path: path_with_computer(problem.path, address), ..problem.clone() } }, not_ready }
+        }
+        other => other
+    }
+}
+
 /// A reply of the workers of this computer, with paths as the editor knows them.
 priv fn from_this_computer(move reply: iv.Reply) -> iv.Reply {
     match move reply {
         .FileWritten { buffer, revision, path, format } => .FileWritten { buffer, revision, path: "${iv.HERE}$path", format }
+        .ProgramAsks { question, asked } => .ProgramAsks { question, asked: question_of_program(asked) }
         .WatchedFileChanged { path } => .WatchedFileChanged { path: "${iv.HERE}$path" }
         .FolderRead { buffer, path, entries, unreadable } => .FolderRead { buffer, path: "${iv.HERE}$path", entries, unreadable }
         .PreviewRead { path, line, lines, first_line, text } => .PreviewRead { path: "${iv.HERE}$path", line, lines, first_line, text }
@@ -119,6 +144,6 @@ priv fn may_come_from_there(reply: iv.Reply) -> bool {
     if reply is .FileWritten { path, .. } && iv.is_here(path) { return false }
     !(reply is .LostTextFound { .. } | .TextWanted { .. } | .RecoveryFailed { .. } | .Compared { .. } | .PageMade { .. } | .ColoursFound { .. }
         | .ObjectsFound { .. } | .FoldsFound { .. } | .IndentsFound { .. } | .ClipboardRead { .. } | .CopyFailed { .. } | .LookFound { .. }
-        | .NotificationClicked { .. } | .PauseEnded { .. } | .PastFound { .. } | .UndoFailed { .. } | .TextColoured { .. } | .PluginPagesRead { .. } | .PluginsMissing { .. } | .PluginsChecked { .. } | .PluginUpdatesFound { .. }
+        | .NotificationClicked { .. } | .PauseEnded { .. } | .PastFound { .. } | .UndoFailed { .. } | .TextColoured { .. } | .PluginPagesRead { .. } | .ProgramAsks { .. } | .ProgramLeft { .. } | .PluginsMissing { .. } | .PluginsChecked { .. } | .PluginUpdatesFound { .. }
         | .UnusedPluginsFound { .. } | .PluginsDeleted { .. } | .DesktopFailed { .. } | .ConnectionChanged { .. })
 }
