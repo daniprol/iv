@@ -5,6 +5,7 @@
 namespace workers
 
 /// How to put something in a clipboard, how to read it, and how to read what is only selected. Each is a program with its arguments.
+/// `copy` is empty if the terminal does that by itself.
 @derive(Eq, Show)
 priv struct ClipboardProgram { copy: Vec<str>, read: Vec<str>, read_selected: Vec<str> }
 
@@ -44,7 +45,8 @@ priv fn find_clipboard() -> Clipboard needs { std.sys.Env } {
     if std.os.windows() {
         let run: Vec<str> = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
         let copy = run.clone()
-        copy.push(WINDOWS_COPY.clone())
+        // The terminal of Windows 11 takes what we ask it to copy, and sets this variable.
+        if has_variable("WT_SESSION") { copy.clear() } else { copy.push(WINDOWS_COPY.clone()) }
         run.push(WINDOWS_READ.clone())
         clipboard.programs.push(ClipboardProgram { copy, read: run.clone(), read_selected: run })
         return clipboard
@@ -79,11 +81,22 @@ priv fn look_after_clipboard(
     requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, clipboard: Clipboard, wake: () -> (),
 ) needs { std.sys.Process } {
     while next_request(requests) is .Some(request) {
-        if request is .Copy { text } && copy_text(text, clipboard) is .Some(problem) {
-            reply(.CopyFailed { problem }, from_workers, wake)
-        } else if request is .ReadClipboard { question, what } {
-            reply(.ClipboardRead { question, text: read_clipboard(clipboard, what) }, from_workers, wake)
+        // Somebody may copy faster than a program starts. Then only the last text counts.
+        while request is .Copy { .. } && requests.try_recv() is .Ok(next) {
+            if !(next is .Copy { .. }) { do_for_clipboard(request, from_workers, clipboard, wake) }
+            request = move next
         }
+        do_for_clipboard(request, from_workers, clipboard, wake)
+    }
+}
+
+priv fn do_for_clipboard(
+    request: iv.Request, from_workers: std.sync.Channel<iv.Reply>, clipboard: Clipboard, wake: () -> (),
+) needs { std.sys.Process } {
+    if request is .Copy { text } && copy_text(text, clipboard) is .Some(problem) {
+        reply(.CopyFailed { problem }, from_workers, wake)
+    } else if request is .ReadClipboard { question, what } {
+        reply(.ClipboardRead { question, text: read_clipboard(clipboard, what) }, from_workers, wake)
     }
 }
 
@@ -92,7 +105,7 @@ priv fn copy_text(text: str, clipboard: Clipboard) -> Option<str> needs { std.sy
     // `-w` also gives it to the terminal around tmux. Versions before 3.2 don't know that, and do nothing.
     if clipboard.in_tmux { let _ = give_to_program(["tmux", "load-buffer", "-w", "-"], text) }
     for program in clipboard.programs {
-        if give_to_program(program.copy, text) { return .None }
+        if program.copy.is_empty() || give_to_program(program.copy, text) { return .None }
     }
     clipboard.advice.clone()
 }

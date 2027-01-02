@@ -152,7 +152,7 @@ def test_settings_choose_the_way_out(iv, folder):
     session = start(iv, folder)
     session.wait_for("NORMAL")
     session.type(":terminal stty raw -echo; echo ready; cat -v\r")
-    session.wait_for("ready")
+    session.wait_until(lambda screen: screen.lines()[0] == "ready", "the start of the program")
     session.type("a\x1b[27u" + "b")
     session.wait_for("a^[b")
     session.type("\x1b[27u" * 2)

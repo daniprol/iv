@@ -11,3 +11,24 @@ test "on Windows, a text comes back from the clipboard as it was" {
         }
     }
 }
+
+test "if somebody copies faster than a program starts, only the last text counts" {
+    if std.os.windows() { return }
+    provide { std.sys.Host } {
+        let place = std.r#test.TempDir.with_prefix("iv-clipboard")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let file = "${place.path()}/all"
+        let clipboard = Clipboard { programs: [ClipboardProgram { copy: ["tee", "-a", file.clone()], read: ["cat", file.clone()], read_selected: [] }] }
+        let requests = std.sync.Channel.unbounded<iv.Request>()
+        defer std.sync.Channel.release(requests)
+        let replies = std.sync.Channel.unbounded<iv.Reply>()
+        defer std.sync.Channel.release(replies)
+        for text in ["one ", "two "] { let _ = requests.try_send(.Copy { text: text.clone() }) }
+        let _ = requests.try_send(.ReadClipboard { question: 1, what: .Copied })
+        for text in ["three ", "four "] { let _ = requests.try_send(.Copy { text: text.clone() }) }
+        std.sync.Channel.close(requests)
+        look_after_clipboard(requests, replies, clipboard, { => })
+        let assert .Some(.ClipboardRead { text: .Some("two "), .. }) = next_reply(replies)
+        assert std.sys.Fs.read_text(file)? == "two four "
+    }
+}

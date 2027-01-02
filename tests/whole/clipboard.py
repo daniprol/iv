@@ -49,7 +49,9 @@ def test_uses_the_clipboard_of_windows(iv, folder):
     if not WINDOWS:
         return
     (folder / "a.txt").write_text("één\n", encoding="utf-8")
-    session = Session(iv, ["a.txt"], folder)
+    # PowerShell needs many of them.
+    variables = {name: value for name, value in os.environ.items() if name != "WT_SESSION"}
+    session = Session(iv, ["a.txt"], folder, variables=variables)
     session.wait_for("één")
 
     def copies():
@@ -66,7 +68,11 @@ def test_uses_the_clipboard_of_windows(iv, folder):
         session.wait_until(lambda screen: session.screen.lines()[0].strip() == "één", "the old text")
         return found
 
-    assert any(copies() for _ in range(5)), powershell("Get-Clipboard")
+    if not any(copies() for _ in range(5)):
+        session.type(":!powershell -NoProfile -NonInteractive -Command \"Measure-Command { Set-Clipboard zwei }; Get-Clipboard\"\r")
+        time.sleep(8)
+        session.read_what_is_there()
+        raise AssertionError(f"{powershell('Get-Clipboard')!r}\n{session.picture()}")
     assert any(pastes() for _ in range(5)), session.picture()
     session.type(":q!\r")
     assert session.exit_code() == 0
