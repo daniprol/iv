@@ -201,7 +201,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 is done.** Now G2 to G5 can be built at the same time, and G6 to G8 stand on G2. The phases are those of the proposal.
+**G1 and G5 are done.** G2 to G4 can be built at the same time, and G6 to G8 stand on G2. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|

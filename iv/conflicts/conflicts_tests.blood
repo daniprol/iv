@@ -3,9 +3,11 @@ namespace iv
 
 priv const TWO_CONFLICTS: str = "a\n<<<<<<< main\none\n=======\neins\nzwei\n>>>>>>> feat/auth\nb\n<<<<<<< main\n||||||| 1234\nold\n=======\nnew\n>>>>>>> feat/auth\n"
 
+priv fn find_conflicts(text: str) -> Vec<Conflict> { look_for_conflicts(edit.Text.from_str(text)).0 }
+
 /// Each conflict as its parts, such as `main:one|feat/auth:eins,zwei`.
 priv fn shown_conflicts(text: str) -> str {
-    let all = find_conflicts(edit.Text.from_str(text))
+    let all = find_conflicts(text)
     std.text.join(all.map { conflict =>
         let parts: Vec<str> = [shown_part(text, conflict.first)]
         if conflict.base is .Some(base) { parts.push(shown_part(text, base)) }
@@ -37,7 +39,7 @@ test "a marker can be in two pieces of the text" {
     for cut in 1..TWO_CONFLICTS.len() {
         let text = edit.Text.from_str(TWO_CONFLICTS[0..cut])
         text.append(TWO_CONFLICTS[cut..TWO_CONFLICTS.len()])
-        assert find_conflicts(text).len() == 2
+        assert look_for_conflicts(text).0.len() == 2
     }
 }
 
@@ -190,6 +192,24 @@ test "another text in one of the three windows closes the sides" {
             assert editor.path_of(editor.windows[editor.active].buffer) == .Some("/p/b.txt")
             // The file in the middle stays, unless it was the one that somebody left.
             assert editor.windows.len() == if w == 1 { 1 } else { 2 }
+        }
+    }
+}
+
+test "conflicts that only move are where a new look would find them" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        for _ in 0..3 {
+            let editor = editor_with_conflicts(TWO_CONFLICTS)
+            for _ in 0..8 {
+                let text = editor.buffers[editor.current()].text
+                let start = random.below(text.len() + 1)
+                let end = std.num.min(start + random.below(3) * random.below(6), text.len())
+                let added: [str; 7] = ["", "x", "\n", "=", "<", "x\n", "\n>>>>>>> c\n"]
+                editor.change(2, edit.Edit { changes: [edit.Change { start, end, added: added[random.below(7)].clone() }] })
+                editor.announce()
+                assert editor.conflicts_in(2) == find_conflicts(editor.buffers[editor.current()].text.to_str())
+            }
         }
     }
 }
