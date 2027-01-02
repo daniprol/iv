@@ -130,7 +130,7 @@ O1, O3, O5 and the images of O4 can go on at the same time. All of them add line
 - **Programs need `vcruntime140.dll`,** which a new Windows doesn't have. It is in our download.
 - **Windows can't pause a program,** so `:suspend` only says that. `:terminal` works, with PowerShell. Nothing there wakes iv when a program in a window writes, so iv looks again and again: every 4 ms while something happens, and otherwise every 40 ms.
 - **There is no `sh`,** unless somebody has Git for Windows in the `PATH`. So `cmd` runs the lines of `:!`.
-- **Only PowerShell reads the clipboard** for iv in a terminal, which takes a few tenths of a second. The window asks Windows itself.
+- **No small program reads the clipboard,** so iv in a terminal asks Windows itself: `workers/windows_clipboard.blood`.
 
 Missing: a signature for the programs, which costs money each year, Narrator, which nobody has tried, and a program for ARM.
 

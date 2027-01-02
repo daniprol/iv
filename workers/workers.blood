@@ -20,6 +20,8 @@ pub struct Folders {
     /// Where we keep whether the system was dark or light.
     priv look: Option<str> = .None
     priv trash: Option<Trash> = .None
+    /// Where Windows is, on Windows.
+    priv windows: str = "C:/Windows"
     priv shell: str = "/bin/sh"
     priv programs: ProgramFolders = ProgramFolders {}
     /// Our own `PATH`.
@@ -43,7 +45,7 @@ pub fn folders() -> Folders needs { std.sys.Env } {
         home: iv.with_slashes(std.sys.home_dir() ?? ""), settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
         look: state_path("look")
         trash: find_trash(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "", std.os.macos())
-        shell: find_shell(), programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
+        windows: iv.with_slashes(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows"), shell: find_shell(), programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
         clipboard: find_clipboard()
     }
 }
@@ -80,7 +82,7 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 pub fn work(
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
     folders: Folders, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys } {
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
     let for_files = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_files)
     let for_search = std.sync.Channel.unbounded<iv.Request>()
@@ -181,7 +183,7 @@ pub fn work(
 priv fn do_waiting_job(
     waiting: std.sync.Channel<iv.Request>, for_terminals: std.sync.Channel<iv.Request>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
     programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.tasks.Tasks, pty.PtySys } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.tasks.Tasks, pty.PtySys, WindowsClipboard } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     if request is .StartJob { job, work } {
@@ -214,7 +216,7 @@ priv fn do_waiting_job(
 }
 
 priv fn trash_for(steps: [iv.FileStep], folders: Folders) -> Option<Trash> needs { std.sys.Fs, std.sys.Process } {
-    if std.os.windows() { recycle_bin(steps) } else { folders.trash.clone() }
+    if std.os.windows() { recycle_bin(steps, folders.windows) } else { folders.trash.clone() }
 }
 
 priv fn is_about_plugins(request: iv.Request) -> bool {

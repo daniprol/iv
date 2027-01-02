@@ -5,7 +5,6 @@
 namespace workers
 
 /// How to put something in a clipboard, how to read it, and how to read what is only selected. Each is a program with its arguments.
-/// `copy` is empty if the terminal does that by itself.
 @derive(Eq, Show)
 priv struct ClipboardProgram { copy: Vec<str>, read: Vec<str>, read_selected: Vec<str> }
 
@@ -13,6 +12,8 @@ priv struct ClipboardProgram { copy: Vec<str>, read: Vec<str>, read_selected: Ve
 priv struct Clipboard {
     /// iv runs in tmux, which has a clipboard of its own, and can pass it on to the terminal around it.
     in_tmux: bool = false
+    /// The clipboard of this computer isn't that of the person, because they work over SSH.
+    is_elsewhere: bool = false
     /// For the clipboard of this computer. We take the first one that works.
     programs: Vec<ClipboardProgram> = []
     /// What to say if none of them works. Nothing if the terminal may have done it.
@@ -20,35 +21,20 @@ priv struct Clipboard {
 }
 
 /// A program that takes longer has a problem that waiting doesn't solve.
-priv const CLIPBOARD_LIMIT: u64 = 5_000_000_000
+priv const CLIPBOARD_LIMIT: u64 = 2_000_000_000
 /// The most that we read from the clipboard.
 priv const MAX_CLIPBOARD: u64 = 100_000_000
 
-/// On Windows, only PowerShell can read the clipboard, and it takes a moment. These lines make sure that it reads and writes UTF-8.
-priv const WINDOWS_COPY: str = "Set-Clipboard (New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)).ReadToEnd()"
-priv const WINDOWS_READ: str =
-    "$$text = [Text.Encoding]::UTF8.GetBytes('' + (Get-Clipboard -Raw)); [Console]::OpenStandardOutput().Write($$text, 0, $$text.Length)"
-
 /// Finds out from variables where iv runs.
 priv fn find_clipboard() -> Clipboard needs { std.sys.Env } {
-    let clipboard = Clipboard { in_tmux: has_variable("TMUX") }
-    // Over SSH, the clipboard of this computer isn't that of the person.
-    if has_variable("SSH_CONNECTION") || has_variable("SSH_TTY") { return clipboard }
+    let clipboard = Clipboard { in_tmux: has_variable("TMUX"), is_elsewhere: has_variable("SSH_CONNECTION") || has_variable("SSH_TTY") }
+    if clipboard.is_elsewhere { return clipboard }
     if std.os.macos() {
         // Without this variable, they may damage letters such as `é`.
         clipboard.programs.push(ClipboardProgram {
             copy: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbcopy"], read: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbpaste"]
             read_selected: ["/usr/bin/env", "LC_CTYPE=UTF-8", "pbpaste"]
         })
-        return clipboard
-    }
-    if std.os.windows() {
-        let run: Vec<str> = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
-        let copy = run.clone()
-        // The terminal of Windows 11 takes what we ask it to copy, and sets this variable.
-        if has_variable("WT_SESSION") { copy.clear() } else { copy.push(WINDOWS_COPY.clone()) }
-        run.push(WINDOWS_READ.clone())
-        clipboard.programs.push(ClipboardProgram { copy, read: run.clone(), read_selected: run })
         return clipboard
     }
     let has_wayland = has_variable("WAYLAND_DISPLAY")
@@ -79,7 +65,7 @@ priv fn has_variable(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var_
 /// One after the other, so that an older text never takes the place of a newer one.
 priv fn look_after_clipboard(
     requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, clipboard: Clipboard, wake: () -> (),
-) needs { std.sys.Process } {
+) needs { std.sys.Clock, std.sys.Process, WindowsClipboard } {
     while next_request(requests) is .Some(request) {
         // Somebody may copy faster than a program starts. Then only the last text counts.
         while request is .Copy { .. } && requests.try_recv() is .Ok(next) {
@@ -92,7 +78,7 @@ priv fn look_after_clipboard(
 
 priv fn do_for_clipboard(
     request: iv.Request, from_workers: std.sync.Channel<iv.Reply>, clipboard: Clipboard, wake: () -> (),
-) needs { std.sys.Process } {
+) needs { std.sys.Clock, std.sys.Process, WindowsClipboard } {
     if request is .Copy { text } && copy_text(text, clipboard) is .Some(problem) {
         reply(.CopyFailed { problem }, from_workers, wake)
     } else if request is .ReadClipboard { question, what } {
@@ -101,11 +87,12 @@ priv fn do_for_clipboard(
 }
 
 /// Answers what to tell people if the text is in no clipboard.
-priv fn copy_text(text: str, clipboard: Clipboard) -> Option<str> needs { std.sys.Process } {
+priv fn copy_text(text: str, clipboard: Clipboard) -> Option<str> needs { std.sys.Clock, std.sys.Process, WindowsClipboard } {
+    if std.os.windows() && !clipboard.is_elsewhere { return if copy_on_windows(text) { .None } else { .Some("Windows doesn't give iv its clipboard.") } }
     // `-w` also gives it to the terminal around tmux. Versions before 3.2 don't know that, and do nothing.
     if clipboard.in_tmux { let _ = give_to_program(["tmux", "load-buffer", "-w", "-"], text) }
     for program in clipboard.programs {
-        if program.copy.is_empty() || give_to_program(program.copy, text) { return .None }
+        if give_to_program(program.copy, text) { return .None }
     }
     clipboard.advice.clone()
 }
@@ -118,8 +105,7 @@ priv fn give_to_program(words: Vec<str>, text: str) -> bool needs { std.sys.Proc
     let options = std.sys.SpawnOptions.piped()
     options.stdout = .Null
     options.stderr = .Null
-    // Without a console, PowerShell does nothing. And on Windows, nothing has to stay behind.
-    options.detached = !std.os.windows()
+    options.detached = true
     let child = std.sys.spawn_io(clipboard_command(words), options) catch { std.sys.IoError { .. } => return false }
     let went_well = try {
         child.write_all(std.bytes.of_str(text))?
@@ -140,7 +126,8 @@ priv fn give_to_program(words: Vec<str>, text: str) -> bool needs { std.sys.Proc
 }
 
 /// The text in the clipboard. Nothing if no program can say it. The clipboard may also have a picture, or be empty.
-priv fn read_clipboard(clipboard: Clipboard, what: iv.InClipboard) -> Option<str> needs { std.sys.Process } {
+priv fn read_clipboard(clipboard: Clipboard, what: iv.InClipboard) -> Option<str> needs { std.sys.Clock, std.sys.Process, WindowsClipboard } {
+    if std.os.windows() && !clipboard.is_elsewhere { return read_on_windows() }
     for program in clipboard.programs {
         let words = match what { .Copied => program.read, .Selected => program.read_selected }
         let output = std.sys.run_bytes(clipboard_command(words), MAX_CLIPBOARD) catch { std.sys.IoError { .. } => continue }
