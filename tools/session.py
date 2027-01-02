@@ -24,7 +24,9 @@ class Session:
         environment = {
             "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TERM": "xterm-256color",
             "HOME": str(folder), "XDG_CONFIG_HOME": str(folder),
-            "XDG_STATE_HOME": os.path.join(folder, "state"), **variables,
+            "XDG_STATE_HOME": os.path.join(folder, "state"),
+            # On Windows, the settings of the whole computer make Git write other line ends than in our tests.
+            "GIT_CONFIG_NOSYSTEM": "1", **variables,
         }
         if WINDOWS:
             environment.update({"USERPROFILE": environment["HOME"], "LOCALAPPDATA": environment["XDG_STATE_HOME"]})

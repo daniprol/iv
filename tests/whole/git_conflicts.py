@@ -2,7 +2,6 @@
 
 import re
 import struct
-import time
 import zlib
 
 from git_signs import git, quit_without_saving
@@ -82,11 +81,7 @@ def test_a_rebase_with_five_conflicts(iv, folder):
     assert git(folder, "show", "HEAD:a.txt") == numbered({3: "token 3", 20: "other 20"})
     assert git(folder, "show", "HEAD:b.txt") == numbered({5: "other 5\ntoken 5"})
     assert git(folder, "show", "HEAD:c.txt") == numbered({1: "check 1", 29: "check 29"})
-    # iv reads the files again that Git has changed. On Windows, it once looked to Git as if one of them was changed, for a moment.
-    end = time.perf_counter() + 5
-    while (left := git(folder, "status", "--porcelain")) and time.perf_counter() < end:
-        time.sleep(0.1)
-    assert left == "", git(folder, "diff")
+    assert git(folder, "status", "--porcelain") == "", git(folder, "diff")
     quit_without_saving(session)
 
 
