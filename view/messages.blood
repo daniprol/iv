@@ -1,0 +1,256 @@
+/// Messages of problems next to the code: `✗ There is no x. +2`.
+///
+/// Most lines have a short one. On the line of the cursor, all its messages stand below each other, once the cursor rests:
+///
+///     if (p.paid = 1) return   ✗ Property 'paid' does not exist
+///     db.save(c)                 on type 'Promise<Cart>'.
+///                              ▲ Expected { after 'if' condition.
+///
+/// They only use room where no code is, and never move a line. `Editor.line_messages` decides what other lines say.
+namespace view
+
+/// How many columns are between the text and a message.
+priv const GAP: f64 = 2.0
+/// The sign of a problem, and the space after it.
+priv const SIGN: f64 = 2.0
+/// With less room than that, a short message is only a sign, unless all of it fits.
+priv const SHORTEST_MESSAGE: f64 = 14.0
+/// Short messages end here, so that a wide window doesn't fill up.
+priv const SHORT_MESSAGE: f64 = 50.0
+/// Messages that wrap need this much room, and don't take more than that.
+priv const LEAST_ROOM: f64 = 20.0
+priv const MOST_ROOM: f64 = 58.0
+/// On the line of the cursor: how many messages, how many rows for each, and for all of them.
+priv const MOST_MESSAGES: u64 = 3
+priv const MOST_ROWS_OF_ONE: u64 = 3
+priv const MOST_ROWS_ALONE: u64 = 5
+priv const MOST_ROWS: u64 = 8
+
+/// Where messages can be: how wide a column is, and the right edge of the window.
+@derive(Copy)
+priv struct MessageRoom { column: f64, right: f64 }
+
+/// One row of the messages at the cursor. `problem` is its place in the list, or nothing for `+2 more`.
+priv struct MessageRow { problem: Option<u64>, is_first: bool, text: str }
+
+/// Adds the messages to the rows of a window. Answers the problem at the cursor if there is no room to read it next to its line.
+priv fn add_messages(mut rows: Vec<Row>, editor: iv.Editor, window: iv.Window, column: f64, measure: str -> f64) -> Option<iv.Problem> {
+    let wanted = editor.options.inlineproblems
+    if wanted == .Off || window.is_tree || window.is_terminal { return .None }
+    let count = editor.count_problems(window.buffer)
+    if count.errors + count.warnings + count.others == 0 { return .None }
+    let room = MessageRoom { column, right: window.columns.to_f64() * column }
+    let unseen: Option<iv.Problem> = .None
+    // The rows that already have something to say, or have to be quiet.
+    let taken: Vec<u64> = []
+    if cursor_row(rows, editor, window) is .Some(row) {
+        taken.push(row)
+        if !editor.vim.is_typing() && !editor.shows_problems() {
+            unseen = add_messages_at_cursor(mut rows, mut taken, row, editor, window, room, measure)
+        }
+    }
+    let numbers: Vec<u64> = []
+    let places: Vec<u64> = []
+    for i in 0..rows.len() {
+        if rows[i].text_end is .None { continue }
+        numbers.push(rows[i].line)
+        places.push(i)
+    }
+    let messages = editor.line_messages(window.buffer, numbers)
+    for i in 0..messages.len() {
+        if taken.contains(places[i]) { continue }
+        if messages[i] is .Some(message) { add_short(mut rows[places[i]], message, .Comment, editor.letters, room, measure) }
+    }
+    unseen
+}
+
+/// The row where the line of the cursor ends, in the active window.
+priv fn cursor_row(rows: Vec<Row>, editor: iv.Editor, window: iv.Window) -> Option<u64> {
+    let .Some(index) = editor.index_of(window.buffer) else { return .None }
+    if !is_active(editor, window) { return .None }
+    let line = editor.buffers[index].text.line_at(window.selections.head())
+    rows.find_index { row => row.line == line && row.text_end is .Some(_) }
+}
+
+priv fn add_messages_at_cursor(
+    mut rows: Vec<Row>, mut taken: Vec<u64>, row: u64, editor: iv.Editor, window: iv.Window, room: MessageRoom, measure: str -> f64,
+) -> Option<iv.Problem> {
+    let problems = editor.problems_in_line()
+    if problems.is_empty() { return .None }
+    let chosen = editor.problem_at_cursor(problems)
+    let found = messages_beside(rows, row, window.rows, problems, editor.letters, room, measure)
+    let fits_in_row = if found is .Some((_, _, all)) { all.len() == 1 } else { false }
+    if found is .Some((top, x, all)) && (fits_in_row || editor.is_resting()) {
+        add_all(mut rows, top, x, all, problems, chosen, editor, room, measure)
+        for i in top..top + all.len() { taken.push(i) }
+        return .None
+    }
+    // If there is room for all of them, they open soon. This is what stood here while the cursor was elsewhere, so nothing jumps.
+    let shown = if found is .Some(_) { 0 } else { chosen }
+    let problem = problems[shown]
+    let message = iv.LineMessage { severity: problem.severity, text: iv.first_line(problem.message), count: problems.len() }
+    let is_whole = add_short(mut rows[row], message, if shown == chosen { problem.severity.tone() } else { .Comment }, editor.letters, room, measure)
+    if found is .Some(_) || is_whole { return .None }
+    problems.get_cloned(chosen)
+}
+
+/// Adds a sign and the start of a message after the text of a row, as far as there is room. Answers whether all of it can be read.
+priv fn add_short(mut row: Row, message: iv.LineMessage, tone: iv.Tone, letters: iv.Letters, room: MessageRoom, measure: str -> f64) -> bool {
+    let .Some(end) = row.text_end else { return false }
+    let x = end + GAP * room.column
+    if x + room.column > room.right { return false }
+    row.spans.push(Span { x, text: message.severity.symbol(), tone: message.severity.tone() })
+    let more = if message.count > 1 { " +${message.count - 1}" } else { "" }
+    let start = x + SIGN * room.column
+    let free = std.num.min(room.right - start - measure(more) - room.column, SHORT_MESSAGE * room.column)
+    let text = without_hidden(message.text)
+    let fits = message_width(text, letters, measure) <= free
+    if message.is_repeated || !fits && free < SHORTEST_MESSAGE * room.column {
+        let after_sign = x + room.column
+        if !more.is_empty() && after_sign + measure(more) <= room.right { row.spans.push(Span { x: after_sign, text: more, tone: .Comment }) }
+        return false
+    }
+    let shown = if fits { text } else { start_of_message(text, free, letters, measure) }
+    let span = message_span(shown, start, tone, letters)
+    let text_end = start + span.width(measure)
+    row.spans.push(move span)
+    if !more.is_empty() { row.spans.push(Span { x: text_end, text: more, tone: .Comment }) }
+    fits
+}
+
+/// Finds room for all messages of a line. Answers the first row, where the signs stand, and the rows. Nothing if the code leaves no room.
+priv fn messages_beside(
+    rows: Vec<Row>, row: u64, height: u64, problems: Vec<iv.Problem>, letters: iv.Letters, room: MessageRoom, measure: str -> f64,
+) -> Option<(u64, f64, Vec<MessageRow>)> {
+    let x = (rows[row].text_end ?? room.right) + GAP * room.column
+    // Further right there is less room, so the messages get more rows, and there can be a longer line of code next to one of them. Each
+    // round goes past one more line, so this ends.
+    for _ in 0..=MOST_ROWS {
+        let width = std.num.min(room.right - x - (SIGN + 1.0) * room.column, MOST_ROOM * room.column)
+        if width < LEAST_ROOM * room.column { return .None }
+        let all = message_rows(problems, width, letters, measure)
+        if all.len() > height { return .None }
+        // At the bottom of the window, they start above the line of the cursor.
+        let top = std.num.min(row, height - all.len())
+        let needed = x
+        for i in top..std.num.min(top + all.len(), rows.len()) { needed = std.num.max(needed, end_of(rows[i], measure) + GAP * room.column) }
+        if needed <= x { return .Some((top, x, move all)) }
+        x = needed
+    }
+    .None
+}
+
+/// Where a row has nothing more, neither text nor anything that iv has added to it.
+priv fn end_of(row: Row, measure: str -> f64) -> f64 {
+    let end = row.text_end ?? 0.0
+    for span in row.spans { end = std.num.max(end, span.x + span.width(measure)) }
+    end
+}
+
+/// All messages, each between words in rows that are at most `width` wide.
+priv fn message_rows(problems: Vec<iv.Problem>, width: f64, letters: iv.Letters, measure: str -> f64) -> Vec<MessageRow> {
+    let rows: Vec<MessageRow> = []
+    let shown: u64 = 0
+    for i in 0..std.num.min(problems.len(), MOST_MESSAGES) {
+        let most = if problems.len() == 1 { MOST_ROWS_ALONE } else { MOST_ROWS_OF_ONE }
+        // One row stays free to say that there are more.
+        let reserved: u64 = if i + 1 < problems.len() { 1 } else { 0 }
+        let left = std.u64.saturating_sub(MOST_ROWS, rows.len() + reserved)
+        if left == 0 { break }
+        let parts = wrapped(problems[i].message, width, std.num.min(most, left), letters, measure)
+        for k in 0..parts.len() { rows.push(MessageRow { problem: .Some(i), is_first: k == 0, text: parts[k].clone() }) }
+        shown += 1
+    }
+    if shown < problems.len() { rows.push(MessageRow { problem: .None, is_first: false, text: "+${problems.len() - shown} more" }) }
+    rows
+}
+
+/// A message in at most `most` rows. The last one ends with `…` if that isn't all.
+priv fn wrapped(message: str, width: f64, most: u64, letters: iv.Letters, measure: str -> f64) -> Vec<str> {
+    let rows: Vec<str> = []
+    for line in message.trim().lines() {
+        let rest = without_hidden(line.trim().replace("\t", " "))
+        while !rest.is_empty() {
+            if rows.len() == most {
+                rows[most - 1] = start_of_message("${rows[most - 1]} …", width, letters, measure)
+                return rows
+            }
+            let end = end_of_words(rest, width, letters, measure)
+            rows.push(rest[0..end].trim().clone())
+            rest = rest[end..rest.len()].trim().clone()
+        }
+    }
+    if rows.is_empty() { rows.push("") }
+    rows
+}
+
+/// How many bytes of a text fit in `width`. That is a number of whole words, or a part of the first one if it is too long.
+priv fn end_of_words(text: str, width: f64, letters: iv.Letters, measure: str -> f64) -> u64 {
+    let end: u64 = 0
+    while end < text.len() {
+        let after = std.text.next_grapheme(text, end)
+        let next = after + (text[after..text.len()].find(" ") ?? text.len() - after)
+        if message_width(text[0..next].clone(), letters, measure) > width { break }
+        end = next
+    }
+    if end > 0 { return end }
+    while end < text.len() {
+        let next = std.text.next_grapheme(text, end)
+        if end > 0 && message_width(text[0..next].clone(), letters, measure) > width { break }
+        end = next
+    }
+    end
+}
+
+/// As much of a text as fits, and `…`. It ends after a word, unless that would lose much.
+priv fn start_of_message(text: str, width: f64, letters: iv.Letters, measure: str -> f64) -> str {
+    let all = start_of(text, width, { part => message_width(part, letters, measure) })
+    if !all.ends_with("…") || text.ends_with("…") && all == text { return all }
+    let start = all[0..all.len() - "…".len()].trim().clone()
+    let space = start.rfind(" ") ?? 0
+    // The word is whole if a space comes after it.
+    let is_whole = text[start.len()..text.len()].starts_with(" ")
+    if !is_whole && space * 4 > start.len() * 3 { start = start[0..space].trim().clone() }
+    "$start…"
+}
+
+priv fn add_all(
+    mut rows: Vec<Row>, top: u64, x: f64, all: Vec<MessageRow>, problems: Vec<iv.Problem>, chosen: u64, editor: iv.Editor, room: MessageRoom
+    measure: str -> f64,
+) {
+    let widest = 0.0
+    for i in 0..all.len() {
+        let message = all[i]
+        // Below the end of the text there are no rows yet.
+        while rows.len() <= top + i { rows.push(empty_row(rows, editor)) }
+        let tone: iv.Tone = if message.problem is .Some(problem) && problem == chosen { problems[problem].severity.tone() } else { .Comment }
+        if message.is_first && message.problem is .Some(problem) {
+            let severity = problems[problem].severity
+            rows[top + i].spans.push(Span { x, text: severity.symbol(), tone: severity.tone() })
+        }
+        let span = message_span(message.text, x + SIGN * room.column, tone, editor.letters)
+        widest = std.num.max(widest, span.width(measure))
+        rows[top + i].spans.push(move span)
+    }
+    if all.len() == 1 { return }
+    // A surface behind them shows that they belong together, and aren't code.
+    let tile = Shade { x: x - room.column, width: widest + (SIGN + 2.0) * room.column }
+    for i in top..top + all.len() { rows[i].tile = .Some(tile) }
+}
+
+/// A row after the last line, which a click takes for that line.
+priv fn empty_row(rows: Vec<Row>, editor: iv.Editor) -> Row {
+    let last = rows[rows.len() - 1]
+    let spans: Vec<Span> = if editor.options.has_numbers() { [] } else { [Span { x: 0.0, text: "~", tone: .LineNumber }] }
+    Row { line: last.line, start: last.start, spans, is_continued: true }
+}
+
+/// The desktop has letters for prose, so everybody sees that this isn't code. In a terminal they are like all others.
+priv fn message_span(text: str, x: f64, tone: iv.Tone, letters: iv.Letters) -> Span {
+    if !letters.is_prose() { return Span { x, text: text.clone(), tone } }
+    Span { x, text: text.clone(), tone, face: .Some(.Prose), places: letters.set(text, [], []).places }
+}
+
+priv fn message_width(text: str, letters: iv.Letters, measure: str -> f64) -> f64 {
+    if letters.is_prose() { width_of(text, .Prose, letters) } else { measure(text) }
+}

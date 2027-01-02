@@ -1,0 +1,142 @@
+/// What stands next to the lines of a text, because something is wrong in them: a short message on most lines, and everything on the
+/// line of the cursor. The option `inlineproblems` says where. `view/messages.blood` draws it.
+namespace iv
+
+/// The option `inlineproblems`.
+@derive(Copy, Eq, Show)
+pub enum InlineProblems {
+    Off
+    /// Only on the line of the cursor.
+    Cursor
+    /// There, and errors on all lines.
+    Errors
+    All
+}
+
+/// What a line says while the cursor is elsewhere.
+@derive(Eq, Show)
+pub struct LineMessage {
+    pub severity: Severity
+    /// The first line of the message.
+    pub text: str
+    /// How many problems start in the line, with this one.
+    pub count: u64
+    /// The line above says the same already. One wrong import can break forty lines.
+    pub is_repeated: bool = false
+}
+
+/// The worst problem of a line, before we copy its message. A text can have thousands of them, and each picture asks.
+@derive(Copy)
+priv struct WorstProblem { list: u64, place: u64, severity: Severity, start: u64, count: u64 }
+
+/// For each of the visible lines `numbers`, what it says. Nothing at all if they have no problems, or nobody wants to see them.
+pub fn Editor.line_messages(editor: Editor, buffer: u64, numbers: Vec<u64>) -> Vec<Option<LineMessage>> {
+    let wanted = editor.options.inlineproblems
+    if wanted is .Off | .Cursor || numbers.is_empty() { return [] }
+    let .Some(index) = editor.index_of(buffer) else { return [] }
+    let worst = worst_in_lines(editor, buffer, editor.buffers[index].text, numbers)
+    let messages: Vec<Option<LineMessage>> = []
+    for found in worst {
+        let .Some(problem) = found else {
+            messages.push(.None)
+            continue
+        }
+        if wanted == .Errors && problem.severity != .Error {
+            messages.push(.None)
+            continue
+        }
+        let text = first_line(editor.language.problems[problem.list].problems[problem.place].message)
+        let is_repeated = if messages.len() > 0 && messages[messages.len() - 1] is .Some(above) { above.text == text } else { false }
+        messages.push(.Some(LineMessage { severity: problem.severity, text, count: problem.count, is_repeated }))
+    }
+    messages
+}
+
+/// The worst problem that starts in each line, or nothing. Empty if there is none at all. Of two that are equally bad, the first one counts.
+priv fn worst_in_lines(editor: Editor, buffer: u64, text: edit.Text, numbers: Vec<u64>) -> Vec<Option<WorstProblem>> {
+    let worst: Vec<Option<WorstProblem>> = []
+    for l in 0..editor.language.problems.len() {
+        let list = editor.language.problems[l]
+        if list.buffer != .Some(buffer) || list.problems.is_empty() { continue }
+        if worst.is_empty() { for _ in numbers { worst.push(.None) } }
+        // Both the problems and the lines are in order, so each search goes on where the last one has stopped.
+        let first = text.line_start(numbers[0])
+        let p = list.problems.view_of().partition_point { problem => problem.start < first }
+        for i in 0..numbers.len() {
+            let (start, end) = (text.line_start(numbers[i]), text.line_end(numbers[i]))
+            while p < list.problems.len() && list.problems[p].start <= end {
+                let problem = list.problems[p]
+                if problem.start >= start { worst[i] = .Some(worse(worst[i], WorstProblem { list: l, place: p, severity: problem.severity, start: problem.start, count: 1 })) }
+                p += 1
+            }
+        }
+    }
+    worst
+}
+
+priv fn worse(known: Option<WorstProblem>, other: WorstProblem) -> WorstProblem {
+    let .Some(before) = known else { return other }
+    let (rank, rank_before) = (other.severity.rank(), before.severity.rank())
+    let is_worse = rank < rank_before || rank == rank_before && other.start < before.start
+    WorstProblem { count: before.count + 1, ..if is_worse { other } else { before } }
+}
+
+/// The problems that start in the line of the cursor. The worst one comes first, and otherwise they are in the order of their places.
+pub fn Editor.problems_in_line(editor: Editor) -> Vec<Problem> {
+    let found: Vec<Problem> = []
+    let buffer = editor.buffers[editor.current()]
+    let line = buffer.text.line_at(editor.windows[editor.active].selections.head())
+    let (start, end) = (buffer.text.line_start(line), buffer.text.line_end(line))
+    for list in editor.language.problems {
+        if list.buffer != .Some(buffer.id) { continue }
+        for problem in list.problems {
+            if problem.start > end { break }
+            if problem.start >= start { found.push(problem.clone()) }
+        }
+    }
+    found.sort_by { a, b => a.severity.rank().cmp(b.severity.rank()).then(a.start.cmp(b.start)) }
+    found
+}
+
+/// Which of the `problems_in_line` the cursor is at: the worst one there, or else the first one of the line. Of two that are equally bad,
+/// the one that starts closer to the cursor says more.
+pub fn Editor.problem_at_cursor(editor: Editor, problems: Vec<Problem>) -> u64 {
+    let cursor = editor.windows[editor.active].selections.head()
+    let best: Option<u64> = .None
+    for i in 0..problems.len() {
+        if problems[i].start > cursor || cursor > problems[i].end { continue }
+        let is_better = if best is .Some(other) { problems[i].severity.rank() == problems[other].severity.rank() } else { true }
+        if is_better { best = .Some(i) }
+    }
+    best ?? 0
+}
+
+// ---- Waiting until the cursor rests ----
+
+/// So long after the cursor came to a line, all its messages open. Somebody who holds `j` would only see them flicker.
+priv const REST_MS: u64 = 200
+
+/// The line that the cursor has come to.
+@derive(Copy, Eq)
+priv struct CursorRest { window: u64 = 0, buffer: u64 = 0, line: u64 = 0, pause: u64 = 0, is_over: bool = false }
+
+/// Call this before each picture. It notices when the cursor comes to another line.
+pub fn Editor.watch_cursor(mut editor: Editor) {
+    if editor.options.inlineproblems == .Off { return }
+    let Window { id, buffer, .. } = editor.windows[editor.active]
+    let line = editor.buffers[editor.current()].text.line_at(editor.windows[editor.active].selections.head())
+    let known = editor.language.rest
+    if known.window == id && known.buffer == buffer && known.line == line { return }
+    let rest = CursorRest { window: id, buffer, line, is_over: true }
+    // Without a problem, there is nothing to wait for.
+    if !editor.problems_in_line().is_empty() {
+        rest.is_over = false
+        rest.pause = start_pause(mut editor, REST_MS)
+    }
+    editor.language.rest = rest
+}
+
+priv fn end_rest(mut editor: Editor, pause: u64) { if pause == editor.language.rest.pause { editor.language.rest.is_over = true } }
+
+/// Whether the cursor has been in its line for a moment.
+pub fn Editor.is_resting(editor: Editor) -> bool { editor.language.rest.is_over }

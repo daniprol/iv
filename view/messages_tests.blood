@@ -1,0 +1,161 @@
+/// Messages of problems next to the code, drawn as a terminal shows them. `problems_tests.blood` has the helpers.
+namespace view
+
+priv const WIDE: u64 = 60
+
+/// What a window shows, without the spaces at the ends of its lines.
+priv fn lines_shown(mut editor: iv.Editor, columns: u64, rows: u64) -> Vec<str> {
+    editor.resize(columns, rows + 2)
+    let picture = picture(mut editor, 1.0, 0, vim.cells)
+    picture.windows[0].rows.map { row => drawn(row) }
+}
+
+priv fn drawn(row: Row) -> str {
+    let all = ""
+    for span in row.spans {
+        let gap = std.u64.saturating_sub(span.x.to_u64(), vim.cells(all).to_u64())
+        all.push("${" ".repeat(gap)}${span.text}")
+    }
+    all
+}
+
+priv fn last_tones(mut editor: iv.Editor) -> Vec<iv.Tone> {
+    let rows = picture(mut editor, 1.0, 0, vim.cells).windows[0].rows
+    rows.filter({ row => !row.spans.is_empty() }).map { row => row.spans[row.spans.len() - 1].tone }
+}
+
+/// The cursor has been in its line for a moment.
+priv fn rest(mut editor: iv.Editor) {
+    let _ = picture(mut editor, 1.0, 0, vim.cells)
+    provide { iv.Plugins.Last } {
+        for request in editor.requests.clone() { if request is .Pause { pause, .. } { editor.receive(.PauseEnded { pause }) } }
+    }
+}
+
+priv fn go(mut editor: iv.Editor, position: u64) { editor.windows[0].selections = edit.Selections.one(position) }
+
+test "other lines show their worst error, in short" {
+    let problems: Vec<iv.Problem> = [
+        problem(3, 4, .Warning, "Only a warning"), problem(6, 7, .Hint, "A hint"), problem(6, 7, .Error, "First\nThe rest of it")
+        problem(7, 8, .Error, "Second"), problem(9, 10, .Error, "Second"), problem(12, 13, .Error, "Second"), problem(15, 16, .Warning, "Unused")
+    ]
+    let editor = editor_with("ab\ncd\nef\ngh\nij\nkl", problems)
+    let cases: Vec<(iv.InlineProblems, Vec<str>)> = [
+        (iv.InlineProblems.Errors, ["ab", "cd", "ef  ✗ First +2", "gh  ✗ Second", "ij  ✗", "kl"])
+        (.All, ["ab", "cd  ▲ Only a warning", "ef  ✗ First +2", "gh  ✗ Second", "ij  ✗", "kl  ▲ Unused"])
+        (.Cursor, ["ab", "cd", "ef", "gh", "ij", "kl"])
+        (.Off, ["ab", "cd", "ef", "gh", "ij", "kl"])
+    ]
+    for (wanted, lines) in cases {
+        editor.options.inlineproblems = wanted
+        assert ("$wanted", lines_shown(mut editor, WIDE, 6)) == ("$wanted", lines.clone())
+    }
+}
+
+test "a short message ends after a word, or is only a sign" {
+    let editor = editor_with("\nlet x = 1", [problem(5, 6, .Error, "There is no x in this function"), problem(7, 8, .Error, "b")])
+    let cases = [
+        (60u64, "let x = 1  ✗ There is no x in this function +1")
+        (45, "let x = 1  ✗ There is no x in this… +1")
+        (36, "let x = 1  ✗ There is no x in… +1")
+        (20, "let x = 1  ✗ +1")
+        (14, "let x = 1  ✗")
+        (12, "let x = 1  ✗")
+        (11, "let x = 1")
+    ]
+    for (columns, wanted) in cases {
+        editor.options.vim.wrap = false
+        assert "$columns ${lines_shown(mut editor, columns, 4)[1]}" == "$columns $wanted"
+    }
+    // Words in a wide window don't go on forever.
+    let long = editor_with("\nab", [problem(1, 2, .Error, "word ".repeat(40))])
+    assert lines_shown(mut long, 300, 4)[1].len() < 70
+}
+
+test "the line of the cursor says everything, once the cursor rests" {
+    let problems: Vec<iv.Problem> = [
+        problem(4, 5, .Warning, "Nobody uses x.\nDelete it, or use it below.")
+        problem(8, 9, .Error, "The type 'number' has no room for the text 'one', which is a string.")
+    ]
+    let editor = editor_with("let x = 1\nnext\na line\n\n\nend", problems)
+    assert lines_shown(mut editor, 51, 6)[0..2] == ["let x = 1  ✗ The type 'number' has no room for… +1", "next"]
+    rest(mut editor)
+    let all: Vec<str> = [
+        "let x = 1  ✗ The type 'number' has no room for the"
+        "next         text 'one', which is a string."
+        "a line     ▲ Nobody uses x."
+        "             Delete it, or use it below."
+        ""
+        "end"
+    ]
+    // The last column stays empty.
+    assert lines_shown(mut editor, 51, 6) == all
+    // What is at the cursor is bright, and other words are pale.
+    assert last_tones(mut editor)[0..3] == [iv.Tone.Problem, .Problem, .Comment]
+    go(mut editor, 4)
+    assert last_tones(mut editor)[0..3] == [iv.Tone.Comment, .Comment, .Warning]
+    // It closes as soon as the cursor leaves the line.
+    go(mut editor, 10)
+    assert lines_shown(mut editor, 51, 6)[0..2] == ["let x = 1  ✗ The type 'number' has no room for… +1", "next"]
+}
+
+test "messages never cover code, and go up at the end of a window" {
+    let long = "a line of code that is longer"
+    let message = "one two three four five six seven eight nine ten eleven"
+    let editor = editor_with("ab\n$long\ncd", [problem(0, 1, .Error, message)])
+    rest(mut editor)
+    // All of it moves to the right of the longer line.
+    let beside = lines_shown(mut editor, WIDE, 4)
+    assert beside[0] == "ab${" ".repeat(29)}✗ one two three four five"
+    assert beside[1..3] == ["$long    six seven eight nine ten", "cd${" ".repeat(31)}eleven"]
+    // After the end of the text there is room too.
+    let last = editor_with("ab", [problem(0, 1, .Error, message)])
+    rest(mut last)
+    assert lines_shown(mut last, 30, 5) == ["ab  ✗ one two three four five", "~     six seven eight nine", "~     ten eleven"]
+    // At the bottom of the window.
+    let bottom = editor_with("\n\n\nab", [problem(3, 4, .Error, message)])
+    go(mut bottom, 3)
+    rest(mut bottom)
+    assert lines_shown(mut bottom, 30, 4) == ["", "    ✗ one two three four five", "      six seven eight nine", "ab    ten eleven"]
+}
+
+test "there is an end to all messages" {
+    let problems: Vec<iv.Problem> = []
+    for i in 0..6u64 { problems.push(problem(0, 1, .Error, "Number $i ${"word ".repeat(40)}")) }
+    let editor = editor_with("ab\n\n\n\n\n\n\n\n\n\n\n", problems)
+    rest(mut editor)
+    let lines = lines_shown(mut editor, 40, 12)
+    assert lines.filter({ line => !line.is_empty() }).len() == MOST_ROWS
+    assert lines[7].trim() == "+3 more"
+    assert lines[2].ends_with("…")
+}
+
+test "without room, the last line of the screen has the message" {
+    let code = "a line of code that is long"
+    let editor = editor_with("$code\n", [problem(0, 1, .Warning, "There is no x"), problem(2, 3, .Error, "It isn't a line")])
+    rest(mut editor)
+    editor.resize(34, 8)
+    let tight = picture(mut editor, 1.0, 0, vim.cells)
+    assert drawn(tight.windows[0].rows[0]) == "$code  ▲ +1"
+    assert tight.last_line.text == "▲ There is no x" && tight.last_line.tone == .Warning
+    // Somebody reads something else there.
+    editor.message = "Saved"
+    assert picture(mut editor, 1.0, 0, vim.cells).last_line.text == "Saved"
+}
+
+test "messages are away while somebody types, and while the box with all of them is open" {
+    let editor = editor_with("let x\ncd", [problem(4, 5, .Error, "There is no x"), problem(6, 7, .Error, "Another")])
+    rest(mut editor)
+    assert lines_shown(mut editor, WIDE, 4)[0..2] == ["let x  ✗ There is no x", "cd  ✗ Another"]
+    editor.vim.mode = .Insert
+    assert lines_shown(mut editor, WIDE, 4)[0..2] == ["let x", "cd  ✗ Another"]
+    editor.vim.mode = .Normal
+    provide { iv.Plugins.Last } { editor.run("problem") }
+    assert editor.shows_problems()
+    assert lines_shown(mut editor, WIDE, 4)[0..2] == ["let x", "cd  ✗ Another"]
+}
+
+test "a message stands after the last row of a long line" {
+    let editor = editor_with("x\nabcdefghijklmnopqrstuvwx", [problem(2, 3, .Error, "Wrong")])
+    assert lines_shown(mut editor, 20, 4) == ["x", "abcdefghijklmnopqrst", "uvwx  ✗ Wrong"]
+}
