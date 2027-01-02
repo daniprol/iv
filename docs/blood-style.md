@@ -145,8 +145,6 @@ All of these are from Blood 0.0.30.
 | Use a `fails` result in a `catch` with one last arm for the rest | `name: Type =>` is a `syntax_error` | A name alone: `other => ..` |
 | Give `ui.PaintText` a rectangle that is higher than the text | The text is in its middle only if there isn't room for two lines. Otherwise it is at the top | A rectangle as high as `font_metrics(..).line_h()`. `window/prose.blood` does |
 | Give something that `paint_rect` draws a shadow | `ui.PaintRect` has none | A `stack_at` of the same size behind it, with `shadow_blur` in its style. `window/draw.blood` does |
-
-Found another one? Add a line.
 | Answer `.None`, `.Lines` or a stored function from an `if` or `match` | Blood doesn't know the type | Say it: `let place: Option<u64> = if ..` |
 | Match a range, `'a'..'z'` | There are no such patterns | Compare in an `if`, or list the cases |
 | Show a value when an `assert` fails | `assert` takes no message | `assert (if is_right { "" } else { details }) == ""`, because both sides of `==` are shown |
@@ -155,3 +153,9 @@ Found another one? Add a line.
 | Keep a closure that uses a variable around it, `let short = { path => .. base .. }` | `unsupported closure` | Write it where you call it, or a `priv fn` with one more parameter |
 | Put a range into a struct or a signature, `std.Range<u64>` | The type is refused | A small struct of your own, such as `NewLines { first, end }` |
 | End a program that has left a copy of itself behind, such as `xclip`, with `IoChild.abort` | That ends the copy too, since both are in one process group | `IoChild.detach` once it has succeeded |
+| Go through a range with `.all { .. }` | Ranges don't have it | A `for` loop |
+| Write `if words.any { .. } { .. }` | Blood takes the second block for the one of `any` | Parentheses: `if words.any({ word => .. }) { .. }` |
+| Write two `push_linear(fork { .. })` into one loop | `check` is happy, `test` and `build` say `unsupported ownership` | One `fork` that looks itself what to do. `workers/workers.blood` does |
+| Put channels into a `linear struct` of ours and use them in a `fork` | Blood wants the whole struct to be `Shareable` | A variable for each channel |
+
+Found another one? Add a line at the end of the table.

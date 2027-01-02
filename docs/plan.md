@@ -57,7 +57,7 @@ Other workstreams build on these, so they come first. They are in the code now, 
 | `workers` | Two channels, one for requests and one for replies. `work` runs on another thread, `submit` and `next_reply` in the main loop |
 
 `Editor` lends itself to nobody: `app` runs the loop, and carries requests to the workers and script calls to the engine. Read `app/run.blood`
-first. It shows in 80 lines how the parts work together.
+and `main_loop/session.blood` first. They show how the parts work together.
 
 **Changing a shared type** is allowed. Do it in a small pull request of its own, with every use in it, and say so in the workstreams that
 use the type. Adding a variant to `Request` or `Reply`, or a field with a default, needs nobody's permission.
