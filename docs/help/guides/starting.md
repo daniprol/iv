@@ -15,6 +15,7 @@
 | `iv --clean` | Leaves your settings and plugins out, to find out whether a problem comes from them |
 | `iv --window` | Opens [a window of its own](window.md). Everything above works there too |
 | `iv --headless` | Edits files [without a screen](headless.md), for scripts |
+| `iv ctl` | Shows files and changes in an iv that is [already open](ctl.md) |
 | `iv -- -x.txt` | Opens a file whose name begins with a `-` or a `+` |
 
 ## A text from another program

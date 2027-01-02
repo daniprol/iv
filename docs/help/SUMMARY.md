@@ -34,6 +34,7 @@
 - [Mouse and the shell](guides/mouse.md)
 - [Programs in a window](guides/terminal.md)
 - [Editing files from a script](guides/headless.md)
+- [Driving iv from another program](guides/ctl.md)
 
 ## Code
 

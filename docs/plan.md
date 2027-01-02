@@ -219,7 +219,8 @@ says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a
 ## Step 4: beyond
 
 - **Text from several files in one buffer:** results of a search, references, renames before they happen.
-- **Agents:** `iv ctl`, then review of an agent's edits in such a buffer, through the Agent Client Protocol.
+- **Agents:** [`iv ctl`](iv-ctl.md) is done: `iv/control/`, `workers/connections/` and `app/ctl/`. Next comes the [review of an agent's edits](agent-edits.md) in such a buffer, first
+  with Git and then through the Agent Client Protocol.
 - **`iv --headless`** is done: iv without a screen, which runs keys, commands and Lua on files. `app/headless.blood` is its main loop. The server for the next point
   would be another loop around the same `main_loop.Session`.
 - **Remote** over SSH, with several clients on one session. Then the browser.

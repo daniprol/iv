@@ -24,11 +24,11 @@ We take the variable for terminals and the question that waits. We don't take th
 ## Finding the right iv
 
 Each iv listens on a Unix socket: a file that two programs can talk through. It is in `$XDG_RUNTIME_DIR/iv`, or else in `iv/running` in the folder for state, and its name is the
-number of the process.
+number of the process and the time when it started.
 
 `iv ctl` chooses like this:
 
-1. In a terminal inside iv, the variable `IV_SOCKET` says which one it is.
+1. In a terminal inside iv, the variable `IV_SOCKET` says which one it is. If that one is gone, the search goes on.
 2. Otherwise it asks all that run: where do you work? One that works in a folder around the file is right, and the closest folder wins. For `diagnostics` without a file,
    the folder where `iv ctl` runs counts.
 3. If several are left, or none fits, it takes the one that somebody has used last.
@@ -64,7 +64,7 @@ or type into the wrong one, because of a program.**
 - **`open`** uses the window with the cursor only if nobody is busy there: Normal mode, nothing half typed, and no key for two seconds. Otherwise the file appears in the window beside it, and
   the cursor stays. A terminal always counts as busy.
 - **`diff`** opens a list of the changes along the bottom, and the cursor stays where it is. `:proposal` goes there. If another program is in front, a notification of the system says that somebody waits.
-- In the list, the window above shows the place of each change. `y` takes a change and `n` refuses it, as in `git add -p` and in iv's other questions. `Y` and `N` are for all that are left.
+- The list has the old and the new lines of each change, with `-` and `+`. While the cursor is in it, the window above shows the place. `y` takes a change and `n` refuses it, as in `git add -p` and in iv's other questions. `Y` and `N` are for all that are left.
   The text doesn't change before that.
 - What somebody takes is an ordinary edit, so `u` brings the old text back. At the end iv saves the file, unless it had other changes that weren't saved. Then that is the person's decision, and the answer says so.
 - The person may go on typing in the file meanwhile. iv compares again after each edit.
@@ -78,18 +78,18 @@ has changes that aren't saved, iv keeps them and says what has happened.
 JSON-RPC 2.0, in UTF-8, with one message per line. The Agent Client Protocol does the same. The package `rpc` reads and writes it.
 
 ```
--> {"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":1,"program":"iv ctl"}}
-<- {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"version":"0.0.3","folder":"/home/ada/garden","idle_seconds":4}}
+-> {"jsonrpc":"2.0","id":1,"method":"hello","params":{}}
+<- {"jsonrpc":"2.0","id":1,"result":{"protocol":1,"folder":"/home/ada/garden","idle_seconds":4}}
 -> {"jsonrpc":"2.0","id":2,"method":"open","params":{"files":[{"path":"/home/ada/garden/main.rs","line":12}]}}
 <- {"jsonrpc":"2.0","id":2,"result":{}}
 ```
 
 | Method | Parameters | Result |
 |:--|:--|:--|
-| `hello` | `protocol`, `program` | `protocol`, `version`, `folder`, `idle_seconds` |
+| `hello` | none | `protocol`, `folder`, `idle_seconds` since the last key |
 | `open` | `files`: each with `path`, and maybe `line` and `column` | nothing |
-| `diff` | `path`, `text` | `taken` and `refused`: how many changes. `is_saved` |
-| `diagnostics` | `paths`, empty for all | `problems`, and `waits_for`: servers that weren't ready in time |
+| `diff` | `path`, `text`, and maybe `program`: who asks | `taken` and `refused`: how many changes. `is_saved` |
+| `diagnostics` | `paths`, empty for all | `problems`, and `not_ready`: sentences that say what is missing, such as a server that wasn't ready in time |
 
 Paths start at the root. Lines and columns count from 1, as in the messages of compilers, and a column counts bytes. An iv that doesn't know a method answers with the error -32601, so an older one can say what it lacks. New
 fields may come at any time, and who doesn't know them leaves them out.
@@ -111,5 +111,5 @@ on this one through a socket that `ssh` carries.
 ## Not now
 
 - `--wait`, for `EDITOR` in a terminal inside iv. It needs a way to say "I'm done with this file".
-- Windows. Blood can't say there who is at the other end of a socket.
+- Windows. Blood has no such sockets there, so iv starts as usual and nobody can connect.
 - An agent that iv starts itself: [Reviewing what an agent writes](agent-edits.md).

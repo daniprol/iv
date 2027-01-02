@@ -94,6 +94,7 @@ so `iv-window` is a program of its own, and `iv --window` starts it.
 | `iv notes.txt` | iv in the terminal |
 | `iv --window notes.txt` | iv in a window. The menu of the desktop and the file manager start the same |
 | `iv --headless -c '%s/a/b/' -c w notes.txt` | iv without a screen, for scripts and tests. Later also the server for editing over SSH |
+| `iv ctl open notes.txt` | The file in an iv that is already open |
 
 **The name `iv` is the public API.** A Blood plugin writes `iv.Editor` and `iv.Plugins`, and a Lua plugin writes `iv.opt`.
 Blood has no imports, so a package name is part of every call. Names stay short, and no package has the name of an obvious
@@ -353,8 +354,8 @@ We keep these in mind, but don't build for them yet.
 
 - **Text from several files in one buffer.** You edit the results of a search or an agent's proposal and save ten files at once. Room for
   it: a window shows a buffer through a list of excerpts, which has one entry until then. Narrowing to one function is the same thing.
-- **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. Agents that speak the Agent Client
-  Protocol send their edits, which you review as such a buffer and accept with Vim keys.
+- **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. That is [built](iv-ctl.md). Next, you
+  [review what an agent has written](agent-edits.md) in such a buffer, and after that iv speaks the Agent Client Protocol.
 - **Remote.** First `iv ssh://host/path`: iv runs there without a screen and talks through the SSH connection, which already is encrypted and
   knows who you are. What travels is buffers and edits, and not pictures, so clients can have different sizes. A browser is a client too.
   We don't start with QUIC: Blood's package wraps C libraries, and its clients can't move between networks yet.
