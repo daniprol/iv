@@ -26,11 +26,11 @@ priv fn read_answer(
             file_changes(servers, server, lsp.ProjectEdit { files: [lsp.FileEdits { uri: servers.texts[text].uri.clone(), version: .None, edits }] })
         }
         .Actions { .. } => {
-            let actions = lsp.read_actions(result)?
-            let shown = actions.map { action =>
+            servers.all[server].actions = lsp.read_actions(result)?
+            let shown = offered_actions(servers, text).map { offered =>
+                let (_, action) = offered
                 iv.FoundAction { title: action.title.clone(), is_preferred: action.is_preferred, disabled: action.disabled.clone() }
             }
-            servers.all[server].actions = actions
             .Actions { actions: shown }
         }
         .Completions { .. } => {
@@ -162,13 +162,34 @@ priv fn file_changes(servers: Servers, server: u64, wanted: lsp.ProjectEdit) -> 
     .Edits { files }
 }
 
+/// What can be done, each action with its server. Unlike for other questions, all servers of a text count: one knows how to add an
+/// import, and another how to take away what nobody uses.
+priv fn offered_actions(servers: Servers, text: u64) -> Vec<(u64, lsp.Action)> {
+    let all: Vec<(u64, lsp.Action)> = []
+    for server in servers.texts[text].servers { for action in servers.all[server].actions { all.push((server, action.clone())) } }
+    all
+}
+
+/// The server that hasn't said yet what can be done, after `server` has.
+priv fn next_with_actions(servers: Servers, text: u64, server: u64) -> Option<u64> {
+    let all = servers.texts[text].servers
+    let place = all.find_index { other => other == server } ?? return .None
+    for next in all.slice(place + 1, all.len()) {
+        if servers.all[next].stage == .Ready && servers.all[next].abilities.actions { return .Some(next) }
+    }
+    .None
+}
+
 /// Does what somebody has chosen: one of the last actions.
-priv fn run_action(mut servers: Servers, server: u64, question: u64, place: u64) needs { std.sys.Fs } {
-    if place >= servers.all[server].actions.len() {
+priv fn run_action(mut servers: Servers, text: u64, question: u64, place: u64) needs { std.sys.Fs } {
+    let .Some((server, action)) = offered_actions(servers, text).get_cloned(place) else {
         answer_editor(mut servers, question, .Nothing)
         return
     }
-    let action = servers.all[server].actions[place].clone()
+    if servers.all[server].stage != .Ready {
+        answer_editor(mut servers, question, .Failed { problem: "${servers.all[server].setup.name} doesn't run any more." })
+        return
+    }
     let now_ms = servers.now_ms
     if action.edit is .None && servers.all[server].abilities.resolves_actions {
         ask_question(mut servers.all[server], .ActionEdit { question }, now_ms, lsp.ask_action(servers.all[server].next_id, action))

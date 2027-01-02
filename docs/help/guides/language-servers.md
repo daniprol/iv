@@ -1,4 +1,4 @@
-<!-- search: lsp, language server, language servers, lspconfig, mason, gopls, rust-analyzer, tsserver, typescript, pyright, clangd, diagnostics, errors, warnings, lint, go to definition, references, rename, refactor, code action, quick fix, hover, documentation, format, prettier, inlay hints, symbols, outline -->
+<!-- search: lsp, language server, language servers, lspconfig, mason, gopls, rust-analyzer, tsserver, typescript, pyright, ruff, clangd, diagnostics, errors, warnings, lint, go to definition, references, rename, refactor, code action, quick fix, hover, documentation, format, prettier, inlay hints, symbols, outline -->
 # Language servers
 
 See mistakes while you type, go to where a name is defined, and rename it in the whole project.
@@ -47,7 +47,7 @@ A rename can change many files. iv opens them and saves none, so you can look fi
 | JavaScript, TypeScript | `npm install -g typescript`, version 7 or newer. With an older one also `typescript-language-server` |
 | Lua | [lua-language-server](https://luals.github.io) |
 | PHP | [phpactor](https://phpactor.readthedocs.io), or `npm install -g intelephense` |
-| Python | `pip install pyright` |
+| Python | `pip install pyright ruff`. Both work side by side, and each is fine alone: pyright knows names and types, ruff finds other mistakes and [formats](settings.md#formatting-a-file-when-you-save-it) |
 | Ruby | `gem install ruby-lsp` |
 | Rust | `rustup component add rust-analyzer` |
 | Swift | It comes with [Swift](https://www.swift.org/install) |
@@ -92,7 +92,7 @@ Some servers build a project to understand it, and then the project decides what
 
 If you trust the project, type `:trust`. iv remembers it, for this project only. If you don't, do nothing: you can read and change the files as always, only without this server.
 
-These only read the project, so they start at once: the servers for Bash, Blood, CSS, Go, HTML, JSON, Python, TypeScript 7 and YAML. All others wait for `:trust`, also those that you add.
+These only read the project, so they start at once: the servers for Bash, Blood, CSS, Go, HTML, JSON, Python (pyright and ruff), TypeScript 7 and YAML. All others wait for `:trust`, also those that you add.
 
 `:trust` also allows the project's [settings](settings.md#settings-for-one-project), if it has some.
 
@@ -115,6 +115,6 @@ A server that crashes starts again by itself, a few times. One that hangs doesn'
 
 - It doesn't tell servers about files that change outside iv. `:restartservers` helps.
 - A new name for a class doesn't rename its file. The other way round, [imports follow](file-tree.md) when you rename a file in the tree.
-- If several servers could answer, the first one does. Problems come from all.
+- If several servers could answer, the first one does. Problems and repairs (`gra`) come from all.
 
 See also: [Completing names](completion.md), [Your settings](settings.md)
