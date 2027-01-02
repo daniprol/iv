@@ -48,6 +48,7 @@
 - [Tabs, spaces and indentation](guides/indentation.md)
 - [Colours for code](guides/colours.md)
 - [Git signs](guides/git.md)
+- [What has changed: the status of Git](guides/git-status.md)
 - [Reviewing changes before a commit](guides/review.md)
 - [Committing](guides/commit.md)
 

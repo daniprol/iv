@@ -12,6 +12,8 @@ iv shows which lines you have changed since the last version in Git, next to tho
 
 They compare your text with the version that is staged, as `git diff` does. So a change loses its sign when you stage it.
 
+[The status page](git-status.md) shows the changes of all files: `Space g g`.
+
 ## Work with changes
 
 Press `Space`, then `g`, and wait a moment: iv shows every key for Git. Those in this table begin with `Space g`.
@@ -26,6 +28,7 @@ Press `Space`, then `g`, and wait a moment: iv shows every key for Git. Those in
 | | `:gitstage!` and `:gitrestore!` | The same for all changes in the file |
 | `Space g B` | `:gitblame` | Shows the commit that this line comes from, with its message |
 | `Space g d` | `:gitreview` | Shows the changes of all files [as one text](review.md), where the same keys work |
+| `Space g g` | `:gitstatus` | Shows [all changed files](git-status.md), and what goes into the next commit |
 | `Space g c c` | `:gitcommit` | [Commits](commit.md) what is staged |
 
 **Only some lines of a change:** select them with `V`, then press `Space g s` or `Space g x`. Without a selection, it is always the whole change.
@@ -60,4 +63,4 @@ With `"yes"` the column is always there, and with `"no"` there are no signs.
 
 When you commit or stage somewhere else, the signs follow within a second.
 
-See also: [Reviewing changes before a commit](review.md), [Committing](commit.md), [Opening and saving files](files.md)
+See also: [What has changed: the status of Git](git-status.md), [Reviewing changes before a commit](review.md), [Committing](commit.md), [Opening and saving files](files.md)

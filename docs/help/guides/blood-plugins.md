@@ -89,6 +89,7 @@ Others can add your plugin with one line, if the folder is a repository of Git.
 | Let somebody choose from a list | `editor.open_own_picker(title, source)`. [Building your own picker](own-picker.md#the-same-in-blood) shows one |
 | Show a page with sections and keys | `editor.show_own_page(page, place)`. [Building your own page](own-page.md) shows one |
 | Open a menu of keys | `editor.open_key_menu(menu)` |
+| Do something a little later | `editor.start_timer(milliseconds)`. `.TimerEnded` comes with the same number |
 | Finish something before iv ends | `editor.hold_open(name)`, and `editor.let_go(name, has_worked)` when you are done |
 | Know when a file changes | `editor.watch(path)`. It comes as `.FileChanged` |
 

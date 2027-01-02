@@ -32,13 +32,16 @@ There are two kinds of places, and they have different keys. This is the most im
 | Letter | Does | |
 |:--|:--|:--|
 | `g` | The status page | `Space g g` |
+| `e` | The status page beside the code, and back | `:gitstatus side` |
 | `s`, `u` | Stages, and takes out of the commit again | The change, the selected lines, or the file |
 | `x` | Throws a change away | Asks if it can't be undone with `u` |
 | `v` | Shows what a change has replaced | |
 | `d` | Reviews all changes as one text | `:gitreview` |
 | `D` | Compares with a branch or commit that you pick | `:gitcompare` |
 | `t` | One column, or side by side | |
-| `c` | Commit menu: commit, amend, fix up an older one | |
+| `c` | Commit menu: commit, amend, another message, fix up an older one | `:gitmenu commit` |
+| `U` | Undoes the last step that could lose work | `:gitundo` |
+| `A` | Stops a merge or a rebase | `:gitabort` |
 | `p`, `F` | Push menu; fetch and pull menu | |
 | `b`, `z` | Branches; stash | |
 | `r`, `w` | Rebase; worktrees | |
@@ -154,8 +157,11 @@ Nothing of this is in the files, and Git doesn't see it.
 ### Undo
 
 - **A change that you throw away in a text** is an ordinary edit. `u` brings it back.
-- **Before anything else that can lose work,** such as throwing away a whole file, a reset, a rebase or deleting a branch, iv saves everything in a commit that no branch shows, at
-  `refs/worktree/iv/`: what is in the files, what is staged, new files, and where the branches stood. `:gitundo` goes back to it.
+- **Before anything else that can lose work,** such as throwing away a whole file, a reset, a rebase or deleting a branch, iv saves everything in a commit that no branch has: what is in
+  the files, what is staged, where the branches stood, and how far a merge or a rebase was. `:gitundo` goes back to it. When files are thrown away, only those are saved, also new ones.
+- **No ref leads to these commits.** A list in `.git/iv/undo` has their names. With a ref, `git log --all` would show them, and `git push --mirror` would send them to everybody, and what people
+  throw away can be a password. Git keeps such commits for two weeks.
+- **Everything runs in one go,** as one script in the shell that comes with Git: save, do it, and write down what is different now. `plugins/git_tools/undoing.blood` has `change_all` for any command of Git.
 - **If something has changed since then,** such as a commit by an agent, `:gitundo` doesn't overwrite it. It says what is different and stops.
 - **A push can't be taken back,** and the question before a forced one says so.
 
@@ -170,7 +176,7 @@ Nobody has to install or combine anything. But GitHub, GitLab or Jujutsu can be 
 |:--|:--|
 | `plugins/git_tools/` | Everything that knows Git: what to ask it, how to read its answers, what a key does |
 | `iv/excerpts/` | Texts from several files, with old lines in between. Knows nothing of Git |
-| `iv/pages/` (new) | A page made of lines with sections, for any plugin |
+| `iv/pages/` | A page made of lines with sections, and menus of keys, for any plugin |
 | `workers/changes/` | Compares texts, with Blood's package `diff` |
 | `view/` | Draws it |
 
@@ -185,14 +191,14 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 - **iv never waits for Git.** Each question is a job. There is only one of each kind at a time, and if something changes meanwhile, iv asks again after it.
 - **Ask without writing:** `--no-optional-locks` for everything that only reads. Agents use the same repository.
-- **If the index is locked,** another program is staging. Try again three times within a second, and then say so.
+- **If the index is locked,** another program is staging. Try again three times within a second, and then say so. `run_step` in `running.blood` does that for everything that changes a repository.
 - **Names of files end with a zero byte** (`-z`), and go to Git with `--literal-pathspecs`. Names come from others, and can look like options.
 - **Settings of a repository must not start programs** just because somebody looks at it. `core.fsmonitor=false` in `git.blood` is for that. Hooks run only for what somebody has asked for.
 - **Show what Git says** if it fails, word for word.
 
 ## The pieces
 
-**G1 is done.** Now G2 to G5 and G8b can be built at the same time. G6, G7 and G8a stand on G2, G7 also on G3, and the three windows of G5 on G4. The phases are those of the proposal.
+**G1 and G2 are done.** Now G3 to G5 and G8b can be built at the same time. G6, G7 and G8a stand on G2, G7 also on G3, and the three windows of G5 on G4. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|
