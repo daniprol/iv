@@ -36,7 +36,7 @@ priv fn prepare(mut editor: Editor) {
 
 /// What a row of a window shows: a line, more of it, or nothing.
 @derive(Copy, Eq, Show)
-priv enum ShownRow { Line { line: u64 }, More { line: u64 }, Missing, Rest, After }
+priv enum ShownRow { Line { line: u64 }, More { line: u64 }, Title, Missing, Rest, After }
 
 priv fn rows_on_screen(editor: Editor, window: u64) -> Vec<ShownRow> {
     let w = editor.window_index(window) ?? 0
@@ -60,10 +60,16 @@ priv fn rows_on_screen(editor: Editor, window: u64) -> Vec<ShownRow> {
 }
 
 priv fn add_shown_beside(mut all: Vec<ShownRow>, beside: RowBeside) {
-    for _ in 0..beside.count() { all.push(if beside is .Rest { .. } { .Rest } else { .Missing }) }
+    for _ in 0..beside.count() {
+        all.push(match beside {
+            .File { .. } | .Gap | .Note { .. } | .NothingLeft => .Title
+            .Rest { .. } => .Rest
+            .Old { .. } | .MoreOld { .. } | .Own { .. } | .Missing { .. } => .Missing
+        })
+    }
 }
 
-/// The screen as people see it: `a|a`, with `#` for missing rows and `.` for the rest of a line.
+/// The screen as people see it: `a|a`, with `#` for missing rows, `=` for names of files and the like, and `.` for the rest of a line.
 priv fn screen_of(editor: Editor) -> str {
     let ids = editor.layout.windows()
     let all: Vec<str> = []
@@ -77,6 +83,7 @@ priv fn screen_of(editor: Editor) -> str {
                 .Line { line } => editor.buffers[editor.index_of(editor.windows[w].buffer) ?? 0].text.line(line)
                 .More { .. } => "+"
                 .Missing => "#"
+                .Title => "="
                 .Rest => "."
                 .After => ""
             })
@@ -99,12 +106,12 @@ priv fn is_fold(editor: Editor, window: u64, rows: Vec<ShownRow>, i: u64) -> boo
 }
 
 priv fn rows_near(rows: Vec<ShownRow>, i: u64) -> str {
-    let words = rows.slice(std.u64.saturating_sub(i, 2), std.num.min(i + 2, rows.len())).map { row => match row { .Line { line } => "$line", .More { .. } => "+", .Missing => "#", .Rest => ".", .After => "-" } }
+    let words = rows.slice(std.u64.saturating_sub(i, 2), std.num.min(i + 2, rows.len())).map { row => match row { .Line { line } => "$line", .More { .. } => "+", .Missing => "#", .Title => "=", .Rest => ".", .After => "-" } }
     std.text.join(words, " ")
 }
 
 priv fn differences_near(differences: Vec<Difference>, top: ShownRow) -> str {
-    let first: u64 = match top { .Line { line } | .More { line } => line, .Missing | .Rest | .After => 0 }
+    let first: u64 = match top { .Line { line } | .More { line } => line, .Missing | .Title | .Rest | .After => 0 }
     let near = differences.filter { lines => lines.new_line + 10 > first && lines.new_line < first + 15 }.map { lines => "${lines.old_line}+${lines.old_count} ${lines.new_line}+${lines.new_count}" }
     std.text.join(near, ", ")
 }
@@ -132,7 +139,8 @@ priv fn fault_in_step(editor: Editor) -> str {
                         if has_pair { "nothing is next to line $line" } else { "" }
                     }
                     (.Missing, .Missing) | (.Rest, .Rest) => if group.sides.len() == 1 { "two empty rows" } else { "" }
-                    (.After, .After) => ""
+                    (.After, .After) | (.Title, .Title) => ""
+                    (.Title, _) | (_, .Title) => "only one window has a name here"
                     (.After, _) | (_, .After) => "one text ends earlier"
                     _ => ""
                 }
