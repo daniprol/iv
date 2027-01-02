@@ -1,20 +1,24 @@
 # How fast iv is
 
-Measured on 1 January 2027 on one of GitHub's computers, with 4 cores of an Intel Xeon 6975P-C and Ubuntu 24.04. Each number is the middle one of many runs.
+Measured on 2 January 2027 on one of GitHub's computers, with 4 cores of an AMD EPYC 9V74 and Ubuntu 24.04. Each number is the middle one of many runs.
 
-| | iv 0.0.2 | Neovim 0.13.0 | Helix 25.07.1 | Zed 1.33.0, in a window |
+| | iv 0.0.3 | Neovim 0.13.0 | Helix 25.07.1 | Zed 1.33.0, in a window |
 |:--|--:|--:|--:|--:|
-| Start, small file | **2.6 ms** | 15.1 ms | 14.1 ms | 201.6 ms |
-| Start, file of 100 MB | **3.3 ms** | 125.6 ms | 84.8 ms | 522.2 ms |
-| Start until a letter can be typed, file of 100 MB | **60.5 ms** | 126.0 ms | 85.7 ms | not measured |
-| Key to letter, file of 1 MB | 0.2 ms | **0.1 ms** | 0.3 ms | 15.3 ms |
-| Key to letter, the slowest of 100 | **0.2 ms** | 0.3 ms | 0.3 ms | 23.9 ms |
-| Memory, small file | **14.0 MB** | 16.7 MB | 18.4 MB | 302.5 MB |
+| Start, small file | **4.1 ms** | 19.4 ms | 17.8 ms | 240.0 ms |
+| Start, file of 100 MB | **4.4 ms** | 163.4 ms | 112.1 ms | 551.4 ms |
+| Start until a letter can be typed, file of 100 MB | **79.2 ms** | 163.9 ms | 113.7 ms | not measured |
+| Key to letter, file of 1 MB | 0.2 ms | 0.2 ms | 0.3 ms | 14.2 ms |
+| Key to letter, the slowest of 100 | **0.3 ms** | 0.4 ms | 0.4 ms | 22.6 ms |
+| Memory, small file | **13.8 MB** | 16.7 MB | 18.2 MB | 303.8 MB |
 
-iv starts about six times as fast as Neovim and Helix. About half of its time is what the system needs to start any program. While typing, iv and
-Neovim are equally fast, and nobody can feel the difference to Helix.
+iv starts more than four times as fast as Neovim and Helix. A good part of its time is what the system needs to start any program. While typing, iv
+and Neovim are equally fast, and nobody can feel the difference to Helix.
 
-GitHub has computers of different speeds, and on a slower one all numbers are up to twice as high. So only compare numbers from the same table.
+GitHub has computers of different speeds, so only compare numbers from the same table. We measured seven times, and iv opened the small file in 2.9 to
+4.8 ms. The table is from one of the two kinds that we got most often.
+
+With iv 0.0.2, this page had the fastest kind, an Intel Xeon 6975P-C. On that one, the small file took 2.6 ms with 0.0.2, and takes 2.9 ms with
+0.0.3: iv can do more now, and prepares more of its own Lua at each start.
 
 ## What we measure
 
