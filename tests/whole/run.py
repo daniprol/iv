@@ -69,7 +69,9 @@ def run_here(program, file, name):
     faulthandler.dump_traceback_later(SECONDS_PER_TEST - 5, exit=True)
     folder = tempfile.TemporaryDirectory()
     try:
-        getattr(importlib.import_module(file), name)(program, Path(folder.name))
+        path = Path(folder.name)
+        # GitHub's computers say RUNNER~1 in this path, and Git says the whole name. Nobody has a home folder like that.
+        getattr(importlib.import_module(file), name)(program, path.resolve() if sys.platform == "win32" else path)
     finally:
         remove(folder)
 

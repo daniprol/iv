@@ -1,6 +1,7 @@
 """Rebasing in a real repository: another order, commits that go into others, other messages, and conflicts in between."""
 
 import os
+import time
 
 from git_signs import git
 from git_status import make_repository, open_status, quit, state_of, wait_for_page, write
@@ -42,6 +43,14 @@ def steps_on(session):
     return steps
 
 
+def wait_for_git_to_stop(session):
+    """On Windows, the conflict can be on the screen a second before Git has ended. Until then, iv doesn't go on."""
+    while "is left. ]x goes there." not in session.screen.text():
+        session.type(" gC")
+        session.wait_until(lambda screen: "is left. ]x goes there." in screen.text() or "Git still works" in screen.text(), "an answer")
+        time.sleep(0.1)
+
+
 def test_reorders_joins_and_renames_five_commits_with_a_conflict(iv, folder):
     """Only with what the screen says."""
     project = make_branch(folder)
@@ -67,6 +76,7 @@ def test_reorders_joins_and_renames_five_commits_with_a_conflict(iv, folder):
     session.wait_for("All conflicts are solved")
     session.type(" gC")
     session.wait_for("feat/auth: Limit hours")
+    wait_for_git_to_stop(session)
     session.type(" g1 gs")
     session.wait_for("All conflicts are solved")
     session.type(" gC")
