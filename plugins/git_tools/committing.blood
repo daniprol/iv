@@ -16,6 +16,8 @@ priv struct Commit {
     message: Option<Message> = .None
     /// What somebody wrote when there was no commit in the end, because a hook said no. The next message starts with it.
     draft: Option<Draft> = .None
+    /// A finished message for a rebase, and where Git runs.
+    for_rebase: Option<(str, str)> = .None
 }
 
 /// What somebody wants to commit, as in `:gitcommit amend --no-verify`.
@@ -29,6 +31,8 @@ priv enum CommitKind {
     Amend
     /// Only another message for the last commit. What is staged stays there.
     Reword
+    /// For a step of a rebase. `rebase/going_on.blood` gives it to Git.
+    ForRebase
 }
 
 priv enum CommitJob {
@@ -85,10 +89,11 @@ priv fn start_commit(mut commit: Commit, mut editor: iv.Editor, folder: str, tex
     commit.job = .Some(.AskForMessage { job, folder: folder.clone(), wish })
 }
 
-/// The repository of the status page, if somebody is there. Otherwise the folder of the file at the cursor, because that can be in another
+/// The repository of our page, if somebody is on one. Otherwise the folder of the file at the cursor, because that can be in another
 /// repository than the one where iv works.
-priv fn folder_of_commit(status: Status, editor: iv.Editor) -> str {
-    if editor.is_on_page(PAGE) { return status.top.clone() }
+priv fn folder_of_commit(state: State, editor: iv.Editor) -> str {
+    for (page, top) in [(PAGE, state.status.top.clone()), (LOG, state.log.top.clone()), (PLAN, state.plan.top.clone())] { if editor.is_on_page(page) && !top.is_empty() { return top.clone() } }
+    if editor.is_on_page(WORKTREES_PAGE) { return folder_on_page(state.worktrees, editor) }
     let (buffer, _) = editor.file_at_cursor()
     let path = editor.path_of(buffer) ?? return editor.folder.clone()
     iv.parent_folder(path) ?? editor.folder.clone()
@@ -98,7 +103,7 @@ priv fn commit_with(folder: str, wish: CommitWish, git_editor: str, more: Vec<st
     // With `--verbose`, the changes stand below the message. Git takes them out again.
     let arguments: Vec<str> = ["commit", "--verbose"]
     match wish.kind {
-        .New => {}
+        .New | .ForRebase => {}
         .Amend => arguments.push("--amend")
         .Reword => {
             arguments.push("--amend")
@@ -178,6 +183,11 @@ priv fn show_why_no_commit(mut editor: iv.Editor, result: iv.JobResult) {
 
 priv fn open_message(mut commit: Commit, mut editor: iv.Editor, folder: str, wish: CommitWish, result: iv.JobResult) {
     let .Some(path) = place_of_message(result) else { return show_why_no_commit(mut editor, result) }
+    open_message_at(mut commit, mut editor, folder, wish, path)
+    editor.message = ":wq commits. :q leaves it."
+}
+
+priv fn open_message_at(mut commit: Commit, mut editor: iv.Editor, folder: str, wish: CommitWish, path: str) {
     // One from before may still be open, without a window.
     if commit.message is .Some(old) { editor.close_file(old.buffer, true) }
     editor.split(.Down)
@@ -185,7 +195,6 @@ priv fn open_message(mut commit: Commit, mut editor: iv.Editor, folder: str, wis
     let buffer = editor.windows[editor.active].buffer
     commit.message = .Some(Message { buffer, folder: folder.clone(), wish })
     editor.hold_open(NAME)
-    editor.message = ":wq commits. :q leaves it."
 }
 
 /// Git may have written something before, and so may hooks.
@@ -231,11 +240,20 @@ priv fn finish_message(mut commit: Commit, mut editor: iv.Editor, buffer: u64) {
         if editor.index_of(buffer) is .Some(index) && (editor.is_saving(buffer) || editor.buffers[index].is_changed()) { return }
         commit.message = .None
         editor.close_file(buffer, true)
-        editor.message = "There is no commit, because the message wasn't saved."
+        editor.message = if message.wish.kind == .ForRebase {
+            "The rebase waits. :gitcontinue shows the message again, and :gitabort stops the rebase."
+        } else {
+            "There is no commit, because the message wasn't saved."
+        }
         editor.let_go(NAME, true)
         return
     }
     commit.message = .None
+    if message.wish.kind == .ForRebase {
+        commit.for_rebase = .Some((message.folder.clone(), text))
+        editor.close_file(buffer, true)
+        return editor.let_go(NAME, true)
+    }
     editor.close_file(buffer, true)
     let program = commit_with(message.folder, message.wish, WRITES_MESSAGE, [], text.clone())
     let draft = Draft { text: without_comments(text), kind: message.wish.kind }

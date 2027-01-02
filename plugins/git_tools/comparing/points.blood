@@ -1,4 +1,4 @@
-/// The picker for a branch, a tag, a stash or a commit: `:gitcompare`, `:gitlog!` for commits alone, and `:gitswitch` for branches.
+/// The picker for a branch, a tag, a stash or a commit: `:gitcompare`, `:gitrebase onto`, and for branches `:gitswitch` and its friends.
 ///
 /// Git lists them in several answers, one after the other, and the picker grows with each. So nobody waits for 10,000 commits to find `main`.
 namespace git_tools
@@ -23,10 +23,10 @@ priv struct PointPicker {
 @derive(Copy, Eq)
 priv enum Purpose {
     Compare
-    /// Shows the commit.
-    Show
     /// Goes to the branch, merges it into the current one, or deletes it.
     Switch, Merge, Delete
+    /// Puts the branch where we are on top of it.
+    RebaseOnto
 }
 
 @derive(Copy, Eq)
@@ -47,18 +47,14 @@ priv fn open_points(mut points: PointPicker, mut editor: iv.Editor, purpose: Pur
     editor.stop_job(points.job)
     let (title, hint) = match purpose {
         .Compare => ("Compare with", COMPARE_HINT)
-        .Show => ("History", "")
         .Switch => ("Go to a branch", "")
         .Merge => ("Merge into this branch", "")
         .Delete => ("Delete a branch", "Tab marks several. :gitundo brings them back")
+        .RebaseOnto => ("Put this branch on top of", "")
     }
-    let keys: Vec<iv.PickerKey> = if purpose == .Show { [iv.PickerKey { keys: COMPARE_KEY, description: "compare your files with it" }] } else { [] }
-    let picker = editor.open_own_picker(title, .Brought { has_preview: true }, keys, "", false, hint)
+    let picker = editor.open_own_picker(title, .Brought { has_preview: true }, [], "", false, hint)
     points = PointPicker { picker, purpose, folder: folder.clone() }
 }
-
-/// In the history, Enter shows a commit, and this key compares with it.
-priv const COMPARE_KEY: str = "<C-d>"
 
 /// A job that is stopped still ends, and by then another list can be open. So its end is for nobody.
 priv fn stop_points(mut points: PointPicker, mut editor: iv.Editor) {
@@ -75,26 +71,31 @@ priv fn use_points(mut state: State, mut editor: iv.Editor, picker: u64, how: iv
             state.points.points = []
             state.points.next = match state.points.purpose {
                 .Compare => [.Branches, .Stashes, .Tags, .Commits]
-                .Show => [.Commits]
+                .RebaseOnto => [.Branches, .Tags, .Commits]
                 .Switch | .Merge => [.OwnBranches, .BranchesOfServers]
                 .Delete => [.OwnBranches]
             }
             ask_for_points(mut state.points, mut editor)
         }
         .PreviewWanted { item } => preview_point(mut state.points, mut editor, item)
-        .Chosen { items, selected, keys, .. } => {
+        .Chosen { items, selected, .. } => {
             stop_points(mut state.points, mut editor)
             if state.points.purpose is .Switch | .Merge | .Delete { return use_branches(mut state, mut editor, items.map { item => item.number }) }
+            if state.points.purpose == .RebaseOnto {
+                let item = selected ?? items.get_cloned(0) ?? return
+                let found = state.points.points.get_cloned(item.number) ?? return
+                return rebase_onto(mut state, mut editor, state.points.folder.clone(), found.point.name, found.point.title)
+            }
             let chosen = items.clone()
             // Somebody has marked the first one, and presses Enter on the second one.
             if chosen.len() == 1 && selected is .Some(last) && !last.is_same(chosen[0]) { chosen.push(last.clone()) }
-            compare_points(mut state, mut editor, chosen.map { item => item.number }, keys)
+            compare_points(mut state, mut editor, chosen.map { item => item.number })
         }
         .Closed => stop_points(mut state.points, mut editor)
     }
 }
 
-priv fn compare_points(mut state: State, mut editor: iv.Editor, numbers: Vec<u64>, keys: str) {
+priv fn compare_points(mut state: State, mut editor: iv.Editor, numbers: Vec<u64>) {
     let all = state.points.points
     let chosen: Vec<FoundPoint> = []
     for number in numbers { if number < all.len() { chosen.push(all[number].clone()) } }
@@ -104,7 +105,7 @@ priv fn compare_points(mut state: State, mut editor: iv.Editor, numbers: Vec<u64
     let first = chosen[0].point.clone()
     let of: Comparison = if chosen.len() == 2 {
         .Between { from: first, to: chosen[1].point.clone() }
-    } else if chosen[0].kind == .Stash || state.points.purpose == .Show && keys != COMPARE_KEY {
+    } else if chosen[0].kind == .Stash {
         // People want to know what is in a stash. It parted from the branch where somebody made it, so comparing wouldn't say that.
         .Commit { point: first }
     } else {
@@ -123,7 +124,7 @@ priv fn use_branches(mut state: State, mut editor: iv.Editor, numbers: Vec<u64>)
         _ if names.len() > 1 => editor.show_problem("Choose only one branch.")
         .Merge => merge_command(mut state, mut editor, names[0])
         .Switch => switch_to(mut state, mut editor, names[0], .Plain)
-        .Compare | .Show => {}
+        .Compare | .RebaseOnto => {}
     }
 }
 

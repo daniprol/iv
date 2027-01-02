@@ -8,6 +8,8 @@
 ///         <- Event.PageUsed ..... a key without a command, or somebody has unfolded a line
 ///     editor.update_own_page(page), whenever something is different
 ///
+/// A page that covers all windows can open another one: the history opens the steps of a rebase. Closing that one goes back to the first.
+///
 /// A page is a window with a text that nobody can change, as the tree of files is. So every motion of Vim works, and `/` finds what
 /// is visible.
 ///
@@ -86,6 +88,7 @@ pub fn Editor.show_own_page(mut editor: Editor, move page: OwnPage, place: PageP
     if editor.vim.mode != .Normal { editor.vim.leave_mode() }
     let name = page.name.clone()
     let old = known_page(editor, name)
+    if old is .Some(p) { uncover_page(mut editor, p) }
     if old is .Some(p) && editor.pages.all[p].window is .Some(window) {
         if editor.pages.all[p].place == place {
             editor.update_own_page(page)
@@ -127,9 +130,19 @@ pub fn Editor.is_on_page(editor: Editor, name: str) -> bool {
 /// Closes a page, and puts the windows back as they were.
 pub fn Editor.close_own_page(mut editor: Editor, name: str) {
     let p = known_page(editor, name) ?? return
+    uncover_page(mut editor, p)
     if editor.pages.all[p].window is .None { return }
     close_page_window(mut editor, p)
     editor.events.push(.PageUsed { page: name.clone(), how: .Closed })
+}
+
+/// Closes the pages that have opened over this one.
+priv fn uncover_page(mut editor: Editor, p: u64) {
+    let window = editor.pages.all[p].window ?? return
+    if editor.layout.windows().contains(window) { return }
+    for other in 0..editor.pages.all.len() {
+        if editor.pages.all[other].covered is .Some(covered) && covered.windows().contains(window) { editor.close_own_page(editor.pages.all[other].page.name.clone()) }
+    }
 }
 
 /// Keys wait from now on, because the last one has changed something, and the page doesn't show it yet. So `s` and a fast `s` after it
@@ -167,7 +180,8 @@ priv fn left_page(editor: Editor) -> Option<u64> {
 }
 
 priv fn open_page_window(mut editor: Editor, p: u64, place: PagePlace) {
-    leave_help(mut editor)
+    let is_over_page = place == .Whole && active_page(editor) is .Some(other) && editor.pages.all[other].place == .Whole
+    if !is_over_page { leave_help(mut editor) }
     let id = editor.next_window
     editor.next_window += 1
     let covered: Option<Layout> = .None
@@ -221,4 +235,6 @@ priv fn leave_own_page(mut editor: Editor) {
     let p = active_page(editor) ?? return
     if editor.pages.all[p].place == .Left { return leave_left_edge(mut editor) }
     editor.close_own_page(editor.pages.all[p].page.name.clone())
+    // There can be another page below it.
+    leave_own_page(mut editor)
 }

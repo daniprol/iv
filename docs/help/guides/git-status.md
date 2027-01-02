@@ -1,4 +1,4 @@
-<!-- search: git status, :Git, fugitive, lazygit, neogit, magit, gitui, stage, unstage, git add, git reset, discard, throw away, checkout, clean, hunk, diff, branch, ahead, behind, log, stash list, worktree, sidebar, source control, undo, abort, merge --abort, rebase --abort, fixup, no-verify -->
+<!-- search: git status, :Git, fugitive, lazygit, neogit, magit, gitui, stage, unstage, git add, git reset, discard, throw away, checkout, clean, hunk, diff, branch, ahead, behind, log, stash list, rebase, git log, worktree, sidebar, source control, undo, abort, merge --abort, rebase --abort, fixup, no-verify -->
 # What has changed: the status of Git
 
 Press `Space g g` for a page with everything that is different since the last commit. From there you stage files or single lines, and commit, without knowing any commands of Git.
@@ -38,10 +38,11 @@ The line at the bottom has the most important keys, and you can click them. `?` 
 | `c` | Opens a menu for [committing](commit.md): `c c` commits what is staged |
 | `p` and `F` | Menus for [pushing and pulling](push.md): `p p` pushes, and `F p` pulls |
 | `b` and `z` | Menus for [branches and stashes](branches.md): `b b` goes to another branch, and `z z` puts your changes away |
+| `r` | Opens a menu for [changing commits](rebase.md): another order, another message, join or leave out |
 | `]c` and `[c` | To the next file or change, and back |
 | `d` | [Reviews](review.md) all changes as one text |
 | `D` | [Compares](history.md) your files with a branch or a commit |
-| `l` | Lists the commits that have changed this file. On any other line, all commits |
+| `l` | Lists the commits that have changed this file. On any other line, it shows [all commits](history.md#see-all-commits-with-their-branches), with their branches |
 | `w` | Shows the [worktrees](worktrees.md), and what there is to review in each |
 | `N` and `a` | Lists your [notes for a coding agent](notes.md), and sends them |
 | `e` | Shows the same page beside your code |
@@ -69,6 +70,7 @@ Before iv throws something away, it saves it. **`U` on the page, or `Space g U` 
 - a merge or a rebase that you have stopped. It goes on where it was, with all conflicts that you had solved.
 - a merge, a pull, and a branch that has another name now
 - branches and stashes that you have deleted
+- [a rebase](rebase.md), with all its steps at once
 
 If a file has changed since then, iv says which one and does nothing. So it never undoes what somebody else has done in the meantime.
 
@@ -80,13 +82,15 @@ To take back changes in a text, `u` is enough, as always. To undo a commit, ther
 
 ## In the middle of a merge or a rebase
 
-The first line says what is under way, and how much is left:
+The first lines say what is under way, and how much is left. In a [rebase](rebase.md), they also show the commit at which Git has stopped, and what comes next:
 
 ```text
- Rebase of feat/refunds onto main   2 files with conflicts left
+ Rebase of feat/refunds onto main  step 3 of 5   2 files with conflicts left
+   now    pick    acf2ba7  Limit hours
+   next   pick    673db20  Send a receipt
 ```
 
-`Enter` on it goes to the next [conflict](conflicts.md). When all of them are solved, `C` goes on with the merge or the rebase. `A` stops it, and everything is as it was before it. If that was a mistake, `U` brings you back to where you were.
+`Enter` on the first one goes to the next [conflict](conflicts.md). When all of them are solved, `C` goes on with the merge or the rebase. `A` stops it, and everything is as it was before it. If that was a mistake, `U` brings you back to where you were.
 
 ## Commands
 
@@ -99,4 +103,4 @@ The first line says what is under way, and how much is left:
 | `:gitcontinue` | Goes on with a merge, a rebase, a cherry-pick or a revert |
 | `:gitabort` | Stops it |
 
-See also: [Git signs](git.md), [Committing](commit.md), [Pushing and pulling](push.md), [Branches and stashes](branches.md), [Reviewing changes before a commit](review.md), [Building your own page](own-page.md)
+See also: [Git signs](git.md), [Committing](commit.md), [Pushing and pulling](push.md), [Branches and stashes](branches.md), [Changing commits: rebase](rebase.md), [Reviewing changes before a commit](review.md), [Building your own page](own-page.md)

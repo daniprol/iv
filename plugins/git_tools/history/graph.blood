@@ -1,0 +1,129 @@
+/// The lines that connect commits, as in `git log --graph`, with one row for each commit:
+///
+///     ●─╮  Merge feat/auth
+///     │ ●  Check tokens
+///     ● │  Fix a typo
+///     ├─╯  ...
+///
+/// Git lists a commit always before its parents. So we go from top to bottom, and remember for each column which commit its line leads to.
+namespace git_tools
+
+priv struct Graph {
+    columns: Vec<GraphColumn> = []
+    /// So that each new line gets the next colour.
+    lines: u64 = 0
+}
+
+/// A line on its way down.
+@derive(Eq)
+priv struct GraphColumn {
+    /// The hash of the commit where the line ends. Empty if the column is free.
+    to: str = ""
+    /// The number of the line, for its colour.
+    line: u64 = 0
+}
+
+@derive(Eq, Show)
+priv struct GraphPart { text: str, line: u64 }
+
+/// Where lines leave a cell.
+@derive(Copy)
+priv struct GraphCell { up: bool = false, down: bool = false, left: bool = false, right: bool = false, line: u64 = 0 }
+
+/// More columns than this leave no room for titles.
+priv const MOST_COLUMNS: u64 = 16
+
+/// The row of the next commit.
+priv fn add_to_graph(mut graph: Graph, hash: str, parents: Vec<str>) -> Vec<GraphPart> {
+    let found = graph.columns.find_index { column => column.to == hash }
+    let here = found ?? free_column(mut graph, [])
+    if found is .None { graph.columns[here] = new_line(mut graph, hash) }
+    let cells: Vec<GraphCell> = []
+    for i in 0..graph.columns.len() {
+        let column = graph.columns[i]
+        let is_used = !column.to.is_empty() && !(i == here && found is .None)
+        // Other lines to this commit end here.
+        cells.push(GraphCell { up: is_used, down: is_used && column.to != hash, line: column.line })
+    }
+    let ending: Vec<u64> = []
+    for i in 0..graph.columns.len() { if i != here && graph.columns[i].to == hash { ending.push(i) } }
+    for i in ending { connect(mut cells, here, i) }
+    // A merge has several parents. The line of this column goes on to the first one.
+    for p in 1..std.num.max(parents.len(), 1) {
+        let to = graph.columns.find_index({ column => column.to == parents[p] }) ?? {
+            let place = free_column(mut graph, ending)
+            graph.columns[place] = new_line(mut graph, parents[p])
+            if place == cells.len() { cells.push(GraphCell {}) }
+            cells[place].line = graph.columns[place].line
+            place
+        }
+        cells[to].down = true
+        connect(mut cells, here, to)
+    }
+    let line = graph.columns[here].line
+    graph.columns[here].to = parents.get_cloned(0) ?? ""
+    for i in ending { graph.columns[i].to = "" }
+    while !graph.columns.is_empty() && graph.columns[graph.columns.len() - 1].to.is_empty() { graph.columns.truncate(graph.columns.len() - 1) }
+    drawn(cells, here, line)
+}
+
+priv fn new_line(mut graph: Graph, to: str) -> GraphColumn {
+    graph.lines += 1
+    GraphColumn { to: to.clone(), line: graph.lines - 1 }
+}
+
+/// A column without a line. `taken` are those where one ends in this very row.
+priv fn free_column(mut graph: Graph, taken: Vec<u64>) -> u64 {
+    for i in 0..graph.columns.len() { if graph.columns[i].to.is_empty() && !taken.contains(i) { return i } }
+    graph.columns.push(GraphColumn {})
+    graph.columns.len() - 1
+}
+
+/// Draws a line to the side, from the commit in column `here` to column `to`.
+priv fn connect(mut cells: Vec<GraphCell>, here: u64, to: u64) {
+    let (first, last) = (std.num.min(here, to), std.num.max(here, to))
+    for i in first..last {
+        cells[i].right = true
+        cells[i + 1].left = true
+        // An empty cell in between belongs to this line.
+        if i != first && !cells[i].up && !cells[i].down { cells[i].line = cells[to].line }
+    }
+}
+
+/// Each column takes two cells of the screen: its sign, and a line to the next one or a blank.
+priv fn drawn(cells: Vec<GraphCell>, here: u64, line: u64) -> Vec<GraphPart> {
+    let parts: Vec<GraphPart> = []
+    for i in 0..std.num.min(cells.len(), MOST_COLUMNS) {
+        let cell = cells[i]
+        add_graph_part(mut parts, if i == here { "●" } else { sign_of_cell(cell) }, if i == here { line } else { cell.line })
+        if i + 1 == cells.len() { break }
+        // Between two columns, the line has the colour of the one that is further away from the commit.
+        add_graph_part(mut parts, if cell.right { "─" } else { " " }, if i >= here { cells[i + 1].line } else { cell.line })
+    }
+    if cells.len() > MOST_COLUMNS { add_graph_part(mut parts, if here >= MOST_COLUMNS { "●" } else { "…" }, line) }
+    parts
+}
+
+priv fn add_graph_part(mut parts: Vec<GraphPart>, text: str, line: u64) {
+    let last = std.u64.saturating_sub(parts.len(), 1)
+    if !parts.is_empty() && (parts[last].line == line || text == " ") { parts[last].text.push(text) } else { parts.push(GraphPart { text: text.clone(), line }) }
+}
+
+priv fn sign_of_cell(cell: GraphCell) -> str {
+    match (cell.up, cell.down, cell.left, cell.right) {
+        (true, true, true, true) => "┼"
+        (true, true, true, false) => "┤"
+        (true, true, false, true) => "├"
+        (true, true, false, false) => "│"
+        (true, false, true, true) => "┴"
+        (true, false, true, false) => "╯"
+        (true, false, false, true) => "╰"
+        (true, false, false, false) => "│"
+        (false, true, true, true) => "┬"
+        (false, true, true, false) => "╮"
+        (false, true, false, true) => "╭"
+        (false, true, false, false) => "│"
+        (false, false, true, true) | (false, false, true, false) | (false, false, false, true) => "─"
+        (false, false, false, false) => " "
+    }
+}

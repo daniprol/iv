@@ -57,6 +57,7 @@
 - [Pushing and pulling](guides/push.md)
 - [Branches and stashes](guides/branches.md)
 - [Comparing branches, and history](guides/history.md)
+- [Changing commits: rebase](guides/rebase.md)
 - [Solving conflicts](guides/conflicts.md)
 
 ## How iv looks

@@ -1,0 +1,242 @@
+/// The history of the project as a page, with lines for the branches: `:gitlog!`, or `l` on the status page.
+///
+///     a41c9e2  ●     feat/auth  Check tokens                Ada, 2 hours ago
+///     9252e8b  │ ●   main  Work of others                   Bo, 3 hours ago
+///     e6bc316  ●─╯   Start                                  Ada, 2 days ago
+///
+/// Git tells the commits one after the other, and the page shows the first ones at once. `graph.blood` draws the lines.
+namespace git_tools
+
+/// The name of our page.
+priv const LOG: str = "git log"
+
+priv struct LogPage {
+    top: str = ""
+    index: str = ""
+    which: LoggedBranches = LoggedBranches.Own
+    /// What we ask Git: first where the repository is, and then for the commits.
+    job: u64 = 0
+    is_finding_top: bool = false
+    /// Something has changed while Git was still at it.
+    is_late: bool = false
+    commits: Vec<LoggedCommit> = []
+    /// What Git has told since the last question. It takes the place of `commits` when there is enough of it.
+    arriving: Vec<LoggedCommit> = []
+    graph: Graph = Graph {}
+}
+
+@derive(Eq, Show)
+priv enum LoggedBranches {
+    /// The one that we are on, and the one that it has come from. So people see what they want to know most of the time.
+    Own
+    All
+    /// Somebody has typed its name.
+    One { name: str }
+}
+
+@derive(Eq, Show)
+priv struct LoggedCommit {
+    hash: str
+    short: str
+    parents: Vec<str>
+    /// Branches and tags that stand here.
+    names: Vec<NamedPoint>
+    who_and_when: str
+    title: str
+    row: Vec<GraphPart> = []
+}
+
+@derive(Eq, Show)
+priv struct NamedPoint { name: str, kind: PointerKind }
+
+@derive(Copy, Eq, Show)
+priv enum PointerKind { Current, Branch, OnServer, Tag }
+
+/// More than anybody looks through. `:gitcompare` finds older ones by their name.
+priv const MOST_LOGGED: u64 = 20_000
+/// As many as no screen shows. Git may need a second for the others.
+priv const FIRST_LOGGED: u64 = 200
+
+priv const LOG_FORMAT: str = "--format=%H%x1f%h%x1f%P%x1f%D%x1f%aN, %ar%x1f%s"
+
+/// `folder` is somewhere in the repository.
+priv fn open_log(mut log: LogPage, mut editor: iv.Editor, folder: str, which: LoggedBranches) {
+    editor.stop_job(log.job)
+    log.which = which.clone()
+    log.is_finding_top = true
+    log.is_late = false
+    let program = git_in(folder, ["rev-parse", "--path-format=absolute", "--git-path", "index", "--show-prefix", "--show-toplevel"])
+    log.job = editor.start_job(.Run { program })
+    log.arriving = []
+    if log.top != folder { log.commits = [] }
+    log.top = folder.clone()
+}
+
+priv fn ask_for_log(mut log: LogPage, mut editor: iv.Editor) {
+    if log.job != 0 {
+        log.is_late = true
+        return
+    }
+    // Git wants a sign such as `[` in a pattern, or else it means everything in a folder of this name. A branch that isn't there is no mistake then.
+    let arguments: Vec<str> = ["log", "--topo-order", "--max-count=$MOST_LOGGED", "--no-show-signature", "--no-color", "--decorate=full", LOG_FORMAT]
+    match log.which.clone() {
+        .Own => for more in ["HEAD", "--glob=refs/heads/mai[n]", "--glob=refs/heads/maste[r]", "--glob=refs/remotes/origin/mai[n]", "--glob=refs/remotes/origin/maste[r]"] { arguments.push(more.clone()) }
+        .All => for more in ["--branches", "--remotes", "--tags", "HEAD"] { arguments.push(more.clone()) }
+        .One { name } => arguments.push(name)
+    }
+    arguments.push("--")
+    let program = git_in(log.top, arguments)
+    program.tells_lines = true
+    program.time_limit_ms = 300_000
+    log.arriving = []
+    log.graph = Graph {}
+    log.job = editor.start_job(.Run { program })
+}
+
+priv fn look_at_log(mut log: LogPage, mut editor: iv.Editor) {
+    if editor.own_page_place(LOG) is .Some(_) { ask_for_log(mut log, mut editor) }
+}
+
+priv fn take_log(mut log: LogPage, mut editor: iv.Editor, job: u64, lines: Vec<str>) {
+    if job != log.job || log.is_finding_top { return }
+    let before = log.arriving.len()
+    for line in lines {
+        let commit = read_logged(line) ?? continue
+        commit.row = add_to_graph(mut log.graph, commit.hash, commit.parents)
+        log.arriving.push(commit)
+    }
+    // If there is a page already, nobody wants to see it shrink for a moment.
+    if log.commits.is_empty() && before < FIRST_LOGGED && log.arriving.len() >= FIRST_LOGGED { draw_log(log, mut editor, log.arriving) }
+}
+
+priv fn end_log(mut log: LogPage, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    if job != log.job || job == 0 { return }
+    log.job = 0
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    if log.is_finding_top {
+        log.is_finding_top = false
+        let lines = if result is .Ran { output, .. } { output.lines() } else { [] }
+        if !has_worked || lines.len() < 3 { return editor.show_problem("${iv.short_name(log.top)} isn't in a repository of Git. :terminal git init makes it one.") }
+        log.top = top_of(log.top, lines[1], lines[2])
+        if !log.index.is_empty() { editor.unwatch(log.index) }
+        log.index = lines[0].clone()
+        editor.watch(log.index)
+        editor.show_own_page(page_of_log(log, log.commits), .Whole)
+        return ask_for_log(mut log, mut editor)
+    }
+    if !has_worked && log.arriving.is_empty() {
+        editor.close_own_page(LOG)
+        let said = what_went_wrong(result)
+        return editor.show_problem(if said.contains("bad revision 'HEAD'") || said.contains("does not have any commits") { "There is no commit yet." } else { "Git says: $said" })
+    }
+    log.commits = std.mem.take(mut log.arriving)
+    draw_log(log, mut editor, log.commits)
+    if std.mem.replace(mut log.is_late, false) { ask_for_log(mut log, mut editor) }
+}
+
+priv fn read_logged(line: str) -> Option<LoggedCommit> {
+    let words = line.splitn(FIELD, 6)
+    if words.len() != 6 { return .None }
+    .Some(LoggedCommit {
+        hash: words[0].clone(), short: words[1].clone(), parents: words[2].split(" ").filter { hash => !hash.is_empty() }
+        names: read_names(words[3]), who_and_when: words[4].clone(), title: words[5].clone()
+    })
+}
+
+/// Git writes `HEAD -> refs/heads/main, tag: refs/tags/v1, refs/remotes/origin/main`.
+priv fn read_names(text: str) -> Vec<NamedPoint> {
+    let names: Vec<NamedPoint> = []
+    for word in text.split(", ") {
+        let (written, is_current) = if (try word.strip_prefix("HEAD -> ")).ok() is .Some(rest) { (rest.clone(), true) } else { (word.clone(), false) }
+        if written == "HEAD" { names.push(NamedPoint { name: "HEAD", kind: .Current }) }
+        for (start, kind) in [("refs/heads/", if is_current { PointerKind.Current } else { PointerKind.Branch }), ("refs/remotes/", .OnServer), ("tag: refs/tags/", .Tag)] {
+            let name = written.strip_prefix(start) ?? continue
+            // This one only says which branch of the server is the main one.
+            if !(kind == .OnServer && name.ends_with("/HEAD")) { names.push(NamedPoint { name: name.clone(), kind }) }
+        }
+    }
+    names
+}
+
+/// The commit of a line. While Git still tells more, the page has those that are there.
+priv fn logged_commit(log: LogPage, id: str) -> Option<LoggedCommit> {
+    if log.commits.find({ commit => id_of_logged(commit.hash) == id }) is .Some(commit) { return .Some(commit) }
+    log.arriving.find { commit => id_of_logged(commit.hash) == id }
+}
+
+// ---- The page ----
+
+priv fn draw_log(log: LogPage, mut editor: iv.Editor, commits: Vec<LoggedCommit>) { editor.update_own_page(page_of_log(log, commits)) }
+
+priv fn id_of_logged(hash: str) -> str { "commit:$hash" }
+
+priv fn page_of_log(log: LogPage, commits: Vec<LoggedCommit>) -> iv.OwnPage {
+    let lines: Vec<iv.PageLine> = commits.map { commit => line_of_commit(commit) }
+    if lines.is_empty() { lines.push(iv.PageLine { id: "wait", parts: [part("Git looks at the history ...", .Quiet)] }) }
+    if commits.len() >= MOST_LOGGED { lines.push(iv.PageLine { id: "more", parts: [part("These are the last $MOST_LOGGED commits.", .Quiet)] }) }
+    let note = match log.which { .Own => "this branch", .All => "all branches", .One { name } => name.clone() }
+    iv.OwnPage { name: LOG, title: "Git › ${iv.short_name(log.top)} › History", lines, keys: keys_of_log(log.which), note }
+}
+
+/// Each line of the graph keeps its own. None of them is that of a mistake.
+priv const LINE_TONES: [iv.Tone; 6] = [iv.Tone.Function, iv.Tone.Text, iv.Tone.Number, iv.Tone.Type, iv.Tone.Keyword, iv.Tone.Constant]
+
+priv fn line_of_commit(commit: LoggedCommit) -> iv.PageLine {
+    let parts: Vec<iv.PagePart> = [part("${commit.short}  ", .Number)]
+    for piece in commit.row { parts.push(part(piece.text, LINE_TONES[piece.line % LINE_TONES.len()])) }
+    parts.push(part("  ", .Plain))
+    for point in commit.names {
+        parts.push(part(point.name, match point.kind { .Current => .Bold, .Branch => .Changed, .OnServer => .Quiet, .Tag => .Type }))
+        parts.push(part("  ", .Plain))
+    }
+    parts.push(part(commit.title, if commit.parents.len() > 1 { .Quiet } else { .Plain }))
+    let names = if commit.names.is_empty() { "" } else { ", ${std.text.join(commit.names.map({ point => point.name.clone() }), ", ")}" }
+    let about = "${commit.title}  ${commit.who_and_when}$names${if commit.parents.len() > 1 { ", a merge" } else { "" }}"
+    iv.PageLine { id: id_of_logged(commit.hash), parts, right: [part(commit.who_and_when, .Quiet)], about }
+}
+
+priv fn keys_of_log(which: LoggedBranches) -> Vec<iv.PageKey> {
+    [
+        iv.PageKey { keys: "<CR>", description: "shows the commit", hint: "show" }
+        iv.PageKey { keys: "l", command: if which == .All { "gitlog!" } else { "gitlog all" }, description: if which == .All { "shows only this branch and the main one" } else { "shows all branches" }, hint: if which == .All { "this branch" } else { "all branches" } }
+        iv.PageKey { keys: "r", command: "gitmenu rebase", description: "changes commits: another message, another order, leave one out", hint: "rebase" }
+        iv.PageKey { keys: "c", command: "gitmenu commit", description: "commits, repairs this one, or takes it over from another branch", hint: "commit" }
+        iv.PageKey { keys: "D", description: "compares your files with this commit", hint: "compare" }
+        iv.PageKey { keys: "y", description: "copies the name of the commit" }
+        iv.PageKey { keys: "U", command: "gitundo", description: "undoes the last thing that could lose work" }
+        iv.PageKey { keys: "C", command: "gitcontinue", description: "goes on with a merge or a rebase" }
+        iv.PageKey { keys: "A", command: "gitabort", description: "stops a merge or a rebase" }
+        iv.PageKey { keys: "gr", description: "looks again" }
+    ]
+}
+
+/// Shows a commit that somebody has chosen on a page.
+priv fn show_commit_of_page(mut review: Review, mut editor: iv.Editor, move point: Point, folder: str, page: str) {
+    start_review(mut review, mut editor, .Commit { point }, folder)
+    review.page = page.clone()
+}
+
+priv fn use_log(mut state: State, mut editor: iv.Editor, how: iv.PageUse) {
+    match how {
+        .Pressed { keys: "gr", .. } => look_at_log(mut state.log, mut editor)
+        .Pressed { keys, lines } => if !lines.is_empty() && logged_commit(state.log, lines[0]) is .Some(commit) {
+            let point = Point { name: commit.hash.clone(), title: commit.short.clone() }
+            match keys {
+                "<CR>" => show_commit_of_page(mut state.review, mut editor, point, state.log.top, LOG)
+                "D" => start_review(mut state.review, mut editor, .Since { point }, state.log.top)
+                "y" => {
+                    editor.vim.registers.take_copy(commit.short)
+                    editor.message = "Copied ${commit.short}."
+                }
+                _ => {}
+            }
+        }
+        .Closed => {
+            editor.stop_job(state.log.job)
+            state.log.job = 0
+            if !state.log.index.is_empty() { editor.unwatch(state.log.index) }
+            state.log.index = ""
+        }
+        .Opened { .. } | .Unfolded { .. } => {}
+    }
+}

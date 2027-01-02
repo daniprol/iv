@@ -183,7 +183,7 @@ priv fn go_to_next_conflict(mut state: State, mut editor: iv.Editor, way: iv.Con
         return
     }
     state.unmerged.wish = .Some(.GoToFile { way })
-    look_at_conflicts(mut state.unmerged, mut editor, folder_of_commit(state.status, editor))
+    look_at_conflicts(mut state.unmerged, mut editor, folder_of_commit(state, editor))
 }
 
 /// We know the files now, and somebody waits for that.
@@ -199,6 +199,7 @@ priv fn fulfil_wish(mut unmerged: Unmerged, mut editor: iv.Editor) {
         }
         .SayHowToTakeImage { buffer } => say_how_to_take_image(unmerged, mut editor, buffer)
         .SeeWhereItStopped => see_where_it_stopped(mut unmerged, mut editor)
+        .OpenFirstConflict => if !unmerged.files.is_empty() { open_conflict(mut unmerged, mut editor, unmerged.files[0].path) }
     }
 }
 
@@ -305,8 +306,6 @@ priv enum SolvingJob {
     Stage { job: u64, name: str }
     /// A side of a whole file, which may be that it is deleted. Then it has to be staged.
     TakeFile { job: u64, buffer: u64, path: str, deletes: bool }
-    /// The steps of a rebase: first those that Git has begun, with the one that it stands at as the last, and then those that are left.
-    ReadSteps { job: u64, are_begun: bool }
     Continue { job: u64, name: str }
 }
 
@@ -381,14 +380,13 @@ priv fn say_how_to_take_image(unmerged: Unmerged, mut editor: iv.Editor, buffer:
 
 priv fn finish_solving_job(mut unmerged: Unmerged, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
     let .Some(running) = std.mem.take(mut unmerged.job) else { return }
-    let wanted = match running { .Stage { job, .. } | .TakeFile { job, .. } | .ReadSteps { job, .. } | .Continue { job, .. } => job }
+    let wanted = match running { .Stage { job, .. } | .TakeFile { job, .. } | .Continue { job, .. } => job }
     if wanted != job {
         unmerged.job = .Some(move running)
         return
     }
     let has_worked = result is .Ran { exit_code: 0, .. }
     match running {
-        .ReadSteps { are_begun, .. } => return check_steps(mut unmerged, mut editor, if result is .Text { text } { text.lines() } else { [] }, are_begun)
         .Continue { name, .. } => return finish_continuing(mut unmerged, mut editor, name, result)
         .Stage { .. } | .TakeFile { .. } if !has_worked => editor.show_problem("Git says: ${what_went_wrong(result)}")
         .Stage { name, .. } => {

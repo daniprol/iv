@@ -33,6 +33,7 @@ Press `Space`, then `g`, and wait a moment: iv shows every key for Git. Those in
 | `Space g n` | `:gitnote` | Writes [a note](notes.md) on this line, for a coding agent |
 | `Space g D` | `:gitcompare` | [Compares](history.md) your files with a branch or commit that you choose |
 | `Space g l` | `:gitlog` | Lists the commits that have changed this file, or [the selected lines](history.md#find-out-how-something-became-what-it-is) |
+| `Space g r` | `:gitmenu rebase` | Opens a menu for [changing commits](rebase.md) that you have made |
 | `Space g c c` | `:gitcommit` | [Commits](commit.md) what is staged |
 | `Space g p p` | `:gitpush` | [Pushes](push.md) this branch to its server |
 | `Space g F p` | `:gitpull` | [Pulls](push.md#pulling) what others have pushed |

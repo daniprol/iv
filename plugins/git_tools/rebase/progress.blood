@@ -1,0 +1,53 @@
+/// How far a rebase is, below its line at the top of the status page:
+///
+///     Rebase of feat/auth onto main  step 2 of 4   1 file with conflicts left
+///       now    reword  9252e8b  Check tokens
+///       next   pick    e6bc316  Debug output
+namespace git_tools
+
+@derive(Eq, Show)
+priv struct RebaseProgress {
+    step: u64 = 0
+    /// None if there is no rebase.
+    steps: u64 = 0
+    /// Where Git has stopped. Nothing if Git doesn't say.
+    now: Option<RebaseStep> = .None
+    left: Vec<RebaseStep> = []
+}
+
+/// The answer of `progress` in our script.
+priv fn read_progress(answer: str) -> RebaseProgress {
+    let progress = RebaseProgress {}
+    for line in answer.lines() {
+        let parts = line.splitn(" ", 2)
+        let rest = parts.get_cloned(1) ?? ""
+        match parts[0] {
+            "step" => {
+                let numbers = rest.split(" ")
+                progress.step = number_in(numbers[0])
+                progress.steps = number_in(numbers.get_cloned(1) ?? "")
+            }
+            "now" => progress.now = read_step(rest)
+            "left" => if read_step(rest) is .Some(step) { progress.left.push(step) }
+            _ => {}
+        }
+    }
+    progress
+}
+
+priv fn progress_in_words(progress: RebaseProgress) -> str { if progress.steps == 0 { "" } else { "  step ${progress.step} of ${progress.steps}" } }
+
+/// A few are enough to know what comes. `r i` shows all.
+priv const MOST_NEXT: u64 = 5
+
+priv fn add_known_steps(mut sheet: Sheet, progress: RebaseProgress) {
+    if progress.now is .Some(now) { sheet.lines.push(line_of_known_step("now", now, .Plain)) }
+    for i in 0..std.num.min(progress.left.len(), MOST_NEXT) { sheet.lines.push(line_of_known_step(if i == 0 { "next" } else { "" }, progress.left[i], .Quiet)) }
+    if progress.left.len() > MOST_NEXT { sheet.lines.push(iv.PageLine { id: "", depth: 1, parts: [part("       and ${progress.left.len() - MOST_NEXT} more", .Quiet)] }) }
+}
+
+priv fn line_of_known_step(when: str, step: RebaseStep, tone: iv.Tone) -> iv.PageLine {
+    let kind = name_of_kind(step.kind)
+    let what = if step.line.is_empty() { "$kind${" ".repeat(std.u64.saturating_sub(KIND_COLUMNS, kind.len()))}${short_hash(step.hash)}  ${step.title}" } else { step.line.clone() }
+    iv.PageLine { id: "", depth: 1, parts: [part("$when${" ".repeat(std.u64.saturating_sub(7, when.len()))}", .Quiet), part(what, tone)] }
+}

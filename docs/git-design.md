@@ -39,15 +39,16 @@ There are two kinds of places, and they have different keys. This is the most im
 | `d` | Reviews all changes as one text | `:gitreview` |
 | `D` | Compares with a branch or commit that you pick | `:gitcompare`, `:gitreview main` |
 | `t` | One column, or side by side | |
-| `c` | Commit menu: commit, amend, another message, fix up an older one | `:gitmenu commit` |
+| `c` | Commit menu: commit, amend, another message, fix up an older one, take one over (`p`), take one back (`v`) | `:gitmenu commit` |
 | `U` | Undoes the last step that could lose work | `:gitundo` |
 | `A` | Stops a merge or a rebase | `:gitabort` |
 | `p`, `F` | Push menu; pull and fetch menu | `:gitmenu push`, `:gitmenu pull` |
 | `b`, `z` | Branches; stashes | `:gitmenu branch`, `:gitmenu stash` |
-| `r` | Rebase | |
+| `r` | Rebase menu | `:gitmenu rebase`, `:gitrebase` |
 | `w` | Worktrees, and what there is to review in each | `:gitworktrees` |
 | `T` | On the page with the worktrees: the terminal there | |
-| `l` | History of the project, the file or the selected lines | `:gitlog`, and `:gitshow` for one commit |
+| `l` | On a page, the history of the project. In a text, that of the file or the selected lines | `:gitlog!`, `:gitlog`, and `:gitshow` for one commit |
+| `y` | On a page with commits, copies the name of one | |
 | `B` | Who wrote this line | |
 | `n`, `N` | A note on this line, for an agent; all notes | `:gitnote`, `:gitnotes` |
 | `a` | Gives the notes to an agent | `:gitnotes send` |
@@ -59,7 +60,7 @@ There are two kinds of places, and they have different keys. This is the most im
 `]c` and `[c` go from change to change, `]x` and `[x` from conflict to conflict, in texts and in pages.
 
 **Some reviews can only be read,** such as `:gitreview staged` or a commit. They are still texts: `w`, `b`, `l`, `n`, `/` and `y` work as in every file, because people read, search and copy there. So
-Git's keys start with `Space g` there too. Only letters that would change a text in Vim are free, and `u` takes a change out of the next commit.
+Git's keys start with `Space g` there too. Only letters that would change a text in Vim are free, and `u` takes a change out of the next commit. If a commit was opened from a page, `q` goes back to that page.
 
 Each letter runs a command that has a name, such as `:gitstage`. So `:` completes them, the help finds them, and people can choose other keys. A keymap of the user always wins. `Space` is the
 leader key from the start, so whoever has another leader gets these keys there.
@@ -133,7 +134,7 @@ Conflict 1 of 3  Space g  1 main  2 feat/auth: Add tokens  3 both  0 none  m sid
 - **The row always says what comes next.** After the last conflict it offers to stage the file, then `]x` to the next file, and then `C` to go on with the merge or rebase. A rebase that stops again shows
   its next conflict right away.
 - **If one side has deleted the file,** the row offers to keep or to delete it. An image is taken as a whole.
-- **`C` refuses** while a file has conflicts or isn't saved, and if a rebase has steps left that ask for a message, because it can't show those yet (G7).
+- **`C` refuses** while a file has conflicts or isn't saved. If the next step asks for a message, iv opens it.
 
 `iv/conflicts/` finds conflicts and changes the text, and knows nothing of Git. `plugins/git_tools/` knows the names, the files that are left, and how to go on. The rows are `Editor.set_own_rows`, for any plugin.
 
@@ -154,13 +155,29 @@ branch, a stash or a commit of the page, the menu is for that one.
 
 ### Rebase
 
-`r i` on a commit shows the steps from there as a page: `p` pick, `r` other message, `s` into the one above, `f` the same without its message, `d` drop, and `Ctrl-J` and `Ctrl-K` move a step. `Enter` starts.
-The status page then says where the rebase stands, and how to go on or stop. Git does the work, and gets the list from iv.
+`r i` on a commit shows the steps from there as a page: `p` pick, `r` other message, `s` into the one above, `f` the same without its message, `e` stop there, `d` drop, and `Ctrl-J` and `Ctrl-K` move a
+step. `Enter` starts. Git does the work, and gets the list from iv.
+
+- **The oldest commit is at the top,** as in Git's own list, because `squash` means "into the one above". The history has the newest at the top, as everywhere.
+- **One commit needs no list.** `r r`, `r d` and `r e` start at once. The page comes first only if there is something to know before, such as that the commits are pushed already.
+- **The page says what will be different:** which commits others may have, that merges go away, and that what isn't committed waits and comes back.
+- **Messages open one after the other,** in the same window as for a commit. `:q` without saving stops there, and `C` opens it again.
+- **The status page says where the rebase stands:** the step, the commit at which it has stopped, and the next one. `C` goes on, `r s` leaves that commit out, `r i` changes the steps that are left, and `A`
+  stops it all.
+- **`U` undoes all of it in one step,** however often it has stopped, and also when it is done.
+- **Other branches move along** if Git is set to do so (`rebase.updateRefs`). iv keeps those lines of Git's list at their commits.
+
+`plugins/git_tools/rebase/script.blood` has what runs in the shell. Git asks for a list and for messages by starting an editor. Ours is a function in that script: it writes the list, or a message that
+somebody has saved. If there is no message yet, it says where Git wants it and fails, so Git stops, and iv opens that file. `going_on.blood` reads how it ended.
 
 ### History
 
-`l` lists the commits of the project, with lines for the branches. In a text, it lists those that changed the file, and with selected lines, those that changed these lines. `Enter` shows the commit as a review that
-can only be read.
+`l` on a page lists the commits of the project, with lines for the branches, and `l` again shows all branches. In a text, it lists those that changed the file, and with selected lines, those that changed
+these lines. `Enter` shows the commit as a review that can only be read.
+
+- **Your branch and the main one at first,** because all branches of a big project are a wall of lines.
+- **The lines are plain characters,** `●`, `│`, `╮`, so they look the same in every terminal. A new line starts in the first free column, and there are at most 16.
+- **The first 200 commits are drawn at once,** and the rest when Git has sent it. 30,000 commits need 0.2 seconds for the first screen.
 
 ### Worktrees, for several agents
 
@@ -232,7 +249,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 to G6, G8a and G8b are done.** Only G7 is left. The phases are those of the proposal.
+**All pieces are done.** The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|

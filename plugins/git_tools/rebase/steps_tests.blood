@@ -1,0 +1,43 @@
+namespace git_tools
+
+priv fn steps_of(list: str) -> Vec<RebaseStep> {
+    let steps: Vec<RebaseStep> = []
+    for line in list.lines() { if read_step(line) is .Some(step) { steps.push(step) } }
+    steps
+}
+
+test "iv reads the steps of Git, and writes them as it has read them" {
+    for (line, written) in [
+        ("pick 9252e8b Add tokens", "pick 9252e8b Add tokens\n"), ("f 9252e8b # Add tokens", "fixup 9252e8b Add tokens\n"), ("r 9252e8b", "reword 9252e8b \n")
+        ("exec make test", "exec make test\n"), ("fixup -C 9252e8b Title", "fixup -C 9252e8b Title\n"), ("merge -C 1 topic # Merge", "merge -C 1 topic # Merge\n")
+        ("# a comment", ""), ("", ""), ("   ", ""), ("break", "break\n"), ("update-ref refs/heads/a", "update-ref refs/heads/a\n"), ("pick", "pick\n")
+    ] { assert "$line: ${written_steps(steps_of(line))}" == "$line: $written" }
+}
+
+test "repairs go below the commit that they repair" {
+    let steps = steps_of("pick 1111111 One\npick 2222222 Two\npick 3333333 fixup! One\npick 4444444 squash! 2222222\npick 5555555 fixup! fixup! One\npick 6666666 fixup! Gone")
+    assert place_repairs(mut steps) == 3
+    assert written_steps(steps) == "pick 1111111 One\nfixup 3333333 fixup! One\nfixup 5555555 fixup! fixup! One\npick 2222222 Two\nsquash 4444444 squash! 2222222\npick 6666666 fixup! Gone\n"
+}
+
+test "steps move together, and stop at the ends" {
+    let cases: Vec<(Vec<u64>, StepWay, str)> = [
+        ([0, 1], .Down, "3 1 2 4"), ([2, 3], .Up, "1 3 4 2"), ([0, 1], .Up, "1 2 3 4"), ([3], .Down, "1 2 3 4"), ([1], .Up, "2 1 3 4"), ([], .Up, "1 2 3 4")
+    ]
+    for (places, way, expected) in cases {
+        let steps = steps_of("pick 1\npick 2\npick 3\npick 4")
+        move_steps(mut steps, places, way)
+        assert std.text.join(steps.map({ step => step.hash.clone() }), " ") == expected
+    }
+}
+
+test "only what Git would take can be chosen" {
+    let steps = steps_of("pick 1 One\npick 2 Two\nexec make")
+    assert set_kind(mut steps, [0], .Squash).starts_with("There is no commit above")
+    assert set_kind(mut steps, [], .Drop) == "There is no commit in this line."
+    assert set_kind(mut steps, [2], .Reword).contains("isn't a commit")
+    assert set_kind(mut steps, [1], .Fixup) == "" && commits_after(steps) == 1 && step_without_target(steps) == .None
+    assert set_kind(mut steps, [0, 2], .Drop) == "" && step_without_target(steps) == .Some(1)
+    assert written_steps(steps) == "drop 1 One\nfixup 2 Two\n"
+    assert set_kind(mut steps, [0, 2], .Pick) == "" && written_steps(steps) == "pick 1 One\nfixup 2 Two\nexec make\n"
+}

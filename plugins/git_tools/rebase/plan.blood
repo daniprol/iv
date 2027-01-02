@@ -1,0 +1,329 @@
+/// The steps of a rebase as a page: `:gitrebase`, or `r i` on a commit.
+///
+///     reword  a41c9e2  Add tokens
+///     squash  ╰ 9252e8b  Check tokens
+///     drop    e6bc316  Debug output
+///
+/// Nothing happens before somebody presses Enter. The same page changes the steps that are left, if Git has stopped in the middle.
+namespace git_tools
+
+/// The name of our page.
+priv const PLAN: str = "git rebase"
+
+priv struct Plan {
+    /// Where Git runs, and the top of the repository if this is it.
+    top: str = ""
+    job: u64 = 0
+    /// What to do with the commit that somebody has chosen, as soon as we know the steps. Nothing shows them.
+    wish: Option<(StepKind, str)> = .None
+    about: PlanAbout = PlanAbout {}
+    steps: Vec<RebaseStep> = []
+    /// The steps before each key that has changed them, for `u`.
+    older: Vec<Vec<RebaseStep>> = []
+    /// What the commits that somebody has unfolded change, by their hash.
+    files: Map<str, Vec<StatusFile>> = Map.new()
+    file_jobs: Map<u64, str> = Map.new()
+}
+
+/// What Git says about these commits.
+@derive(Eq, Show)
+priv struct PlanAbout {
+    /// Empty without a branch.
+    branch: str = ""
+    /// The commit below the first step. Empty if that is the first one of the project.
+    base: str = ""
+    base_title: str = ""
+    /// Between our commits. They would be gone.
+    merges: u64 = 0
+    /// Commits that a server has already.
+    pushed: u64 = 0
+    /// Something isn't committed.
+    has_changes: bool = false
+    /// Git has stopped in the middle, and these are the steps that are left.
+    is_under_way: bool = false
+    /// Commits such as `fixup! Add tokens` that we have put below the one that they repair.
+    repairs: u64 = 0
+}
+
+/// `:gitrebase`
+priv fn rebase_command(mut state: State, mut editor: iv.Editor, text: str) {
+    let words = text.trim().split(" ").filter { word => !word.is_empty() }
+    let folder = folder_of_commit(state, editor)
+    let what = words.get_cloned(0) ?? ""
+    let name = words.get_cloned(1) ?? ""
+    if words.len() > 2 || name.starts_with("-") { return editor.show_problem(HOW_TO_REBASE) }
+    match what {
+        "" => open_plan(mut state.plan, mut editor, folder, "", .None)
+        "skip" => go_on_with_rebase(mut state, mut editor, folder, "skip")
+        "onto" => if name.is_empty() { open_points(mut state.points, mut editor, .RebaseOnto, folder) } else { rebase_onto(mut state, mut editor, folder, name, name) }
+        "from" | "reword" | "edit" | "drop" => {
+            if name.is_empty() { return editor.show_problem("Which commit? Put the cursor on it in :gitlog! and press r, or type its name: :gitrebase $what a1b2c3d") }
+            let wish: Option<(StepKind, str)> = match what { "reword" => .Some((.Reword, name.clone())), "edit" => .Some((.Edit, name.clone())), "drop" => .Some((.Drop, name.clone())), _ => .None }
+            open_plan(mut state.plan, mut editor, folder, name, wish)
+        }
+        _ => editor.show_problem(HOW_TO_REBASE)
+    }
+}
+
+priv const HOW_TO_REBASE: str = ":gitrebase shows the commits of this branch, to change them. :gitrebase onto main puts the branch on top of main."
+
+/// Puts the branch on top of another one. `title` is what people call it.
+priv fn rebase_onto(mut state: State, mut editor: iv.Editor, folder: str, name: str, title: str) {
+    let program = with_rebase(folder, ["rebase", BEFORE_REBASE, "--autostash", name.clone()])
+    let _ = run_rebase(mut state, mut editor, folder, program, "This branch is on top of $title now. :gitundo takes that back.")
+}
+
+priv const BEFORE_REBASE: str = "The branch is as it was before the rebase."
+
+priv fn open_plan(mut plan: Plan, mut editor: iv.Editor, folder: str, from: str, move wish: Option<(StepKind, str)>) {
+    plan = Plan { top: folder.clone(), wish, job: editor.start_job(.Run { program: with_rebase(folder, ["plan", from.clone()]) }) }
+}
+
+priv fn continue_plan(mut state: State, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    if state.plan.file_jobs.remove(job) is .Some(hash) {
+        state.plan.files.insert(hash, if result is .Ran { exit_code: 0, output, .. } { read_changed_names(output) } else { [] })
+        return draw_plan(state.plan, mut editor)
+    }
+    if job != state.plan.job || job == 0 { return }
+    state.plan.job = 0
+    let .Ran { exit_code: 0, output, .. } = result else {
+        let (_, words) = words_of_script(result) ?? (false, "Git says: ${what_went_wrong(result)}")
+        return editor.show_problem(words)
+    }
+    let (about, steps) = read_plan(output)
+    if steps.is_empty() {
+        editor.message = if about.is_under_way { "No steps are left. :gitcontinue finishes the rebase." } else { "There are no commits to change." }
+        return
+    }
+    state.plan.about = about.clone()
+    state.plan.steps = steps
+    let wish = std.mem.take(mut state.plan.wish)
+    if wish is .Some((kind, name)) {
+        let place = state.plan.steps.find_index { step => step.hash.starts_with(name) }
+        // Somebody may have typed `HEAD~2`. Without merges, that is the first one.
+        let _ = set_kind(mut state.plan.steps, [place ?? 0], kind)
+        if about.merges == 0 && about.pushed == 0 && !about.is_under_way { return start_plan(mut state, mut editor) }
+    } else if !about.is_under_way {
+        state.plan.about.repairs = place_repairs(mut state.plan.steps)
+    }
+    editor.show_own_page(page_of_plan(state.plan, editor), .Whole)
+    // With a wish, there is something to know first, and it stands at the top.
+    let first = if wish is .Some(_) { state.plan.steps.find_index({ step => step.kind != .Pick }) ?? 0 } else { 0 }
+    editor.go_to_page_line(PLAN, id_of_step(state.plan.steps[first]))
+}
+
+/// The answer of `plan` in our script, or the list of Git if a rebase is under way.
+priv fn read_plan(answer: str) -> (PlanAbout, Vec<RebaseStep>) {
+    let about = PlanAbout {}
+    let steps: Vec<RebaseStep> = []
+    let (all, only_here) = (0u64, 0u64)
+    for line in answer.lines() {
+        let parts = line.splitn(" ", 2)
+        let rest = parts.get_cloned(1) ?? ""
+        match parts[0] {
+            "branch" => about.branch = rest
+            "base" => about.base = rest
+            "onto" => about.base_title = rest
+            "merges" => about.merges = number_in(rest)
+            "all" => all = number_in(rest)
+            "only-here" => only_here = number_in(rest)
+            "changed" => about.has_changes = true
+            "under-way" => about.is_under_way = true
+            "commit" => {
+                let words = rest.split(FIELD)
+                if words.len() == 3 { steps.push(RebaseStep { kind: .Pick, hash: words[0].clone(), title: words[1].clone(), who_and_when: words[2].clone(), number: steps.len() }) }
+            }
+            "left" => if read_step(rest) is .Some(step) { steps.push(RebaseStep { number: steps.len(), ..step }) }
+            _ => {}
+        }
+    }
+    about.pushed = std.u64.saturating_sub(all, only_here)
+    (about, steps)
+}
+
+/// The answer of `git diff-tree --name-status -z` has parts such as `M`, `src/main.ts`, and after `R086` both names.
+priv fn read_changed_names(answer: str) -> Vec<StatusFile> {
+    let files: Vec<StatusFile> = []
+    let parts = answer.split("\0")
+    let next: u64 = 0
+    while next + 1 < parts.len() {
+        let letter = if parts[next].is_empty() { "" } else { parts[next][0..parts[next].floor_char_boundary(1)].clone() }
+        let has_two = letter is "R" | "C"
+        let path = parts.get_cloned(if has_two { next + 2 } else { next + 1 }) ?? ""
+        if !path.is_empty() { files.push(StatusFile { path, change: state_of(letter), old_path: if has_two { parts[next + 1].clone() } else { "" } }) }
+        next += if has_two { 3 } else { 2 }
+    }
+    files
+}
+
+// ---- The page ----
+
+priv fn id_of_step(step: RebaseStep) -> str { "step ${step.number} ${step.hash}" }
+
+priv fn draw_plan(plan: Plan, mut editor: iv.Editor) { editor.update_own_page(page_of_plan(plan, editor)) }
+
+priv fn page_of_plan(plan: Plan, editor: iv.Editor) -> iv.OwnPage {
+    let about = plan.about
+    let lines = lines_above_steps(plan)
+    let unfolded = editor.unfolded_on_page(PLAN)
+    for step in plan.steps {
+        let line = line_of_step(step)
+        let is_open = unfolded.contains(line.id)
+        lines.push(line)
+        if is_open { add_files_of_step(mut lines, plan, step) }
+    }
+    let branch = if about.branch.is_empty() { "no branch" } else { about.branch.clone() }
+    iv.OwnPage { name: PLAN, title: "Git › Rebase › $branch", lines, keys: keys_of_plan(about.is_under_way), note: branch }
+}
+
+priv fn lines_above_steps(plan: Plan) -> Vec<iv.PageLine> {
+    let about = plan.about
+    let all = plan.steps.filter({ step => step.line.is_empty() }).len()
+    let after = commits_after(plan.steps)
+    let result = if all == after { "" } else { ", and then ${if after == 0 { "none" } else { "$after" }}" }
+    let title = if about.is_under_way { "Steps that are left" } else { "Rebase" }
+    let lines: Vec<iv.PageLine> = [
+        iv.PageLine { id: "", parts: [part(title, .Bold), part("  ${about.branch}", .Changed), part("  ${commits_in_words(all)}$result", .Quiet)] }
+        iv.empty_page_line()
+    ]
+    for (is_true, words, tone) in [
+        (about.pushed > 0, "${about.pushed} of these commits ${if about.pushed == 1 { "is" } else { "are" }} pushed already. Your next push has to replace them.", iv.Tone.Warning)
+        (about.merges > 0, "There ${if about.merges == 1 { "is a merge" } else { "are ${about.merges} merges" }} in between. After this, all commits stand in one line, without it.", .Warning)
+        (about.repairs > 0, if about.repairs == 1 { "1 repair stands below the commit that it repairs." } else { "${about.repairs} repairs stand below the commits that they repair." }, .Quiet)
+        (about.has_changes, "What you haven't committed waits, and comes back at the end.", .Quiet)
+    ] { if is_true { lines.push(iv.PageLine { id: "", parts: [part(words, tone)] }) } }
+    lines.push(iv.PageLine { id: "", parts: [part(if about.base_title.is_empty() { "The oldest is at the top." } else { "The oldest is at the top, and goes onto ${about.base_title}" }, .Quiet)] })
+    lines.push(iv.empty_page_line())
+    lines
+}
+
+/// So that what comes after the longest word, `squash`, stands below each other.
+priv const KIND_COLUMNS: u64 = 8
+
+priv fn line_of_step(step: RebaseStep) -> iv.PageLine {
+    let is_dropped = step.kind == .Drop
+    let name = name_of_kind(step.kind)
+    let parts: Vec<iv.PagePart> = [part("$name${" ".repeat(std.u64.saturating_sub(KIND_COLUMNS, name.len()))}", tone_of_kind(step.kind))]
+    let id = id_of_step(step)
+    if !step.line.is_empty() {
+        parts.push(part(step.line, if is_dropped { .Blank } else { .Plain }))
+        return iv.PageLine { id, parts, about: "A step of Git that isn't about one commit" }
+    }
+    if joins(step.kind) { parts.push(part("╰ ", .Quiet)) }
+    parts.push(part(short_hash(step.hash), if is_dropped { .Blank } else { .Number }))
+    // The title of a fixup is gone afterwards too.
+    parts.push(part("  ${step.title}", match step.kind { .Drop => .Blank, .Fixup => .Quiet, .Pick | .Reword | .Edit | .Squash | .Other => .Plain }))
+    let words = match step.kind {
+        .Pick | .Other => "stays as it is"
+        .Reword => "gets another message"
+        .Edit => "stops here, so that you can change it"
+        .Squash => "goes into the one above, and you write the message"
+        .Fixup => "goes into the one above, without its message"
+        .Drop => "is left out"
+    }
+    iv.PageLine { id, parts, right: [part(step.who_and_when, .Quiet)], fold: .Closed, about: "${short_hash(step.hash)} $words" }
+}
+
+priv fn tone_of_kind(kind: StepKind) -> iv.Tone {
+    match kind { .Pick | .Other => .Quiet, .Reword | .Edit => .Changed, .Squash | .Fixup => .Added, .Drop => .Removed }
+}
+
+priv fn add_files_of_step(mut lines: Vec<iv.PageLine>, plan: Plan, step: RebaseStep) {
+    let id = id_of_step(step)
+    let files = plan.files.get_cloned(step.hash) ?? { return lines.push(iv.PageLine { id: "$id wait", depth: 1, parts: [part("...", .Quiet)] }) }
+    if files.is_empty() { lines.push(iv.PageLine { id: "$id none", depth: 1, parts: [part("changes no file", .Quiet)] }) }
+    for file in files {
+        let (sign, tone) = file.change.sign()
+        let old = if file.old_path.is_empty() { "" } else { "${file.old_path} → " }
+        lines.push(iv.PageLine { id: "$id\n${file.path}", depth: 1, parts: [part("$sign ", tone), part(old, .Quiet), part(file.path, tone)], about: "${file.path}  ${file.change.words()}" })
+    }
+}
+
+priv fn keys_of_plan(is_under_way: bool) -> Vec<iv.PageKey> {
+    [
+        iv.PageKey { keys: "<CR>", description: if is_under_way { "keeps these steps" } else { "starts" }, hint: if is_under_way { "keep these steps" } else { "start" } }
+        iv.PageKey { keys: "r", description: "reword: gives the commit another message", hint: "reword" }
+        iv.PageKey { keys: "s", description: "squash: puts the commit into the one above, and you write the message", hint: "squash" }
+        iv.PageKey { keys: "f", description: "fixup: the same, and its message is gone", hint: "fixup" }
+        iv.PageKey { keys: "d", description: "drop: leaves the commit out", hint: "drop" }
+        iv.PageKey { keys: "<C-j>", description: "moves the commit down", hint: "down" }
+        iv.PageKey { keys: "<C-k>", description: "moves it up", hint: "up" }
+        iv.PageKey { keys: "e", description: "edit: stops after the commit, so that you can change its files" }
+        iv.PageKey { keys: "p", description: "pick: takes the commit as it is" }
+        iv.PageKey { keys: "u", description: "takes back what you have changed here" }
+        iv.PageKey { keys: "<Tab>", description: "shows which files the commit changes" }
+        iv.PageKey { keys: "q", description: "closes this page, and nothing has happened" }
+    ]
+}
+
+// ---- Keys ----
+
+priv fn use_plan(mut state: State, mut editor: iv.Editor, how: iv.PageUse) {
+    match how {
+        .Pressed { keys: "<CR>", .. } => start_plan(mut state, mut editor)
+        .Pressed { keys: "u", .. } => {
+            state.plan.steps = state.plan.older.pop() ?? {
+                editor.message = "This is how it began."
+                return
+            }
+            draw_plan(state.plan, mut editor)
+        }
+        .Pressed { keys, lines } => change_plan(mut state.plan, mut editor, keys, lines)
+        .Unfolded { line } => ask_for_files(mut state.plan, mut editor, line)
+        .Opened { .. } | .Closed => {}
+    }
+}
+
+priv fn change_plan(mut plan: Plan, mut editor: iv.Editor, keys: str, lines: Vec<str>) {
+    let steps = plan.steps.clone()
+    let places: Vec<u64> = []
+    for i in 0..steps.len() {
+        // On a file of a commit, a key is for the commit.
+        let id = id_of_step(steps[i])
+        if lines.any({ line => line == id || line.starts_with("$id\n") }) { places.push(i) }
+    }
+    match keys {
+        "<C-j>" => move_steps(mut steps, places, .Down)
+        "<C-k>" => move_steps(mut steps, places, .Up)
+        _ => {
+            let kind: StepKind = match keys { "r" => .Reword, "e" => .Edit, "s" => .Squash, "f" => .Fixup, "d" => .Drop, _ => .Pick }
+            let problem = set_kind(mut steps, places, kind)
+            if !problem.is_empty() {
+                editor.message = problem
+                return
+            }
+        }
+    }
+    if steps == plan.steps { return }
+    plan.older.push(std.mem.replace(mut plan.steps, steps))
+    draw_plan(plan, mut editor)
+}
+
+priv fn ask_for_files(mut plan: Plan, mut editor: iv.Editor, line: str) {
+    let step = plan.steps.find({ step => id_of_step(step) == line }) ?? return
+    if plan.files.contains(step.hash) { return draw_plan(plan, mut editor) }
+    let program = git_in(plan.top, ["diff-tree", "--no-commit-id", "--root", "-r", "--name-status", "--find-renames", "-z", step.hash.clone()])
+    plan.file_jobs.insert(editor.start_job(.Run { program }), step.hash.clone())
+    draw_plan(plan, mut editor)
+}
+
+/// Enter. Before that, Git knows of nothing.
+priv fn start_plan(mut state: State, mut editor: iv.Editor) {
+    let plan = state.plan
+    if step_without_target(plan.steps) is .Some(place) {
+        editor.go_to_page_line(PLAN, id_of_step(plan.steps[place]))
+        return editor.show_problem("There is no commit above this one to put it into. Move it down with Ctrl-J, or press p.")
+    }
+    let text = written_steps(plan.steps)
+    // For Git, an empty list means that somebody has changed their mind.
+    let steps = if text.is_empty() { "noop\n" } else { text }
+    let folder = plan.top.clone()
+    if plan.about.is_under_way {
+        if run_step(mut state.step, mut editor, folder, [with_rebase(folder, ["change_steps"], steps)], "These are the steps now. :gitcontinue goes on.") { editor.close_own_page(PLAN) }
+        state.status.asks_all = true
+        return
+    }
+    let arguments: Vec<str> = ["rebase", BEFORE_REBASE, "--interactive", "--autostash", "--no-autosquash", "--no-rebase-merges", "--empty=drop"]
+    arguments.push(if plan.about.base.is_empty() { "--root" } else { plan.about.base.clone() })
+    if run_rebase(mut state, mut editor, folder, with_rebase(folder, arguments, steps), REBASE_IS_DONE) { editor.close_own_page(PLAN) }
+}

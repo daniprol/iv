@@ -127,12 +127,20 @@ pub fn Editor.finish_in_review(mut editor: Editor, buffer: u64) {
 priv fn take_back_change(mut editor: Editor) {
     if !editor.has_review() || !is_in_excerpts_window(editor) { return editor.show_problem("This only works in a review, such as :gitreview.") }
     follow_files_of_excerpts(mut editor)
-    let place = place_at_cursor(editor)
+    take_back_change_at(mut editor, place_at_cursor(editor))
+}
+
+priv fn take_back_change_at(mut editor: Editor, place: FilePlace) {
     let file = editor.excerpts.files.find({ file => file.buffer == place.buffer }) ?? { return }
     let index = editor.index_of(file.buffer) ?? { return }
     let text = editor.buffers[index].text
     if file.kind != .File { return editor.show_problem(ONLY_TO_READ) }
-    if file.compared != .Some(editor.buffers[index].revision) { return editor.show_problem("iv is still comparing this file. Try again.") }
+    let revision = editor.buffers[index].revision
+    if file.compared != .Some(revision) {
+        // Somebody has typed a moment ago. It goes on when iv knows what is different now.
+        editor.excerpts.wants_back = .Some((place, revision))
+        return
+    }
     let line = text.line_at(place.position)
     let old = file.old.clone() ?? { return }
     let c = file.changes.find_index({ change => is_change_at(change, text, line) }) ?? {
@@ -246,6 +254,10 @@ priv fn take_compared_review(mut editor: Editor, buffer: u64, name: str, differe
     editor.excerpts.files[f].changes = changes_from(differences, editor.buffers[index].text)
     editor.excerpts.files[f].compared = .Some(editor.buffers[index].revision)
     show_changes_of_file(mut editor, f)
+    if editor.excerpts.wants_back is .Some((place, revision)) && place.buffer == buffer {
+        editor.excerpts.wants_back = .None
+        if editor.buffers[index].position_now(place.position, revision, .Before) is .Some(position) { take_back_change_at(mut editor, FilePlace { buffer, position }) }
+    }
 }
 
 priv fn changes_from(differences: Vec<Difference>, text: edit.Text) -> Vec<ReviewedChange> {

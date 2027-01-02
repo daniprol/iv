@@ -167,5 +167,6 @@ All of these are from Blood 0.0.30.
 | Look up a name that a `match` arm with a guard finds out, `.Some(x) if changes(mut state) =>` | Guards have to be pure | An `if` inside the arm |
 | Write a function inside a function, `let words = fn(name: str) -> str { .. }` | `unsupported word in this position` | A `priv fn` next to it |
 | Cut a text into letters with `split("")` | It stays in one piece | Go through its bytes, or write the spaces yourself |
+| Call a `priv fn Page.draw` from another file of the same package | It is private to its file, as if it belonged to the type | A function without the dot: `priv fn draw_page(page)` |
 
 Found another one? Add a line at the end of the table.

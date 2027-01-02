@@ -193,8 +193,10 @@ def test_goes_there_from_the_status_page(iv, folder):
     session.wait_for("Worktrees  3")
     session.type("w")
     wait_for_line(session, "fix/login", "1 commit to review")
-    # It closes as it has opened, and then the text is there.
+    # It goes back to the page where it was opened, and after that to the text.
     session.type("w")
+    session.wait_for("Worktrees  3")
+    session.type("q")
     session.wait_for("three")
     session.type(" gg")
     session.wait_for("Worktrees  3")

@@ -75,6 +75,9 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             finish_solving_job(mut state.unmerged, mut editor, job, result)
             find_files_of_notes(mut state.notes, mut editor, state.files)
             take_note_file(mut state.notes, mut editor, job, result)
+            continue_plan(mut state, mut editor, job, result)
+            end_log(mut state.log, mut editor, job, result)
+            let can_stop = state.step.job == .Some(job) && state.step.can_stop
             let has_ended = continue_step(mut state.step, mut editor, job, result) || was_busy && state.commit.job is .None
             continue_worktrees(mut state.worktrees, mut editor, job, result)
             continue_new_worktree(mut state, mut editor, job, result)
@@ -87,6 +90,8 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
                 look_at_worktrees(mut state.worktrees, mut editor)
                 // The page can be closed, or show another repository.
                 if state.unmerged.index != state.status.index { look_everywhere(mut state, mut editor, state.unmerged.index) }
+                if state.log.index != state.status.index && state.log.index != state.unmerged.index { look_at_log(mut state.log, mut editor) }
+                if can_stop { look_why_it_stopped(mut state, mut editor, result) }
             }
             go_on_after_step(mut state, mut editor)
             continue_server(mut state, mut editor, job, result)
@@ -99,6 +104,7 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
         .JobWrote { job, lines } => {
             take_points(mut state.points, mut editor, job, lines)
             take_history(mut state.history, mut editor, job, lines)
+            take_log(mut state.log, mut editor, job, lines)
         }
         .PickerUsed { picker, how } => {
             use_points(mut state, mut editor, picker, how)
@@ -112,10 +118,14 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
         }
         .PageUsed { page: "git", how } => use_status(mut state, mut editor, how)
         .PageUsed { page, how } if page == WORKTREES_PAGE => use_worktrees(mut state, mut editor, how)
+        .PageUsed { page: "git log", how } => use_log(mut state, mut editor, how)
+        .PageUsed { page: "git rebase", how } => use_plan(mut state, mut editor, how)
         .NotesAsked { question } => answer_agent(mut state.notes, mut editor, question)
         .Command { name, arguments } => run_command(mut state, mut editor, name, arguments)
         _ => {}
     }
+    if std.mem.replace(mut state.unmerged.goes_on_with_rebase, false) { go_on_with_rebase(mut state, mut editor, state.unmerged.top.clone(), "continue") }
+    give_message_to_rebase(mut state, mut editor)
     wait_for_notes(mut state.notes, mut editor, state.files)
 }
 
@@ -127,6 +137,8 @@ priv fn look_everywhere(mut state: State, mut editor: iv.Editor, index: str) {
     if state.project.index == index { ask_about_project(mut state.project, mut editor) }
     if state.review.index == index { look_at_review(mut state.review, mut editor) }
     if state.status.index == index { look_at_status(mut state.status, mut editor) }
+    // In the middle of a rebase, most commits aren't there for a moment. When it ends, we look.
+    if state.log.index == index && state.step.job is .None { look_at_log(mut state.log, mut editor) }
     if state.unmerged.index == index { look_at_conflicts(mut state.unmerged, mut editor, state.unmerged.top) }
 }
 
@@ -135,7 +147,10 @@ priv fn introduce(mut editor: iv.Editor) {
     editor.add_command("gitreview", "Shows all changes of the project that aren't staged as one text that you can change, with the old lines in between. There, `:gitstage` keeps the change at the cursor, and `:gitrestore` takes it back. Both leave the text, until nothing is left. `:gitreview staged` shows what the next commit has, and `:gitreview main` everything since this branch has left `main`.")
     editor.add_command("gitcompare", "Lists branches, tags, stashes and commits, to compare your files with the one that you choose. With a name, compares at once, and with two names, compares those: `:gitcompare main feature`.")
     editor.add_command("gitshow", "Shows a commit as one text, with its message and the old lines: `:gitshow a1b2c3d`. Without a name, the last one. It can only be read.")
-    editor.add_command_for_lines("gitlog", "Lists the commits that have changed this file. With selected lines, only those that have changed these lines. With !, all commits of the project. Enter shows one.")
+    editor.add_command_for_lines("gitlog", "Lists the commits that have changed this file. With selected lines, only those that have changed these lines. With !, all commits of this branch, with lines for the branches, and `:gitlog all` shows all branches. Enter shows a commit.")
+    editor.add_command("gitrebase", "Shows the commits of this branch as a list, to put them in another order, join them, give them other messages or leave them out. Nothing happens before Enter. `:gitrebase onto main` puts the branch on top of `main`. from, reword, edit and drop take the name of a commit, and skip leaves out the one where Git has stopped.")
+    editor.add_command("gitpick", "Takes a commit of another branch over into this one: `:gitpick a1b2c3d`. In Git, this is `cherry-pick`.")
+    editor.add_command("gitrevert", "Makes a new commit that takes an older one back: `:gitrevert a1b2c3d`.")
     editor.add_command("gitnext", "Goes to the next change in this file. After the last one comes the first.")
     editor.add_command("gitprevious", "Goes to the change before the cursor. Before the first one comes the last.")
     editor.add_command("gitpreview", "Shows what the change at the cursor has replaced, in a box.")
@@ -148,7 +163,7 @@ priv fn introduce(mut editor: iv.Editor) {
     editor.add_command("gitstatus", "Shows what has changed and what goes into the next commit, with keys to stage, unstage and commit. With side, it is beside your code. Typed again, it closes.")
     editor.add_command("gitworktrees", "Shows the worktrees of this repository, each with its branch and with what there is to review. Enter works in one, d reviews it, n makes a new one, and x removes one. Typed again, it closes.")
     editor.add_command("gitworktree", "Makes a folder for a branch next to this one: `:gitworktree feat/refunds`. If there is no such branch, it is new and starts at your last commit. A folder after the name says where. With !, removes the worktree of a branch.")
-    editor.add_command("gitmenu", "Opens a menu of keys. :gitmenu commit has everything about commits, and the others are push, pull, branch and stash.")
+    editor.add_command("gitmenu", "Opens a menu of keys. :gitmenu commit has everything about commits, and the others are push, pull, branch, stash and rebase.")
     editor.add_command("gitundo", "Undoes the last step of iv's Git commands that could lose work, such as throwing away the changes of a file. If something has changed since then, it says so and does nothing.")
     editor.add_command("gitabort", "Stops a merge, a rebase, a cherry-pick or a revert, and goes back to what was there before it. :gitundo brings it back.")
     editor.add_command("gitpush", "Pushes this branch to its server. The first time, it gets a place there. With force, replaces what is there, after showing what would be lost. tags pushes all tags, and to fork goes to another server. --no-verify runs no hook, terminal runs it where Git can ask for a password, and stop ends it.")
@@ -200,6 +215,7 @@ priv fn suggest_letters(mut editor: iv.Editor) {
         ("p", "gitmenu push", "Push ..."), ("F", "gitmenu pull", "Pull and fetch ..."), ("b", "gitmenu branch", "Branches ..."), ("z", "gitmenu stash", "Stashes ...")
         ("U", "gitundo", "Undo the last Git step"), ("A", "gitabort", "Stop a merge or a rebase")
         ("t", "gitcolumns", "See old and new lines side by side, or in one column")
+        ("r", "gitmenu rebase", "Rebase ...")
         ("D", "gitcompare", "Compare with a branch or commit"), ("l", "gitlog", "See the history of this file")
     ] {
         suggest_key(mut editor, .Normal, "$start$letters", command, description)
@@ -252,7 +268,13 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitcontinue" => start_continuing(mut state, mut editor)
         "gitrestore" => act(mut state, mut editor, .Restore { what: which })
         "gitunstage" => act(mut state, mut editor, .Unstage { what: which })
-        "gitcommit" => start_commit(mut state.commit, mut editor, folder_of_commit(state.status, editor), arguments.text)
+        "gitcommit" => {
+            let folder = folder_of_commit(state, editor)
+            start_commit(mut state.commit, mut editor, folder, arguments.text)
+        }
+        "gitrebase" => rebase_command(mut state, mut editor, arguments.text)
+        "gitpick" => repeat_commit(mut state, mut editor, "cherry-pick", arguments.text)
+        "gitrevert" => repeat_commit(mut state, mut editor, "revert", arguments.text)
         "gitstatus" => open_status(mut state.status, mut editor, arguments.text, folder_to_compare(state, editor))
         "gitworktrees" => open_worktrees(mut state.worktrees, mut editor, folder_to_compare(state, editor))
         "gitworktree" => worktree_command(mut state, mut editor, arguments)

@@ -155,7 +155,7 @@ def test_history_of_a_file_and_a_commit_to_read(iv, folder):
     session.wait_until(lambda screen: "deleted" not in screen.text() and "SECOND" in screen.text(), "the file")
     session.type(":gitlog!\r")
     session.wait_for("Change value5")
-    session.type("value5\r")
+    session.type("/value5\r\r")
     session.wait_for("Five was too little.")
     session.wait_for("- let value5 = 5")
     # Ctrl-D compares with it, and starts at this file too.
