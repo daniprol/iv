@@ -1,0 +1,79 @@
+namespace iv
+
+/// What the editor wants to save: the path, and what may be there.
+priv fn wanted_files(editor: Editor) -> Vec<(str, Replace)> {
+    let all: Vec<(str, Replace)> = []
+    for request in editor.requests { if request is .WriteFile { path, replace, .. } { all.push((path.clone(), replace)) } }
+    all
+}
+
+/// What the main loop does after a key: plugins and scripts hear of a save before it happens.
+priv fn give_to_workers(mut editor: Editor) needs { Plugins } {
+    editor.announce()
+    editor.save_prepared([])
+}
+
+test ":saveas goes on with the new file, and back to the old one if saving fails" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a.txt"])
+        editor.run("saveas b.txt")
+        give_to_workers(mut editor)
+        assert wanted_files(editor).len() == 1 && wanted_files(editor)[0].0 == "/work/b.txt" && wanted_files(editor)[0].1 is .Nothing
+        assert shown_file(editor) == "b.txt"
+        let buffer = editor.buffers[editor.current()].id
+        editor.receive(.WriteFailed { buffer, problem: "no" })
+        assert shown_file(editor) == "a.txt" && editor.message == "no"
+        editor.run("saveas b.txt")
+        give_to_workers(mut editor)
+        editor.receive(.FileWritten { buffer, revision: 0, path: "/work/b.txt", format: edit.FileFormat {} })
+        // A later problem is about the new file, and doesn't change its name.
+        editor.receive(.WriteFailed { buffer, problem: "no" })
+        assert shown_file(editor) == "b.txt"
+    }
+}
+
+test ":saveas doesn't take the name of a file that is open" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a.txt", "b.txt"])
+        editor.run("saveas! a.txt")
+        give_to_workers(mut editor)
+        assert editor.message == "a.txt is open already. Close it first with :bd a.txt" && wanted_files(editor).is_empty()
+    }
+}
+
+test ":update only saves what has changed" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a.txt"])
+        editor.run("update")
+        give_to_workers(mut editor)
+        assert wanted_files(editor).is_empty()
+        editor.run("d | update")
+        give_to_workers(mut editor)
+        assert wanted_files(editor).len() == 1
+    }
+}
+
+test ":w ++p makes the folder first" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a.txt"])
+        editor.requests.clear()
+        editor.run("w ++p new/b.txt")
+        give_to_workers(mut editor)
+        assert editor.requests[0] is .MakeFolder { path: "/work/new" }
+        assert wanted_files(editor)[0].0 == "/work/new/b.txt"
+    }
+}
+
+test ":wqa stays if something can't be saved, and :cq leaves with a number" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a.txt"])
+        editor.run("enew")
+        editor.insert("new")
+        editor.run("wqa")
+        assert editor.quitting == .No && editor.has_problem()
+        editor.run("cq 999")
+        assert editor.quitting == .No
+        editor.run("3cq")
+        assert editor.quitting == .Now && editor.exit_code == 3
+    }
+}

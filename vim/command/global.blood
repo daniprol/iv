@@ -25,13 +25,12 @@ priv fn global_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCo
     }
     let _ = add_jump_here(mut state, mut buffer)
     let line = text[std.num.min(end + 1, text.len())..text.len()].clone()
-    let visit = visit_lines(mut state, starts)
-    while visit_next(mut state, buffer, visit) {
-        if line.trim().is_empty() { continue }
-        let outcome = run_each(mut state, mut buffer, line)?
-        if outcome is .Run { .. } | .Window { .. } | .OtherBuffer { .. } | .ShowHistory { .. } | .RememberedMark { .. } { fail CommandProblem { message: "Only commands that change the text work in `:g`." } }
+    if state.waiting_lines.is_empty() && register_of_delete(line) is .Some(register) {
+        delete_found_lines(mut state, mut buffer, starts, register)
+        return .Done
     }
-    if line.trim().is_empty() { move_to_first_character(mut state, buffer, buffer.text.line_at(cursor(state))) }
+    let visit = visit_lines(mut state, starts)
+    visit_with(mut state, mut buffer, GlobalWork { line, visit, buffer: buffer.id, may_pause: state.may_pause })?
     .Done
 }
 
@@ -51,4 +50,109 @@ priv fn lines_with_match(text: edit.Text, pattern: patterns.Pattern, around: pat
         line = next + 1
     }
     all
+}
+
+/// A `:g` at work, for when it makes a pause.
+priv struct GlobalWork {
+    /// The command for each line.
+    line: str
+    visit: u64
+    buffer: u64
+    may_pause: bool
+}
+
+/// After so many lines, a picture can be drawn, and `Ctrl-C` has a chance.
+priv const LINES_UNTIL_PAUSE: u64 = 100
+
+/// Whether a `:g` makes a pause. It wants `go_on_with_global` again and again then, and no keys until it is done.
+pub fn State.is_in_global(state: State) -> bool { state.global_work is .Some(_) }
+
+/// Runs the command of a `:g` in the next lines.
+pub fn State.go_on_with_global(mut state: State, mut buffer: edit.Buffer, mut selections: edit.Selections) -> Outcome {
+    let work = std.mem.take(mut state.global_work) ?? { return .Done }
+    std.mem.swap(mut state.cursors, mut selections)
+    state.current = state.cursors.main
+    state.lines_at_work += 1
+    let outcome = Outcome.Done
+    // A script can have gone to another text.
+    if work.buffer == buffer.id {
+        visit_with(mut state, mut buffer, work) catch {
+            CommandProblem { message } => {
+                tell_problem(mut state, message)
+                outcome = .Failed
+            }
+        }
+    }
+    state.lines_at_work -= 1
+    if !state.is_in_global() {
+        state.waiting_lines = []
+        buffer.end_step()
+    }
+    finish_press(mut state, mut buffer)
+    std.mem.swap(mut state.cursors, mut selections)
+    outcome
+}
+
+/// Forgets the lines that are left.
+priv fn stop_global(mut state: State) {
+    if !state.is_in_global() { return }
+    state.global_work = .None
+    state.waiting_lines = []
+}
+
+priv fn visit_with(mut state: State, mut buffer: edit.Buffer, move work: GlobalWork) fails { CommandProblem } {
+    let only_goes_there = work.line.trim().is_empty()
+    let visited: u64 = 0
+    while visit_next(mut state, buffer, work.visit) {
+        visited += 1
+        if !only_goes_there {
+            let outcome = run_each(mut state, mut buffer, work.line)?
+            if outcome is .Run { .. } | .Window { .. } | .OtherBuffer { .. } | .ShowHistory { .. } | .RememberedMark { .. } { fail CommandProblem { message: "Only commands that change the text work in `:g`." } }
+        }
+        if work.may_pause && visited == LINES_UNTIL_PAUSE {
+            state.global_work = .Some(move work)
+            return
+        }
+    }
+    if only_goes_there { move_to_first_character(mut state, buffer, buffer.text.line_at(cursor(state))) }
+}
+
+/// The register of a command that only deletes a line, such as `d` or `d x`. Nothing for every other command.
+priv fn register_of_delete(line: str) -> Option<Option<str>> {
+    let wanted = line.trim()
+    let name = name_at_start(wanted)
+    let command = line_command(name) ?? { return .None }
+    if command.does != .Delete { return .None }
+    let register = wanted[name.len()..wanted.len()].trim().clone()
+    if register.is_empty() { return .Some(.None) }
+    // A large letter adds to its register with each line, so it needs all of them one by one.
+    if register.len() > 1 || !(std.text.is_ascii_lower(register.byte(0)) || register == "_") { return .None }
+    .Some(.Some(register))
+}
+
+/// Deletes lines with one edit. That is ten times as fast as one edit for each, in a log with half a million matches.
+priv fn delete_found_lines(mut state: State, mut buffer: edit.Buffer, starts: Vec<u64>, register: Option<str>) {
+    let text = buffer.text
+    let changes: Vec<edit.Change> = []
+    for start in starts {
+        let end = std.num.min(text.line_end(text.line_at(start)) + 1, text.len())
+        if !changes.is_empty() && changes[changes.len() - 1].end == start {
+            changes[changes.len() - 1].end = end
+        } else {
+            changes.push(edit.Change { start, end, added: "" })
+        }
+    }
+    // The last line may have no newline of its own. Then the one before it goes.
+    let last = changes.len() - 1
+    let has_last_line = changes[last].end == text.len()
+    if has_last_line && !text.ends_with_newline() && changes[last].start > 0 { changes[last].start -= 1 }
+    // The registers are as if the lines went one after the other. There are nine with a number.
+    for start in starts[std.u64.saturating_sub(starts.len(), 9)..starts.len()] {
+        state.registers.command += 1
+        store_deleted(mut state.registers, register, content_of(text, whole_lines(text, start, start), state.options.tabstop), false)
+    }
+    let line_after = text.line_at(starts[starts.len() - 1]) + 1 - starts.len()
+    apply(mut state, mut buffer, edit.Edit { changes })
+    if has_last_line { touch_last_line(mut state, buffer.text) }
+    move_to_first_character(mut state, buffer, line_after)
 }

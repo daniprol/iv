@@ -1,4 +1,4 @@
-<!-- search: copy, paste, clipboard, yank, register, system, unnamedplus, pbcopy, xclip, wl-copy, wl-clipboard, osc 52, ssh, tmux, browser, other program, ctrl-c, ctrl-v, cmd-c, cmd-v -->
+<!-- search: copy, paste, clipboard, yank, register, registers, :reg, :registers, :display, system, unnamedplus, pbcopy, xclip, wl-copy, wl-clipboard, osc 52, ssh, tmux, browser, other program, ctrl-c, ctrl-v, cmd-c, cmd-v -->
 # Copying and pasting
 
 What you copy with `y`, you can paste in every other program.
@@ -14,6 +14,10 @@ What you copy with `y`, you can paste in every other program.
 You can also paste as in every program of your terminal, often with `Ctrl-Shift-V` or `Cmd-V`. iv takes the text as it is: no key in it is a command.
 
 What you delete stays in iv, so it never takes the place of something that you copied elsewhere.
+
+## Everything that you have copied and deleted
+
+`:reg` lists what is in the registers. Type a few letters to find it, and `Enter` puts it after the cursor. The last nine lines or larger texts that you have deleted are there, from `"1` to `"9`.
 
 ## Choosing what goes to the clipboard
 

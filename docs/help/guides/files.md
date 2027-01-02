@@ -1,4 +1,4 @@
-<!-- search: tabs, tab bar, tabline, showtabline, buffer line, bufferline.nvim, barbar, w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload, recover, crash, swap, swapfile, autosave, open, quit, recovery, line, endings, windows, unix, encoding, backup, ^M, gf, gF, go to file, alternate file, Ctrl-^, Ctrl-6, previous file, fixendofline, eol, final newline, buffer, buffers, ls, bd, bdelete, bn, bp, bnext, close file, close buffer, next file, ]b, [b -->
+<!-- search: tabs, tab bar, tabline, showtabline, buffer line, bufferline.nvim, barbar, w, wq, e, edit, write, save, autoread, fileencoding, fileformat, bomb, dos, crlf, utf-16, latin1, readonly, reload, recover, crash, swap, swapfile, autosave, open, quit, recovery, line, endings, windows, unix, encoding, backup, ^M, gf, gF, go to file, alternate file, Ctrl-^, Ctrl-6, previous file, fixendofline, eol, final newline, buffer, buffers, ls, bd, bdelete, bn, bp, bnext, close file, close buffer, next file, ]b, [b, wqa, xa, cq, saveas, enew, update, bufdo, git commit -->
 # Opening and saving files
 
 iv saves a file the way it found it, and never replaces something that you haven't seen.
@@ -8,11 +8,17 @@ iv saves a file the way it found it, and never replaces something that you haven
 | `:w` | Saves the file |
 | `:w notes.txt` | Saves the text under this name, if there is no such file yet |
 | `:w!` | Saves, whatever speaks against it |
+| `:w ++p src/new/main.py` | Makes the folders too, if they don't exist yet |
+| `:up` | Saves, but only if something has changed |
 | `:wa` | Saves all files that have changed |
+| `:saveas notes.txt` | Saves the text under this name, and goes on with that file |
 | `:e notes.txt` | Opens a file |
 | `:e` | Loads the file of this window again, if you have changed nothing |
 | `:e!` | Loads it again, and throws away what you haven't saved. Undo brings it back |
+| `:enew` | Shows a new empty text |
 | `:wq` | Saves and quits |
+| `:wqa` or `:xa` | Saves all files that have changed, and quits |
+| `:cq` | Quits without saving, and says that something went wrong. Git then makes no commit |
 | `:recover` | Brings back what you hadn't saved when iv crashed |
 | `:recover!` | Deletes it instead |
 
@@ -40,6 +46,7 @@ A file stays open when you go to another one, with its undo and everything that 
 | `]b` and `[b`, or `:bn` and `:bp` | Shows the next open file, or the one before |
 | `:b main` | Shows the open file with `main` in its name |
 | `:ls` or `:buffers` | Lists them, to choose one |
+| `:bufdo %s/old/new/e` | Runs a command in each of them. `:wa` saves them after that |
 | `:bd` | Closes this file. Its window stays, and shows the file before |
 | `:bd!` | Closes it, and throws away what you haven't saved |
 
