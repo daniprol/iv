@@ -1,0 +1,93 @@
+/// Stashes: changes that are put away for a while. Git keeps them as commits that belong to no branch.
+///
+/// Another program can make or delete a stash at any time, and then `stash@{0}` is another one. So we always say which one we mean by its commit, and the
+/// script in `undo_script.blood` looks where it is now.
+namespace git_tools
+
+/// `:gitstash`, with a word that says what to do.
+priv fn stash_command(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
+    let words = arguments.text.split(" ").filter { word => !word.is_empty() }
+    let rest = words.slice(std.num.min(words.len(), 1), words.len())
+    let given = rest.get_cloned(0) ?? ""
+    let wanted = if !given.is_empty() { given } else if item_here(state.status, editor) is .Some(.Stash { commit }) { commit.clone() } else { "" }
+    match words.get_cloned(0) ?? "" {
+        "" => stash_changes(mut state, mut editor, ["--include-untracked"], "", "All changes are in a stash.")
+        "name" => if rest.is_empty() { ask_for_name(mut editor, "gitstash name ") } else {
+            let title = std.text.join(rest, " ")
+            stash_changes(mut state, mut editor, ["--include-untracked", "--message", title.clone()], "", "All changes are in the stash \"$title\".")
+        }
+        "staged" => stash_changes(mut state, mut editor, ["--staged"], "", "What was staged is in a stash.")
+        "unstaged" => stash_changes(mut state, mut editor, ["--keep-index", "--include-untracked"], "", "Only what is staged is left.")
+        "files" => stash_files(mut state, mut editor, arguments)
+        "pop" => bring_back(mut state, mut editor, wanted, true)
+        "apply" => bring_back(mut state, mut editor, wanted, false)
+        "drop" => drop_stashes(mut state, mut editor, [wanted])
+        "branch" => if rest.len() < 2 {
+            if wanted.is_empty() { return editor.show_problem("Put the cursor on a stash of the status page first.") }
+            ask_for_name(mut editor, "gitstash branch ${short_hash(wanted)} ")
+        } else { branch_from_stash(mut state, mut editor, rest[0], branch_name(rest.slice(1, rest.len()))) }
+        _ => editor.show_problem(":gitstash puts all changes away. Or did you mean name, staged, unstaged, pop, apply or drop?")
+    }
+}
+
+/// With `names`, only those files. Each one ends with a zero byte.
+///
+/// Here Git can't get `--literal-pathspecs`: it would leave new files where they are, because it asks itself for `:/`, which means all. So
+/// each name says that it is only a name.
+priv fn put_away(folder: str, arguments: Vec<str>, names: str) -> iv.Program {
+    let all: Vec<str> = ["stash", "push"]
+    for argument in arguments { all.push(argument.clone()) }
+    let input = ""
+    for name in names.split("\0") { if !name.is_empty() { input.push(":(top,literal)$name\0") } }
+    if !input.is_empty() { for argument in ["--pathspec-from-file=-", "--pathspec-file-nul"] { all.push(argument.clone()) } }
+    let program = git_in(folder, all, input)
+    program.arguments.retain { argument => argument != "--literal-pathspecs" }
+    program
+}
+
+/// This loses nothing, so there is nothing for `:gitundo`: the stash itself is the way back.
+priv fn stash_changes(mut state: State, mut editor: iv.Editor, arguments: Vec<str>, names: str, words: str) {
+    let folder = folder_of_commit(state.status, editor)
+    if unsaved_here(editor, folder) is .Some(name) { return say_unsaved(mut editor, name) }
+    let _ = take_step(mut state, mut editor, folder, put_away(folder, arguments, names), "$words ${keys_here(editor, "z p")} brings it back.", "gitstash")
+}
+
+/// Those at the cursor or in the selection of the page.
+priv fn stash_files(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
+    let is_selection = arguments.lines is .Some(_) || editor.vim.mode.is_visual()
+    let files = chosen_files(state.status, if editor.is_on_page(PAGE) { editor.chosen_on_page(PAGE, arguments.lines) } else { [] }, is_selection)
+    editor.end_selection()
+    if files.is_empty() { return editor.show_problem("Put the cursor on a file of the status page, or select several.") }
+    let names = names_of(files.map { file => file.file.clone() })
+    stash_changes(mut state, mut editor, ["--include-untracked"], names, "${capital(what(files.map({ file => whole(file) })))} ${if files.len() == 1 { "is" } else { "are" }} in a stash.")
+}
+
+/// Git can only take whole files.
+priv fn whole(file: ChosenFile) -> ChosenFile { ChosenFile { hunks: .None, ..file.clone() } }
+
+/// `stash` is a commit, a name such as `stash@{1}`, or empty for the last one.
+priv fn bring_back(mut state: State, mut editor: iv.Editor, stash: str, deletes: bool) {
+    let folder = folder_of_commit(state.status, editor)
+    if unsaved_here(editor, folder) is .Some(name) { return say_unsaved(mut editor, name) }
+    let what = if stash.is_empty() { "stash@{0}" } else { stash.clone() }
+    let program = with_undo(folder, ["bring_back", "The stash is there again, and your files are as they were before.", if deletes { "pop" } else { "apply" }, what])
+    let _ = take_step(mut state, mut editor, folder, program, "Your changes are back.${if deletes { "" } else { " The stash stays." }}", if deletes { "gitstash pop" } else { "gitstash apply" })
+}
+
+priv fn drop_stashes(mut state: State, mut editor: iv.Editor, stashes: Vec<str>) {
+    let folder = folder_of_commit(state.status, editor)
+    let undo = keys_here(editor, "U")
+    let (words, done) = if stashes.len() == 1 { ("The stash is there again.", "The stash is deleted. $undo brings it back.") } else { ("${stashes.len()} stashes are there again.", "${stashes.len()} stashes are deleted. $undo brings them back.") }
+    let arguments: Vec<str> = ["drop_stashes", words]
+    for stash in stashes { arguments.push(if stash.is_empty() { "stash@{0}" } else { stash.clone() }) }
+    let _ = take_step(mut state, mut editor, folder, with_undo(folder, arguments), done, "gitstash drop")
+}
+
+/// Starts at the commit where somebody has made the stash, so there are never conflicts.
+priv fn branch_from_stash(mut state: State, mut editor: iv.Editor, stash: str, name: str) {
+    let folder = folder_of_commit(state.status, editor)
+    if has_odd_name(mut editor, name) { return }
+    if unsaved_here(editor, folder) is .Some(file) { return say_unsaved(mut editor, file) }
+    let program = with_undo(folder, ["branch_from_stash", "The stash is there again, and you are where you were.", stash.clone(), name.clone()])
+    let _ = take_step(mut state, mut editor, folder, program, "You are on $name now, with what was in the stash.", "gitstash branch")
+}

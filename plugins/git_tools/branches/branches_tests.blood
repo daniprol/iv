@@ -1,0 +1,54 @@
+namespace git_tools
+
+priv fn said_of_deleted(names: str, server: str, lost: u64) -> str {
+    words_of_deleted(DeletedBranches { names: names.split(" "), server: server.clone() }, lost, "U")
+}
+
+test "what is said about deleted branches" {
+    assert said_of_deleted("fix", "", 0) == "fix is deleted. U brings it back."
+    assert said_of_deleted("fix", "", 1) == "fix is deleted, with 1 commit that is nowhere else. U brings it back."
+    assert said_of_deleted("fix docs", "", 3) == "2 branches are deleted, with 3 commits that are nowhere else. U brings them back."
+    assert said_of_deleted("fix", "origin", 0) == "fix is deleted here and on origin. U brings it back here."
+}
+
+test "names of branches" {
+    assert branch_name(["fix", "the", "login"]) == "fix-the-login"
+    assert without_server("origin/fix/login") == "fix/login" && without_server("main") == "main"
+    let editor = iv.Editor.new()
+    assert has_odd_name(mut editor, "-D") && editor.message == "A branch can't be called -D."
+    assert !has_odd_name(mut editor, "fix")
+}
+
+test "keys are said as somebody has to type them here" {
+    assert keys_here(iv.Editor.new(), "z p") == "Space g z p"
+}
+
+test "a stash gets names as they are, and new files too" {
+    let program = put_away("/work", ["--include-untracked"], "a b.ts\0:/c.ts\0")
+    assert program.input == ":(top,literal)a b.ts\0:(top,literal):/c.ts\0"
+    assert program.arguments.contains("--pathspec-from-file=-") && !program.arguments.contains("--literal-pathspecs")
+    assert !put_away("/work", [], "").arguments.contains("--pathspec-from-file=-")
+}
+
+/// Runs a command, and says what Git was asked for.
+priv fn asked_by(command: str) -> str needs { iv.Plugins } {
+    let editor = iv.Editor.new()
+    iv.Plugins.on_event(mut editor, .Started)
+    let before = editor.requests.len()
+    editor.run(command)
+    editor.announce()
+    if editor.requests.len() == before { editor.message.clone() } else { last_job(editor).1 }
+}
+
+test "each command asks Git for the right thing" {
+    for (command, expected) in [
+        ("gitswitch fix", "switch fix"), ("gitswitch refs/remotes/origin/fix/a", "switch --track origin/fix/a")
+        ("gitbranch new fix the login", "switch --no-track --create fix-the-login"), ("gitbranch from origin/main fix", "switch --no-track --create fix origin/main")
+        ("gitswitch --detach v1", "switch --detach v1"), ("gitswitch -f", "A branch can't be called -f.")
+        ("gitbranch what", ":gitbranch needs a word: new, from, rename or delete. To go to another branch, use :gitswitch.")
+        ("gitbranch new -D", "A branch can't be called -D."), ("gitpush fast", ":gitpush pushes this branch. Or did you mean force, tags, or to and the name of a server?")
+        ("gitpush! force", ":gitpush force shows what would be lost there, and asks.")
+    ] {
+        provide { Plugin, iv.Plugins.Last } { assert "$command: ${asked_by(command)}" == "$command: $expected" }
+    }
+}

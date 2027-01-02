@@ -1,0 +1,224 @@
+/// What to do when Git refuses something: in plain words, and with keys for the ways out.
+///
+/// Git explains a lot, for people who type commands. Here, most of what it advises is one key away. We only know some of its sentences, and show all
+/// others as they are. iv asks Git for English, see `ASKS_NOBODY`.
+namespace git_tools
+
+priv struct Trouble {
+    words: str
+    /// Ways out.
+    items: Vec<iv.KeyMenuItem> = []
+}
+
+priv fn trouble(move words: str) -> Trouble { Trouble { words } }
+
+priv fn offer(keys: str, command: str, description: str) -> iv.KeyMenuItem {
+    iv.KeyMenuItem { keys: keys.clone(), command: command.clone(), description: description.clone() }
+}
+
+priv fn no_branch(name: str) -> Trouble {
+    if !name.is_empty() { return trouble("There is no branch $name.") }
+    Trouble { words: "You are on no branch.", items: [offer("n", "gitbranch new", "make one here ...")] }
+}
+
+priv fn no_server() -> Trouble { trouble("This repository has no server yet. Make an empty one, for example on GitHub, and then :terminal git remote add origin ADDRESS") }
+
+/// Says it, and offers what to do. On our page, somebody waits for this, and so the offers open at once. In a text, somebody may be typing by
+/// now, so the menu waits until they open it.
+priv fn tell_trouble(mut state: State, mut editor: iv.Editor, move problem: Trouble, is_expected: bool = false) {
+    editor.show_problem(problem.words)
+    if problem.items.is_empty() { return }
+    state.server.trouble = .Some(Trouble { words: problem.words.clone(), items: problem.items.clone() })
+    if editor.vim.mode != .Normal || editor.picker.is_open { return }
+    if editor.is_on_page(PAGE) || is_expected { return open_trouble(mut editor, problem) }
+    editor.show_problem("${problem.words}\n${keys_here(editor, "p")} shows what you can do now.")
+}
+
+priv fn open_trouble(mut editor: iv.Editor, problem: Trouble) {
+    let words = in_short_lines(problem.words)
+    words.push("")
+    editor.open_key_menu(iv.KeyMenu { title: "What now?", words, items: problem.items.clone(), opens_at_once: true })
+}
+
+/// A menu cuts long lines.
+priv const WORDS_COLUMNS: u64 = 72
+
+priv fn in_short_lines(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    for paragraph in text.lines() {
+        let line = ""
+        for word in paragraph.split(" ") {
+            if !line.is_empty() && vim.cells("$line $word").to_u64() > WORDS_COLUMNS { all.push(std.mem.take(mut line)) }
+            line = if line.is_empty() { word.clone() } else { "$line $word" }
+        }
+        all.push(line)
+    }
+    all
+}
+
+// ---- Servers ----
+
+/// `command` is what somebody has run, such as `gitfetch`.
+priv fn trouble_with_server(said: str, command: str, server: str) -> Trouble {
+    let name = if server.is_empty() { "The server" } else { server.clone() }
+    let why = if said.contains("Host key verification failed") {
+        "ssh doesn't know this server yet, and wants to ask you whether it is the right one."
+    } else if ["Authentication failed", "Invalid username"].any({ words => said.contains(words) }) {
+        "$name doesn't accept the password or token that Git has for it."
+    } else if ["terminal prompts disabled", "could not read Username", "could not read Password", "Permission denied (", "ssh_askpass"].any({ words => said.contains(words) }) {
+        "$name wants a password or a key, and Git can only ask you for it in a terminal."
+    } else {
+        ""
+    }
+    if !why.is_empty() { return Trouble { words: why, items: [offer("t", "$command terminal", "run it in a terminal, where you can answer")] } }
+    if ["Could not resolve host", "Connection timed out", "Connection refused", "Network is unreachable", "Could not resolve hostname"].any({ words => said.contains(words) }) {
+        return Trouble { words: "Git can't reach the server: ${first_reason(said)}", items: [offer("a", command, "try again")] }
+    }
+    if said == "git was stopped." { return trouble("Stopped.") }
+    trouble("Git says: $said")
+}
+
+/// The line with the reason. The others say what didn't work because of it.
+priv fn first_reason(said: str) -> str {
+    for line in said.lines() {
+        for prefix in ["ssh: ", "fatal: ", "error: "] { if (try line.strip_prefix(prefix)).ok() is .Some(reason) { return reason.clone() } }
+    }
+    said.clone()
+}
+
+priv fn trouble_with_push(refs: Vec<PushedRef>, said: str, server: str) -> Trouble {
+    let refused = refs.find({ one => one.sign == "!" }) ?? { return trouble_before_push(said, server) }
+    let there = "$server/${name_there(refused.to, server)}"
+    if refused.to.starts_with("refs/tags/") { return trouble("$server has another ${refused.to.strip_prefix("refs/tags/") ?? ""} already, and a tag shouldn't move.") }
+    match refused.reason {
+        "fetch first" | "non-fast-forward" => Trouble {
+            words: "$there has commits that you don't have, so nothing was pushed."
+            items: [
+                offer("r", "gitpull rebase push", "pull, put your commits on top of them, and push"), offer("m", "gitpull merge push", "pull, merge them with yours, and push")
+                offer("l", "gitfetch", "only look what is there"), offer("f", "gitpush force", "replace them with your branch ...")
+            ]
+        }
+        "stale info" | "remote ref updated since checkout" => Trouble {
+            words: "Somebody has pushed to $there since you have looked at it. So nothing was replaced."
+            items: [offer("l", "gitfetch", "look what is there")]
+        }
+        reason => {
+            // What the server itself says is more helpful than how Git calls it.
+            let own = said.lines().filter({ line => line.starts_with("remote:") }).map({ line => (line.strip_prefix("remote:") ?? "").trim() }).filter { line => !line.is_empty() }
+            let words = if own.is_empty() { reason } else { std.text.join(own, "\n") }
+            trouble("$server doesn't take it: $words")
+        }
+    }
+}
+
+/// Git has stopped before it came to any branch: there is no way to the server, or a hook here says no.
+priv fn trouble_before_push(said: str, server: str) -> Trouble {
+    let lines = said.lines()
+    if lines.is_empty() || !lines[lines.len() - 1].starts_with("error: failed to push some refs") { return trouble_with_server(said, "gitpush", server) }
+    let hook = std.text.join(lines.slice(0, lines.len() - 1), "\n").trim()
+    Trouble {
+        words: "The hook before a push says no${if hook.is_empty() { "." } else { ": $hook" }}"
+        items: [offer("a", "gitpush", "try again"), offer("n", "gitpush --no-verify", "push without asking it")]
+    }
+}
+
+// ---- Steps in the files ----
+
+/// Starts a step that changes files or branches. `again` is the command for it, so that iv can offer it with another word if Git refuses.
+priv fn take_step(mut state: State, mut editor: iv.Editor, folder: str, move program: iv.Program, words: str, again: str) -> bool {
+    program.variables = ["LANGUAGE=en", "GIT_EDITOR=true", "GIT_TERMINAL_PROMPT=0"]
+    program.time_limit_ms = COMMIT_MS
+    if !run_step(mut state.step, mut editor, folder, [program], words) { return false }
+    state.step.again = again.clone()
+    state.server.trouble = .None
+    if editor.is_on_page(PAGE) { editor.hold_page(PAGE) }
+    true
+}
+
+/// A step that `take_step` has started. `said` is everything that Git has written, and `problem` only why it didn't work.
+priv struct EndedStep { again: str, deleted: DeletedBranches, folder: str, has_worked: bool, said: str, problem: str }
+
+priv fn go_on_after_step(mut state: State, mut editor: iv.Editor) {
+    let ended = std.mem.take(mut state.step.ended) ?? return
+    let EndedStep { again, deleted, folder, has_worked, said, problem } = ended
+    if has_conflicts(said, again) {
+        state.unmerged.stopped = ""
+        state.unmerged.wish = .Some(.SeeWhereItStopped)
+        return look_at_conflicts(mut state.unmerged, mut editor, folder)
+    }
+    if said.contains("Applying autostash resulted in conflicts") {
+        return tell_trouble(mut state, mut editor, Trouble {
+            words: "What you hadn't committed doesn't fit to the new commits. It is safe in a stash."
+            items: [offer("p", "gitstash pop", "bring it back now, and solve the conflicts")]
+        }, true)
+    }
+    if words_of_script(said) is .Some((false, words)) { return editor.show_problem(words) }
+    if has_worked {
+        if words_after(said, "iv: deleted ") is .Some(lost) { editor.message = words_of_deleted(deleted, number_in(lost), keys_here(editor, "U")) }
+        if said.contains("Already up to date") || said.contains(" is up to date.") { editor.message = "There is nothing new." }
+        if again.contains(" push") { start_talk(mut state, mut editor, .Push { how: .Branch, skips_hooks: false, in_terminal: false }) }
+        return
+    }
+    // `origin/fix` is there, and only on the server so far. Then somebody wants one here.
+    if words_after(problem, "got remote branch '") is .Some(rest) { return switch_to(mut state, mut editor, "refs/remotes/${rest.split("'")[0]}", .Plain) }
+    tell_trouble(mut state, mut editor, trouble_with_step(problem, again), true)
+}
+
+/// What stands behind some words, up to the end of the line.
+priv fn words_after(text: str, words: str) -> Option<str> {
+    let parts = text.splitn(words, 2)
+    if parts.len() < 2 { .None } else { .Some(parts[1].lines().get_cloned(0) ?? "") }
+}
+
+priv fn has_conflicts(said: str, again: str) -> bool { said.contains("CONFLICT (") || again.ends_with(" along") }
+
+priv fn trouble_with_step(said: str, again: str) -> Trouble {
+    let command = again.split(" ")[0].clone()
+    let named = names_in(said)
+    if said.contains("local changes to the following files would be overwritten") || ["You have unstaged changes", "index contains uncommitted changes", "Your local changes would be overwritten", "needs merge"].any({ words => said.contains(words) }) {
+        let what = if named.is_empty() { "Changes that you haven't committed" } else { "Your changes in ${some_names(named)}" }
+        let words = "$what are in the way. Commit them first, or choose:"
+        return match command {
+            "gitswitch" => Trouble { words, items: [offer("z", "$again stash", "put them into a stash, and switch"), offer("a", "$again along", "take them along, and solve conflicts there")] }
+            "gitpull" | "gitmerge" => Trouble { words, items: [offer("z", "$again autostash", "put them away, and bring them back after it")] }
+            _ => trouble("$what are in the way. Commit them first.")
+        }
+    }
+    if said.contains("untracked working tree files would be overwritten") {
+        return trouble("${some_names(named)} ${if named.len() == 1 { "is" } else { "are" }} new here, and ${if named.len() == 1 { "a file" } else { "files" }} with the same name would come. Commit ${if named.len() == 1 { "it" } else { "them" }}, or choose another name.")
+    }
+    if said.contains("divergent branches") || said.contains("Not possible to fast-forward") {
+        let push = if again.contains(" push") { " push" } else { "" }
+        return Trouble { words: "Both sides have new commits. How shall they come together?", items: [
+            offer("r", "gitpull rebase$push", "put your commits on top of the new ones"), offer("m", "gitpull merge$push", "merge both, with a commit that says so")
+        ] }
+    }
+    if words_after(said, "invalid reference: ") is .Some(name) {
+        return Trouble { words: "There is no branch $name.", items: [offer("n", "gitbranch new $name", "make it, starting here"), offer("b", "gitswitch", "choose another one ...")] }
+    }
+    if said.contains("a branch is expected, got ") {
+        let name = (again.split(" ").get_cloned(1)) ?? ""
+        return Trouble { words: "$name isn't a branch. A commit there would belong to no branch.", items: [offer("n", "gitbranch from $name", "make a branch there ..."), offer("o", "gitswitch --detach $name", "go there without a branch, to look around")] }
+    }
+    trouble("Git says: $said")
+}
+
+/// The files that Git lists after such a sentence, each after a tab. `git stash pop` says after that what else is different.
+priv fn names_in(said: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let is_list = false
+    for line in said.lines() {
+        if line.contains("would be overwritten") { is_list = true } else if is_list && !line.starts_with("\t") { break } else if is_list { names.push(line.trim()) }
+    }
+    names
+}
+
+/// `a.ts and b.ts`, or `a.ts and 3 other files`.
+priv fn some_names(names: Vec<str>) -> str {
+    match names.len() {
+        0 => "Files"
+        1 => names[0].clone()
+        2 => "${names[0]} and ${names[1]}"
+        _ => "${names[0]} and ${names.len() - 1} other files"
+    }
+}
