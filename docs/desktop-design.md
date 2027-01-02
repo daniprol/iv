@@ -69,7 +69,8 @@ On a Mac, no key of Vim uses `Cmd`. So these work in every mode, as in all other
 | `Cmd-C`, `Cmd-X`, `Cmd-V` | `Ctrl-Shift-C`, `-X`, `-V` | Copies, cuts and pastes with the clipboard |
 | `Cmd-Z`, `Cmd-Shift-Z` | `Ctrl-Shift-Z`, `Ctrl-Shift-Y` | Undoes and redoes |
 | `Cmd-A` | `Ctrl-Shift-A` | Selects everything |
-| `Cmd-O`, `Cmd-F` | `Ctrl-Shift-O`, `Ctrl-Shift-F` | Finds a file, or text in this file |
+| `Cmd-O` | `Ctrl-Shift-O` | Finds a folder to work in |
+| `Cmd-P`, `Cmd-F` | `Ctrl-Shift-P`, `Ctrl-Shift-F` | Finds a file, or text in this file |
 | `Cmd-N`, `Cmd-W` | `Ctrl-Shift-N`, `Ctrl-Shift-W` | Opens a new window of the system, and closes this split or window |
 | `Cmd-Plus`, `Cmd-Minus`, `Cmd-0` | `Ctrl-Plus`, `Ctrl-Minus`, `Ctrl-0` | Larger and smaller letters, and back |
 | `Cmd-,` | `Ctrl-Shift-,` | Opens your settings |

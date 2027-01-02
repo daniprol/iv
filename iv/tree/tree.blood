@@ -35,6 +35,8 @@ pub struct Tree {
     priv followed: str = ""
     /// The cursor goes to this path as soon as it has a line.
     priv wanted: Option<str> = .None
+    /// The cursor goes to the first name as soon as there is one.
+    priv goes_to_first: bool = false
     /// A name that somebody types in a line of the tree.
     priv naming: Option<Naming> = .None
     /// What `p` puts into another folder.
@@ -44,6 +46,9 @@ pub struct Tree {
 
 /// The text next to the tree always has at least one of so many parts of the screen.
 priv const PARTS_OF_SCREEN: u64 = 2
+
+/// On a narrower screen, there is no room for a tree and a text.
+priv const FEWEST_FOR_BOTH: u64 = 60
 
 /// In a narrower tree, nobody can read a name.
 priv const FEWEST_COLUMNS: u64 = 10
@@ -90,15 +95,24 @@ priv fn open_tree(mut editor: Editor, root: str) {
         editor.windows.push(Window { is_tree: true, ..Window.new(id, buffer) })
         editor.tree.window = .Some(id)
         editor.tree.project = editor.folder.clone()
-        editor.is_untouched = false
         arrange(mut editor)
         editor.message = "Enter opens, q closes, ? shows all keys."
     }
     show_root(mut editor, root)
     // Before the tree becomes the active window, since it follows the file in the one that is.
-    follow_current_file(mut editor)
+    find_current_file(mut editor)
     if editor.tree.window is .Some(window) { editor.go_to_window(window) }
 }
+
+/// Shows a project that somebody has just opened. The cursor goes to the first name in it, since nobody wants to do something with the
+/// folder itself.
+priv fn show_project_in_tree(mut editor: Editor, folder: str) {
+    open_tree(mut editor, folder)
+    editor.tree.goes_to_first = editor.tree.wanted is .None && selected_number(editor, editor.active) == 0
+}
+
+/// Whether the screen is so narrow that the tree takes all of it. Then it closes as soon as somebody goes to a text.
+priv fn tree_fills_screen(editor: Editor) -> bool { editor.tree.window is .Some(_) && editor.columns < FEWEST_FOR_BOTH }
 
 /// Shows another folder, and reads everything that is visible.
 priv fn show_root(mut editor: Editor, root: str) {
@@ -182,6 +196,10 @@ priv fn take_tree_folder(mut editor: Editor, path: str, move entries: Vec<Folder
     editor.tree.entries.insert(folder.clone(), entries)
     if only is .Some(inner) && !editor.tree.unfolded.contains(inner) { unfold_folder(mut editor, inner) }
     if !is_same { write_tree(mut editor) }
+    if folder == editor.tree.root && editor.tree.goes_to_first {
+        editor.tree.goes_to_first = false
+        select_line(mut editor, 1)
+    }
     go_to_wanted(mut editor)
     editor.events.push(.TreeRead { folder: editor.tree.root.clone() })
 }
@@ -201,9 +219,14 @@ priv fn fold_folder(mut editor: Editor, folder: str) {
     if editor.tree.entries.remove(folder) is .Some(_) { editor.unwatch(folder) }
 }
 
-/// Puts the cursor of the tree on the file of the active window, if that is another one than before. Call it when everything else is
-/// done.
+/// Keeps the tree in step with the active window. Call it when everything else is done.
 priv fn follow_current_file(mut editor: Editor) {
+    if tree_fills_screen(editor) && !is_in_tree(editor) { return close_tree(mut editor) }
+    find_current_file(mut editor)
+}
+
+/// Puts the cursor of the tree on the file of the active window, if that is another one than before.
+priv fn find_current_file(mut editor: Editor) {
     if editor.tree.window is .None { return }
     if editor.folder != editor.tree.project { follow_project(mut editor) }
     if is_in_tree(editor) { return }

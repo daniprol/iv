@@ -55,10 +55,9 @@ priv fn show_preview(mut editor: Editor) {
         .Asked => tell_user(mut editor, .PreviewWanted { item })
         .File { .. } => {}
         .OfChoice => match item.choice {
-            .OpenProject { path } => editor.picker.preview = .Some(preview_of_project(editor, path))
             .ShowBuffer { buffer } => show_buffer_in_preview(mut editor, buffer, .None)
             .OpenHelp { target } => editor.picker.preview = preview_of_help(editor, target)
-            .Open { .. } | .OpenRecent { .. } | .GoTo { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => {
+            .Open { .. } | .OpenRecent { .. } | .GoTo { .. } | .OpenProject { .. } | .TypeQuery { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => {
                 editor.picker.preview = .None
             }
         }
@@ -75,9 +74,10 @@ priv fn file_to_preview(editor: Editor, item: PickerItem) -> Option<FileToPrevie
     match item.choice {
         .Open { path } | .OpenRecent { path } => .Some(FileToPreview { path: editor.full_path(path), line: .None })
         .GoTo { path, line, .. } => .Some(FileToPreview { path: editor.full_path(path), line: .Some(line) })
-        // Nobody had a file of it open, so we show what it is about.
-        .OpenProject { path } if files_open_in(editor, path).is_empty() => .Some(FileToPreview { path: "$path/README.md", line: .None })
-        .OpenProject { .. } | .OpenHelp { .. } | .ShowBuffer { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => .None
+        // A folder, with what is in it.
+        .TypeQuery { query } => .Some(FileToPreview { path: normal_path(editor.full_path(query)), line: .None })
+        .OpenProject { path } => .Some(FileToPreview { path: path.clone(), line: .None })
+        .OpenHelp { .. } | .ShowBuffer { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => .None
     }
 }
 
@@ -121,9 +121,8 @@ priv fn take_preview(
 ) {
     let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else { return }
     if file_to_preview(editor, item) != .Some(FileToPreview { path: path.clone(), line }) { return }
-    // Most projects have a README, and the others need no message about it.
-    if item.choice is .OpenProject { path: project } && text is .None {
-        editor.picker.preview = .Some(preview_of_project(editor, project))
+    if item.choice is .TypeQuery { .. } | .OpenProject { .. } {
+        editor.picker.preview = .Some(preview_of_folder(editor, path, lines))
         return
     }
     let place: Option<u64> = if line is .Some(number) && number >= first_line && number - first_line < lines.len() {
@@ -134,6 +133,15 @@ priv fn take_preview(
     let preview = Preview { title: editor.shown_path(path), lines: move lines, first_line, line: place }
     if text is .Some(all) { preview.language = filetype_of(path, all.line(0)) ?? "" }
     show_in_colour(mut editor, preview, text)
+}
+
+/// `names` come from the workers. Those of folders end with `/`.
+priv fn preview_of_folder(editor: Editor, folder: str, names: Vec<str>) -> Preview {
+    let preview = Preview { title: editor.shown_folder(folder), lines: names.clone(), has_numbers: false }
+    for line in 0..names.len() {
+        if names[line].ends_with("/") { preview.highlights.push(Highlight { line, start: 0, end: names[line].len(), tone: .Function }) }
+    }
+    preview
 }
 
 priv fn scroll_preview(mut editor: Editor, rows: u64, direction: Scrolling) {

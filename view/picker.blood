@@ -29,8 +29,8 @@ priv const ROWS_FOR_LINE: u64 = 9
 /// The row where somebody types, and a line below it.
 priv fn rows_above(list: BoxPlace) -> u64 { if list.rows < ROWS_FOR_LINE { 1 } else { 2 } }
 
-/// The row with the hint, and the keys that only this picker has.
-priv fn rows_below(picker: iv.Picker, list: BoxPlace) -> u64 { if picker.keys.is_empty() && picker.hint.is_empty() || list.rows < ROWS_FOR_LINE { 0 } else { 1 } }
+/// The row with hints, and the keys that only this picker has.
+priv fn rows_below(picker: iv.Picker, list: BoxPlace) -> u64 { if picker.keys.is_empty() && picker.hint.is_empty() && picker.hints.is_empty() || list.rows < ROWS_FOR_LINE { 0 } else { 1 } }
 
 priv fn rows_of_list(picker: iv.Picker, list: BoxPlace) -> u64 { list.rows - ENDS - rows_above(list) - rows_below(picker, list) }
 
@@ -111,13 +111,13 @@ priv fn list_box(picker: iv.Picker, place: BoxPlace, column_width: f64, measure:
     let marked_rows: Vec<u64> = []
     for i in picker.top..end { if picker.has_marked(picker.results[i]) { marked_rows.push(above + i - picker.top) } }
     BoxPicture {
-        place, title: start_of(picker.title, width, measure), rows, selected_row, marked_rows
+        place, title: start_of(picker.shown_title, width, measure), rows, selected_row, marked_rows
         line_at: if above > 1 { .Some(1) } else { .None }
         clicks: .PickerList { first_row: above, first: picker.top, count: end - std.num.min(picker.top, end) }
     }
 }
 
-/// The keys that only this picker has, and what they do. Those that don't fit stay away.
+/// Keys that not every picker has, and what they do. Those that don't fit stay away.
 priv fn keys_row(picker: iv.Picker, width: f64, measure: str -> f64) -> Row {
     let row = Row { line: 0, start: 0, spans: [] }
     let x = 0.0
@@ -125,11 +125,13 @@ priv fn keys_row(picker: iv.Picker, width: f64, measure: str -> f64) -> Row {
         row.spans.push(Span { x, text: picker.hint.clone(), tone: .Comment })
         x += measure("${picker.hint}   ")
     }
-    for key in picker.keys {
-        let text = "${key.keys} ${key.description}   "
+    let hints = picker.hints.map { hint => (hint.keys.clone(), hint.description.clone()) }
+    for key in picker.keys { hints.push((key.keys.clone(), key.description.clone())) }
+    for (keys, description) in hints {
+        let text = "$keys $description   "
         if x + measure(text.trim()) > width { return row }
-        row.spans.push(Span { x, text: key.keys.clone(), tone: .Plain })
-        row.spans.push(Span { x: x + measure("${key.keys} "), text: key.description.clone(), tone: .Quiet })
+        row.spans.push(Span { x, text: keys.clone(), tone: .Plain })
+        row.spans.push(Span { x: x + measure("$keys "), text: description.clone(), tone: .Quiet })
         x += measure(text)
     }
     row
@@ -175,7 +177,7 @@ priv fn count_text(picker: iv.Picker) -> str {
         }
         .Help { .. } => if picker.query.trim().is_empty() { "" } else { "${picker.matching} found" }
         .Searched { .. } => "${picker.matching}${if picker.matching >= iv.MOST_RESULTS { "+" } else { "" }} found$more"
-        .Files { .. } | .List { .. } | .Brought { .. } | .Projects | .Recent => "${picker.matching} of ${picker.total}$more"
+        .Files { .. } | .List { .. } | .Brought { .. } | .Folders | .Recent => "${picker.matching} of ${picker.total}$more"
     }
 }
 
@@ -195,8 +197,10 @@ priv fn item_lines(
             add_found_line(mut list, item, width, measure)
         } else if !item.detail.is_empty() {
             let missing = std.num.max((text_width - measure(item.text)) / column_width, 0.0).ceil().to_u64()
-            let room = width - std.num.max(text_width, measure(item.text)) - 2.0 * column_width
+            let note_width = if item.note.is_empty() { 0.0 } else { measure(item.note) + 2.0 * column_width }
+            let room = width - std.num.max(text_width, measure(item.text)) - 2.0 * column_width - note_width
             add_with_detail(mut list, with_short_detail(item, room, measure), missing)
+            if room > 0.0 { add_note_at_end(mut list, item.note, width, column_width, measure) }
         } else {
             // The end of a path says the most.
             let cut = if picker.source is .Files { .. } { start_that_fits(item.text, width, measure) } else { start_near_match(item, width, measure) }
@@ -280,6 +284,16 @@ priv fn add_with_detail(mut list: iv.FloatingBox, item: iv.PickerItem, missing: 
         start = std.num.max(start, moved.end)
     }
     list.highlights.push(iv.Highlight { line, start, end: item.text.len() + between.len() + item.detail.len(), tone: .Quiet })
+}
+
+/// Adds a note to the last line, at the right end of the row.
+priv fn add_note_at_end(mut list: iv.FloatingBox, note: str, width: f64, column_width: f64, measure: str -> f64) {
+    if note.is_empty() { return }
+    let line = list.lines.len() - 1
+    let free = std.num.max((width - measure(list.lines[line]) - measure(note)) / column_width, 1.0).floor().to_u64()
+    let start = list.lines[line].len() + free
+    list.lines[line] = "${list.lines[line]}${" ".repeat(free)}$note"
+    list.highlights.push(iv.Highlight { line, start, end: start + note.len(), tone: .Comment })
 }
 
 /// Where a path has to start so that its end fits behind a `…`, or 0 if all of it fits. Folders stay whole if they can:

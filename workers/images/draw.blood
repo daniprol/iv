@@ -21,22 +21,23 @@ priv fn draw_images(
 ) needs { std.sys.Fs } {
     let images: Vec<Decoded> = []
     let orders: Vec<iv.ImageOrder> = []
-    let page: Option<iv.Request> = .None
+    let pages: Vec<iv.Request> = []
     loop {
-        if orders.is_empty() && page is .None {
+        if orders.is_empty() && pages.is_empty() {
             let .Some(request) = next_request(requests) else { return }
-            take_image_request(mut images, mut orders, mut page, request)
+            take_image_request(mut images, mut orders, mut pages, request)
         }
         // While somebody zooms, orders come faster than we can draw, and only the last one matters. So we take all that are there.
         loop {
             match requests.try_recv() {
-                .Ok(request) => take_image_request(mut images, mut orders, mut page, request)
+                .Ok(request) => take_image_request(mut images, mut orders, mut pages, request)
                 .Err(.Empty) => break
                 .Err(.Closed) => return
             }
         }
         // It takes a millisecond, so it goes first.
-        if page.take() is .Some(.MakePage { version, text, letters }) {
+        for page in move std.mem.take(mut pages) {
+            let .MakePage { version, text, letters } = page else { continue }
             reply(.PageMade { version, page: iv.page_from_markdown(text.to_str(), version.columns, letters) }, from_workers, wake)
         }
         let .Some(order) = orders.get_cloned(0) else { continue }
@@ -45,12 +46,13 @@ priv fn draw_images(
     }
 }
 
-priv fn take_image_request(mut images: Vec<Decoded>, mut orders: Vec<iv.ImageOrder>, mut page: Option<iv.Request>, request: iv.Request) {
+priv fn take_image_request(mut images: Vec<Decoded>, mut orders: Vec<iv.ImageOrder>, mut pages: Vec<iv.Request>, request: iv.Request) {
     if request is .DrawImage { order } {
         orders.retain { old => old.window != order.window || old.layer != order.layer }
         orders.push(order.clone())
     } else if request is .MakePage { .. } {
-        page = .Some(request.clone())
+        // Nobody asks for the next page of a window before the last one is there.
+        pages.push(request.clone())
     } else if request is .Closed { buffer } {
         images.retain { decoded => decoded.buffer != buffer }
         orders.retain { order => order.buffer != buffer }

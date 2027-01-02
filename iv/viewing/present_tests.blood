@@ -1,0 +1,294 @@
+namespace iv
+
+priv const WALK: str = "# A *walk*\n\nPack **warm** clothes, a [map](docs/map.md)\nand `water`.\n\n- Lamp\n- Rope\n"
+priv const WALK_PAGE: str = "A walk\n\nPack warm clothes, a map and water.\n\n• Lamp\n• Rope\n"
+
+/// An editor that presents the Markdown text `a.md`.
+priv fn presenting(text: str) -> Editor needs { Plugins } {
+    let editor = with_markdown(text)
+    editor.add_leader_keymaps()
+    press_all(mut editor, "<Space>m")
+    let _ = make_pages(mut editor)
+    editor
+}
+
+priv fn shown_text(editor: Editor) -> str { editor.buffers[editor.current()].text.to_str() }
+
+/// What stands from the cursor on, in this line.
+priv fn rest_of_line(editor: Editor) -> str {
+    let text = editor.buffers[editor.current()].text
+    let head = editor.windows[editor.active].selections.head()
+    text.slice(head, text.line_end(text.line_at(head)))
+}
+
+test "Space m shows the page in the same window, and the text again" {
+    provide { Plugins.Last } {
+        let editor = with_markdown(WALK)
+        editor.add_leader_keymaps()
+        press_all(mut editor, "3ggfw")
+        assert rest_of_line(editor).starts_with("warm**")
+        press_all(mut editor, "<Space>m")
+        // Until there is a page, the text stays.
+        assert shown_text(editor) == WALK
+        assert make_pages(mut editor) == 1
+        assert editor.windows.len() == 1 && shown_text(editor) == WALK_PAGE
+        assert rest_of_line(editor) == "warm clothes, a map and water."
+        assert editor.message == "i types here. Space m shows the text again."
+        press_all(mut editor, "<Space>m")
+        assert shown_text(editor) == WALK && rest_of_line(editor).starts_with("warm**")
+        // Nothing of it is left.
+        assert editor.presented.is_empty() && editor.buffers.len() == 1
+    }
+}
+
+test "after moving on the page, the cursor is at the same letter of the text" {
+    provide { Plugins.Last } {
+        for (keys, rest) in [("3ggfl", "lothes, a [map]"), ("3ggfw;", "water`."), ("Gk", "Lamp"), ("/Rope<CR>", "Rope"), ("3gg$", ".")] {
+            let editor = presenting(WALK)
+            press_all(mut editor, "$keys<Space>m")
+            assert rest_of_line(editor).starts_with(rest)
+        }
+    }
+}
+
+test "keys that type go to the text, at the same letter" {
+    provide { Plugins.Last } {
+        for (keys, line) in [
+            ("3ggfli", "Pack **warm** cXlothes, a [map](docs/map.md)"), ("3ggfma", "Pack **warmX** clothes, a [map](docs/map.md)"), ("3ggflA", "Pack **warm** clothes, a [map](docs/map.md)X")
+            ("3ggflI", "XPack **warm** clothes, a [map](docs/map.md)"), ("3ggflo", "Pack **warm** clothes, a [map](docs/map.md)\nX")
+        ] {
+            let editor = presenting(WALK)
+            press_all(mut editor, "${keys}X<Esc>")
+            assert editor.presented.is_empty()
+            assert shown_text(editor) == WALK.replace("Pack **warm** clothes, a [map](docs/map.md)", line)
+        }
+    }
+}
+
+test "nothing else changes the text from the page" {
+    provide { Plugins.Last } {
+        let editor = presenting(WALK)
+        press_all(mut editor, "3ggdd")
+        assert editor.message.starts_with("This page only shows the text.") && shown_text(editor) == WALK_PAGE
+        press_all(mut editor, "yw")
+        assert shown_text(editor) == WALK_PAGE
+        // `yi` and `vi` wait for an object, and the `i` isn't for typing.
+        press_all(mut editor, "3ggwyiw")
+        assert editor.vim.registers.get("\"").map({ move register => register.texts.clone() }) == .Some(["warm"])
+        press_all(mut editor, "q")
+        assert shown_text(editor) == WALK
+    }
+}
+
+test "commands work on the text, and the page comes back" {
+    provide { Plugins.Last } {
+        let editor = presenting(WALK)
+        press_all(mut editor, "3ggfw:w<CR>")
+        editor.save_prepared([])
+        assert editor.requests.any { request => request is .WriteFile { path, .. } && path == "/notes/a.md" }
+        assert shown_text(editor) == WALK_PAGE
+        assert rest_of_line(editor) == "warm clothes, a map and water."
+        press_all(mut editor, ":%s/Rope/Long rope/<CR>")
+        // The old page stays until the new one is there.
+        assert shown_text(editor) == WALK_PAGE
+        assert make_pages(mut editor) == 1
+        assert shown_text(editor) == WALK_PAGE.replace("Rope", "Long rope") && rest_of_line(editor) == "Long rope"
+        press_all(mut editor, ":3<CR>")
+        assert rest_of_line(editor) == "Pack warm clothes, a map and water."
+        press_all(mut editor, ":undo<CR>")
+        let _ = make_pages(mut editor)
+        assert shown_text(editor) == WALK_PAGE
+    }
+}
+
+test "selected lines of the page are those of the text" {
+    provide { Plugins.Last } {
+        let editor = presenting("# One\n\nlong words\nand more\n\nlast\n")
+        assert shown_text(editor) == "One\n\nlong words and more\n\nlast\n"
+        press_all(mut editor, "3ggV:d<CR>")
+        let _ = make_pages(mut editor)
+        press_all(mut editor, "<Space>m")
+        assert shown_text(editor) == "# One\n\nand more\n\nlast\n" || shown_text(editor) == "# One\n\n\nlast\n"
+    }
+}
+
+test "copying works on the page" {
+    provide { Plugins.Last } {
+        let editor = presenting(WALK)
+        press_all(mut editor, "3ggV")
+        editor.run("clipboard copy")
+        assert editor.vim.registers.clipboard == "Pack warm clothes, a map and water.\n"
+        assert shown_text(editor) == WALK_PAGE
+    }
+}
+
+test "links lead to other texts, which are presented too, and Ctrl-O comes back" {
+    provide { Plugins.Last } {
+        let editor = presenting(WALK)
+        press_all(mut editor, "3ggfm;<CR>")
+        let buffer = editor.windows[editor.active].buffer
+        assert editor.buffers[editor.current()].path == .Some("/notes/docs/map.md")
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("# Map\n\n*North*\n") })
+        let _ = make_pages(mut editor)
+        assert shown_text(editor) == "Map\n\nNorth\n"
+        press_all(mut editor, "G<C-o><C-o>")
+        let _ = make_pages(mut editor)
+        assert shown_text(editor) == WALK_PAGE && rest_of_line(editor) == "map and water."
+        // There are no pages left that nobody sees.
+        assert editor.buffers.len() == 3
+    }
+}
+
+test "a link can lead to a heading of another text" {
+    provide { Plugins.Last } {
+        let editor = presenting("[there](b.md#two) and [here](#last)\n\n# Last\n")
+        press_all(mut editor, "fh;<CR>")
+        assert rest_of_line(editor) == "Last"
+        press_all(mut editor, "gg<CR>")
+        let buffer = editor.windows[editor.active].buffer
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("# One\n\nwords\n\n# Two\n") })
+        let _ = make_pages(mut editor)
+        assert rest_of_line(editor) == "Two"
+    }
+}
+
+test "with another kind of file, the window only shows texts again" {
+    provide { Plugins.Last } {
+        let editor = presenting(WALK)
+        editor.open("/notes/a.txt")
+        let buffer = editor.windows[editor.active].buffer
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("# plain\n") })
+        let _ = make_pages(mut editor)
+        assert shown_text(editor) == "# plain\n" && editor.presented.is_empty()
+        press_all(mut editor, "<C-o>")
+        let _ = make_pages(mut editor)
+        assert shown_text(editor) == WALK
+    }
+}
+
+test "a second window shows the text, and both can show their own page" {
+    provide { Plugins.Last } {
+        let editor = presenting(WALK)
+        press_all(mut editor, "<C-w>v")
+        let _ = make_pages(mut editor)
+        let shown = editor.windows.map { window => editor.buffers[editor.index_of(window.buffer) ?? 0].text.to_str() }
+        assert shown == [WALK_PAGE, WALK]
+        // What somebody types next to it comes to the page.
+        press_all(mut editor, "GoLast<Esc>")
+        let _ = make_pages(mut editor)
+        assert editor.buffers[editor.index_of(editor.windows[0].buffer) ?? 0].text.to_str().ends_with("Last\n")
+        press_all(mut editor, "<Space>m")
+        assert make_pages(mut editor) == 1
+        assert editor.presented.len() == 2 && shown_text(editor).ends_with("Last\n")
+        // It isn't saved, but the other window still has it.
+        press_all(mut editor, "<C-w>c")
+        assert editor.windows.len() == 1 && editor.presented.len() == 1
+        press_all(mut editor, ":q<CR>")
+        assert editor.quitting == .No && editor.message.contains("isn't saved")
+        let _ = make_pages(mut editor)
+        assert shown_text(editor).starts_with("A walk\n")
+    }
+}
+
+test "the preview and the page of a window take turns" {
+    provide { Plugins.Last } {
+        let editor = with_markdown(WALK)
+        editor.run("preview")
+        let _ = make_pages(mut editor)
+        editor.run("present")
+        let _ = make_pages(mut editor)
+        assert editor.windows.len() == 1 && shown_text(editor) == WALK_PAGE
+        editor.run("preview")
+        let _ = make_pages(mut editor)
+        assert editor.windows.len() == 2 && editor.presented.is_empty() && shown_text(editor) == WALK && preview_text(editor) == WALK_PAGE
+        // From inside the preview too.
+        press_all(mut editor, "<C-w>l")
+        editor.run("present")
+        let _ = make_pages(mut editor)
+        assert editor.windows.len() == 1 && shown_text(editor) == WALK_PAGE
+    }
+}
+
+test "going there and back changes nothing in a long text" {
+    provide { Plugins.Last } {
+        let text = ""
+        for i in 0..200u64 { text.push("## Part $i\n\nSome **words** about part $i,\nin two lines.\n\n") }
+        let editor = with_markdown(text)
+        editor.add_leader_keymaps()
+        press_all(mut editor, "503gg0ztjjww")
+        editor.update_preview()
+        let before = editor.windows[0].clone()
+        for _ in 0..3u64 {
+            press_all(mut editor, "<Space>m")
+            let _ = make_pages(mut editor)
+            assert editor.is_presented(editor.windows[0].buffer)
+            press_all(mut editor, "<Space>m")
+            assert editor.windows[0].selections == before.selections && editor.windows[0].top() == before.top()
+        }
+    }
+}
+
+test "a window that becomes narrower keeps the place" {
+    provide { Plugins.Last } {
+        let editor = presenting("one two three four five six seven eight nine ten eleven twelve\n\nend\n")
+        press_all(mut editor, "fe;;;;;")
+        let rest = rest_of_line(editor)
+        editor.resize(30, 12)
+        assert make_pages(mut editor) == 1
+        assert rest.starts_with(rest_of_line(editor))
+        assert editor.buffers[editor.current()].text.line_count() > 4
+    }
+}
+
+test "only Markdown can be presented" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("words")
+        editor.run("present")
+        assert editor.presented.is_empty() && editor.message.starts_with("Only Markdown can be presented.")
+    }
+}
+
+test "whatever somebody does in two windows, all cursors are at letters of their texts" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        let parts = ["# A *walk* 漢", "Pack **warm** clothes é漢,\nand [more](#a-walk).", "> quote é", "- Lampé\n  - small\n- Rope", "| a | é |\n|--|--|\n| 漢 | d |", "", "- [ ] task"]
+        let text = ""
+        for _ in 0..random.below(9) { text.push("${parts[random.below(parts.len())]}\n\n") }
+        let keys = [
+            "j", "k", "G", "gg", "w", "$", "}", "{", "V", "<C-d>", "<C-o>", "<C-o>", "<Tab>", "/o<CR>", "n", "<C-w>v", "<C-w>w", "<C-w>w", "<C-w>o", "<Space>m", "<Space>m"
+            ":%s/a/é/<CR>", ":%s/é/b/<CR>", ":2m$<CR>", ":g/a/d<CR>", ":2,3d<CR>", ":undo<CR>", "ixé<CR><Esc>", "ddp", "<Esc>"
+        ]
+        let editor = presenting(text)
+        editor.options.vim.clipboard = .Named
+        let typed = ""
+        for _ in 0..40u64 {
+            let next = keys[random.below(keys.len())]
+            typed.push(" $next")
+            for key in vim.keys(next) {
+                editor.question = .None
+                editor.handle(.Key { key: key.clone() })
+                // Sometimes the worker is slow.
+                if random.below(3) > 0 { let _ = make_pages(mut editor) }
+                while editor.play_next_key() {}
+                assert "$typed: ${misplaced_cursors(editor)}" == "$typed: 0"
+            }
+        }
+        let _ = make_pages(mut editor)
+        for presented in editor.presented {
+            let .Some(version) = presented.made else { continue }
+            assert "$typed: ${presented.page.text}" == "$typed: ${page_from_markdown(editor.buffers[0].text.to_str(), version.columns).text}"
+        }
+    }
+}
+
+/// Cursors that are behind the end of their text, or in the middle of a letter. Drawing them would end iv.
+priv fn misplaced_cursors(editor: Editor) -> u64 {
+    let count: u64 = 0
+    for window in editor.windows {
+        let text = editor.buffers[editor.index_of(window.buffer) ?? 0].text
+        let source = editor.buffers[0].text
+        let (head, behind) = (window.selections.head(), editor.place_behind(window))
+        if head > text.len() || text.boundary_before(head) != head || behind > source.len() || source.boundary_before(behind) != behind { count += 1 }
+    }
+    count
+}

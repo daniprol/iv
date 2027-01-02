@@ -10,6 +10,7 @@ pub fn Editor.resize(mut editor: Editor, columns: u64, rows: u64) {
     if editor.columns == columns && editor.rows == rows { return }
     editor.columns = columns
     editor.rows = rows
+    if tree_fills_screen(editor) && !is_in_tree(editor) { close_tree(mut editor) }
     arrange(mut editor)
     // `announce` does that too, but only after the next key.
     tell_sizes(mut editor)
@@ -22,7 +23,9 @@ pub fn Editor.places(editor: Editor) -> Vec<Place> {
         let row = left_top(editor)
         all.push(Place { window, column: 0, row, columns: left_columns(editor), rows: std.u64.saturating_sub(editor.rows, row + 1) })
     }
-    let (left, top) = (editor.columns - layout_columns(editor), layout_top(editor))
+    // Behind the edge of the screen, if the tree takes all of it.
+    let left = if left_window(editor) is .None { 0 } else { left_columns(editor) + 1 }
+    let top = layout_top(editor)
     for place in editor.layout.places(layout_columns(editor), layout_rows(editor)) {
         all.push(Place { column: left + place.column, row: top + place.row, ..place })
     }
@@ -81,6 +84,8 @@ pub fn Editor.go_to_window(mut editor: Editor, id: u64) {
 /// Splits the active window. The new one shows the same text in the same place, and becomes the active one.
 pub fn Editor.split(mut editor: Editor, direction: Direction) {
     leave_tree(mut editor)
+    // The new window shows the text, for people who want to see both.
+    leave_page_of_text(mut editor)
     let old = editor.windows[editor.active].id
     let new = editor.next_window
     editor.next_window += 1
@@ -107,12 +112,13 @@ pub fn Editor.close_window(mut editor: Editor, id: u64, force: bool) {
     if close_merge_windows_with(mut editor, id) { return }
     close_side_texts_of(mut editor, id)
     let .Some(index) = editor.window_index(id) else { return }
+    show_text_behind(mut editor, index)
     let .Some(layout) = editor.layout.without(id) else {
         editor.message = "This is the last window. Quit with :q"
         return
     }
     let buffer = editor.windows[index].buffer
-    let is_shown_elsewhere = editor.windows.find_index { window => window.id != id && window.buffer == buffer } is .Some(_)
+    let is_shown_elsewhere = editor.windows.find_index { window => window.id != id && editor.text_behind(window.buffer) == buffer } is .Some(_)
         || is_in_excerpts(editor, buffer)
     if !is_shown_elsewhere && !force && unsaved_name(editor, buffer) is .Some(name) {
         editor.show_problem("$name isn't saved. Save it with :w, or close it without saving with :q!")

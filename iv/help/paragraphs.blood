@@ -2,19 +2,21 @@
 namespace iv
 
 /// A paragraph or a cell as one long line, before it is wrapped.
-priv struct Flow { text: str = "", parts: Vec<ColouredPart> = [], links: Vec<Link> = [], faces: Vec<vim.FacePart> = [] }
+/// `sources` says where its letters come from in the text of the batch.
+priv struct Flow { text: str = "", parts: Vec<ColouredPart> = [], links: Vec<Link> = [], faces: Vec<vim.FacePart> = [], sources: Vec<SourcePart> = [] }
 
-priv fn read_inlines(path: str, source: [u8], mut inlines: md.Inlines) -> Flow {
+/// `text` is that of the batch, and `place` the part of it to read.
+priv fn read_inlines(path: str, text: [u8], place: md.Span, mut inlines: md.Inlines) -> Flow {
     let flow = Flow {}
-    let reading = Reading {}
-    inlines.parse(source) { inline => add_inline(mut flow, mut reading, path, inline) }
+    let reading = Reading { at: place.start, end: place.end }
+    inlines.parse(place.slice(text)) { inline => add_inline(mut flow, mut reading, path, text, inline) }
     flow
 }
 
-priv fn read_cell(path: str, source: [u8], mut inlines: md.Inlines) -> Flow {
+priv fn read_cell(path: str, text: [u8], place: md.Span, mut inlines: md.Inlines) -> Flow {
     let flow = Flow {}
-    let reading = Reading {}
-    inlines.parse_cell(source) { inline => add_inline(mut flow, mut reading, path, inline) }
+    let reading = Reading { at: place.start, end: place.end }
+    inlines.parse_cell(place.slice(text)) { inline => add_inline(mut flow, mut reading, path, text, inline) }
     flow
 }
 
@@ -23,14 +25,24 @@ priv struct Reading {
     tones: Vec<Tone> = []
     link_start: u64 = 0
     link_target: Option<str> = .None
+    /// How far we have found the words in the source, and where it ends.
+    at: u64
+    end: u64
 }
 
-priv fn add_inline(mut flow: Flow, mut reading: Reading, path: str, inline: md.Inline) {
+priv fn add_inline(mut flow: Flow, mut reading: Reading, path: str, source: [u8], inline: md.Inline) {
     match inline {
-        .Text { text } | .Html { text } => add_words(mut flow, reading, as_text(text), .Plain)
-        .Code { text } => add_words(mut flow, reading, as_text(text), .Text)
+        .Text { text } | .Html { text } => {
+            find_source(mut flow, mut reading, source, text)
+            add_words(mut flow, reading, as_text(text), .Plain)
+        }
+        .Code { text } => {
+            find_source(mut flow, mut reading, source, text)
+            add_words(mut flow, reading, as_text(text), .Text)
+        }
         .Autolink { text, .. } => {
             let address = as_text(text)
+            find_source(mut flow, mut reading, source, text)
             let start = flow.text.len()
             add_words(mut flow, reading, address, .Link)
             flow.links.push(Link { start, end: flow.text.len(), target: address })
@@ -42,6 +54,7 @@ priv fn add_inline(mut flow: Flow, mut reading: Reading, path: str, inline: md.I
             reading.link_target = .Some(whole_target(path, as_text(dest)))
         }
         .EndLink | .EndImage => {
+            skip_address(mut reading, source)
             if reading.link_target.take() is .Some(target) {
                 flow.links.push(Link { start: reading.link_start, end: flow.text.len(), target: target.clone() })
             }
@@ -144,4 +157,5 @@ priv fn add_part(mut writer: Writer, flow: Flow, start: u64, end: u64) {
         let (from, to) = (std.num.max(link.start, start), std.num.min(link.end, end))
         if from < to { writer.page.links.push(Link { start: base + from - start, end: base + to - start, target: link.target.clone() }) }
     }
+    add_source_parts(mut writer.page, flow, start, end)
 }

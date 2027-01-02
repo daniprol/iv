@@ -24,28 +24,36 @@ priv struct OpenPage { buffer: u64, page: Page, columns: u64, letters: u64 }
 /// The help opens next to your text if both get 80 columns, with a line between them. Otherwise it takes the whole screen.
 priv const COLUMNS_FOR_BOTH: u64 = 161
 
-/// The page that a buffer shows, if it is one of the help or a preview.
+/// The page that a buffer shows, if it is one of the help or of a Markdown text.
 pub fn Editor.page_in(editor: Editor, buffer: u64) -> Option<view Page> from { editor } {
     for i in 0..editor.help.pages.len() {
         if editor.help.pages[i].buffer == buffer { return .Some(editor.help.pages[i].page) }
     }
     if editor.is_preview(buffer) { return .Some(editor.preview.page) }
+    for i in 0..editor.presented.len() {
+        if buffer != 0 && editor.presented[i].buffer == buffer { return .Some(editor.presented[i].page) }
+    }
     .None
 }
 
 pub fn Editor.is_page(editor: Editor, buffer: u64) -> bool {
-    editor.help.pages.any({ open => open.buffer == buffer }) || editor.is_preview(buffer)
+    editor.help.pages.any({ open => open.buffer == buffer }) || is_markdown_page(editor, buffer)
 }
 
 pub fn Editor.is_preview(editor: Editor, buffer: u64) -> bool {
     editor.preview.window is .Some(_) && editor.preview.buffer == buffer
 }
 
+/// Whether it is the page of a text of the user, and not one of the help.
+priv fn is_markdown_page(editor: Editor, buffer: u64) -> bool { editor.is_preview(buffer) || editor.is_presented(buffer) }
+
 /// Shows a place in the help, such as `reference/options/tabs.md#tabstop`. `Ctrl-O` comes back.
 pub fn Editor.open_help(mut editor: Editor, target: str) {
     // Typing ends in its own text, so that undo and marks are right there.
     if editor.vim.is_typing() { press_in_vim(mut editor, vim.Key.new("Escape")) }
     let (path, anchor) = split_target(target)
+    // The contents of a Markdown page lead to its own headings.
+    if path.is_empty() && is_markdown_page(editor, editor.windows[editor.active].buffer) { return follow_preview_link(mut editor, target) }
     let buffer = buffer_of_page(mut editor, path) ?? {
         editor.show_problem("The help has no page $path.")
         return
@@ -134,6 +142,7 @@ pub fn Editor.page_name(editor: Editor, buffer: u64) -> Option<str> {
     }
     let .Some(page) = editor.page_in(buffer) else { return .None }
     if editor.is_preview(buffer) { return .Some("Preview › ${page.title}") }
+    if editor.is_presented(buffer) { return .Some(editor.file_title(editor.text_behind(buffer))) }
     let group = group_of(page.path)
     .Some(if group.is_empty() { "Help › ${page.title}" } else { "Help › ${group_title(group)} › ${page.title}" })
 }
@@ -184,6 +193,7 @@ priv fn leave_help(mut editor: Editor) {
     leave_own_page(mut editor)
     leave_side_text(mut editor)
     leave_preview(mut editor)
+    leave_page_of_text(mut editor)
     leave_bottom(mut editor)
     if editor.help.window != .Some(editor.windows[editor.active].id) { return }
     if editor.help.covered is .Some(_) { return editor.close_help() }
@@ -234,7 +244,7 @@ priv fn lay_out_again(mut editor: Editor, open: u64, columns: u64) {
 /// The place of the same letter in a page with lines of another length. Words don't change, only the spaces between them
 /// do. In a table, they can also change their order, so we count from the heading above.
 priv fn same_place(old: Page, position: u64, new: Page) -> u64 {
-    if old.rows.find_index({ row => row.position == position }) is .Some(row) { return new.rows[row].position }
+    if old.rows.find_index({ row => row.position == position }) is .Some(row) && row < new.rows.len() { return new.rows[row].position }
     let heading = old.heading_at(position)
     let has_heading = heading < old.headings.len() && heading < new.headings.len()
     let from = if has_heading { old.headings[heading].position } else { 0 }
@@ -261,7 +271,9 @@ priv const COLUMNS_FOR_CONTENTS: u64 = 110
 
 /// How many columns are left of the page in a window, if it shows one.
 pub fn Editor.page_margin(editor: Editor, window: Window) -> Option<u64> {
-    if editor.is_page(window.buffer) { .Some(if editor.is_preview(window.buffer) { PAGE_MARGIN } else { margin_in(window.columns) }) } else { .None }
+    if !editor.is_page(window.buffer) { return .None }
+    if presented_with(editor, window.buffer) is .Some(p) { return .Some(margin_of_presented(window.columns, editor.presented[p].page)) }
+    .Some(if editor.is_preview(window.buffer) { PAGE_MARGIN } else { margin_in(window.columns) })
 }
 
 /// Left of a page that has no contents next to it.
@@ -274,7 +286,7 @@ pub fn Editor.contents_for(editor: Editor, window: Window) -> Vec<ContentsLine> 
     let .Some(page) = editor.page_in(window.buffer) else { return [] }
     let group = group_of(page.path)
     let lines: Vec<ContentsLine> = []
-    if editor.is_preview(window.buffer) {
+    if is_markdown_page(editor, window.buffer) {
         // Its own headings.
         for heading in page.headings { lines.push(ContentsLine { title: heading.text.clone(), level: heading.level, target: "#${heading.anchor}" }) }
         return lines

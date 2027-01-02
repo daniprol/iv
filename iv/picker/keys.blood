@@ -17,7 +17,7 @@ priv fn handle_in_picker(mut editor: Editor, move input: Input) needs { Plugins 
         .Paste { text } => change_query(mut editor, "${editor.picker.query}${text.replace("\n", " ")}")
         // A click on the text behind the picker.
         .Mouse { action: .Drag | .DragPast { .. }, .. } => {}
-        .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .PressFileTab { .. } | .OpenRecentPlace { .. } | .PressOwnRow { .. } | .PressAtEdge { .. } => editor.close_picker()
+        .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .PressFileTab { .. } | .OpenStartPlace { .. } | .PressOwnRow { .. } | .PressAtEdge { .. } => editor.close_picker()
         .PressItem { place, clicks } => {
             // The list may have changed between two clicks. Then the second one only selects.
             let is_same = clicks == 2 && place == editor.picker.selected
@@ -64,6 +64,8 @@ priv fn press_in_picker(mut editor: Editor, key: vim.Key) needs { Plugins } {
         _ if goes_in_list(keys) => go_in_list(mut editor, keys)
         _ if marks(keys) => mark(mut editor, keys)
         _ if sends_to_list(keys) => send_to_list(mut editor, keys)
+        "<C-g>" => change_reach(mut editor)
+        "<C-e>" => change_everything(mut editor)
         "<C-f>" => scroll_preview(mut editor, PAGE, .Down)
         "<C-b>" => scroll_preview(mut editor, PAGE, .Up)
         "<BS>" | "<C-h>" => change_query(mut editor, without_last_character(editor.picker.query))
@@ -92,6 +94,11 @@ priv fn mark(mut editor: Editor, keys: str) {
     }
     editor.picker.held = .None
     let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else { return }
+    // As in a shell.
+    if keys != "<S-Tab>" {
+        if item.choice is .TypeQuery { query } { return change_query(mut editor, query) }
+        if item.choice is .OpenProject { path } && editor.picker.source is .Folders { return change_query(mut editor, "${editor.shown_folder(path)}/") }
+    }
     if !fits_with_others(item.choice) { return }
     if editor.picker.has_marked(item) {
         editor.picker.marked.retain { marked => !marked.is_same(item) }
@@ -152,6 +159,7 @@ priv fn choose(mut editor: Editor, keys: str) needs { Plugins } {
     editor.picker.held = .None
     let items = editor.picker.marked.clone()
     if items.is_empty() && editor.picker.results.get_cloned(editor.picker.selected) is .Some(item) { items.push(item) }
+    if items.get_cloned(0) is .Some(first) && first.choice is .TypeQuery { query } { return change_query(mut editor, query) }
     if !items.is_empty() {
         let is_own_key = editor.picker.keys.any { own => own.keys == keys }
         let choices = items.map { item => item.choice.clone() }
@@ -182,7 +190,7 @@ priv fn run_choice(mut editor: Editor, choice: Choice, place: OpenIn) needs { Pl
             .WindowBelow => editor.split(.Down)
             .WindowNextToIt => editor.split(.Right)
         }
-        .OpenProject { .. } | .OpenHelp { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => {}
+        .OpenProject { .. } | .OpenHelp { .. } | .TypeQuery { .. } | .TypeCommand { .. } | .Press { .. } | .UseTheme { .. } | .Tell | .RunAction { .. } => {}
     }
     match choice {
         .Open { path } => editor.open(path)
@@ -191,6 +199,8 @@ priv fn run_choice(mut editor: Editor, choice: Choice, place: OpenIn) needs { Pl
         .GoTo { path, line, column } => editor.open_at(path, line, column)
         .ShowBuffer { buffer } => if editor.index_of(buffer) is .Some(_) { show_buffer(mut editor, buffer) }
         .OpenHelp { target } => editor.open_help(target)
+        // `choose` has done that, without closing the picker.
+        .TypeQuery { .. } => {}
         .TypeCommand { line } => editor.vim.open_command_line(line)
         .Press { keys } => for key in vim.keys(keys) { editor.handle(.Key { key: key.clone() }) }
         .UseTheme { name } => use_theme(mut editor, name)

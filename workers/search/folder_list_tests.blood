@@ -1,0 +1,60 @@
+namespace workers
+
+/// The names of the folders that a search finds, each with its note if it has one, and then the folder around it.
+priv fn folders_at(place: iv.SearchPlace, query: str = "", recent: Vec<str> = []) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+    let searcher = no_search()
+    let request = iv.Request.Search { search: 1, kind: .Folders, place: place.clone(), query: query.clone(), recent: recent.clone(), open: "/home/ada/now" }
+    take_search_request(mut searcher, request, Folders { home: "/home/ada", recent: .Some("/state/recent") })
+    while !searcher.search.is_done { search_one_step(mut searcher) }
+    let .SearchFound { items, .. } = found_until_now(searcher) else { return [] }
+    items.map { item => "${item.text}${if item.note.is_empty() { "" } else { " (${item.note})" }} ${item.detail}".trim() }
+}
+
+priv fn make_home() needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_files([
+        ("/home/ada/code/shop/.git/config", ""), ("/home/ada/code/shop/src/a", ""), ("/home/ada/code/garden/a", ""), ("/home/ada/now/a", "")
+        ("/home/ada/.cache/a", ""), ("/home/ada/.config/iv/a", ""), ("/home/ada/web/node_modules/a", ""), ("/srv/three/a", "")
+        ("/state/recent", "{\"projects\":[\"/srv/three\",\"/home/ada/gone\",\"/home/ada/now\"]}")
+    ])?
+}
+
+test "projects come first, and nobody sees what is inside of them" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_home()?
+        let home = iv.SearchPlace { start: "/home/ada", shown_start: "~/" }
+        assert folders_at(home) == [
+            "three (recent) /srv", "shop (project) ~/code", ".config ~", "code ~", "web ~", "iv ~/.config", "garden ~/code"
+        ]
+        assert folders_at(home, "", ["/home/ada/web"])[0] == "web (recent) ~"
+        let all = folders_at(iv.SearchPlace { has_everything: true, ..home })
+        assert ["src ~/code/shop", ".cache ~", "node_modules ~/web"].all { folder => all.contains(folder) }
+    }
+}
+
+test "a query finds the name of a folder, and the one around it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_home()?
+        let home = iv.SearchPlace { start: "/home/ada", shown_start: "~/" }
+        for (query, first) in [("gar", "garden ~/code"), ("code", "code ~"), ("code/gar", "garden ~/code"), ("garden code", "garden ~/code")] {
+            assert folders_at(home, query).get_cloned(0) == .Some(first.clone())
+        }
+    }
+}
+
+test "a path that somebody types finds itself first, and then what is in there" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_home()?
+        let code = iv.SearchPlace { start: "/home/ada/code", shown_start: "~/code/", has_folders: true }
+        assert folders_at(code) == ["code ~", "shop (project) ~/code", "garden ~/code"]
+        assert folders_at(iv.SearchPlace { start: "/", shown_start: "/", has_folders: true }, "s") == ["srv /", "state /", "three (recent) /srv"]
+        assert folders_at(iv.SearchPlace { start: "/nowhere", shown_start: "/nowhere/", has_folders: true }) == Vec<str>.new()
+    }
+}
+
+test "a link to a folder is in the list, and nobody goes round in circles" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        make_files([("/data/work/a", "")])?
+        std.sys.Fs.symlink("/data", "/data/work/again")?
+        assert folders_at(iv.SearchPlace { start: "/data" }) == ["work /data", "again /data/work"]
+    }
+}

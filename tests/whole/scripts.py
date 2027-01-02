@@ -68,18 +68,18 @@ def test_runs_the_settings_of_a_project_only_after_trust(iv, folder):
 
 def test_runs_settings_again(iv, folder):
     """`:reload` forgets what isn't there any more."""
-    write_settings(folder, 'iv.keymap.set("n", "x", function() print("old") end)')
+    write_settings(folder, 'iv.keymap.set("n", "x", function() print("first") end)')
     session = Session(iv, [], folder)
     session.wait_for("NORMAL")
     session.type("x")
-    session.wait_for("old")
-    write_settings(folder, 'iv.keymap.set("n", "s", function() print("new") end)')
+    session.wait_for("first")
+    write_settings(folder, 'iv.keymap.set("n", "s", function() print("second") end)')
     session.type(":reload\r")
     session.wait_for("Your settings ran again.")
     session.type("x")
     session.type("s")
-    session.wait_for("new")
-    assert "old" not in session.screen.text()
+    session.wait_for("second")
+    assert "first" not in session.screen.text()
     session.type(":q\r")
     assert session.exit_code() == 0
 

@@ -49,7 +49,8 @@ They work in every mode, also while you type.
 | `Cmd-V` | `Ctrl-Shift-V`, `Shift-Insert` | Pastes |
 | `Cmd-Z`, `Cmd-Shift-Z` | `Ctrl-Shift-Z`, `Ctrl-Shift-Y` | Undoes, and makes the change again |
 | `Cmd-A` | `Ctrl-Shift-A` | Selects everything |
-| `Cmd-O`, `Cmd-Shift-F` | `Ctrl-Shift-O`, `Ctrl-Shift-F` | Finds a file, or text in all files |
+| `Cmd-O` | `Ctrl-Shift-O` | [Finds a folder](projects.md#finding-a-folder) to work in |
+| `Cmd-P`, `Cmd-Shift-F` | `Ctrl-Shift-P`, `Ctrl-Shift-F` | Finds a file, or text in all files |
 | `Cmd-N`, `Cmd-W` | `Ctrl-Shift-N`, `Ctrl-Shift-W` | Opens another window of iv, and closes this split or window |
 | `Cmd-,` | `Ctrl-Shift-,` | Opens your settings |
 
@@ -72,7 +73,7 @@ A dot in the red button says that something isn't saved.
 
 ## Files from other programs
 
-**On a Mac**, drop files on the window, and they open in the split under the mouse. Dropping them on iv in the Dock works too, and so does "Open With" in the Finder. iv works in a folder that you drop, and lists its files.
+**On a Mac**, drop files on the window, and they open in the split under the mouse. Dropping them on iv in the Dock works too, and so does "Open With" in the Finder. iv works in a folder that you drop, and shows its files as a tree.
 
 **On Windows**, drop files or folders on the window. In the Explorer, "Open with" and then "Choose another app" lets you pick `iv-window.exe` in iv's [folder](install.md#where-things-are).
 
@@ -124,7 +125,7 @@ On Linux, screen readers can't read the window yet, and on Windows nobody has tr
 Your language servers and other programs work there too, also those from Homebrew or `~/.local/bin`. iv asks your shell where programs are, when it needs one for the first time. So what you have set as
 `PATH` in the settings of your shell counts. This works with zsh, bash, fish, and others that understand `-l -i -c`.
 
-iv works in your home folder then, so lists of files start there.
+iv works in your home folder then, so `Ctrl-P` finds files [everywhere in it](picker.md#any-file-of-your-computer).
 
 If your shell needs more than 5 seconds to start, iv goes on without it, and finds only the programs of the system.
 

@@ -36,7 +36,7 @@ LINE_COMMANDS = [
     ":g/^$/d\r", ":%s/\\n//\r", ":pu\r", ":u\r", ":$\r", "&", "g&", ":.,$retab! 3\r", ":%!sort\r", "!!cat -n\r", "!jtr a-z b-za\r", ":r !echo é; echo x\r", ":!seq 30\r", ":!false\r",
     ":%!cat /nowhere\r", ":r a.txt\r", ":2w! b.txt\r", ":w !wc\r", ":%s/e/é", ":g/f/", "\x03", ":e a.txt | 3d\r",
 ]
-COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":bd!\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf", ":e b.md\r", ":preview\r", ":terminal cat\r"]
+COMMANDS = [":split\r", ":vsplit\r", ":close\r", ":bd!\r", ":only\r", ":new\r", ":nonsense\r", ":help\r", ":e a.txt\r", ":e b.txt\r", "gf", ":e b.md\r", ":preview\r", ":present\r", " m", ":terminal cat\r"]
 TYPED_BEFORE = ["q:", "q/", "q:k\r", ":s/e/x\x06", "/le\x06\r", ":\t", ":\t\t\x19", ":e \t", ":e \t\t/", ":set \t\r", ":set ts=3 nu\r", ":setl sw=3\r", ":!ls \t"]
 PLACES = [
     ":grep -F let\r", ":cope\r", ":cope\rj\r", "]q", "[q", "]Q", ":cdo s/l/é/\r", ":cfdo 2d\r", ":cdo norm Ax\r", ":colder\r", ":cnewer\r", ":ccl\r",

@@ -51,64 +51,14 @@ priv fn write_page(move writer: Writer, source: str) -> Page {
     md.parse_events(source, .Gfm) { batch, mut inlines =>
         for i in 0..batch.events.len {
             let start = writer.page.text.len()
-            let rows = writer.page.rows.len()
+            let parts = writer.page.sources.len()
             add_block(mut writer, batch.events[i], batch, mut inlines)
-            if writer.page.text.len() > start { add_sources(mut writer.page, batch, i, source, start, rows) }
+            finish_sources(mut writer.page, batch, i, start, parts)
         }
     }
     let page = move writer.page
     if page.headings.len() > 0 { page.title = page.headings[0].text.clone() }
     page
-}
-
-/// Remembers where a block comes from. In the page it starts at `start`, maybe with an empty line, and its first row is number `row`.
-priv fn add_sources(mut page: Page, batch: md.Batch, event: u64, source: str, start: u64, row: u64) {
-    let first = start
-    while first + 1 < page.text.len() && page.text.byte(first) == '\n' { first += 1 }
-    let block = batch.sources[event]
-    // In these two, each line of the source has one of its own here, or several.
-    match batch.events[event] {
-        .Code { text, .. } => {
-            let code = batch.source_span(text)
-            let line = first
-            for position in line_starts(source, code.start, code.end) {
-                page.sources.push(SourcePlace { source: position, position: std.num.min(line, page.text.len() - 1) })
-                line = end_of_line(page.text, line) + 1
-            }
-        }
-        .Table { text, layout } => {
-            page.sources.push(SourcePlace { source: block.start, position: first })
-            let body = batch.source_span(md.Span { start: text.start + layout.body, end: text.end })
-            let lines = line_starts(source, body.start, body.end)
-            for i in 0..std.num.min(lines.len(), page.rows.len() - row) {
-                page.sources.push(SourcePlace { source: lines[i], position: page.rows[row + i].position })
-            }
-        }
-        _ => {
-            // The dot of a list, or the `>` of a quote, belongs to its text.
-            let from = block.start
-            while from > 0 && source.byte(from - 1) != '\n' { from -= 1 }
-            page.sources.push(SourcePlace { source: from, position: first })
-        }
-    }
-    page.sources.push(SourcePlace { source: block.end, position: page.text.len() - 1 })
-}
-
-/// Where the lines between two positions start.
-priv fn line_starts(text: str, start: u64, end: u64) -> Vec<u64> {
-    let starts: Vec<u64> = []
-    let at = start
-    while at < end {
-        starts.push(at)
-        at = end_of_line(text, at) + 1
-    }
-    starts
-}
-
-priv fn end_of_line(text: str, start: u64) -> u64 {
-    let at = start
-    while at < text.len() && text.byte(at) != '\n' { at += 1 }
-    at
 }
 
 priv struct Writer {
@@ -142,17 +92,17 @@ priv struct List { number: Option<u64>, task: md.TaskState = .None }
 
 priv fn add_block(mut writer: Writer, event: md.Block, batch: md.Batch, mut inlines: md.Inlines) {
     match event {
-        .Heading { level, text } => add_heading(mut writer, level, read_inlines(writer.page.path, text.slice(batch.text), mut inlines))
+        .Heading { level, text } => add_heading(mut writer, level, read_inlines(writer.page.path, batch.text, text, mut inlines))
         .Para { text, .. } => {
-            let flow = read_inlines(writer.page.path, text.slice(batch.text), mut inlines)
+            let flow = read_inlines(writer.page.path, batch.text, text, mut inlines)
             if writer.quotes > 0 { name_note(mut flow) }
             start_block(mut writer, writer.lists.is_empty())
             add_flow(mut writer, flow)
         }
-        .Code { info, text } => add_code(mut writer, as_text(info.slice(batch.text)), as_text(text.slice(batch.text)))
+        .Code { info, text } => add_code(mut writer, as_text(info.slice(batch.text)), as_text(text.slice(batch.text)), text.start)
         .Table { text, layout } => {
             let heads = batch.columns[layout.start..layout.end].to_vec()
-            add_table(mut writer, text.slice(batch.text), heads, layout.body, mut inlines)
+            add_table(mut writer, batch.text, text, heads, layout.body, mut inlines)
         }
         .Item { kind, position, task } => start_item(mut writer, kind, position, task)
         .EndItem => {}
@@ -211,6 +161,7 @@ priv fn add_heading(mut writer: Writer, level: u64, move flow: Flow) {
     for (start, end) in wrap(flow, line_room(writer), writer.letters) {
         // All letters of a terminal are equally large, so there the levels differ in their colour. A title also has a line: see `view/titles.blood`.
         add_styled(mut writer, flow.text[start..end], if level <= 2 { .Heading } else { .Bold }, face)
+        add_source_parts(mut writer.page, flow, start, end)
         end_line(mut writer)
     }
     writer.page.headings.push(Heading { text: flow.text.clone(), anchor, level, position })
@@ -327,6 +278,7 @@ priv fn name_note(mut flow: Flow) {
         for part in mut flow.parts { part.start = part.start - moved_by + start; part.end = part.end - moved_by + start }
         for part in mut flow.faces { part.start = part.start - moved_by + start; part.end = part.end - moved_by + start }
         for link in mut flow.links { link.start = link.start - moved_by + start; link.end = link.end - moved_by + start }
+        flow.sources = sources_after_sign(flow.sources, moved_by, start)
         let parts: Vec<ColouredPart> = [ColouredPart { start: 0, end: name.len() + 1, tone: .Heading }]
         parts.append_move(std.mem.take(mut flow.parts))
         flow.parts = move parts
@@ -352,10 +304,12 @@ priv fn add_logo(mut writer: Writer) {
 
 // ---- Examples ----
 
-priv fn add_code(mut writer: Writer, language: str, code: str) {
+/// `source` is where the code starts in the text of the batch.
+priv fn add_code(mut writer: Writer, language: str, code: str, source: u64) {
     start_block(mut writer, true)
     let start = writer.page.text.len()
     let highlights = code_colours(language, code)
+    let line_source = source
     let lines = code.lines()
     for i in 0..lines.len() {
         add_quote_bars(mut writer, writer.quotes)
@@ -364,6 +318,8 @@ priv fn add_code(mut writer: Writer, language: str, code: str) {
         fill_gap(mut writer)
         let base = writer.page.text.len()
         writer.page.text.push(lines[i])
+        writer.page.sources.push(SourcePart { source: line_source, position: base, length: lines[i].len() })
+        line_source += lines[i].len() + 1
         add_face(mut writer, base, writer.page.text.len(), .Code)
         for highlight in highlights.get_cloned(i) ?? [] {
             writer.page.styles.push(ColouredPart { start: base + highlight.start, end: base + highlight.end, tone: highlight.tone })

@@ -1,0 +1,360 @@
+/// A Markdown text as people will read it, in the place of the text itself. `:present` and `Space m` show it, and go back.
+///
+/// The window has two sides: the text, and a page that a worker makes of it. Moving, searching and copying work on the page. Commands such as
+/// `:w` and `:s` are for the text: the window turns to it, runs the command, and turns back before anybody sees it. Each letter of the page
+/// knows where it stands in the text, so the cursor stays where it is.
+namespace iv
+
+/// A window that shows a page in the place of a Markdown text.
+pub struct Presented {
+    /// The `id` of the window.
+    pub window: u64
+    /// The buffer with the text.
+    pub source: u64
+    /// The buffer with the page. 0 until there is one.
+    pub buffer: u64 = 0
+    pub page: Page = Page {}
+    /// What the page was made from. Nothing if there is none yet.
+    priv made: Option<PageVersion> = .None
+    /// A worker is busy with a page. The next one has to wait.
+    priv is_waiting: bool = false
+    /// The side that nobody sees now, as it was when the window turned.
+    priv back: Option<Window> = .None
+    /// The `revision` of the buffer in `back` at that time.
+    priv back_revision: u64 = 0
+    /// Where the cursor was when the window turned. Going there and back doesn't move it.
+    priv cursor: SamePlace = SamePlace {}
+    /// A command has changed the text, so the page is old. The next page shows this place of the text.
+    priv wanted: Option<u64> = .None
+    /// A link leads to this heading of the page, which isn't there yet.
+    priv anchor: str = ""
+}
+
+/// Two places that belong together.
+@derive(Copy)
+priv struct SamePlace { in_text: u64 = 0, on_page: u64 = 0 }
+
+priv fn present_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "present", short: "present", run: { mut editor, _ => present_command(mut editor) }
+            description: "Shows a Markdown text as people will read it, in the place of the text. Again goes back to the text, and so does i, which starts typing there."
+        }
+    ]
+}
+
+/// The window shows the text while this runs, like for all commands.
+priv fn present_command(mut editor: Editor) {
+    leave_preview(mut editor)
+    let Window { id, buffer, .. } = editor.windows[editor.active]
+    if presented_in(editor, id) is .Some(p) { return forget_presented(mut editor, p) }
+    if !is_markdown(editor, buffer) { return editor.show_problem(ONLY_MARKDOWN) }
+    if editor.preview.source == buffer { editor.close_preview() }
+    editor.presented.push(Presented { window: id, source: buffer })
+    editor.message = "i types here. ${first_or(editor.keys_of_command("present"), ":present")} shows the text again."
+}
+
+priv const ONLY_MARKDOWN: str = "Only Markdown can be presented. If this is Markdown, say so with :set filetype=markdown"
+
+priv fn first_or(names: Vec<str>, other: str) -> str { names.get_cloned(0) ?? other.clone() }
+
+/// Where a window is in `editor.presented`, whichever side it shows.
+priv fn presented_in(editor: Editor, window: u64) -> Option<u64> { editor.presented.find_index { presented => presented.window == window } }
+
+/// The same for the buffer of a page.
+priv fn presented_with(editor: Editor, buffer: u64) -> Option<u64> {
+    editor.presented.find_index { presented => presented.buffer == buffer && buffer != 0 }
+}
+
+pub fn Editor.is_presented(editor: Editor, buffer: u64) -> bool { presented_with(editor, buffer) is .Some(_) }
+
+/// The buffer with the text, if this is the one of a page that stands in its place. Otherwise the same one.
+pub fn Editor.text_behind(editor: Editor, buffer: u64) -> u64 {
+    if presented_with(editor, buffer) is .Some(p) { editor.presented[p].source } else { buffer }
+}
+
+/// The byte of the text that stands at the cursor of a window, whichever side it shows.
+pub fn Editor.place_behind(editor: Editor, window: Window) -> u64 {
+    let head = window.selections.head()
+    let .Some(p) = presented_with(editor, window.buffer) else { return head }
+    let .Some(index) = editor.index_of(editor.presented[p].source) else { return 0 }
+    let place = source_of_cursor(editor.presented[p], head)
+    // The text can be newer than the page.
+    let text = editor.buffers[index].text
+    text.boundary_before(std.num.min(place, text.len()))
+}
+
+priv fn source_of_cursor(presented: Presented, head: u64) -> u64 {
+    if presented.wanted is .Some(place) { return place }
+    if head == presented.cursor.on_page { presented.cursor.in_text } else { presented.page.source_of_place(head) }
+}
+
+// ---- Turning a window ----
+
+/// Shows the text in a window that shows a page. If nobody asks for something else, `follow_presented` turns it back.
+priv fn show_text_behind(mut editor: Editor, w: u64) {
+    let .Some(p) = presented_with(editor, editor.windows[w].buffer) else { return }
+    let Presented { source, .. } = editor.presented[p]
+    let .Some(index) = editor.index_of(source) else { return }
+    let on_page = editor.windows[w].selections.head()
+    let text = editor.buffers[index].text
+    let in_text = text.boundary_before(std.num.min(source_of_cursor(editor.presented[p], on_page), text.len()))
+    editor.presented[p].wanted = .None
+    editor.presented[p].cursor = SamePlace { in_text, on_page }
+    turn_window(mut editor, w, p, source, in_text)
+}
+
+priv fn show_page(mut editor: Editor, w: u64, p: u64) {
+    let .Some(index) = editor.index_of(editor.windows[w].buffer) else { return }
+    let Presented { buffer, cursor: before, made, .. } = editor.presented[p]
+    let in_text = editor.windows[w].selections.head()
+    let is_old = made is .Some(version) && version.revision != editor.buffers[index].revision
+    let on_page = if in_text == before.in_text && !is_old && editor.presented[p].back is .Some(_) { before.on_page } else { place_on_page(editor, p, in_text) }
+    if is_old { editor.presented[p].wanted = .Some(in_text) }
+    editor.presented[p].cursor = SamePlace { in_text, on_page }
+    turn_window(mut editor, w, p, buffer, on_page)
+}
+
+/// The place of the page that belongs to one of the text.
+priv fn place_on_page(editor: Editor, p: u64, in_text: u64) -> u64 {
+    let Presented { page, source, buffer, .. } = editor.presented[p]
+    let (.Some(from), .Some(to)) = (editor.index_of(source), editor.index_of(buffer)) else { return 0 }
+    let text = editor.buffers[from].text
+    // Another window or program can have changed the text since.
+    let in_new_text = text.boundary_before(std.num.min(in_text, text.len()))
+    let place = page.place_of_source(in_new_text, text.line_start(text.line_at(in_new_text)))
+    editor.buffers[to].text.boundary_before(std.num.min(place, editor.buffers[to].text.len()))
+}
+
+/// Shows the other side of window number `w`, with the cursor at `head`. If the cursor was there before, all of it looks as it did then. Otherwise
+/// the cursor stays in the same row of the screen.
+priv fn turn_window(mut editor: Editor, w: u64, p: u64, buffer: u64, head: u64) {
+    let now = editor.windows[w].clone()
+    let row = row_of_cursor(editor, w)
+    let back = editor.presented[p].back.take()
+    let Presented { back_revision, .. } = editor.presented[p]
+    let (.Some(index), .Some(old)) = (editor.index_of(buffer), editor.index_of(now.buffer)) else { return }
+    let is_as_before = back is .Some(before) && before.buffer == buffer && back_revision == editor.buffers[index].revision
+    let next = if is_as_before { back ?? Window.new(now.id, buffer) } else { Window.new(now.id, buffer) }
+    let has_same_view = is_as_before && next.selections.head() == head && next.rows == now.rows && next.columns == now.columns
+    next.columns = now.columns
+    next.rows = now.rows
+    next.previous_buffer = now.previous_buffer
+    // Nobody has moved these along with the changes that were made on the way to the other side.
+    next.colours = Colours {}
+    next.hints = Hints {}
+    editor.windows[w] = move next
+    if !has_same_view {
+        put_cursor_in_row(mut editor, w, head, row)
+        // Somebody who sees the start of one side also sees that of the other. A page can have an empty line before its title.
+        if now.top_line == 0 && now.top_row == 0 { show_start(mut editor, w) }
+    }
+    editor.presented[p].back_revision = editor.buffers[old].revision
+    editor.presented[p].back = .Some(move now)
+    if w == editor.active {
+        if editor.vim.mode.is_visual() { editor.vim.leave_mode() }
+        editor.vim.forget_places()
+        // What the window showed before somebody typed `:` was the other side.
+        editor.before_line = .Some(view_now(editor))
+    }
+}
+
+/// How many rows of the window are above the cursor.
+priv fn row_of_cursor(editor: Editor, w: u64) -> u64 {
+    let window = editor.windows[w]
+    let .Some(index) = editor.index_of(window.buffer) else { return 0 }
+    let text = editor.buffers[index].text
+    let ruler = window.ruler(editor.options, text, 1.0, vim.cells)
+    let cursor = window.row_at(text, window.selections.head(), mut ruler, vim.cells)
+    let row = window.top()
+    for above in 0..window.rows {
+        if row >= cursor { return above }
+        row = window.rows_down(text, row, 1, mut ruler, vim.cells)
+    }
+    0
+}
+
+/// Moves the cursor, and scrolls so that `row` rows of the window are above it, if there are as many.
+priv fn put_cursor_in_row(mut editor: Editor, w: u64, head: u64, row: u64) {
+    let .Some(index) = editor.index_of(editor.windows[w].buffer) else { return }
+    let text = editor.buffers[index].text
+    editor.windows[w].selections = edit.Selections.one(head)
+    let ruler = editor.windows[w].ruler(editor.options, text, 1.0, vim.cells)
+    let cursor = editor.windows[w].row_at(text, head, mut ruler, vim.cells)
+    let top = editor.windows[w].rows_up(text, cursor, row, mut ruler, vim.cells)
+    // No empty rows at the end, if the text above could be there.
+    editor.windows[w].set_top(std.num.min(top, editor.windows[w].last_full_top(text, mut ruler)))
+}
+
+/// Scrolls to the start, if the cursor stays visible there.
+priv fn show_start(mut editor: Editor, w: u64) {
+    let .Some(index) = editor.index_of(editor.windows[w].buffer) else { return }
+    let text = editor.buffers[index].text
+    let ruler = editor.windows[w].ruler(editor.options, text, 1.0, vim.cells)
+    let cursor = editor.windows[w].row_at(text, editor.windows[w].selections.head(), mut ruler, vim.cells)
+    let highest = editor.windows[w].rows_up(text, cursor, std.u64.saturating_sub(editor.windows[w].rows, 1), mut ruler, vim.cells)
+    if highest.line == 0 && highest.row == 0 { editor.windows[w].set_top(highest) }
+}
+
+// ---- Keeping it right ----
+
+/// Brings all pages to their texts, and turns windows to their pages again. This runs after each key, and before a frontend draws.
+priv fn follow_presented(mut editor: Editor) {
+    let p = editor.presented.len()
+    while p > 0 {
+        p -= 1
+        follow_one(mut editor, p)
+    }
+}
+
+priv fn follow_one(mut editor: Editor, p: u64) {
+    let Presented { window, source: old_source, buffer, .. } = editor.presented[p]
+    let .Some(w) = editor.window_index(window) else { return forget_presented(mut editor, p) }
+    let shows_page = buffer != 0 && editor.windows[w].buffer == buffer
+    let source = if shows_page { old_source } else { editor.windows[w].buffer }
+    let .Some(index) = editor.index_of(source) else { return }
+    if buffer != 0 { turn_other_windows(mut editor, p) }
+    if editor.buffers[index].loading { return }
+    // It goes on with other Markdown texts, for people who follow links. With anything else it ends.
+    if !is_markdown(editor, source) { return forget_presented(mut editor, p) }
+    if source != old_source {
+        let anchor = editor.presented[p].anchor.clone()
+        forget_presented(mut editor, p)
+        editor.presented.push(Presented { window, source, anchor })
+        return follow_one(mut editor, editor.presented.len() - 1)
+    }
+    let room = std.u64.saturating_sub(editor.windows[w].columns, margin_of_presented(editor.windows[w].columns, editor.presented[p].page))
+    let version = PageVersion {
+        window, source, revision: editor.buffers[index].revision, columns: std.num.clamp(room, 20, PAGE_COLUMNS), letters: editor.letters.revision
+    }
+    if editor.presented[p].made != .Some(version) && !editor.presented[p].is_waiting {
+        editor.presented[p].is_waiting = true
+        editor.requests.push(.MakePage { version, text: editor.buffers[index].text.clone(), letters: editor.letters.clone() })
+    }
+    if !shows_page && buffer != 0 && can_turn(editor, w) { show_page(mut editor, w, p) }
+}
+
+/// A page is for one window. `Ctrl-O` in another one can lead to it, and shows the text there.
+priv fn turn_other_windows(mut editor: Editor, p: u64) {
+    let Presented { window, source, buffer, .. } = editor.presented[p]
+    let .Some(to) = editor.index_of(source) else { return }
+    for w in 0..editor.windows.len() {
+        if editor.windows[w].id == window || editor.windows[w].buffer != buffer { continue }
+        let text = editor.buffers[to].text
+        let in_text = text.boundary_before(std.num.min(editor.presented[p].page.source_of_place(editor.windows[w].selections.head()), text.len()))
+        editor.windows[w].buffer = source
+        put_cursor_in_row(mut editor, w, in_text, 0)
+    }
+}
+
+/// Not in the middle of something. Who selects, types or answers a question wants to see the text.
+priv fn can_turn(editor: Editor, w: u64) -> bool {
+    if w != editor.active { return true }
+    editor.vim.mode == .Normal && editor.vim.pending.is_empty() && !editor.vim.is_asking() && !editor.vim.is_in_global()
+}
+
+/// A worker has made a page for a window that presents a text.
+priv fn take_presented_page(mut editor: Editor, p: u64, version: PageVersion, move page: Page) {
+    editor.presented[p].is_waiting = false
+    if version.source != editor.presented[p].source { return }
+    if version.letters == editor.letters.revision { set_page_again(editor.letters, mut page) }
+    let is_first = editor.presented[p].buffer == 0
+    if is_first {
+        let buffer = edit.Buffer.new(editor.next_buffer, page.text)
+        editor.next_buffer += 1
+        buffer.locked = true
+        editor.presented[p].buffer = buffer.id
+        editor.buffers.push(move buffer)
+    } else {
+        write_new_page(mut editor, p, page)
+    }
+    editor.presented[p].page = move page
+    editor.presented[p].made = .Some(version)
+    if !is_first { go_to_changed_place(mut editor, p) }
+    follow_one(mut editor, p)
+    // The window may show another text by now, and then there is nothing left of this one.
+    if is_first && p < editor.presented.len() { go_to_anchor(mut editor, p) }
+}
+
+/// The page looks different now, because its text has changed, or because the window is wider. What stands in it keeps its place.
+priv fn write_new_page(mut editor: Editor, p: u64, page: Page) {
+    let Presented { buffer, .. } = editor.presented[p]
+    let .Some(index) = editor.index_of(buffer) else { return }
+    let old = editor.presented[p].page.clone()
+    let text = edit.Buffer.new(buffer, page.text)
+    text.locked = true
+    text.marks = editor.buffers[index].marks.moved { position => same_place(old, position, page) }
+    for window in mut editor.windows {
+        if window.buffer != buffer { continue }
+        let head = window.selections.head()
+        let new_head = text.text.boundary_before(same_place(old, head, page))
+        if head == editor.presented[p].cursor.on_page { editor.presented[p].cursor.on_page = new_head }
+        window.top_line = text.text.line_at(same_place(old, editor.buffers[index].text.line_start(window.top_line), page))
+        window.top_row = 0
+        window.selections = edit.Selections.one(new_head)
+    }
+    replace_page(mut editor, move text)
+}
+
+/// After a command has changed the text, the cursor goes to where the command has left it.
+priv fn go_to_changed_place(mut editor: Editor, p: u64) {
+    let .Some(in_text) = editor.presented[p].wanted.take() else { return }
+    let .Some(w) = editor.window_index(editor.presented[p].window) else { return }
+    let .Some(index) = editor.index_of(editor.presented[p].source) else { return }
+    if editor.windows[w].buffer != editor.presented[p].buffer || in_text > editor.buffers[index].text.len() { return }
+    let on_page = place_on_page(editor, p, in_text)
+    editor.presented[p].cursor = SamePlace { in_text, on_page }
+    let row = row_of_cursor(editor, w)
+    put_cursor_in_row(mut editor, w, on_page, row)
+}
+
+priv fn go_to_anchor(mut editor: Editor, p: u64) {
+    let anchor = std.mem.take(mut editor.presented[p].anchor)
+    let .Some(w) = editor.window_index(editor.presented[p].window) else { return }
+    if anchor.is_empty() || w != editor.active || editor.windows[w].buffer != editor.presented[p].buffer { return }
+    if editor.presented[p].page.place_of(anchor) is .Some(place) { show_place(mut editor, place) }
+}
+
+/// The window only shows texts from now on. If it shows the page, it turns to the text first.
+priv fn forget_presented(mut editor: Editor, p: u64) {
+    let Presented { window, buffer, .. } = editor.presented[p]
+    if editor.window_index(window) is .Some(w) { show_text_behind(mut editor, w) }
+    editor.presented.remove(p) catch { NotFound { .. } => return }
+    if buffer == 0 { return }
+    editor.vim.forget_jumps_to(buffer)
+    close_buffer(mut editor, buffer)
+}
+
+/// Files, lists and other windows open from the text, and not from its page.
+priv fn leave_page_of_text(mut editor: Editor) { show_text_behind(mut editor, editor.active) }
+
+/// Turns to the text before a command, unless it is about what somebody sees or has selected.
+priv fn turn_for_command(mut editor: Editor, line: str) {
+    if !editor.is_presented(editor.windows[editor.active].buffer) || WORKS_ON_PAGES.any({ name => line.trim().starts_with(name) }) { return }
+    take_selection_along(mut editor)
+    leave_page_of_text(mut editor)
+}
+
+priv const WORKS_ON_PAGES: [str; 2] = ["clipboard", "selectall"]
+
+/// `:'<,'>w part.md` is for the lines that somebody has selected on the page.
+priv fn take_selection_along(mut editor: Editor) {
+    let .Some(p) = presented_with(editor, editor.windows[editor.active].buffer) else { return }
+    let (.Some(from), .Some(to)) = (editor.index_of(editor.presented[p].buffer), editor.index_of(editor.presented[p].source)) else { return }
+    for name in ["<", ">"] {
+        if editor.buffers[from].marks.get(name) is .Some(place) { editor.buffers[to].marks.set(name, editor.presented[p].page.source_of_place(place)) }
+    }
+}
+
+// ---- Keys, and how it looks ----
+
+/// These keys start typing in the text, at the same letter.
+priv fn types_on_page(mut editor: Editor, key: vim.Key) -> bool {
+    let .Some(p) = presented_with(editor, editor.windows[editor.active].buffer) else { return false }
+    forget_presented(mut editor, p)
+    press_in_vim(mut editor, key)
+    true
+}
+
+/// With enough room, a longer page has its headings at the left, like those of the help.
+priv fn margin_of_presented(columns: u64, page: Page) -> u64 { if page.headings.len() < 3 { PAGE_MARGIN } else { margin_in(columns) } }

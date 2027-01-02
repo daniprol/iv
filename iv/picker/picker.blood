@@ -18,6 +18,13 @@ pub struct Picker {
     pub keys: Vec<PickerKey> = []
     /// What people should know about it. It stands in front of `keys`.
     pub hint: str = ""
+    /// Where the lists of files and text look. Both change with a key: see `reach.blood`.
+    pub reach: Reach = Reach.Here
+    pub has_everything: bool = false
+    /// The title, and for files and text where we look for them now.
+    pub shown_title: str = ""
+    /// The keys for that.
+    pub hints: Vec<PickerHint> = []
     /// What somebody has typed.
     pub query: str = ""
     /// The best items for the query, in their order. There may be more: see `matching`.
@@ -69,8 +76,9 @@ pub enum PickerSource {
     Files { folder: str }
     /// The lines of these files that have the words of the query.
     Text { folder: str }
-    /// Projects that were open lately, and with `Recent` files too. They are in `editor.recent`.
-    Projects
+    /// The folders of the computer, for `:projects`.
+    Folders
+    /// Projects and files that were open lately. They are in `editor.recent`.
     Recent
     /// A plugin or a script brings the items when iv asks for them, maybe in several parts: `PickerUse.ItemsWanted`.
     /// iv finds those that match the query.
@@ -84,6 +92,8 @@ pub struct PickerItem {
     pub text: str
     /// Stands behind the text, less visible. The query looks here too.
     pub detail: str = ""
+    /// A word at the right end of the row, such as `project`. Neither the query nor anything else looks at it.
+    pub note: str = ""
     pub choice: Choice
     pub preview: PreviewSource = PreviewSource.OfChoice
     /// For the plugin or the script that has made the item, to know it again. iv only gives it back.
@@ -103,6 +113,8 @@ pub enum Choice {
     OpenProject { path: str }
     /// A file that was open before, maybe in another project.
     OpenRecent { path: str }
+    /// Goes on in the same picker with this query. It is a folder on the way to a file, such as `~/code/`.
+    TypeQuery { query: str }
     /// Starts a command line with this, for the user to complete.
     TypeCommand { line: str }
     /// As if somebody pressed these keys.
@@ -158,6 +170,7 @@ priv fn show_picker(mut editor: Editor, move picker: Picker) {
     close_parameters(mut editor)
     editor.picker = move picker
     editor.picker.is_open = true
+    if looks_at_files(editor.picker.source) && (editor.picker.source is .Folders || is_nowhere(editor)) { editor.picker.reach = .Home }
     find_results(mut editor)
 }
 
@@ -182,8 +195,8 @@ priv fn forget_picker(mut editor: Editor) {
     let old = std.mem.replace(mut editor.picker, Picker {})
     if !old.is_question {
         // Only what we need to start it again. The items may take much memory.
-        let Picker { number, title, source, keys, hint, query, is_of_script, .. } = old.clone()
-        editor.last_picker = .Some(Picker { number, title, source, keys, hint, query, is_of_script, place: old.results.get_cloned(old.selected) })
+        let Picker { number, title, source, keys, hint, query, reach, has_everything, is_of_script, .. } = old.clone()
+        editor.last_picker = .Some(Picker { number, title, source, keys, hint, query, reach, has_everything, is_of_script, place: old.results.get_cloned(old.selected) })
     }
     editor.requests.push(.StopSearch)
 }
@@ -191,7 +204,7 @@ priv fn forget_picker(mut editor: Editor) {
 /// Whether the picker shows more about an item than its line in the list.
 pub fn Picker.has_preview(picker: Picker) -> bool {
     match picker.source {
-        .Files { .. } | .Text { .. } | .Help { .. } | .Projects | .Recent => true
+        .Files { .. } | .Text { .. } | .Help { .. } | .Folders | .Recent => true
         .Brought { has_preview } | .Searched { has_preview } => has_preview
         .List { items } => items.any { item => !(item.preview is .OfChoice) || item.choice is .Open { .. } | .GoTo { .. } | .ShowBuffer { .. } }
     }
@@ -204,6 +217,7 @@ pub fn Picker.has_themes(picker: Picker) -> bool {
 
 /// Looks for what matches the query now.
 priv fn find_results(mut editor: Editor) {
+    describe_reach(mut editor)
     let query = editor.picker.query.clone()
     if editor.picker.source is .Brought { .. } && editor.picker.search > 0 {
         show_brought(mut editor)
@@ -216,9 +230,9 @@ priv fn find_results(mut editor: Editor) {
     editor.picker.search = search
     match editor.picker.source {
         .List { items } => show_list(mut editor, items)
-        .Projects | .Recent => {
+        .Recent => {
             if editor.recent is .Some(_) {
-                show_list(mut editor, recent_items(editor, editor.picker.source is .Recent))
+                show_list(mut editor, recent_items(editor))
             } else {
                 editor.picker.progress = .Waiting
             }
@@ -230,6 +244,7 @@ priv fn find_results(mut editor: Editor) {
         }
         .Files { folder } => ask_workers(mut editor, .Files, folder, [])
         .Text { folder } => ask_workers(mut editor, .Text, folder, unsaved)
+        .Folders => ask_workers(mut editor, .Folders, "", [])
         .Brought { .. } | .Searched { .. } => {
             editor.picker.progress = .Waiting
             tell_user(mut editor, .ItemsWanted { list: search, query })
@@ -239,11 +254,14 @@ priv fn find_results(mut editor: Editor) {
 
 priv fn ask_workers(mut editor: Editor, kind: SearchKind, folder: str, move unsaved: Vec<UnsavedText>) {
     editor.picker.progress = .Waiting
-    let query = editor.picker.query.clone()
-    if kind == .Files { query = file_and_line(query).file }
+    let WhereToSearch { place, query } = where_to_search(editor, folder)
+    let (recent, open) = if kind == .Folders {
+        (editor.new_projects.clone(), editor.folder.clone())
+    } else {
+        (editor.recent_files.clone(), editor.path_of(editor.windows[editor.active].buffer) ?? "")
+    }
     editor.requests.push(.Search {
-        search: editor.picker.search, kind, start: editor.folder.clone(), folder: folder.clone(), query, most: editor.picker.most
-        recent: editor.recent_files.clone(), open: editor.buffers[editor.current()].path.clone() ?? "", unsaved
+        search: editor.picker.search, kind, place, query, most: editor.picker.most, recent, open, unsaved
     })
 }
 

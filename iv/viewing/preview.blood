@@ -20,9 +20,9 @@ pub struct MarkdownPreview {
     priv shown: Option<(PageVersion, u64)> = .None
 }
 
-/// A text at some moment, with the longest line that there is room for, and the `revision` of the letters.
+/// A text at some moment, with the longest line that there is room for, and the `revision` of the letters. `window` is the one that wants the page.
 @derive(Copy, Eq, Show, bind.Pack)
-pub struct PageVersion { pub source: u64, pub revision: u64, pub columns: u64, pub letters: u64 = 0 }
+pub struct PageVersion { pub window: u64, pub source: u64, pub revision: u64, pub columns: u64, pub letters: u64 = 0 }
 
 /// With less, both would be too narrow side by side, and the preview opens below the text.
 priv const COLUMNS_SIDE_BY_SIDE: u64 = 100
@@ -41,6 +41,7 @@ priv fn preview_commands() -> Vec<Command> {
 priv fn preview_command(mut editor: Editor, _arguments: Arguments) {
     if editor.preview.window is .Some(_) { return editor.close_preview() }
     let source = editor.windows[editor.active].buffer
+    if presented_in(editor, editor.windows[editor.active].id) is .Some(p) { forget_presented(mut editor, p) }
     if !is_markdown(editor, source) {
         editor.show_problem("Only Markdown has a preview. If this is Markdown, say so with :set filetype=markdown")
         return
@@ -106,6 +107,7 @@ priv fn leave_preview(mut editor: Editor) {
 
 /// Brings the preview to the text and the place where somebody is. Frontends call this before they draw, through `view.picture`.
 pub fn Editor.update_preview(mut editor: Editor) {
+    follow_presented(mut editor)
     let .Some(id) = editor.preview.window else { return }
     let active = editor.windows[editor.active].buffer
     let source = if active != editor.preview.source && is_markdown(editor, active) { active } else { editor.preview.source }
@@ -116,7 +118,7 @@ pub fn Editor.update_preview(mut editor: Editor) {
     let buffer = editor.buffers[index]
     let room = std.u64.saturating_sub(editor.windows[window].columns, PAGE_MARGIN)
     let columns = std.num.clamp(room, 20, PAGE_COLUMNS)
-    let wanted = PageVersion { source, revision: buffer.revision, columns, letters: editor.letters.revision }
+    let wanted = PageVersion { window: id, source, revision: buffer.revision, columns, letters: editor.letters.revision }
     editor.preview.source = source
     if editor.preview.made != .Some(wanted) && !editor.preview.is_waiting && !buffer.loading {
         editor.preview.is_waiting = true
@@ -127,10 +129,11 @@ pub fn Editor.update_preview(mut editor: Editor) {
 
 /// A worker has made a page.
 priv fn take_page(mut editor: Editor, version: PageVersion, move page: Page) {
+    if presented_in(editor, version.window) is .Some(p) { return take_presented_page(mut editor, p, version, move page) }
     editor.preview.is_waiting = false
     let MarkdownPreview { window, buffer, source, .. } = editor.preview
     // Somebody may have closed it, or gone to another text.
-    if window is .None || editor.index_of(buffer) is .None || version.source != source { return }
+    if window != .Some(version.window) || editor.index_of(buffer) is .None || version.source != source { return }
     let text = edit.Buffer.new(buffer, page.text)
     text.locked = true
     for window in mut editor.windows {
@@ -156,7 +159,8 @@ priv fn show_same_place(mut editor: Editor, window: u64) {
     if preview.shown == .Some((made, head)) { return }
     let (.Some(source), .Some(page)) = (editor.index_of(preview.source), editor.index_of(preview.buffer)) else { return }
     let text = editor.buffers[page].text
-    let place = text.boundary_before(preview.page.place_of_source(head))
+    let written = editor.buffers[source].text
+    let place = text.boundary_before(preview.page.place_of_source(head, written.line_start(written.line_at(head))))
     let line = text.line_at(place)
     let Window { top_line: top, rows, .. } = editor.windows[to]
     let is_visible = line >= top + std.num.min(LINES_AROUND, top) && line + LINES_AROUND < top + rows
@@ -171,14 +175,17 @@ priv fn show_same_place(mut editor: Editor, window: u64) {
     editor.preview.shown = .Some((made, head))
 }
 
-/// Opens a link of the preview: a place in the same text, or a file next to it.
+/// Opens a link of a Markdown page: a place in the same text, or a file next to it.
 priv fn follow_preview_link(mut editor: Editor, target: str) {
     let (file, anchor) = split_target(target)
+    let Window { id, buffer: shown, .. } = editor.windows[editor.active]
+    let heading: Option<u64> = if editor.page_in(shown) is .Some(page) { page.place_of(anchor) } else { .None }
     if file.is_empty() {
-        if editor.preview.page.place_of(anchor) is .Some(place) { show_place(mut editor, place) } else { editor.message = "There is no heading for #$anchor." }
+        if heading is .Some(place) { show_place(mut editor, place) } else { editor.message = "There is no heading for #$anchor." }
         return
     }
-    let .Some(index) = editor.index_of(editor.preview.source) else { return }
+    let .Some(index) = editor.index_of(if editor.is_preview(shown) { editor.preview.source } else { editor.text_behind(shown) }) else { return }
+    if presented_in(editor, id) is .Some(p) { editor.presented[p].anchor = anchor }
     let folder = parent_folder(editor.buffers[index].path.clone() ?? "") ?? ""
     editor.open(if is_whole_path(file) { file } else { normal_path("$folder/${file.replace("%20", " ")}") })
 }
