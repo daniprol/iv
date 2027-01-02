@@ -1,0 +1,81 @@
+/// Which words of a changed line are new, so that people find them at once: in a review, these stand out.
+namespace iv
+
+/// How long a line can be, in bytes.
+priv const MOST_COMPARED: u64 = 1000
+
+/// The new words of each line that has an old one: where they start and end, in bytes from the start of the line. Nothing for a line that is
+/// mostly new, since everything would stand out there.
+priv fn new_words(old: str, new: str) -> Vec<(u64, u64)> {
+    let (before, now) = (words_and_signs(old), words_and_signs(new))
+    let shorter = std.num.min(before.len(), now.len())
+    let same_start: u64 = 0
+    while same_start < shorter && before[same_start] == now[same_start] { same_start += 1 }
+    let same_end: u64 = 0
+    while same_end < shorter - same_start && before[before.len() - 1 - same_end] == now[now.len() - 1 - same_end] { same_end += 1 }
+    let found: Vec<(u64, u64)> = []
+    let (at, added): (u64, u64) = (0, 0)
+    for i in 0..now.len() {
+        let end = at + now[i].len()
+        // After a rename, both lines have as many words as before, and one that is in the same place stays as it is.
+        let is_same = i < same_start || i >= now.len() - same_end || before.len() == now.len() && before[i] == now[i]
+        if !is_same {
+            added += now[i].len()
+            let last = found.len()
+            if last > 0 && found[last - 1].1 == at { found[last - 1].1 = end } else { found.push((at, end)) }
+        }
+        at = end
+    }
+    if 2 * added > new.trim().len() { [] } else { found }
+}
+
+/// Names and numbers are one word each, and so is every other character.
+priv fn words_and_signs(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let was_name = false
+    let start: u64 = 0
+    for at in 0..line.len() {
+        if !line.is_char_boundary(at) { continue }
+        let is_name = is_part_of_name(line.byte(at))
+        if at > start && !(is_name && was_name) {
+            words.push(line[start..at].clone())
+            start = at
+        }
+        was_name = is_name
+    }
+    if start < line.len() { words.push(line[start..line.len()].clone()) }
+    words
+}
+
+priv fn is_part_of_name(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte >= 128 }
+
+/// The same for a line of a file in a review.
+priv fn new_words_in_line(file: ExcerptFile, text: edit.Text, line: u64) -> Vec<(u64, u64)> {
+    let .Some(old) = file.old else { return [] }
+    let start = text.line_start(line)
+    // Changes are in the order of the file, so only the last one that doesn't start after this line can have it.
+    let count = file.changes.view_of().partition_point { change => change.position <= start }
+    if count == 0 { return [] }
+    let change = file.changes[count - 1]
+    let first = text.line_at(change.position)
+    // With other numbers of lines, we can't know which of them belong together. Nobody reads a very long line, and this runs for each picture.
+    if line >= first + change.new_count || change.new_count != change.old_count || text.line_end(line) - start > MOST_COMPARED { return [] }
+    new_words(old.line(change.old_line + line - first), text.line(line))
+}
+
+/// Gives these parts of a line another tone. `highlights` are in the order of the line.
+priv fn stand_out(highlights: Vec<Highlight>, line: u64, words: Vec<(u64, u64)>) -> Vec<Highlight> {
+    if words.is_empty() { return highlights.clone() }
+    let all: Vec<Highlight> = words.map { word => Highlight { line, start: word.0, end: word.1, tone: .Matched } }
+    for highlight in highlights {
+        let start = highlight.start
+        for word in words {
+            if word.1 <= start || word.0 >= highlight.end { continue }
+            if word.0 > start { all.push(Highlight { start, end: word.0, ..highlight }) }
+            start = word.1
+        }
+        if start < highlight.end { all.push(Highlight { start, ..highlight }) }
+    }
+    all.sort_by_key { highlight => highlight.start }
+    all
+}

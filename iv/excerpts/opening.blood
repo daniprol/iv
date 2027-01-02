@@ -9,6 +9,8 @@ priv struct PlacesInFile {
     /// In a review, there are no places, but the differences from this older version.
     old: Option<str> = .None
     comparing: Comparing = .NotYet
+    /// What a language server wants to change there. See `server_changes.blood`.
+    change: Option<edit.Edit> = .None
 }
 
 @derive(Copy)
@@ -112,6 +114,7 @@ priv fn add_arrived_files(mut editor: Editor) {
     if editor.excerpts.waiting.is_empty() { return }
     // A change that is on its way would stand at another place afterwards.
     follow_files_of_excerpts(mut editor)
+    if !make_server_changes(mut editor) { return }
     compare_arrived_files(mut editor)
     let waiting = std.mem.take(mut editor.excerpts.waiting)
     let arrived: u64 = 0
@@ -127,7 +130,7 @@ priv fn add_arrived_files(mut editor: Editor) {
     count_excerpts(mut editor.excerpts)
     note_agreement(mut editor)
     go_to_wanted_excerpt(mut editor)
-    let has_news = editor.excerpts.missing > 0 || editor.message == WAITS_FOR_FILES
+    let has_news = editor.excerpts.missing > 0 || editor.message == WAITS_FOR_FILES || editor.has_review_of(SERVER_CHANGES)
     if editor.excerpts.waiting.is_empty() && has_news && is_in_excerpts_window(editor) { tell_excerpts(mut editor) }
 }
 
@@ -152,7 +155,7 @@ priv fn add_file(mut editor: Editor, arrived: PlacesInFile, index: u64) {
         file.compared = .Some(buffer.revision)
     }
     let added = ""
-    let shown = if arrived.old is .Some(_) { ranges_of_changes(text, file.changes) } else { ranges_around(text, file.places, editor.excerpts.lines_around) }
+    let shown = if arrived.old is .Some(_) { ranges_of_changes(text, file.changes, editor.excerpts.lines_around) } else { ranges_around(text, file.places, editor.excerpts.lines_around) }
     for (start, end) in shown {
         let excerpt = Excerpt { number: editor.excerpts.next_number, start, end }
         editor.excerpts.next_number += 1
@@ -232,6 +235,10 @@ priv const WAITS_FOR_FILES: str = "Reading the other files. Ctrl-C goes on witho
 
 /// Ctrl-C: goes on with the files that are there, and forgets what somebody has typed for all of them.
 priv fn stop_waiting_for_excerpts(mut editor: Editor) {
+    if waits_for_server_changes(editor) {
+        editor.waiting = []
+        return leave_server_changes(mut editor, "Nothing has changed, because you stopped.")
+    }
     let late: Vec<PlacesInFile> = []
     let arrived: Vec<PlacesInFile> = []
     for file in move std.mem.take(mut editor.excerpts.waiting) {
@@ -255,5 +262,5 @@ priv fn tell_excerpts(mut editor: Editor) {
         let files = if editor.excerpts.missing == 1 { "One file of the list is" } else { "${editor.excerpts.missing} files of the list are" }
         return editor.show_problem("$files missing here. Nobody can edit a file that is gone, or that has no text.")
     }
-    editor.message = "Changes here go to the files. :w saves them all, and Enter goes to one."
+    editor.message = if editor.has_review_of(SERVER_CHANGES) { SERVER_CHANGES_HINT } else { "Changes here go to the files. :w saves them all, and Enter goes to one." }
 }

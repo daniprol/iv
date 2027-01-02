@@ -1,0 +1,234 @@
+/// A rename in several files, from the answer of the server until somebody keeps it or not. The server here knows one name, `sum`.
+namespace iv
+
+priv fn files_with_sum() -> Map<str, str> {
+    let disk: Map<str, str> = Map.new()
+    disk.insert("/p/a.go", "package a\n\nvar sum = 1\n")
+    disk.insert("/p/b.go", "1\n2\n3\n4\nfunc f() { sum += sum }\n6\n7\n8\n9\nsum()")
+    disk.insert("/p/c.go", "none\n")
+    disk
+}
+
+/// What a server would answer: each `sum` gets the new name.
+priv fn rename_sum(editor: Editor, disk: Map<str, str>, name: str) -> Vec<FileChange> {
+    let files: Vec<FileChange> = []
+    for path in ["/p/a.go", "/p/b.go", "/p/c.go"] {
+        let open = editor.buffers.find { buffer => buffer.path == .Some(path.clone()) }
+        let text: str = if open is .Some(buffer) { buffer.text.to_str() } else { disk.get_cloned(path) ?? "" }
+        let changes: Vec<edit.Change> = []
+        for start in 0..text.len() { if text.is_char_boundary(start) && text[start..text.len()].starts_with("sum") { changes.push(edit.Change { start, end: start + 3, added: name.clone() }) } }
+        if changes.is_empty() { continue }
+        let (buffer, revision): (Option<u64>, u64) = if open is .Some(known) { (.Some(known.id), known.revision) } else { (.None, 0) }
+        files.push(FileChange { path: path.clone(), buffer, revision, edit: edit.Edit { changes } })
+    }
+    files
+}
+
+/// Somebody looks at `a.go`, with the cursor on `sum`.
+priv fn editor_on_sum(mut disk: Map<str, str>) -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.folder = "/p"
+    editor.resize(80, 24)
+    editor.open("a.go")
+    work_on(mut editor, mut disk)
+    press_keys(mut editor, "jjw")
+    editor
+}
+
+/// The same, after the rename.
+priv fn editor_after_rename(mut disk: Map<str, str>) -> Editor needs { Plugins } {
+    let editor = editor_on_sum(mut disk)
+    ask_for_total(mut editor, mut disk)
+    editor
+}
+
+priv fn ask_for_total(mut editor: Editor, mut disk: Map<str, str>) needs { Plugins } {
+    editor.requests.clear()
+    press_keys(mut editor, ":rename total<CR>")
+    answer_last(mut editor, .Edits { files: rename_sum(editor, disk, "total") })
+    work_on_review(mut editor, mut disk)
+}
+
+test "a rename in several files is shown before it is on the disk" {
+    provide { Plugins.Last } {
+        let disk = files_with_sum()
+        let editor = editor_after_rename(mut disk)
+        assert shown_review(editor) == "a.go  -var sum = 1 var total = 1 b.go 4 -func f() { sum += sum } func f() { total += total } 6 ⋯ 9 -sum() total()"
+        assert "${editor.message}" == "$SERVER_CHANGES_HINT"
+        assert editor.excerpts_title(editor.windows[editor.active].buffer) == .Some("Rename to total  3 changes in 2 files")
+        // The cursor is in the same place as before.
+        assert "${editor.file_at_cursor().1.head()}" == "15"
+        assert disk.get_cloned("/p/a.go") == .Some("package a\n\nvar sum = 1\n")
+        press_in_review(mut editor, mut disk, ":wq<CR>")
+        assert shown_review(editor) == "closed"
+        assert disk.get_cloned("/p/a.go") == .Some("package a\n\nvar total = 1\n")
+        assert (disk.get_cloned("/p/b.go") ?? "").ends_with("9\ntotal()\n")
+        // Back where somebody was, and the other file isn't in the way.
+        assert editor.buffers[editor.current()].path == .Some("/p/a.go")
+        assert !editor.buffers.any { buffer => buffer.path == .Some("/p/b.go") }
+    }
+}
+
+test "nothing stays of a rename that somebody doesn't want, but everything of before" {
+    provide { Plugins.Last } {
+        let disk = files_with_sum()
+        let editor = editor_on_sum(mut disk)
+        // Something that isn't saved yet, and a second window of the same file.
+        type_and_work(mut editor, mut disk, "Anew<Esc>:split<CR>0w")
+        ask_for_total(mut editor, mut disk)
+        assert file_lines(editor, disk, "/p/a.go") == "package a  var total = 1new "
+        press_in_review(mut editor, mut disk, ":q!<CR>")
+        assert file_lines(editor, disk, "/p/a.go") == "package a  var sum = 1new "
+        assert !editor.buffers.any { buffer => buffer.path == .Some("/p/b.go") }
+        press_keys(mut editor, "u")
+        assert file_lines(editor, disk, "/p/a.go") == "package a  var sum = 1 "
+    }
+}
+
+test "do leaves out one place, and u takes back one step after the other" {
+    provide { Plugins.Last } {
+        let disk = files_with_sum()
+        let editor = editor_after_rename(mut disk)
+        press_in_review(mut editor, mut disk, "jjdo")
+        assert editor.message == "The old lines are back. u takes that back."
+        assert shown_review(editor) == "a.go  -var sum = 1 var total = 1 b.go 9 -sum() total()"
+        assert (disk.get_cloned("/p/b.go") ?? "").contains("sum += sum")
+        press_in_review(mut editor, mut disk, "do")
+        assert shown_review(editor) == "a.go  -var sum = 1 var total = 1"
+        press_in_review(mut editor, mut disk, "u")
+        assert shown_review(editor) == "a.go  -var sum = 1 var total = 1 b.go 9 -sum() total()"
+        press_in_review(mut editor, mut disk, "uu")
+        assert file_lines(editor, disk, "/p/a.go") == "package a  var sum = 1 " && !file_lines(editor, disk, "/p/b.go").contains("total")
+        press_in_review(mut editor, mut disk, "<C-r>")
+        assert file_lines(editor, disk, "/p/b.go") == "1 2 3 4 func f() { total += total } 6 7 8 9 total()"
+        // All other keys after `d` are those of Vim.
+        press_in_review(mut editor, mut disk, "ggj0dw")
+        assert file_lines(editor, disk, "/p/a.go") == "package a  total = 1 "
+    }
+}
+
+test "several do in a row don't wait for the workers" {
+    provide { Plugins.Last } {
+        let disk = files_with_sum()
+        let editor = editor_after_rename(mut disk)
+        press_keys(mut editor, "jjdodo")
+        assert shown_review(editor) == "a.go  -var sum = 1 var total = 1"
+        press_keys(mut editor, "do")
+        work_on_review(mut editor, mut disk)
+        assert shown_review(editor) == "nothing left"
+        press_in_review(mut editor, mut disk, "3u")
+        assert shown_review(editor).starts_with("a.go  -var sum") && shown_review(editor).ends_with("-sum() total()")
+    }
+}
+
+test "a rename in the file that somebody sees is done at once" {
+    provide { Plugins.Last } {
+        let disk = files_with_sum()
+        disk.insert("/p/b.go", "other\n")
+        let editor = editor_after_rename(mut disk)
+        assert shown_review(editor) == "closed" && editor.message == "Renamed 1 place."
+        assert file_lines(editor, disk, "/p/a.go") == "package a  var total = 1 "
+    }
+}
+
+test "a file that the server doesn't know like this stops the whole rename" {
+    provide { Plugins.Last } {
+        for text in ["short", ""] {
+            let disk = files_with_sum()
+            let editor = editor_on_sum(mut disk)
+            press_keys(mut editor, ":rename total<CR>")
+            let files = rename_sum(editor, disk, "total")
+            disk.insert("/p/b.go", text.clone())
+            answer_last(mut editor, .Edits { files })
+            work_on_review(mut editor, mut disk)
+            assert editor.message == "b.go isn't what the server knows. So nothing has changed anywhere."
+            assert shown_review(editor) == "closed" && file_lines(editor, disk, "/p/a.go") == "package a  var sum = 1 "
+            assert editor.buffers[editor.current()].path == .Some("/p/a.go") && editor.open_files().len() == 1
+        }
+    }
+}
+
+test "Ctrl-C while the files are loading leaves everything as it was" {
+    provide { Plugins.Last } {
+        let disk = files_with_sum()
+        let editor = editor_on_sum(mut disk)
+        editor.requests.clear()
+        press_keys(mut editor, ":rename total<CR>")
+        answer_last(mut editor, .Edits { files: rename_sum(editor, disk, "total") })
+        assert waits_for_excerpts(editor)
+        editor.handle(.Key { key: vim.keys("<C-c>")[0].clone() })
+        work_on_review(mut editor, mut disk)
+        assert shown_review(editor) == "closed" && editor.message == "Nothing has changed, because you stopped."
+        assert file_lines(editor, disk, "/p/a.go") == "package a  var sum = 1 " && editor.open_files().len() == 1
+    }
+}
+
+test "somebody who is already doing something else isn't taken away from it" {
+    provide { Plugins.Last } {
+        for keys in ["i", "d", ":", ":e c.go<CR>"] {
+            let disk = files_with_sum()
+            let editor = editor_on_sum(mut disk)
+            editor.requests.clear()
+            press_keys(mut editor, ":rename total<CR>")
+            let asked = std.mem.take(mut editor.requests)
+            type_and_work(mut editor, mut disk, keys)
+            editor.requests = asked
+            answer_last(mut editor, .Edits { files: rename_sum(editor, disk, "total") })
+            work_on_review(mut editor, mut disk)
+            assert "$keys ${shown_review(editor)}" == "$keys closed"
+            if keys != ":" { assert editor.message == "Renamed 4 places in 2 files. Save them with :wa" }
+            assert file_lines(editor, disk, "/p/b.go").contains("total += total")
+        }
+    }
+}
+
+test "a rename from a text with parts of several files is a review too, and the cursor stays at the name" {
+    provide { Plugins.Last } {
+        let disk = files_with_sum()
+        let editor = editor_on_sum(mut disk)
+        editor.show_places("grep sum", [ListedPlace { path: "a.go", line: .Some(2) }, ListedPlace { path: "b.go", line: .Some(9) }])
+        type_and_work(mut editor, mut disk, ":cedit 0<CR>GA // x<Esc>0")
+        ask_for_total(mut editor, mut disk)
+        assert shown_review(editor) == "b.go 4 -func f() { sum += sum } func f() { total += total } 6 ⋯ 9 -sum() // x total() // x a.go  -var sum = 1 var total = 1"
+        press_in_review(mut editor, mut disk, "u")
+        assert file_lines(editor, disk, "/p/b.go").ends_with("sum() // x ")
+        press_in_review(mut editor, mut disk, "<C-r>:q!<CR>")
+        assert file_lines(editor, disk, "/p/b.go").ends_with("9 sum() // x ")
+    }
+}
+
+test "whatever somebody does after a rename, leaving it brings back every byte" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        let disk: Map<str, str> = Map.new()
+        for name in ["a", "b", "c"] {
+            let text = "sum\n"
+            for i in 1..3 + random.below(20) { text.push(if random.below(4) == 0 { "é sum sum漢\n" } else { "$name$i\n" }) }
+            disk.insert("/p/$name.go", if random.below(3) == 0 { text.trim_end().clone() } else { text })
+        }
+        let before = disk.clone()
+        let editor = Editor.new("")
+        editor.folder = "/p"
+        editor.resize(80, 24)
+        editor.open("a.go")
+        work_on(mut editor, mut disk)
+        if random.below(2) == 0 { type_and_work(mut editor, mut disk, ":split b.go<CR>") }
+        ask_for_total(mut editor, mut disk)
+        let keys = [
+            "j", "j", "k", "G", "gg", "]q", "do", "do", "x", "dd", "yyp", "ofoo<Esc>", "ccsum<Esc>", "Vjd", ".", "u", "u", "3u", "<C-r>", "9<C-r>", ":%s/total/sum_up/<CR>"
+            ":g/1/d<CR>", ":e c.go<CR>", "<C-o>", "<C-w>w"
+        ]
+        let typed = ""
+        for _ in 0..20u64 {
+            let next = keys[random.below(keys.len())]
+            typed.push(" $next")
+            press_in_review(mut editor, mut disk, next)
+        }
+        let joint = editor.excerpts.buffer ?? { return assert "$typed: closed" == "" }
+        show_buffer(mut editor, joint)
+        press_in_review(mut editor, mut disk, ":q!<CR>")
+        for path in ["/p/a.go", "/p/b.go", "/p/c.go"] {
+            assert "$typed: ${file_lines(editor, disk, path)}" == "$typed: ${(before.get_cloned(path) ?? "").replace("\n", " ")}"
+        }
+    }
+}
