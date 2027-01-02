@@ -1,0 +1,68 @@
+namespace view
+
+/// The project `/home/ada/garden` has just opened, and somebody had files of it open before.
+priv fn with_project(columns: u64, files: Vec<str>) -> iv.Editor {
+    let editor = iv.Editor.new()
+    editor.home = "/home/ada"
+    editor.recent = .Some(iv.Recent { files: files.map { name => "/home/ada/garden/$name" } })
+    editor.resize(columns, 24)
+    editor.open_project("~/garden")
+    editor
+}
+
+/// The rows next to the tree that say something.
+priv fn page_rows(mut editor: iv.Editor) -> Vec<str> {
+    let window = picture(mut editor, 1.0, 0, vim.cells).windows[1]
+    let rows = window.rows.map { row => std.text.join(row.spans.map { span => span.text.clone() }, " ") }
+    rows.retain { row => !row.is_empty() }
+    rows
+}
+
+test "next to the tree, there are the name of the project, its recent files and the next steps" {
+    let editor = with_project(80, ["src/main.ts", "README.md"])
+    assert page_rows(mut editor) == [
+        "garden ~", "Go on with", "main.ts src", "README.md", "Ctrl-P finds a file here", ":projects goes to another project"
+        "? shows the keys of the tree"
+    ]
+}
+
+test "a new project has no list, and a narrow window only its text" {
+    let new = with_project(80, [])
+    assert page_rows(mut new)[1] == "Ctrl-P finds a file here"
+    let narrow = with_project(61, ["a"])
+    assert page_rows(mut narrow).is_empty()
+}
+
+test "the page fits into windows of any size, and a click opens a file" {
+    let long = "${"folder/".repeat(20)}${"long".repeat(20)}.txt"
+    for columns in 1..120 {
+        for rows in [3u64, 11, 12, 30] {
+            let editor = with_project(columns, [long.clone(), "b.txt"])
+            editor.resize(columns, rows)
+            for window in picture(mut editor, 1.0, 0, vim.cells).windows {
+                for row in window.rows {
+                    for span in row.spans { assert span.x + vim.cells(span.text) <= window.place.columns.to_f64() }
+                }
+            }
+        }
+    }
+    let editor = with_project(100, ["b.txt"])
+    let drawn = picture(mut editor, 1.0, 0, vim.cells)
+    let row = drawn.windows[1].rows.find_index({ row => row.opens is .Some(_) }) ?? 0
+    assert drawn.recent_at(60, row) == .Some(.OpenRecent { path: "/home/ada/garden/b.txt" })
+}
+
+test "the page goes away with a file, and with the first change" {
+    provide { iv.Plugins.Last } {
+        let opening = with_project(80, [])
+        opening.open("a.txt")
+        assert page_rows(mut opening).is_empty()
+        // Here nobody runs the scripts that `open_project` calls, and keys would wait for them.
+        let typing = with_tree(30)
+        typing.resize(90, 24)
+        typing.is_untouched = true
+        assert page_rows(mut typing)[0] == "work /"
+        press(mut typing, "<C-w>lihello")
+        assert page_rows(mut typing) == ["hellotext"]
+    }
+}

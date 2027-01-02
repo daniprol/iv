@@ -11,6 +11,15 @@ priv fn started() -> Editor {
     editor
 }
 
+/// The workers have read the folder of the project that has just opened. Keys wait for that.
+priv fn answer_tree(mut editor: Editor) needs { Plugins } {
+    let .Some(w) = tree_index(editor) else { return }
+    let buffer = editor.windows[w].buffer
+    let entries = [FolderEntry { name: "src", is_folder: true }, FolderEntry { name: "a.txt", is_folder: false }]
+    editor.receive(.FolderRead { buffer, path: editor.folder.clone(), entries: entries.to_vec() })
+    while editor.play_next_key() {}
+}
+
 /// The reply of the workers, if they still find the same.
 priv fn answer_recent(mut editor: Editor) needs { Plugins } {
     let recent = editor.recent.clone() ?? Recent {}
@@ -28,9 +37,23 @@ test "Enter on the start screen shows other projects, and then files" {
     }
 }
 
-test "from the start screen to a file in another project, it takes five keys" {
+test "a project opens with its tree, and the cursor is on the first name in it" {
     provide { Plugins.Last } {
         let editor = started()
+        type_keys(mut editor, "<CR>t<CR>")
+        assert editor.folder == "/home/ada/two" && is_in_tree(editor) && !editor.picker.is_open
+        answer_tree(mut editor)
+        assert selected_number(editor, editor.active) == 1
+        assert editor.recent_files_here() == ["/home/ada/two/src/main.blood"]
+        type_keys(mut editor, "j<CR>")
+        assert path_of_window(editor) == "/home/ada/two/a.txt" && editor.tree.window is .Some(_)
+    }
+}
+
+test "with the option openfolder, a project opens with the list of its files" {
+    provide { Plugins.Last } {
+        let editor = started()
+        editor.options.openfolder = .Files
         type_keys(mut editor, "<CR>t<CR>")
         assert editor.folder == "/home/ada/two" && editor.picker.title == "Files in two"
         let asked = editor.requests.find({ request => request is .Search { kind: .Files, .. } })
@@ -97,8 +120,8 @@ test ":projects with a folder goes there, and says if there is none" {
         let editor = started()
         editor.run("projects ~/nowhere")
         editor.receive(.FolderMissing { path: "/home/ada/nowhere" })
-        assert editor.folder == "/home/ada/one"
-        assert !editor.picker.is_open && editor.message == "There is no folder ~/nowhere."
+        assert editor.folder == "/home/ada/one" && editor.tree.window is .None
+        assert editor.message == "There is no folder ~/nowhere."
     }
 }
 
@@ -120,7 +143,8 @@ test "a project is in the list before the workers have written it down" {
         editor.recent = .None
         editor.run("projects ~/new")
         editor.run("projects ~/one")
-        type_keys(mut editor, "<Esc>:projects<CR>new<CR>")
+        answer_tree(mut editor)
+        type_keys(mut editor, ":projects<CR>new<CR>")
         // This was read before the other worker wrote.
         editor.receive(.RecentFound { recent: Recent {} })
         assert editor.folder == "/home/ada/new"

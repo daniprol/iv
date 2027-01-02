@@ -131,6 +131,23 @@ One step that loses nothing, such as another name for one file, happens without 
 - It has no cursor of its own, because the logo has one. The first key that changes the text makes everything go away.
 - A click on a project or a file opens it. The list stays away in a window with fewer than 17 rows.
 
+### Next to the tree
+
+```
+ shop             main │
+ ▶ docs                │   shop  ~/code
+ ▶ src                 │
+   README.md           │   Go on with
+                       │   main.ts     src
+                       │   README.md
+                       │
+                       │   Ctrl-P         finds a file here
+```
+
+- After `iv .` or opening a project, the keys are for the tree, and the empty window beside it says which project this is, and which of its files were open. The logo stays away, because somebody is at work already.
+- Without room for 44 columns, the window stays empty.
+- On a screen with fewer than 60 columns, the tree takes all of it, and closes when a file opens. Two halves that nobody can read help nobody.
+
 ## The row of open files
 
 ```

@@ -53,7 +53,9 @@ def test_goes_back_to_a_project(iv, folder):
     assert WINDOWS or (folder / "state/iv/recent").stat().st_mode & 0o777 == 0o600
     second = Session(iv, [], folder)
     second.wait_for("Projects       garden")
-    second.type("\rg\rtu\r")
+    second.type("\rg\r")
+    second.wait_for("Go on with")
+    second.type("\x10tu\r")
     second.wait_for("yellow")
     second.wait_for("NORMAL  tulips.txt")
     second.type(":q\r")
@@ -73,8 +75,7 @@ def test_opens_a_project_on_the_desktop(iv, folder):
     session.wait_for("opens a file")
     for name in ["garden", "shed"]:
         session.type(f":projects ~/{name}\r")
-        session.wait_for(f"Files in {name}")
-        session.type("\x1b")
+        session.wait_for(f"~/{name} ")
     session.type(":projects\r")
     session.wait_for("garden/")
     session.type("garden\x16")

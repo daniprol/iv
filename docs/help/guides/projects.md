@@ -24,11 +24,17 @@ iv.keymap.set("n", "<Space>p", function() iv.cmd("projects") end, { desc = "Go t
 
 ## What opening a project does
 
-iv works in its folder from then on, as if you had started it there, and lists its files to choose from:
+iv works in its folder from then on, as if you had started it there, and shows its files [as a tree](file-tree.md). Next to it are the files that you had open there.
 
 - `Ctrl-P`, `:pick text` and names such as `:e notes.txt` are about this folder.
 - Programs that your scripts run start there.
 - Its `.iv.lua` runs, [if you trust it](settings.md). What the project before had set is gone.
+
+If you would rather see a list of all files to search in, put this in your `init.lua`:
+
+```lua
+iv.opt.openfolder = "files"
+```
 
 Files that are open stay open. The folder of your shell doesn't change either.
 

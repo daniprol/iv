@@ -10,7 +10,7 @@
 | `iv +12 main.py` | Goes to line 12 too |
 | `iv + log.txt` | Goes to the last line |
 | `iv +/word notes.txt` | Goes to the first line with this word |
-| `iv .` | Works in this folder, and lists its files to choose one |
+| `iv .` | Works in this folder, and shows its files [as a tree](file-tree.md) |
 | `iv -c 'set nowrap' notes.txt` | Runs a [command](command-line.md) as soon as the file is open. You can write `-c` several times |
 | `iv --clean` | Leaves your settings and plugins out, to find out whether a problem comes from them |
 | `iv --window` | Opens [a window of its own](window.md). Everything above works there too |

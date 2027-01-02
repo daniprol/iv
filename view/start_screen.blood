@@ -35,7 +35,9 @@ priv struct RecentPlace { group: str, place: iv.NameAndFolder, opens: iv.Choice 
 /// The rows below the first one, which stays free. None if there is a text, or if the window is too small.
 priv fn start_rows(editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) -> Vec<Row> {
     let is_typing = editor.vim.mode == .Insert || editor.vim.mode == .Replace
-    if !editor.is_untouched || is_typing || editor.windows.len() > 1 { return [] }
+    if !editor.is_untouched || is_typing || window.is_tree { return [] }
+    if editor.tree.window is .Some(_) { return project_rows(editor, window, column_width, measure) }
+    if editor.windows.len() > 1 { return [] }
     if window.rows <= ALL_ROWS || window.columns < STEPS_COLUMNS { return [] }
     let rows: Vec<Row> = []
     for _ in 1..window.rows { rows.push(Row { line: 0, start: 0, spans: [] }) }
@@ -85,9 +87,17 @@ priv fn recent_places(editor: iv.Editor, room: u64) -> Vec<RecentPlace> {
 
 /// One row for each place. The names start below the meanings of the keys.
 priv fn recent_rows(places: Vec<RecentPlace>, left: u64, columns: u64, column_width: f64, measure: str -> f64) -> Vec<Row> {
+    let rows = place_rows(places, left + KEYS_COLUMNS, columns, column_width, measure)
+    for i in 0..rows.len() {
+        if !places[i].group.is_empty() { let _ = rows[i].spans.insert(0, span_at(left, column_width, places[i].group, .Heading)) ?? () }
+    }
+    rows
+}
+
+/// The names in one column, and the folders in the next.
+priv fn place_rows(places: Vec<RecentPlace>, names_left: u64, columns: u64, column_width: f64, measure: str -> f64) -> Vec<Row> {
     let widest = 0.0
     for recent in places { widest = std.num.max(widest, measure(recent.place.name)) }
-    let names_left = left + KEYS_COLUMNS
     // One column stays free at the right edge.
     let room = std.u64.saturating_sub(columns, names_left + 1)
     let name_columns = std.num.min(std.num.clamp((widest / column_width).ceil().to_u64() + 2, LEAST_NAME_COLUMNS, MOST_NAME_COLUMNS), room)
@@ -96,7 +106,6 @@ priv fn recent_rows(places: Vec<RecentPlace>, left: u64, columns: u64, column_wi
         let name = start_of(recent.place.name, std.u64.saturating_sub(name_columns, 2).to_f64() * column_width, measure)
         let folder = if folder_columns < LEAST_FOLDER_COLUMNS { "" } else { shortened(recent.place.folder, folder_columns.to_f64() * column_width, measure) }
         let row = Row { line: 0, start: 0, spans: [], opens: .Some(recent.opens.clone()) }
-        if !recent.group.is_empty() { row.spans.push(span_at(left, column_width, recent.group, .Heading)) }
         row.spans.push(span_at(names_left, column_width, name, .Plain))
         if !folder.is_empty() { row.spans.push(span_at(names_left + name_columns, column_width, folder, .Quiet)) }
         row
