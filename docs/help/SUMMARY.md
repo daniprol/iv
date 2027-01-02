@@ -50,6 +50,7 @@
 - [Git signs](guides/git.md)
 - [Reviewing changes before a commit](guides/review.md)
 - [Committing](guides/commit.md)
+- [Comparing branches, and history](guides/compare.md)
 
 ## How iv looks
 

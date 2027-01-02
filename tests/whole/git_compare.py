@@ -158,6 +158,16 @@ def test_history_of_a_file_and_a_commit_to_read(iv, folder):
     session.type("value5\r")
     session.wait_for("Five was too little.")
     session.wait_for("- let value5 = 5")
+    # Ctrl-D compares with it, and starts at this file too.
+    session.type(":e src/cart.txt\r gl")
+    session.wait_for("2 of 2")
+    session.type("Start\x04")
+    session.wait_for("5 changes in 4 files")
+    session.type("dodo")
+    session.wait_for("3 changes in 3 files")
+    session.type(":w\r")
+    session.wait_for("Saved 1 file")
+    assert (work / "src/cart.txt").read_text() == CART
     quit_without_saving(session)
 
 

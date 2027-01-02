@@ -47,8 +47,9 @@ What you commit or stage in another terminal leaves the review within a second.
 
 ## What it doesn't show
 
-- What is staged already. `git diff --staged` in a [terminal window](terminal.md) shows that, and `Space g u` takes a file back.
+- What is staged already. `:gitreview staged` shows that, and `u` takes a change out again.
+- What is committed already. `:gitreview main` shows [everything that your branch has changed](compare.md).
 - Files outside the folder that iv works in, if that is only a part of the repository.
 - New permissions of a file, without another text.
 
-See also: [Committing](commit.md), [Git signs](git.md), [Editing many files at once](many-files.md), [Driving iv from another program](ctl.md)
+See also: [Comparing branches, and history](compare.md), [Committing](commit.md), [Git signs](git.md), [Editing many files at once](many-files.md), [Driving iv from another program](ctl.md)

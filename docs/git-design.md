@@ -36,18 +36,21 @@ There are two kinds of places, and they have different keys. This is the most im
 | `x` | Throws a change away | Asks if it can't be undone with `u` |
 | `v` | Shows what a change has replaced | |
 | `d` | Reviews all changes as one text | `:gitreview` |
-| `D` | Compares with a branch or commit that you pick | `:gitcompare` |
+| `D` | Compares with a branch or commit that you pick | `:gitcompare`, `:gitreview main` |
 | `t` | One column, or side by side | |
 | `c` | Commit menu: commit, amend, fix up an older one | |
 | `p`, `F` | Push menu; fetch and pull menu | |
 | `b`, `z` | Branches; stash | |
 | `r`, `w` | Rebase; worktrees | |
-| `l` | History of the project, the file or the selected lines | |
+| `l` | History of the project, the file or the selected lines | `:gitlog`, and `:gitshow` for one commit |
 | `B` | Who wrote this line | |
 | `n` | A note on this line, for an agent | |
 | `?` | All keys that work here | |
 
 `]c` and `[c` go from change to change, `]x` and `[x` from conflict to conflict, in texts and in pages.
+
+**Some reviews can only be read,** such as `:gitreview staged` or a commit. They are still texts: `w`, `b`, `l`, `n`, `/` and `y` work as in every file, because people read, search and copy there. So
+Git's keys start with `Space g` there too. Only letters that would change a text in Vim are free, and `u` takes a change out of the next commit.
 
 Each letter runs a command that has a name, such as `:gitstage`. So `:` completes them, the help finds them, and people can choose other keys. A keymap of the user always wins. `Space` is the
 leader key from the start, so whoever has another leader gets these keys there.
@@ -192,7 +195,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 is done.** Now G2 to G5 can be built at the same time, and G6 to G8 stand on G2. The phases are those of the proposal.
+**G1 and G3 are done.** G2, G4 and G5 can be built at the same time, and G6 to G8 stand on G2. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|
@@ -206,6 +209,21 @@ What iv has to offer to plugins for this, each built by the first part that need
 | G8 | **Worktrees, and notes for agents** | 4 | `plugins/git_tools/worktrees/`, `plugins/git_tools/notes/` | Two agents work in two worktrees, and one gets three notes back in one go |
 
 Each piece has a page in the help, or a part of one, and tests in `tests/whole/` with a real repository.
+
+### How a comparison works
+
+`plugins/git_tools/review.blood` knows five of them: with the index, the index itself, since a commit, between two, and one commit. All take the same steps, and some are left out:
+
+```text
+find the top of the repository -> find the commits -> list the files -> list new files -> read the versions -> show
+```
+
+`start_review` opens one, with a `Comparison`. That is all that another piece needs to show a commit: `.Commit { point }`.
+
+- **Each file of a commit is a text in iv's memory,** that can only be read and has no path. `iv/excerpts/versions.blood` keeps them, and closes them with the review. So language servers and signs don't see them.
+- **New and deleted lines can often stand in several places.** `workers/changes/sliding.blood` chooses one as Git does. We compared 483 files from six pull requests of iv with GitHub: one showed
+  other lines. There, a part was written anew, and both ways to read it are right.
+- **Selected lines have a history only in the last commit.** Git can't look up lines of a text that isn't saved. So iv compares the text with the last commit first, and asks for the lines as they were there.
 
 ## What we changed in the proposal
 

@@ -26,6 +26,8 @@ Press `Space`, then `g`, and wait a moment: iv shows every key for Git. Those in
 | | `:gitstage!` and `:gitrestore!` | The same for all changes in the file |
 | `Space g B` | `:gitblame` | Shows the commit that this line comes from, with its message |
 | `Space g d` | `:gitreview` | Shows the changes of all files [as one text](review.md), where the same keys work |
+| `Space g D` | `:gitcompare` | [Compares](compare.md) your files with a branch or commit that you choose |
+| `Space g l` | `:gitlog` | Lists the commits that have changed this file, or [the selected lines](compare.md#find-out-how-something-became-what-it-is) |
 | `Space g c c` | `:gitcommit` | [Commits](commit.md) what is staged |
 
 **Only some lines of a change:** select them with `V`, then press `Space g s` or `Space g x`. Without a selection, it is always the whole change.
@@ -60,4 +62,4 @@ With `"yes"` the column is always there, and with `"no"` there are no signs.
 
 When you commit or stage somewhere else, the signs follow within a second.
 
-See also: [Reviewing changes before a commit](review.md), [Committing](commit.md), [Opening and saving files](files.md)
+See also: [Reviewing changes before a commit](review.md), [Comparing branches, and history](compare.md), [Committing](commit.md), [Opening and saving files](files.md)

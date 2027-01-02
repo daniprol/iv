@@ -28,6 +28,8 @@ priv struct Review {
     files: Vec<ChangedFile> = []
     /// The message of the commit that is in the review.
     words: Option<iv.ReviewWords> = .None
+    /// The file that somebody has come from: a whole path, or for a commit the name that it had there, as Git writes it.
+    start_at: str = ""
 }
 
 /// What a review compares. The old side comes first.
@@ -41,8 +43,8 @@ priv enum Comparison {
     Since { point: Point }
     /// The commit where both parted, and the second one.
     Between { from: Point, to: Point }
-    /// The commit before this one, and this one. `start_at` is the file that somebody has come from, as Git writes it.
-    Commit { point: Point, start_at: str }
+    /// The commit before this one, and this one.
+    Commit { point: Point }
 }
 
 /// A branch, a tag or a commit: as Git finds it, and as people see it.
@@ -114,8 +116,10 @@ priv fn review_command(mut review: Review, mut editor: iv.Editor, typed: str) {
     start_review(mut review, mut editor, of, editor.folder)
 }
 
-/// Somebody wants to see this. `folder` is where Git runs: what is outside of it isn't in the review.
-priv fn start_review(mut review: Review, mut editor: iv.Editor, of: Comparison, folder: str) {
+/// Somebody wants to see this. `folder` is where Git runs: what is outside of it isn't in the review. The cursor goes to the file `start_at`, if
+/// it is there.
+priv fn start_review(mut review: Review, mut editor: iv.Editor, of: Comparison, folder: str, start_at: str = "") {
+    review.start_at = start_at.clone()
     let is_same = review.of == of && review.folder == folder
     review.is_wanted = true
     if !is_same {
@@ -205,7 +209,7 @@ priv fn start_git(review: Review, mut editor: iv.Editor, arguments: Vec<str>, mo
 
 priv fn continue_review(mut review: Review, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
     let step = review.job.clone() ?? return
-    let expected = match step { .FindTop { job } | .FindCommits { job } | .FindChanges { job } | .FindNewFiles { job, .. } | .ReadVersions { job, .. } => job }
+    let expected = match step { .FindTop { job: number } | .FindCommits { job: number } | .FindChanges { job: number } | .FindNewFiles { job: number, .. } | .ReadVersions { job: number, .. } => number }
     if expected != job { return }
     review.job = .None
     let output = match result {
@@ -279,10 +283,10 @@ priv fn take_message(mut review: Review, message: str) {
     // `%h` would be the whole name here, because `LISTS_DIFFERENCES` has `--no-abbrev`.
     let short: str = parts[0][..parts[0].floor_char_boundary(7)]
     review.words = .Some(iv.ReviewWords { title: "Commit $short by ${parts[1]}", text: "$text\n" })
-    if review.of is .Commit { start_at, .. } {
+    if review.of is .Commit { .. } {
         let title = "$short ${text.lines().get_cloned(0) ?? ""}"
         // `HEAD` and the like can be another commit the next time.
-        review.of = .Commit { point: Point { name: parts[0].clone(), title }, start_at: start_at.clone() }
+        review.of = .Commit { point: Point { name: parts[0].clone(), title } }
     }
 }
 
@@ -365,9 +369,8 @@ priv fn nothing_in(file: ChangedFile, why: str) -> iv.ReviewFile { iv.ReviewFile
 
 /// The file that somebody has come from, as a whole path.
 priv fn first_file(review: Review) -> str {
-    let .Commit { start_at, .. } = review.of else { return "" }
-    if start_at.is_empty() { return "" }
-    path_in(review.folder, start_at.strip_prefix(review.prefix) ?? return "")
+    if review.start_at.is_empty() || !(review.of is .Commit { .. }) { return review.start_at.clone() }
+    path_in(review.folder, review.start_at.strip_prefix(review.prefix) ?? return "")
 }
 
 priv fn nothing_to_show(of: Comparison) -> str {
