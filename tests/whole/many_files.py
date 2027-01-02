@@ -38,6 +38,22 @@ def test_changes_and_saves_files_together(iv, folder):
     assert (folder / "src" / "b.txt").read_text() == "first\nthe sum\n"
 
 
+def test_what_somebody_types_ahead_is_for_all_files(iv, folder):
+    (folder / "small.txt").write_text("old\n")
+    # It arrives long after the other one.
+    (folder / "large.txt").write_text("old\n" + "a line that nobody looks for\n" * 2_000_000)
+    session = Session(iv, [], folder)
+    session.type(":grep old small.txt large.txt\r")
+    session.wait_for("large.txt:1")
+    session.type(":cedit 0\r:%s/old/new/\r:w\r")
+    session.wait_for("Saved 2 files")
+    session.type(":qa\r")
+    assert session.exit_code() == 0
+    assert (folder / "small.txt").read_text() == "new\n"
+    with open(folder / "large.txt") as large:
+        assert large.readline() == "new\n"
+
+
 def test_takes_back_a_change_of_all_files(iv, folder):
     session = search(iv, folder)
     session.type(":%d\r")
