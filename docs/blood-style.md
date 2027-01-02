@@ -164,5 +164,6 @@ All of these are from Blood 0.0.30.
 | Move a `linear` value into a `fork` | `worker_violation`, because a `fork` only borrows | Send it through a `Channel`, which hands it over. `app/remote.blood` does |
 | Give new values to two variables at once, `(first, last) = lines_of(..)` | `invalid_place`: only `let` takes a pair apart | A small struct, or two assignments |
 | Put channels into a `linear struct` of ours and use them in a `fork` | Blood wants the whole struct to be `Shareable` | A variable for each channel |
+| Call a `priv fn Page.draw` from another file of the same package | It is private to its file, as if it belonged to the type | A function without the dot: `priv fn draw_page(page)` |
 
 Found another one? Add a line at the end of the table.
