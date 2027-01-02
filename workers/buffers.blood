@@ -21,9 +21,9 @@ priv fn look_after_files(
         let pause = ROUND - std.num.min(last_round.elapsed_ns(), ROUND)
         match requests.recv_timeout(pause) {
             .Ok(request) => {
-                answer(mut files, mut recovery, request, from_workers, wake)
+                answer(mut files, mut recovery, folders, request, from_workers, wake)
                 // A new window for this project reads the list right after this.
-                if request is .RememberProject { .. } { write_opened(folders, mut files.opened) ?? () }
+                if request is .RememberProject { .. } | .RememberMark { .. } { write_remembered(folders, mut files.to_remember) ?? () }
             }
             .Err(.Timeout) => {}
             .Err(.Closed) => break
@@ -32,12 +32,12 @@ priv fn look_after_files(
         if last_round.elapsed_ns() < ROUND { continue }
         make_round(mut files, mut recovery, from_workers, wake)
         // If it fails, the next round tries again. It isn't worth a message: nothing of the user is lost.
-        write_opened(folders, mut files.opened) ?? ()
+        write_remembered(folders, mut files.to_remember) ?? ()
         last_round = std.time.Timer.start()
     }
     // What was typed last. If this fails, there is nobody left to tell.
     write_edits(mut recovery) ?? ()
-    write_opened(folders, mut files.opened) ?? ()
+    write_remembered(folders, mut files.to_remember) ?? ()
 }
 
 priv fn make_round(
@@ -51,7 +51,7 @@ priv fn make_round(
 }
 
 priv fn answer(
-    mut files: Files, mut recovery: Recovery, request: iv.Request, from_workers: std.sync.Channel<iv.Reply>,
+    mut files: Files, mut recovery: Recovery, folders: Folders, request: iv.Request, from_workers: std.sync.Channel<iv.Reply>,
     wake: () -> (),
 ) needs { std.sys.Fs } {
     match request {
@@ -63,7 +63,7 @@ priv fn answer(
                 .FileMissing { .. } => find_lost_text(mut recovery, buffer, .Some(path.clone()), edit.Text.from_str(""))
                 _ => .None
             }
-            if read is .FileRead { .. } { files.opened.push(.File { path: path.clone() }) }
+            if read is .FileRead { .. } { files.to_remember.push(.File { path: path.clone() }) }
             reply(read, from_workers, wake)
             if lost is .Some(text) { reply(.LostTextFound { buffer, text }, from_workers, wake) }
         }
@@ -78,7 +78,7 @@ priv fn answer(
         .WriteFile { buffer, revision, path, text, format, replace } => {
             let written = write_file(mut files, mut recovery, buffer, revision, path, text, format, replace)
             if written is .FileWritten { .. } && owns(files, buffer, path) { forget_edits(mut recovery, buffer) }
-            if written is .FileWritten { .. } { files.opened.push(.File { path: path.clone() }) }
+            if written is .FileWritten { .. } { files.to_remember.push(.File { path: path.clone() }) }
             reply(written, from_workers, wake)
         }
         .Edited { buffer, edit, .. } => keep_edit(mut recovery, buffer, edit)
@@ -90,10 +90,12 @@ priv fn answer(
             forget_file(mut files, buffer)
             forget_edits(mut recovery, buffer)
         }
-        .RememberFile { path } => files.opened.push(.File { path: path.clone() })
+        .RememberFile { path } => files.to_remember.push(.File { path: path.clone() })
         .RememberProject { path } => {
-            if exists(path) { files.opened.push(.Project { path: path.clone() }) } else { reply(.FolderMissing { path: path.clone() }, from_workers, wake) }
+            if exists(path) { files.to_remember.push(.Project { path: path.clone() }) } else { reply(.FolderMissing { path: path.clone() }, from_workers, wake) }
         }
+        .RememberMark { mark, place } => files.to_remember.push(.Mark { mark: mark.clone(), place: place.clone() })
+        .FindMark { mark } => reply(.MarkFound { found: find_mark(folders, mark) }, from_workers, wake)
         .WatchFile { path } => watch(mut files, path)
         // If it fails, saving a file in it says why.
         .MakeFolder { path } => std.sys.Fs.make_dir_all(path) ?? ()
@@ -104,7 +106,7 @@ priv fn answer(
         .Search { .. } | .StopSearch | .ReadPreview { .. } | .FindRecent | .FindFile { .. } | .CheckSteps { .. } | .DoSteps { .. } => {}
         .FollowCode { .. } | .FindColours { .. } | .FindObjects { .. } | .FindFolds { .. } | .Pause { .. } | .EndPause { .. } | .DrawImage { .. } | .MakePage { .. } | .FindIndents { .. } => {}
         .StartTerminal { .. } | .ResizeTerminal { .. } | .TypeInTerminal { .. } => {}
-        .StartServers { .. } | .LeaveServers { .. } | .TellSaved { .. } | .AskServers { .. } | .RestartServers { .. } => {}
+        .StartServers { .. } | .LeaveServers { .. } | .TellSaved { .. } | .AskServers { .. } | .RestartServers { .. } | .AskMoves { .. } | .TellMoves { .. } => {}
         .TrustProject { .. } | .Copy { .. } | .ReadClipboard { .. } | .CheckPlugins { .. } | .FindPluginUpdates { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. } => {}
     }
 }

@@ -25,6 +25,8 @@ priv enum Purpose {
     ActionEdit { question: u64 }
     /// A command of the server, which is the last part of an action.
     Command { question: u64 }
+    /// What has to change before files move.
+    Moves { question: u64 }
 }
 
 /// Somebody who goes through a list of completions only wants to read about the one where they stop.
@@ -230,36 +232,36 @@ priv fn Server.take_back(mut server: Server, id: u64) {
 priv fn give_up_late(mut servers: Servers) {
     let now_ms = servers.now_ms
     for server in 0..servers.all.len() {
-        let late: Vec<(u64, Option<u64>)> = []
+        let late: Vec<(u64, u64, Purpose)> = []
         for asked in servers.all[server].asked {
             if asked.purpose is .Start {
                 if now_ms - asked.asked_ms < START_LIMIT_MS { continue }
                 servers.all[server].stage = .Failed { problem: "It hasn't answered for a minute." }
                 continue
             }
-            if now_ms - asked.asked_ms >= ANSWER_LIMIT_MS { late.push((asked.id, question_number(asked.purpose))) }
+            let limit_ms = if asked.purpose is .Moves { .. } { MOVES_LIMIT_MS } else { ANSWER_LIMIT_MS }
+            if now_ms - asked.asked_ms >= limit_ms { late.push((asked.id, limit_ms, asked.purpose.clone())) }
         }
         let name = servers.all[server].setup.name.clone()
-        for (id, question) in late {
+        for (id, limit_ms, purpose) in late {
             servers.all[server].take_back(id)
-            if question is .Some(number) {
-                answer_editor(mut servers, number, .Failed { problem: "$name hasn't answered for ${ANSWER_LIMIT_MS / 1_000} seconds." })
-            }
+            answer_purpose(mut servers, purpose, .Failed { problem: "$name hasn't answered for ${limit_ms / 1_000} seconds." })
         }
     }
 }
 
-/// The number that the editor has for it, if it has asked.
-priv fn question_number(purpose: Purpose) -> Option<u64> {
+/// Gives an answer that the server hasn't given, if the editor waits for one.
+priv fn answer_purpose(mut servers: Servers, purpose: Purpose, answer: iv.Answer) {
     match purpose {
-        .Editor { question, .. } | .ActionEdit { question } | .Command { question } => .Some(question)
-        .Start | .Problems { .. } => .None
+        .Editor { question, .. } | .ActionEdit { question } | .Command { question } => answer_editor(mut servers, question, answer)
+        .Moves { question } => servers.replies.push(.MovesAnswered { question, answer: answer.clone() })
+        .Start | .Problems { .. } => {}
     }
 }
 
 /// The server is gone, and its answers with it.
 priv fn forget_questions(mut servers: Servers, server: u64, problem: str) {
     for asked in move std.mem.take(mut servers.all[server].asked) {
-        if question_number(asked.purpose) is .Some(question) { answer_editor(mut servers, question, .Failed { problem: problem.clone() }) }
+        answer_purpose(mut servers, asked.purpose, .Failed { problem: problem.clone() })
     }
 }

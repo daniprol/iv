@@ -19,6 +19,8 @@ pub enum Input {
     MoveBorder { window: u64, direction: Direction, to: u64 }
     /// A click on the status line of a window.
     GoToWindow { window: u64 }
+    /// A click on a name in the row of open files. The middle button closes the file.
+    PressFileTab { buffer: u64, closes: bool }
     /// Somebody moves or zooms an image with the mouse. `x` and `y` are in pixels of the screen: how far, and where the mouse is.
     MoveImage { window: u64, x: f64, y: f64 }
     ZoomImage { window: u64, direction: Scrolling, x: f64, y: f64 }
@@ -129,7 +131,7 @@ priv fn Editor.has_to_wait(editor: Editor) -> bool { editor.waits_for_worker() |
 
 priv fn Editor.waits_for_worker(editor: Editor) -> bool {
     editor.buffers[editor.current()].loading || editor.wanted_file is .Some(_) || editor.question is .Some(_) || is_loading_for_key(editor)
-        || waits_for_tree(editor)
+        || editor.wanted_mark is .Some(_) || waits_for_tree(editor)
 }
 
 /// A key that isn't new has been here before. Plugins have seen it then, and it was for a keymap.
@@ -159,7 +161,7 @@ priv fn take_in(mut editor: Editor, move input: Input, is_new: bool) needs { Plu
     if input is .Key { key } && waits_for_tree(editor) && key.written() == "<C-c>" { stop_reading_tree(mut editor) }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.waits_for_worker() {
-        if !(input is .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .ChooseInMenu { .. }) { editor.waiting.push(move input) }
+        if !(input is .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .PressFileTab { .. } | .ChooseInMenu { .. }) { editor.waiting.push(move input) }
         return
     }
     if press_on_plan(mut editor, input) { return }
@@ -186,6 +188,7 @@ priv fn take_in(mut editor: Editor, move input: Input, is_new: bool) needs { Plu
             stop_command(mut editor)
             editor.go_to_window(window)
         }
+        .PressFileTab { buffer, closes } => press_file_tab(mut editor, buffer, closes)
         .Scroll { .. } | .ScrollSideways { .. } | .MoveBorder { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit | .FrontChanged { .. }
             | .OpenPaths { .. } | .PressItem { .. } | .ScrollPicker { .. } | .ChooseInMenu { .. } => {}
     }
@@ -329,6 +332,7 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
         editor.before_line = .Some(view_now(editor))
     }
     show_cursor(mut editor)
+    remember_marks(mut editor, editor.vim.take_changed_marks())
     ask_for_indents(mut editor)
     if std.mem.take(mut editor.vim.notice) is .Some(notice) {
         if notice.is_problem { editor.show_problem(notice.message) } else { editor.message = notice.message.clone() }
@@ -339,6 +343,7 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
         .Window { keys, count } => run_window_key(mut editor, keys, count)
         .OtherBuffer { buffer, mark } => go_to_mark(mut editor, buffer, mark)
         .ShowHistory { kind, line, cursor } => open_typed_lines(mut editor, kind, line, cursor)
+        .RememberedMark { mark, goes_to_line } => find_mark(mut editor, mark, goes_to_line)
         .Say { message } => editor.message = message.clone()
         .Done | .Pending | .Unknown | .Failed => {}
     }
