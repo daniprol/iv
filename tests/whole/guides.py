@@ -82,7 +82,7 @@ def test_coming_from_neovim(iv, folder):
     session.type("\r")
     session.wait_for("Help › Coming from Neovim")
     session.type("q")
-    _, moved = examples("from-neovim.md", "lua")
+    moved = examples("from-neovim.md", "lua")[1]
     settings.write_text(moved)
     session.type(":reload\r")
     session.wait_for("Your settings ran again.")
