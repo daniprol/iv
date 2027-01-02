@@ -7,6 +7,7 @@ A test gets the path of iv and an empty folder. Each one runs in a process of it
 """
 
 import concurrent.futures
+import faulthandler
 import functools
 import importlib
 import os
@@ -59,6 +60,8 @@ def run_here(program, file, name):
     if sys.platform == "win32":
         # Python would write other line ends there, and the tests are about every byte.
         Path.write_text = functools.partialmethod(Path.write_text, newline="\n")
+    # A test that hangs says in which line.
+    faulthandler.dump_traceback_later(SECONDS_PER_TEST - 5, exit=True)
     with tempfile.TemporaryDirectory() as folder:
         getattr(importlib.import_module(file), name)(program, Path(folder))
 
