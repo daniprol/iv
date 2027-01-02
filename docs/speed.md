@@ -1,21 +1,22 @@
 # How fast iv is
 
-Measured on 2 January 2027 on one of GitHub's computers, with 4 cores of an AMD EPYC 9V74 and Ubuntu 24.04. Each number is the middle one of many runs.
+Measured on 2 January 2027 on one of GitHub's computers, with 4 cores of an AMD EPYC 7763 and Ubuntu 24.04. Each number is the middle one of many runs.
 
-| | iv 0.0.4 | Neovim 0.13.0 | Helix 25.07.1 | Zed 1.33.0, in a window |
+| | iv 0.0.5 | Neovim 0.13.0 | Helix 25.07.1 | Zed 1.33.0, in a window |
 |:--|--:|--:|--:|--:|
-| Start, small file | **4.0 ms** | 19.4 ms | 17.9 ms | 267.6 ms |
-| Start, file of 100 MB | **4.1 ms** | 164.6 ms | 112.1 ms | 529.4 ms |
-| Start until a letter can be typed, file of 100 MB | **79.4 ms** | 163.7 ms | 114.3 ms | not measured |
-| Key to letter, file of 1 MB | 0.3 ms | **0.2 ms** | 0.3 ms | 13.9 ms |
-| Key to letter, the slowest of 100 | 0.3 ms | 0.3 ms | 0.4 ms | 23.3 ms |
-| Memory, small file | **13.8 MB** | 16.7 MB | 18.4 MB | 303.9 MB |
+| Start, small file | **4.4 ms** | 22.0 ms | 19.7 ms | 306.1 ms |
+| Start, file of 100 MB | **4.9 ms** | 189.6 ms | 121.9 ms | 640.2 ms |
+| Start until a letter can be typed, file of 100 MB | **92.7 ms** | 190.7 ms | 122.9 ms | not measured |
+| Key to letter, file of 1 MB | 0.4 ms | **0.3 ms** | 0.4 ms | 15.7 ms |
+| Key to letter, the slowest of 100 | 0.4 ms | 0.4 ms | 0.5 ms | 26.7 ms |
+| Memory, small file | **13.7 MB** | 16.7 MB | 18.2 MB | 308.7 MB |
 
 iv starts more than four times as fast as Neovim and Helix. A good part of its time is what the system needs to start any program. While typing, iv
 and Neovim are equally fast, and nobody can feel the difference to Helix.
 
-GitHub has computers of different speeds, so only compare numbers from the same table. We measured six times, and iv opened the small file in 2.6 to
-4.3 ms. The table is from the same kind of computer as the one for 0.0.3, where iv took 4.1 and 4.4 ms.
+GitHub has computers of different speeds, so only compare numbers from the same table. We measured eight times, and iv opened the small file in 2.6 to
+4.5 ms. The table is from a slower kind than the one for 0.0.4, where all three needed less time. On the fastest kind, an Intel Xeon 6975P-C, iv 0.0.5
+took 2.6 ms at best, as 0.0.4 did.
 
 ## What we measure
 
