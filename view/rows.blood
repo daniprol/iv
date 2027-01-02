@@ -1,28 +1,6 @@
 /// Turns the visible part of a window into rows, ready to draw.
 namespace view
 
-/// A piece of a row that looks the same from start to end. `x` is the distance from the left of the window, in the
-/// unit of `measure`.
-@derive(Eq, Show)
-pub struct Span {
-    pub x: f64
-    pub text: str
-    pub tone: iv.Tone
-    pub is_selected: bool = false
-    /// What a search has found or what was just copied has a colour behind it.
-    pub found: Found = Found.No
-    /// There is a wavy line in this colour under the text, because something is wrong with it.
-    pub underline: Option<iv.Tone> = .None
-    /// The text stands on a tile in this colour, because it is the start of its code.
-    pub swatch: Option<iv.Swatch> = .None
-    /// If the text is prose on the desktop: its letters.
-    pub face: Option<vim.Face> = .None
-    /// Where each byte of the text stands, counted from `x`, with one more for the end. Empty if `measure` knows that.
-    pub places: Vec<f64> = []
-    /// A program in a terminal wants its letters to look like this, whatever `tone` says.
-    pub look: Option<iv.Look> = .None
-}
-
 /// `width` is that of the character under the cursor. The main cursor is the one that blinks.
 @derive(Copy, Eq, Show)
 pub struct Cursor { pub x: f64, pub width: f64, pub is_main: bool }
@@ -336,84 +314,6 @@ priv fn placed_kind(kind: vim.CharacterKind) -> PlacedKind {
         .Tab => .Space
         .Hidden => .Hidden
     }
-}
-
-/// Adds the hints between the letters. They are selected or copied if the text on both sides is.
-priv fn add_hints(mut row: Row, line: Line, characters: Vec<Placed>, measure: str -> f64) {
-    for placed in characters {
-        if placed.kind != .Hint { continue }
-        let text = ""
-        for hint in line.shown.hints { if hint.position == placed.at { text.push(hint.text) } }
-        let is_selected = is_in(line.selected, placed.at - 1) && is_in(line.selected, placed.at)
-        let found = if is_in(line.copied, placed.at - 1) && is_in(line.copied, placed.at) { Found.Copied } else { Found.No }
-        row.spans.push(Span { x: placed.x, text: start_of(text, placed.width, measure), tone: .Comment, is_selected, found })
-    }
-}
-
-/// The colours that are written in a row.
-priv fn Line.visible_swatches(line: Line, characters: Vec<Placed>) -> Vec<iv.Swatch> {
-    if !line.has_swatches || characters.is_empty() { return [] }
-    iv.swatches(line.shown.content, characters[0].at, characters[characters.len() - 1].end, line.has_short_colours)
-}
-
-/// Joins characters that look the same. The highlights are in the order of the line, and don't overlap.
-priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: vim.Ruler, measure: str -> f64) {
-    let highlights = line.highlights
-    let swatches = line.visible_swatches(characters)
-    let set = line.shown.set
-    // Where the next character would be if it simply followed the text of the last span.
-    let next_x: Option<f64> = .None
-    // All these lists go from left to right, so the search in each goes on where it has stopped.
-    let next_highlight: u64 = 0
-    let next_match: u64 = 0
-    let next_swatch: u64 = 0
-    let next_look: u64 = 0
-    let sweep = ProblemSweep {}
-    for character in characters {
-        if character.kind == .Hint { continue }
-        let original = line.shown.content[character.at..character.end].clone()
-        while next_highlight < highlights.len() && highlights[next_highlight].end <= character.at { next_highlight += 1 }
-        let columns = (character.width / ruler.column()).round().to_u64()
-        let sign: Option<str> = if line.blanks is .Some(blanks) { sign_for(blanks, original, character.at, columns) } else { .None }
-        let (text, tone) = if sign is .Some(known) { (known.clone(), iv.Tone.Blank) } else { match character.kind {
-            .Letter => (original, tone_of(highlights, next_highlight, character.at))
-            .Space | .Hint => (" ".repeat(columns), iv.Tone.Plain)
-            .Hidden => (vim.hidden_text(original), iv.Tone.Control)
-        } }
-        let ProblemLook { underline, is_pale } = look_of_next(mut sweep, line.problems, character.at, character.end)
-        if is_pale && sign is .None { tone = .Hint }
-        let is_selected = is_in(line.selected, character.at)
-        let position = line.position + character.at
-        while next_match < line.matches.len() && line.matches[next_match].end <= position { next_match += 1 }
-        let found = if is_in(line.copied, character.at) { Found.Copied } else { found_at(line.matches, next_match, position) }
-        while next_swatch < swatches.len() && swatches[next_swatch].end <= character.at { next_swatch += 1 }
-        let has_swatch = next_swatch < swatches.len() && swatches[next_swatch].start <= character.at && !is_selected && found == .No
-        let swatch: Option<iv.Swatch> = if has_swatch { .Some(swatches[next_swatch]) } else { .None }
-        while next_look < line.looks.len() && line.looks[next_look].end <= character.at { next_look += 1 }
-        let has_look = next_look < line.looks.len() && line.looks[next_look].start <= character.at
-        let look: Option<iv.Look> = if has_look { .Some(line.looks[next_look].look) } else { .None }
-        let last = row.spans.len()
-        // With letters of different widths, a tab is not as wide as some number of spaces.
-        let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
-        let face: Option<vim.Face> = if set is .Some(known) { .Some(known.face_at(character.at)) } else { .None }
-        if set is .Some(known) { follows = follows && !known.has_stop_at(character.at) && row.spans[last - 1].face == face }
-        let looks_same = follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected
-            && row.spans[last - 1].underline == underline && row.spans[last - 1].found == found
-        if looks_same && row.spans[last - 1].swatch == swatch && row.spans[last - 1].look == look {
-            row.spans[last - 1].text.push(text)
-        } else {
-            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, found, underline, swatch, face, look })
-        }
-        if face is .Some(_) { add_places(mut row, character, text.len()) }
-        // A font can have such a sign in another width, and then the next one still has to stand in its own column.
-        let text_width = if sign is .Some(_) { measure(text) } else if character.kind == .Space && set is .None { text.len().to_f64() * ruler.column() } else { character.width }
-        next_x = .Some(character.x + text_width)
-    }
-}
-
-/// The tone of the byte `at`, if highlight number `next` has begun there.
-priv fn tone_of(highlights: Vec<iv.Highlight>, next: u64, at: u64) -> iv.Tone {
-    if next < highlights.len() && highlights[next].start <= at { highlights[next].tone } else { .Plain }
 }
 
 /// `end_x` is where a cursor after the last character is, if this row has the end of the line.

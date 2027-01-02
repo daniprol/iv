@@ -15,6 +15,9 @@ pub struct IndentRules {
     pub ends: str = ""
     /// A line that starts with one of these is less deep, such as `}`.
     pub closes: str = ""
+    /// If a line starts with one of these, nothing can follow it in its block, so the next line is less deep: `return` in Python.
+    /// Only for languages in which nothing closes a block.
+    pub leaves: str = ""
     /// These mean nothing, though they begin like one of the others, such as `<br` and `<`.
     pub skips: str = ""
     /// What starts a comment, such as `//`. One that starts with `/*` ends with `*/`.
@@ -32,6 +35,12 @@ priv const LONGEST_CODE: u64 = 10_000
 priv fn closes_block(rules: IndentRules, line: str) -> bool {
     let at = indent_length(line)
     at < line.len() && has_sign(rules.closes, part_at(rules, line, at))
+}
+
+/// Whether a line is the last one of its block, because it starts with something like `return`.
+priv fn leaves_block(rules: IndentRules, line: str) -> bool {
+    let at = indent_length(line)
+    at < line.len() && has_sign(rules.leaves, part_at(rules, line, at)) && blocks_opened(rules, line) == 0
 }
 
 /// How many blocks are open after the line, without those that were open before. Less than 0 if it closes some. What a line
@@ -80,7 +89,7 @@ priv fn indent_after(state: State, before: str, after: str) -> str {
     let indent = before[0..indent_length(before)].clone()
     if indent.len() == before.len() || before.len() > LONGEST_CODE { return indent }
     let opened = blocks_opened(state.indent_rules, before)
-    let closes = closes_block(state.indent_rules, after)
+    let closes = closes_block(state.indent_rules, after) || leaves_block(state.indent_rules, before)
     if opened > 0 && !closes { return deeper(state, indent, true) }
     if opened < 0 || opened == 0 && closes { return deeper(state, indent, false) }
     indent
@@ -108,6 +117,8 @@ priv fn indent_closing_line(mut state: State, mut buffer: edit.Buffer) {
     let closes = closes_block(state.indent_rules, content)
     if closes == closes_block(state.indent_rules, old) { return }
     let .Some(above) = line_with_code_above(buffer.text, line) else { return }
+    // Then it has gone back already.
+    if leaves_block(state.indent_rules, above) { return }
     let inside = indent_after(state, above, "")
     let outside = deeper(state, inside, false)
     let (from, to) = if closes { (inside, outside) } else { (outside, inside) }

@@ -1,0 +1,97 @@
+/// Tables in a page that is made from Markdown.
+namespace iv
+
+/// Columns are as wide as their widest cell. If that is too much, the widest ones get less, and their cells wrap.
+priv fn add_table(mut writer: Writer, source: [u8], heads: Vec<md.TableColumn>, body: u64, mut inlines: md.Inlines) {
+    let path = writer.page.path.clone()
+    let head: Vec<Flow> = []
+    for column in heads { head.push(read_cell(path, column.cell.slice(source), mut inlines)) }
+    let rows: Vec<Vec<Flow>> = []
+    for line in as_text(source[body..source.len]).lines() {
+        let cells: Vec<md.Span> = []
+        md.split_table_row(line, mut cells)
+        let row: Vec<Flow> = []
+        for i in 0..heads.len() {
+            row.push(if i < cells.len() { read_cell(path, cells[i].slice(line), mut inlines) } else { Flow {} })
+        }
+        rows.push(move row)
+    }
+    for cell in mut head {
+        cell.parts = [ColouredPart { start: 0, end: cell.text.len(), tone: .Bold }]
+        cell.faces = [vim.FacePart { start: 0, end: cell.text.len(), face: .Strong }]
+    }
+    let widths = column_widths(head, rows, line_room(writer), writer.letters)
+    let cells = column_cells(head, rows, widths, writer.letters)
+    start_block(mut writer, true)
+    if head.any({ cell => !cell.text.is_empty() }) {
+        add_row(mut writer, head, widths, cells)
+        let rule = 0.0
+        for width in widths { rule += width / writer.letters.column + COLUMN_GAP.to_f64() }
+        add_styled(mut writer, "─".repeat(std.num.max((rule - 0.01).ceil().to_u64(), COLUMN_GAP) - COLUMN_GAP), .LineNumber, .Code)
+        end_line(mut writer)
+    }
+    for row in rows {
+        let others = std.text.join(row.slice(1, row.len()).map { cell => cell.text.clone() }, " ").trim()
+        writer.page.rows.push(NamedRow { name: row[0].text.clone(), about: others, position: writer.page.text.len() })
+        add_row(mut writer, row, widths, cells)
+    }
+}
+
+priv fn column_widths(head: Vec<Flow>, rows: Vec<Vec<Flow>>, room: f64, letters: Letters) -> Vec<f64> {
+    let widths: Vec<f64> = head.map { cell => flow_width(cell, letters) }
+    for row in rows { for i in 0..widths.len() { widths[i] = std.num.max(widths[i], flow_width(row[i], letters)) } }
+    let gaps = (COLUMN_GAP * (widths.len() - 1)).to_f64() * letters.column
+    while true {
+        let sum: f64 = 0.0
+        for width in widths { sum += width }
+        let widest: u64 = 0
+        for i in 0..widths.len() { if widths[i] > widths[widest] { widest = i } }
+        if sum + gaps <= room || widths[widest] <= 8.0 * letters.column { break }
+        widths[widest] -= letters.column
+    }
+    widths
+}
+
+/// How many letters the longest line of each column has. In a terminal, that is its width.
+priv fn column_cells(head: Vec<Flow>, rows: Vec<Vec<Flow>>, widths: Vec<f64>, letters: Letters) -> Vec<u64> {
+    let all: Vec<u64> = widths.map { width => width.to_u64() }
+    if !letters.is_prose() { return all }
+    for i in 0..widths.len() {
+        all[i] = longest_line(head[i], widths[i], letters)
+        for row in rows { all[i] = std.num.max(all[i], longest_line(row[i], widths[i], letters)) }
+    }
+    all
+}
+
+priv fn longest_line(cell: Flow, width: f64, letters: Letters) -> u64 {
+    let longest: u64 = 0
+    for (start, end) in wrap(cell, width, letters) { longest = std.num.max(longest, columns_of(cell.text[start..end])) }
+    longest
+}
+
+/// One row of a table can take several lines.
+priv fn add_row(mut writer: Writer, row: Vec<Flow>, widths: Vec<f64>, cells: Vec<u64>) {
+    let wrapped: Vec<Vec<(u64, u64)>> = []
+    let height: u64 = 0
+    for i in 0..widths.len() {
+        let lines = wrap(row[i], widths[i], writer.letters)
+        height = std.num.max(height, lines.len())
+        wrapped.push(move lines)
+    }
+    for line in 0..height {
+        add_quote_bars(mut writer, writer.quotes)
+        let x = left_edge(writer)
+        for i in 0..widths.len() {
+            writer.stop = .Some(x)
+            let used: u64 = 0
+            if line < wrapped[i].len() {
+                let (start, end) = wrapped[i][line]
+                add_part(mut writer, row[i], start, end)
+                used = columns_of(row[i].text[start..end])
+            }
+            writer.gap += cells[i] - used + COLUMN_GAP
+            x += widths[i] + COLUMN_GAP.to_f64() * writer.letters.column
+        }
+        end_line(mut writer)
+    }
+}

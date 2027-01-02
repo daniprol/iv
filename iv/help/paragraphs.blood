@@ -1,0 +1,149 @@
+/// The text of a paragraph, a heading or a cell: its words without the signs of Markdown, and where its lines end.
+namespace iv
+
+/// A paragraph or a cell as one long line, before it is wrapped.
+priv struct Flow { text: str = "", parts: Vec<ColouredPart> = [], links: Vec<Link> = [], faces: Vec<vim.FacePart> = [] }
+
+priv fn read_inlines(path: str, source: [u8], mut inlines: md.Inlines) -> Flow {
+    let flow = Flow {}
+    let reading = Reading {}
+    inlines.parse(source) { inline => add_inline(mut flow, mut reading, path, inline) }
+    flow
+}
+
+priv fn read_cell(path: str, source: [u8], mut inlines: md.Inlines) -> Flow {
+    let flow = Flow {}
+    let reading = Reading {}
+    inlines.parse_cell(source) { inline => add_inline(mut flow, mut reading, path, inline) }
+    flow
+}
+
+/// Which signs are open while we go through a paragraph.
+priv struct Reading {
+    tones: Vec<Tone> = []
+    link_start: u64 = 0
+    link_target: Option<str> = .None
+}
+
+priv fn add_inline(mut flow: Flow, mut reading: Reading, path: str, inline: md.Inline) {
+    match inline {
+        .Text { text } | .Html { text } => add_words(mut flow, reading, as_text(text), .Plain)
+        .Code { text } => add_words(mut flow, reading, as_text(text), .Text)
+        .Autolink { text, .. } => {
+            let address = as_text(text)
+            let start = flow.text.len()
+            add_words(mut flow, reading, address, .Link)
+            flow.links.push(Link { start, end: flow.text.len(), target: address })
+        }
+        .Open { tag } => reading.tones.push(match tag { .Strong => .Bold, .Em => .Italic, .Del => .Comment })
+        .Close { .. } => { let _ = reading.tones.pop() ?? .Plain }
+        .Link { dest, .. } | .Image { dest, .. } => {
+            reading.link_start = flow.text.len()
+            reading.link_target = .Some(whole_target(path, as_text(dest)))
+        }
+        .EndLink | .EndImage => {
+            if reading.link_target.take() is .Some(target) {
+                flow.links.push(Link { start: reading.link_start, end: flow.text.len(), target: target.clone() })
+            }
+        }
+        // `wrap` decides where other lines end.
+        .Break { kind } => flow.text.push(if kind is .Hard { "\n" } else { " " })
+    }
+}
+
+priv fn add_words(mut flow: Flow, reading: Reading, words: str, own: Tone) {
+    let start = flow.text.len()
+    flow.text.push(words.replace("\n", " "))
+    let around = if reading.tones.is_empty() { Tone.Plain } else { reading.tones[reading.tones.len() - 1] }
+    let tone = if reading.link_target is .Some(_) { Tone.Link } else if own != .Plain { own } else { around }
+    if tone == .Plain || flow.text.len() == start { return }
+    // A link to an option is code too, so this doesn't go by the tone.
+    // `ui` has no italic letters, so the desktop shows them as bold ones.
+    if own == .Text || around == .Bold || around == .Italic {
+        flow.faces.push(vim.FacePart { start, end: flow.text.len(), face: if own == .Text { .Code } else { .Strong } })
+    }
+    let last = flow.parts.len()
+    if last > 0 && flow.parts[last - 1].end == start && flow.parts[last - 1].tone == tone {
+        flow.parts[last - 1].end = flow.text.len()
+    } else {
+        flow.parts.push(ColouredPart { start, end: flow.text.len(), tone })
+    }
+}
+
+/// Where a link leads, as seen from `docs/help`. What isn't a page of the help is on GitHub.
+priv fn whole_target(path: str, target: str) -> str {
+    // Only the help knows where its files are. Other Markdown doesn't have a path.
+    if path.is_empty() || target.contains("://") || target.starts_with("mailto:") { return target.clone() }
+    let (file, anchor) = split_target(target)
+    let hash = if anchor.is_empty() { "" } else { "#$anchor" }
+    if file.is_empty() { return "$path$hash" }
+    let folder = std.path.parent(path) ?? ""
+    let whole = std.path.normalize("docs/help/$folder/$file")
+    if whole.starts_with("docs/help/") { return "${whole[10..whole.len()]}$hash" }
+    "https://github.com/daniprol/iv/blob/main/$whole$hash"
+}
+
+/// Where each line starts and ends. Breaks where the writer wants it, at spaces, and inside a word only if it is longer than a whole line.
+priv fn wrap(flow: Flow, width: f64, letters: Letters) -> Vec<(u64, u64)> {
+    let lines: Vec<(u64, u64)> = []
+    let places = flow_places(flow, letters)
+    let start: u64 = 0
+    // The last space where this line could end.
+    let space: Option<u64> = .None
+    let at: u64 = 0
+    while at < flow.text.len() {
+        let next = std.text.next_grapheme(flow.text, at)
+        if flow.text.byte(at) == '\n' {
+            lines.push((start, at))
+            start = next
+            at = next
+            space = .None
+            continue
+        }
+        if flow.text.byte(at) == ' ' && !is_in_short_code(flow, at, places, width) { space = .Some(at) }
+        if places[next] - places[start] <= width || space == .Some(at) || at == start { at = next; continue }
+        let end = space ?? at
+        lines.push((start, end))
+        start = if space is .Some(_) { end + 1 } else { end }
+        at = start
+        space = .None
+    }
+    if start < flow.text.len() || lines.is_empty() { lines.push((start, flow.text.len())) }
+    lines
+}
+
+/// `:split notes.txt` stays in one line.
+priv fn is_in_short_code(flow: Flow, at: u64, places: Vec<f64>, width: f64) -> bool {
+    flow.parts.any { part => part.tone == .Text && part.start <= at && at < part.end && places[part.end] - places[part.start] < width / 2.0 }
+}
+
+/// Where each letter of a flow would stand if it were one long line.
+priv fn flow_places(flow: Flow, letters: Letters) -> Vec<f64> {
+    let unknown: Vec<UnknownLetters> = []
+    place_letters(letters, flow.text, flow.faces, [], mut unknown)
+}
+
+priv fn flow_width(flow: Flow, letters: Letters) -> f64 {
+    let places = flow_places(flow, letters)
+    places[places.len() - 1]
+}
+
+/// Adds the bytes from `start` up to `end` of a flow, with the links and tones in them.
+priv fn add_part(mut writer: Writer, flow: Flow, start: u64, end: u64) {
+    if start == end { return }
+    fill_gap(mut writer)
+    let base = writer.page.text.len()
+    writer.page.text.push(flow.text[start..end])
+    for part in flow.parts {
+        let (from, to) = (std.num.max(part.start, start), std.num.min(part.end, end))
+        if from < to { writer.page.styles.push(ColouredPart { start: base + from - start, end: base + to - start, tone: part.tone }) }
+    }
+    for part in flow.faces {
+        let (from, to) = (std.num.max(part.start, start), std.num.min(part.end, end))
+        if from < to { add_face(mut writer, base + from - start, base + to - start, part.face) }
+    }
+    for link in flow.links {
+        let (from, to) = (std.num.max(link.start, start), std.num.min(link.end, end))
+        if from < to { writer.page.links.push(Link { start: base + from - start, end: base + to - start, target: link.target.clone() }) }
+    }
+}
