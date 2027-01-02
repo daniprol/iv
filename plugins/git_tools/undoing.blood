@@ -1,0 +1,55 @@
+/// `:gitundo`, and the steps that it can undo. In a text, `u` is enough. This is for steps after which a file, a commit or a solved conflict would
+/// be gone.
+namespace git_tools
+
+/// Runs a step of `undo_script.blood`. Git starts a shell for an alias that begins with `!`, at the top of the repository.
+priv fn with_undo(folder: str, arguments: Vec<str>, move input: str = "") -> iv.Program {
+    // Git puts the arguments behind the last word, which is the function that starts the others.
+    let all: Vec<str> = ["-c", "alias.iv=!$UNDO_SCRIPT iv", "iv"]
+    for argument in arguments { all.push(argument.clone()) }
+    let program = git_in(folder, all, input)
+    program.time_limit_ms = 300_000
+    program
+}
+
+/// A command of Git that can change everything, such as `reset --hard`. `words` are what to say after undoing it.
+priv fn change_all(folder: str, words: str, command: Vec<str>) -> iv.Program {
+    let all: Vec<str> = ["change_all", words.clone(), "git"]
+    for argument in command { all.push(argument.clone()) }
+    with_undo(folder, all)
+}
+
+priv fn start_undo(mut state: State, mut editor: iv.Editor) {
+    let folder = folder_of_commit(state.status, editor)
+    if run_step(mut state.step, mut editor, folder, [with_undo(folder, ["undo"])], "") && editor.is_on_page(PAGE) { editor.hold_page(PAGE) }
+}
+
+priv fn start_abort(mut state: State, mut editor: iv.Editor) {
+    let folder = folder_of_commit(state.status, editor)
+    let _ = run_step(mut state.step, mut editor, folder, [with_undo(folder, ["stop"])], "")
+}
+
+/// The script says in one line what has happened: `iv: done src/main.ts is as it was before.`, or `iv: file src/main.ts`.
+priv fn words_of_script(output: str) -> Option<(bool, str)> {
+    for line in output.lines() {
+        let said = line.strip_prefix("iv: ") ?? continue
+        let parts = said.splitn(" ", 2)
+        let about = parts.get_cloned(1) ?? ""
+        let begun = "so nothing was undone."
+        return .Some(match parts[0] {
+            "done" => (true, match about {
+                "merge" | "rebase" | "cherry-pick" | "revert" | "am" => "The $about is stopped, and everything is as it was before it. :gitundo goes back into it."
+                _ => about
+            })
+            "nothing" => (false, "There is nothing that :gitundo could bring back. In a text, u undoes.")
+            "old" => (false, "This was too long ago. Git has forgotten it.")
+            "file" => (false, "$about has changed since then, $begun")
+            "branch" => (false, "$about has moved since then, $begun")
+            "index" => (false, "Somebody has staged something since then, $begun")
+            "under-way" => (false, "A merge or a rebase has gone on since then, $begun")
+            "nothing-under-way" => (false, "There is no merge or rebase to stop.")
+            _ => (false, "Another program uses this repository. Try again in a moment.")
+        })
+    }
+    .None
+}

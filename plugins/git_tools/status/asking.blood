@@ -1,0 +1,201 @@
+/// What the status page asks Git, and when.
+namespace git_tools
+
+priv struct AskedQuestion { job: u64, about: StatusQuestion }
+
+@derive(Eq, Show)
+priv enum StatusQuestion {
+    /// Is there a repository in this folder?
+    Repository { folder: str }
+    Changes
+    /// How many lines each file has won and lost.
+    ChangedLines, StagedLines
+    Commits
+    /// Commits that no server has.
+    OnlyHere
+    Branches
+    AheadOfMain
+    Stashes
+    Worktrees
+    /// The changes of a file, by the `id` of its line.
+    Diff { id: str }
+}
+
+/// Between two looks. In a large repository, Git is busy for a while each time.
+priv const PAUSE_MS: u64 = 2_000
+priv const LONG_PAUSE_MS: u64 = 15_000
+/// Only a large repository takes longer.
+priv const PATIENCE_MS: u64 = 300
+
+/// Long enough to see what happened lately. `:gitlog` has all of them.
+priv const LISTED_COMMITS: str = "10"
+/// More than anybody forgets to push.
+priv const MOST_ONLY_HERE: str = "500"
+
+priv fn ask_status(mut status: Status, mut editor: iv.Editor, move about: StatusQuestion, move program: iv.Program) {
+    program.time_limit_ms = 60_000
+    status.questions.push(AskedQuestion { job: editor.start_job(.Run { program }), about })
+}
+
+/// Without the option at the start, Git may write the index, and that could get into the way of others.
+priv fn ask_in_status(mut status: Status, mut editor: iv.Editor, move about: StatusQuestion, arguments: Vec<str>) {
+    let all: Vec<str> = ["--no-optional-locks"]
+    for argument in arguments { all.push(argument.clone()) }
+    ask_status(mut status, mut editor, about, git_in(status.top, all))
+}
+
+priv fn find_repository(mut status: Status, mut editor: iv.Editor) {
+    if status.folders.is_empty() { return editor.show_problem("${iv.short_name(editor.folder)} isn't in a repository of Git. :terminal git init makes it one.") }
+    let folder = status.folders[status.folders.len() - 1].clone()
+    status.folders.truncate(status.folders.len() - 1)
+    status.questions = []
+    let program = git_in(folder, ["rev-parse", "--path-format=absolute", "--git-path", "index", "--show-prefix", "--show-toplevel"])
+    ask_status(mut status, mut editor, .Repository { folder }, program)
+}
+
+/// Asks what is different now, or as soon as Git is done with the last questions.
+priv fn look_at_status(mut status: Status, mut editor: iv.Editor) {
+    if editor.own_page_place(PAGE) is .None { return }
+    if !status.questions.is_empty() {
+        status.is_late = true
+        return
+    }
+    status.timer = 0
+    status.is_slow = false
+    status.patience = editor.start_timer(PATIENCE_MS)
+    ask_in_status(mut status, mut editor, .Changes, ["status", "--porcelain=v2", "--branch", "--show-stash", "-z", "--untracked-files=all", "--find-renames"])
+    ask_in_status(mut status, mut editor, .ChangedLines, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"])
+}
+
+/// What doesn't change while somebody only edits files.
+priv fn ask_for_the_rest(mut status: Status, mut editor: iv.Editor) {
+    ask_in_status(mut status, mut editor, .StagedLines, ["diff", "--cached", "--numstat", "--find-renames", "--no-ext-diff", "--no-textconv", "-z"])
+    ask_in_status(mut status, mut editor, .Branches, ["for-each-ref", "--sort=-committerdate", BRANCH_FORMAT, "refs/heads", "refs/remotes"])
+    ask_in_status(mut status, mut editor, .Commits, ["log", "--max-count=$LISTED_COMMITS", "--no-show-signature", COMMIT_FORMAT])
+    ask_in_status(mut status, mut editor, .OnlyHere, ["rev-list", "--max-count=$MOST_ONLY_HERE", "HEAD", "--not", "--remotes"])
+    ask_in_status(mut status, mut editor, .Stashes, ["stash", "list", STASH_FORMAT])
+    ask_in_status(mut status, mut editor, .Worktrees, ["worktree", "list", "--porcelain"])
+}
+
+/// Somebody has unfolded a line.
+priv fn ask_about_line(mut status: Status, mut editor: iv.Editor, id: str) {
+    if status.items.get_cloned(id) is .Some(.File { area, file }) { ask_about_file(mut status, mut editor, id, area, file) }
+}
+
+priv fn ask_about_file(mut status: Status, mut editor: iv.Editor, id: str, area: Area, file: StatusFile) {
+    if status.questions.any({ question => question.about == .Diff { id: id.clone() } }) { return }
+    ask_in_status(mut status, mut editor, .Diff { id: id.clone() }, ask_for_diff(file, area == .Staged))
+}
+
+/// The changes of unfolded files can be others now, also if the numbers of lines are the same.
+priv fn ask_about_unfolded(mut status: Status, mut editor: iv.Editor) {
+    let kept: Map<str, FileDiff> = Map.new()
+    for id in editor.unfolded_on_page(PAGE) {
+        let item = status.items.get_cloned(id) ?? continue
+        if item is .File { area, file } { ask_about_file(mut status, mut editor, id, area, file) }
+        if status.diffs.get_cloned(id) is .Some(diff) { kept.insert(id.clone(), diff.clone()) }
+    }
+    status.diffs = kept
+}
+
+priv fn continue_status(mut status: Status, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let question = status.questions.find({ question => question.job == job }) ?? return
+    let about = question.about.clone()
+    status.questions.retain { question => question.job != job }
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    let output = if result is .Ran { output, .. } { output.clone() } else { "" }
+    match about {
+        .Repository { folder } => {
+            let lines = output.lines()
+            if !has_worked || lines.len() < 3 { return find_repository(mut status, mut editor) }
+            return enter_repository(mut status, mut editor, top_of(folder, lines[1], lines[2]), lines[0])
+        }
+        .Changes => {
+            if !has_worked {
+                editor.release_page(PAGE)
+                return editor.show_problem("Git says: ${what_went_wrong(result)}")
+            }
+            take_changes(mut status, mut editor, output)
+        }
+        .ChangedLines => status.changed_lines = read_line_counts(output)
+        .StagedLines => status.staged_lines = read_line_counts(output)
+        .Commits => status.surroundings.commits = with_marks(read_commits(output), status.surroundings.commits)
+        .OnlyHere => mark_commits(mut status, output.lines())
+        .Branches => take_branches(mut status, mut editor, output)
+        .AheadOfMain => status.surroundings.ahead_of_main = number_in(output.trim())
+        .Stashes => status.surroundings.stashes = read_stashes(output)
+        .Worktrees => status.surroundings.worktrees = read_worktrees(output)
+        .Diff { id } => {
+            status.diffs.insert(id, read_diff(output))
+            if !status.questions.any({ question => question.about is .Diff { .. } }) { draw_status(mut status, mut editor) }
+        }
+    }
+    // Before that, a key could be for a line that isn't what it says.
+    if !status.questions.any({ question => question.about is .Changes | .Diff { .. } }) && !status.is_late { editor.release_page(PAGE) }
+    if status.questions.is_empty() { finish_look(mut status, mut editor) }
+}
+
+priv fn finish_look(mut status: Status, mut editor: iv.Editor) {
+    draw_status(mut status, mut editor)
+    status.patience = 0
+    if std.mem.replace(mut status.is_late, false) { return look_at_status(mut status, mut editor) }
+    status.timer = editor.start_timer(if status.is_slow { LONG_PAUSE_MS } else { PAUSE_MS })
+}
+
+priv fn hear_timer(mut status: Status, mut editor: iv.Editor, timer: u64) {
+    if timer == status.patience { status.is_slow = true }
+    if timer == status.timer { look_at_status(mut status, mut editor) }
+}
+
+priv fn take_changes(mut status: Status, mut editor: iv.Editor, answer: str) {
+    let is_different = status.answer != answer || status.changes is .None
+    if is_different {
+        status.answer = answer.clone()
+        status.changes = .Some(read_all_changes(answer))
+        draw_status(mut status, mut editor)
+    }
+    if is_different || status.asks_all {
+        status.asks_all = false
+        ask_for_the_rest(mut status, mut editor)
+    }
+    ask_about_unfolded(mut status, mut editor)
+}
+
+/// Git may write the folder in another way than we do, for example without links. Then iv would think of two files where there is one.
+priv fn top_of(folder: str, prefix: str, top: str) -> str {
+    let way = prefix.strip_suffix("/") ?? prefix.clone()
+    if way.is_empty() { return folder.clone() }
+    (try folder.strip_suffix("/$way")).ok() ?? top.clone()
+}
+
+/// The answer about what is only here comes on its own. Until then, what we knew about the same commits is a good guess.
+priv fn with_marks(move commits: Vec<ListedCommit>, old: Vec<ListedCommit>) -> Vec<ListedCommit> {
+    for commit in mut commits { commit.is_only_here = old.any({ known => known.hash == commit.hash && known.is_only_here }) }
+    commits
+}
+
+priv fn mark_commits(mut status: Status, only_here: Vec<str>) {
+    for commit in mut status.surroundings.commits { commit.is_only_here = only_here.contains(commit.hash) }
+}
+
+priv fn take_branches(mut status: Status, mut editor: iv.Editor, answer: str) {
+    let (here, there) = read_branches(answer)
+    let main_branch = main_of(here, there)
+    let current = if here.find({ branch => branch.is_current }) is .Some(branch) { branch.name.clone() } else { "" }
+    status.surroundings.has_server = !there.is_empty()
+    status.surroundings.branches = here
+    // On the branch `main`, what counts is what its server has, and the page says that already.
+    if main_branch.is_empty() || main_branch.split("/").contains(current) {
+        status.surroundings.main_branch = ""
+        return
+    }
+    status.surroundings.main_branch = main_branch.clone()
+    ask_in_status(mut status, mut editor, .AheadOfMain, ["rev-list", "--count", "$main_branch..HEAD"])
+}
+
+/// What the server has is newer than a branch here that nobody has used for months.
+priv fn main_of(here: Vec<ListedBranch>, there: Vec<str>) -> str {
+    for name in ["origin/main", "origin/master", "upstream/main", "upstream/master"] { if there.contains(name) { return name.clone() } }
+    for name in ["main", "master"] { if here.any({ branch => branch.name == name }) { return name.clone() } }
+    ""
+}

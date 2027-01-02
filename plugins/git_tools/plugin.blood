@@ -32,13 +32,10 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             if is_new_to_us(state, editor, buffer) { look_up(mut state, mut editor, buffer) }
             ask_about_project(mut state.project, mut editor)
             look_at_review(mut state.review, mut editor)
+            look_at_status(mut state.status, mut editor)
         }
         .Closed { buffer } => forget(mut state, mut editor, buffer)
-        .FileChanged { path } => {
-            look_again(mut state, mut editor, path)
-            if state.project.index == path { ask_about_project(mut state.project, mut editor) }
-            if state.review.index == path { look_at_review(mut state.review, mut editor) }
-        }
+        .FileChanged { path } => look_everywhere(mut state, mut editor, path)
         .TreeRead { folder } => look_at_project(mut state.project, mut editor, folder)
         .Compared { buffer, name, differences } if name == NAME => show(mut state, mut editor, buffer, differences)
         .JobEnded { job, result } => {
@@ -46,11 +43,30 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             finish_action(mut state, mut editor, job, result)
             take_project(mut state.project, mut editor, job, result)
             continue_review(mut state.review, mut editor, job, result)
+            continue_status(mut state.status, mut editor, job, result)
+            let was_busy = state.commit.job is .Some(_)
             continue_commit(mut state.commit, mut editor, job, result)
+            let has_ended = continue_step(mut state.step, mut editor, job, result) || was_busy && state.commit.job is .None
+            if has_ended { look_everywhere(mut state, mut editor, state.status.index) }
         }
+        .TimerEnded { timer } => {
+            hear_timer(mut state.status, mut editor, timer)
+            try_again(mut state.step, mut editor, timer)
+        }
+        .PageUsed { page: "git", how } => use_status(mut state, mut editor, how)
         .Command { name, arguments } => run_command(mut state, mut editor, name, arguments)
         _ => {}
     }
+}
+
+/// The index of a repository has changed, and so may everything that we have shown. Without waiting for the next look at the disk, this is also for
+/// what we have done ourselves.
+priv fn look_everywhere(mut state: State, mut editor: iv.Editor, index: str) {
+    if index.is_empty() { return }
+    look_again(mut state, mut editor, index)
+    if state.project.index == index { ask_about_project(mut state.project, mut editor) }
+    if state.review.index == index { look_at_review(mut state.review, mut editor) }
+    if state.status.index == index { look_at_status(mut state.status, mut editor) }
 }
 
 /// Adds our commands and suggests keys.
@@ -62,7 +78,12 @@ priv fn introduce(mut editor: iv.Editor) {
     editor.add_command_for_lines("gitstage", "Stages the change at the cursor, for the next commit. With selected lines, only those. With !, all changes of the file. A new file is staged as a whole.")
     editor.add_command("gitunstage", "Takes this file out of the next commit. The file itself stays as it is.")
     editor.add_command_for_lines("gitrestore", "Takes the change at the cursor back. With selected lines, only those. With !, all changes of the file. Undo brings them back.")
-    editor.add_command("gitcommit", "Opens a text for the message of a commit, with what is staged below it. :wq commits, and :q doesn't. With amend, changes the last commit.")
+    editor.add_command("gitcommit", "Opens a text for the message of a commit, with what is staged below it. :wq commits, and :q doesn't. With amend, puts it into the last commit. reword changes only the message of that one, fixup and a commit repairs an older one, and --no-verify runs no hooks.")
+    editor.add_command("gitstatus", "Shows what has changed and what goes into the next commit, with keys to stage, unstage and commit. With side, it is beside your code. Typed again, it closes.")
+    editor.add_command("gitmenu", "Opens a menu of keys. :gitmenu commit has everything about commits.")
+    editor.add_command("gitundo", "Undoes the last step of iv's Git commands that could lose work, such as throwing away the changes of a file. If something has changed since then, it says so and does nothing.")
+    editor.add_command("gitabort", "Stops a merge, a rebase, a cherry-pick or a revert, and goes back to what was there before it. :gitundo brings it back.")
+    editor.add_side_tab(iv.SideTab { name: PAGE, title: "Git", command: "gitstatus side" })
     editor.add_command("gitblame", "Shows the commit that the line of the cursor comes from.")
     for mode in [vim.Mode.Normal, vim.Mode.Visual, vim.Mode.VisualLine, vim.Mode.VisualBlock] {
         suggest_key(mut editor, mode, "]c", "gitnext", "To the next Git change")
@@ -86,7 +107,8 @@ priv fn suggest_letters(mut editor: iv.Editor) {
     for (letters, command, description) in [
         ("s", "gitstage", "Stage this change"), ("u", "gitunstage", "Unstage this file"), ("x", "gitrestore", "Throw this change away")
         ("v", "gitpreview", "See what this change replaces"), ("d", "gitreview", "Review all changes"), ("B", "gitblame", "See who wrote this line")
-        ("cc", "gitcommit", "Commit what is staged"), ("ca", "gitcommit amend", "Change the last commit")
+        ("c", "gitmenu commit", "Commit ..."), ("g", "gitstatus", "See what has changed"), ("e", "gitstatus side", "The same beside your code")
+        ("U", "gitundo", "Undo the last Git step"), ("A", "gitabort", "Stop a merge or a rebase")
     ] {
         suggest_key(mut editor, .Normal, "$start$letters", command, description)
     }
@@ -97,6 +119,7 @@ priv fn suggest_letters(mut editor: iv.Editor) {
 }
 
 priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, arguments: iv.Arguments) {
+    if act_on_page(mut state, mut editor, name, arguments) { return }
     let which: Which = if arguments.force {
         .All
     } else if arguments.lines is .Some(_) || editor.vim.mode.is_visual() {
@@ -112,7 +135,11 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitstage" => act(mut state, mut editor, .Stage { what: which })
         "gitrestore" => act(mut state, mut editor, .Restore { what: which })
         "gitunstage" => act(mut state, mut editor, .Unstage)
-        "gitcommit" => start_commit(mut state.commit, mut editor, arguments.text)
+        "gitcommit" => start_commit(mut state.commit, mut editor, folder_of_commit(state.status, editor), arguments.text)
+        "gitstatus" => open_status(mut state.status, mut editor, arguments.text)
+        "gitmenu" => open_menu(state, mut editor, arguments.text)
+        "gitundo" => start_undo(mut state, mut editor)
+        "gitabort" => start_abort(mut state, mut editor)
         "gitblame" => act(mut state, mut editor, .Blame)
         // A command of somebody else.
         _ => {}

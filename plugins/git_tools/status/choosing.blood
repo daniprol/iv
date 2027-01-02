@@ -1,0 +1,71 @@
+/// What the cursor or a selection on the status page means: whole files, or only some of their lines.
+///
+/// - A title means everything in its section, and a file everything that has changed in it.
+/// - A line of a change means the whole change, as in a text. If somebody has selected lines, it's only those.
+/// - In a selection, a title or a file only counts if nothing below it is selected too. So somebody can select from the middle of one change to the
+///   middle of the next one.
+namespace git_tools
+
+@derive(Eq, Show)
+priv struct ChosenFile {
+    area: Area
+    file: StatusFile
+    /// The `id` of its line.
+    id: str
+    /// Nothing means the whole file.
+    hunks: Option<Vec<ChosenHunk>>
+}
+
+priv fn chosen_files(status: Status, ids: Vec<str>, is_selection: bool) -> Vec<ChosenFile> {
+    let all: Vec<ChosenFile> = []
+    for i in 0..ids.len() {
+        let item = status.items.get_cloned(ids[i]) ?? continue
+        let next: Option<Item> = if i + 1 < ids.len() { status.items.get_cloned(ids[i + 1]) } else { .None }
+        match item {
+            .Files { area } => if !is_inside(next, area, "") { add_section_files(mut all, status, area) }
+            .File { area, file } => if !is_inside(next, area, file.path) { all.push(ChosenFile { area, file: file.clone(), id: ids[i].clone(), hunks: .None }) }
+            .Hunk { area, file, hunk } => {
+                let has_lines = next is .Some(.Line { hunk: other, .. }) && other == hunk
+                if !has_lines { add_hunk(mut all, area, file, hunk, .None) }
+            }
+            .Line { area, file, hunk, line } => add_hunk(mut all, area, file, hunk, if is_selection { .Some(line) } else { .None })
+            .Commit { .. } | .Worktree { .. } => {}
+        }
+    }
+    all
+}
+
+/// Whether the next line belongs to a section, or with a path, to this file.
+priv fn is_inside(next: Option<Item>, area: Area, path: str) -> bool {
+    match next {
+        .Some(.File { area: other, .. }) => path.is_empty() && other == area
+        .Some(.Hunk { area: other, file, .. }) | .Some(.Line { area: other, file, .. }) => !path.is_empty() && other == area && file.path == path
+        _ => false
+    }
+}
+
+priv fn add_section_files(mut all: Vec<ChosenFile>, status: Status, area: Area) {
+    let changes = status.changes ?? return
+    for file in files_in(changes, area) { all.push(ChosenFile { area, file: file.clone(), id: id_of_file(area, file), hunks: .None }) }
+}
+
+priv fn files_in(changes: Changes, area: Area) -> Vec<StatusFile> {
+    match area { .Conflicts => changes.conflicts.clone(), .Changed => changes.changed.clone(), .Staged => changes.staged.clone() }
+}
+
+priv fn add_hunk(mut all: Vec<ChosenFile>, area: Area, file: StatusFile, hunk: u64, line: Option<u64>) {
+    let id = id_of_file(area, file)
+    if all.is_empty() || all[all.len() - 1].id != id || all[all.len() - 1].hunks is .None {
+        all.push(ChosenFile { area, file: file.clone(), id, hunks: .Some([]) })
+    }
+    let last = all.len() - 1
+    let hunks = all[last].hunks.clone() ?? []
+    if hunks.is_empty() || hunks[hunks.len() - 1].hunk != hunk {
+        hunks.push(ChosenHunk { hunk, lines: if line is .Some(number) { .Some([number]) } else { .None } })
+    } else if line is .Some(number) && hunks[hunks.len() - 1].lines is .Some(numbers) {
+        let more = numbers.clone()
+        more.push(number)
+        hunks[hunks.len() - 1].lines = .Some(more)
+    }
+    all[last].hunks = .Some(hunks)
+}
