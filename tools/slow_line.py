@@ -5,6 +5,7 @@ direction. If there is a file `cut`, the connection is broken, and who tries to 
 
 import os
 import queue
+import socket
 import subprocess
 import sys
 import threading
@@ -21,7 +22,7 @@ def delay():
         return 0.0
 
 
-def carry(source, target):
+def carry(source, target, close):
     """Reads and writes in two threads, because more can be on its way at the same time."""
     on_the_way = queue.Queue()
 
@@ -44,13 +45,24 @@ def carry(source, target):
                     if not data:
                         break
                 else:
-                    os.close(target)
+                    close(target)
                     return
             except OSError:
                 return
 
     threading.Thread(target=read, daemon=True).start()
     threading.Thread(target=write, daemon=True).start()
+
+
+def connection():
+    """Both ends of a connection of this computer with itself. Not pipes, because sshd on macOS only lets somebody in whose address it knows."""
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        near = socket.create_connection(server.getsockname())
+        far, _ = server.accept()
+    for side in [near, far]:
+        # Small messages go off at once, as through a pipe.
+        side.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return near, far
 
 
 def end(code):
@@ -62,10 +74,12 @@ def end(code):
 if (folder / "cut").exists():
     sys.stderr.write((folder / "cut").read_text())
     end(255)
-program = subprocess.Popen(sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-carry(0, os.dup(program.stdin.fileno()))
-program.stdin.close()
-carry(program.stdout.fileno(), 1)
+near, far = connection()
+program = subprocess.Popen(sys.argv[2:], stdin=far, stdout=far)
+far.close()
+# Nothing more comes from us then, but the program may still have an answer.
+carry(0, near.fileno(), lambda _: near.shutdown(socket.SHUT_WR))
+carry(near.fileno(), 1, os.close)
 while program.poll() is None:
     if (folder / "cut").exists():
         program.kill()
