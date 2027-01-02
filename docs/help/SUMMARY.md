@@ -3,6 +3,8 @@
 ## Start here
 
 - [Welcome to iv](start/welcome.md)
+- [Your first ten minutes](start/first-ten-minutes.md)
+- [Coming from Neovim](start/from-neovim.md)
 - [Using this help](start/help.md)
 - [Installing and updating](guides/install.md)
 - [Your settings](guides/settings.md)
@@ -54,3 +56,4 @@
 - [Writing a Lua plugin](guides/lua-plugin.md)
 - [Writing a plugin in Blood](guides/blood-plugins.md)
 - [Building your own picker](guides/own-picker.md)
+- [Learn Blood with iv](inside/learn-blood.md)
