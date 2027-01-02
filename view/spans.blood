@@ -1,0 +1,113 @@
+/// The pieces that a row is made of: letters that look the same, one after the other.
+namespace view
+
+/// A piece of a row that looks the same from start to end. `x` is the distance from the left of the window, in the
+/// unit of `measure`.
+@derive(Eq, Show)
+pub struct Span {
+    pub x: f64
+    pub text: str
+    pub tone: iv.Tone
+    pub is_selected: bool = false
+    /// What a search has found has a colour behind it.
+    pub found: Found = Found.No
+    /// There is a wavy line in this colour under the text, because something is wrong with it.
+    pub underline: Option<iv.Tone> = .None
+    /// The text stands on a tile in this colour, because it is the start of its code.
+    pub swatch: Option<iv.Swatch> = .None
+    /// If the text is prose on the desktop: its letters.
+    pub face: Option<vim.Face> = .None
+    /// Where each byte of the text stands, counted from `x`, with one more for the end. Empty if `measure` knows that.
+    pub places: Vec<f64> = []
+    /// A program in a terminal wants its letters to look like this, whatever `tone` says.
+    pub look: Option<iv.Look> = .None
+}
+
+/// Adds the text of a row. Characters that look the same and follow each other are one span.
+priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: vim.Ruler) {
+    let swatches = line.visible_swatches(characters)
+    let sweep = Sweep {}
+    // Where the next character is if it simply follows the text of the last span.
+    let next_x: Option<f64> = .None
+    for character in characters {
+        if character.kind == .Hint { continue }
+        let span = span_of(character, line, swatches, mut sweep, ruler)
+        let length = span.text.len()
+        let has_face = span.face is .Some(_)
+        // With letters of different widths, a tab is not as wide as some number of spaces.
+        let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
+        if line.shown.set is .Some(set) && set.has_stop_at(character.at) { follows = false }
+        let last = row.spans.len()
+        if follows && looks_like(row.spans[last - 1], span) { row.spans[last - 1].text.push(span.text) } else { row.spans.push(move span) }
+        if has_face { add_places(mut row, character, length) }
+        let is_as_wide_as_spaces = character.kind == .Space && line.shown.set is .None
+        next_x = .Some(character.x + if is_as_wide_as_spaces { length.to_f64() * ruler.column() } else { character.width })
+    }
+}
+
+/// How far we are in the lists of what belongs to a line. They all go from left to right, as the characters do, so each search goes on
+/// where the last one has stopped.
+priv struct Sweep {
+    highlight: u64 = 0
+    matches: u64 = 0
+    swatch: u64 = 0
+    look: u64 = 0
+    problems: ProblemSweep = ProblemSweep {}
+}
+
+/// The part of a list that is at byte `at`. `next` is how far we are in it, and `bytes_of` says where a part starts and ends.
+priv fn part_at<T: std.Copy>(parts: Vec<T>, mut next: u64, at: u64, bytes_of: T -> (u64, u64)) -> Option<T> {
+    while next < parts.len() && bytes_of(parts[next]).1 <= at { next += 1 }
+    if next < parts.len() && bytes_of(parts[next]).0 <= at { .Some(parts[next]) } else { .None }
+}
+
+/// A single character, with everything that says how it looks.
+priv fn span_of(character: Placed, line: Line, swatches: Vec<iv.Swatch>, mut sweep: Sweep, ruler: vim.Ruler) -> Span {
+    let at = character.at
+    let original = line.shown.content[at..character.end].clone()
+    let highlight = part_at(line.highlights, mut sweep.highlight, at, { part => (part.start, part.end) })
+    let (text, tone) = match character.kind {
+        .Letter => (original, if highlight is .Some(part) { part.tone } else { iv.Tone.Plain })
+        .Space | .Hint => (" ".repeat((character.width / ruler.column()).round().to_u64()), iv.Tone.Plain)
+        .Hidden => (vim.hidden_text(original), iv.Tone.Control)
+    }
+    let problem = look_of_next(mut sweep.problems, line.problems, at, character.end)
+    let is_selected = is_selected(line.selected, at)
+    let found = match part_at(line.matches, mut sweep.matches, line.position + at, { part => (part.start, part.end) }) {
+        .Some(part) => if part.is_current { Found.Current } else { Found.Match }
+        .None => Found.No
+    }
+    let swatch = part_at(swatches, mut sweep.swatch, at, { part => (part.start, part.end) })
+    let look = part_at(line.looks, mut sweep.look, at, { part => (part.start, part.end) })
+    Span {
+        x: character.x, text, tone: if problem.is_pale { .Hint } else { tone }
+        is_selected, found, underline: problem.underline
+        // What is selected or found has a colour of its own behind it.
+        swatch: if is_selected || found != .No { .None } else { swatch }
+        face: if line.shown.set is .Some(set) { .Some(set.face_at(at)) } else { .None }
+        look: if look is .Some(part) { .Some(part.look) } else { .None }
+    }
+}
+
+/// Whether the two can be one span.
+priv fn looks_like(span: Span, other: Span) -> bool {
+    span.tone == other.tone && span.is_selected == other.is_selected && span.found == other.found && span.underline == other.underline
+        && span.swatch == other.swatch && span.face == other.face && span.look == other.look
+}
+
+/// Adds the hints between the letters. They are selected if the text on both sides is.
+priv fn add_hints(mut row: Row, line: Line, characters: Vec<Placed>, measure: str -> f64) {
+    for placed in characters {
+        if placed.kind != .Hint { continue }
+        let text = ""
+        for hint in line.shown.hints { if hint.position == placed.at { text.push(hint.text) } }
+        let is_selected = is_selected(line.selected, placed.at - 1) && is_selected(line.selected, placed.at)
+        row.spans.push(Span { x: placed.x, text: start_of(text, placed.width, measure), tone: .Comment, is_selected })
+    }
+}
+
+/// The colours that are written in a row.
+priv fn Line.visible_swatches(line: Line, characters: Vec<Placed>) -> Vec<iv.Swatch> {
+    if !line.has_swatches || characters.is_empty() { return [] }
+    iv.swatches(line.shown.content, characters[0].at, characters[characters.len() - 1].end, line.has_short_colours)
+}
