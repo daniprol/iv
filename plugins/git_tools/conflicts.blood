@@ -1,0 +1,334 @@
+/// Conflicts: a row above each one says what somebody can take, and `]x` goes from one to the next, also in the next file.
+///
+/// `iv/conflicts/` finds them and changes the text. Here is what only Git knows: the names of the branches, which files are left, and how a file
+/// that is solved gets staged.
+namespace git_tools
+
+/// What the rows in a text are about.
+@derive(Copy, Eq, Show)
+priv enum RowsAbout {
+    /// A row above each conflict, with the choices.
+    Choices
+    /// One side has deleted the file.
+    Deleted
+    /// All conflicts are solved, and Git doesn't know it yet.
+    Solved
+    /// Git knows it. Here is what comes next.
+    Staged
+}
+
+@derive(Copy)
+priv struct ShownRows { buffer: u64, about: RowsAbout }
+
+/// The name of our rows in a text.
+priv const ROWS: str = "git_conflicts"
+
+priv fn suggest_conflict_keys(mut editor: iv.Editor) {
+    let start = "${editor.keymaps.leader}g"
+    for mode in [vim.Mode.Normal, vim.Mode.Visual, vim.Mode.VisualLine, vim.Mode.VisualBlock] {
+        suggest_key(mut editor, mode, "]x", "gitnextconflict", "To the next conflict, also in the next file")
+        suggest_key(mut editor, mode, "[x", "gitpreviousconflict", "To the previous conflict")
+        suggest_key(mut editor, mode, "${start}1", "gittake 1", "Conflict: take the first side")
+        suggest_key(mut editor, mode, "${start}2", "gittake 2", "Conflict: take the second side")
+        suggest_key(mut editor, mode, "${start}3", "gittake both", "Conflict: take both sides")
+        suggest_key(mut editor, mode, "${start}0", "gittake none", "Conflict: take none")
+    }
+    suggest_key(mut editor, .Normal, "${start}C", "gitcontinue", "Go on with the merge or rebase")
+}
+
+// ---- Rows ----
+
+priv fn show_all_rows(mut unmerged: Unmerged, mut editor: iv.Editor) {
+    for buffer in editor.buffers.map({ buffer => buffer.id }) { show_rows(mut unmerged, mut editor, buffer) }
+    unmerged.rows.retain { shown => editor.index_of(shown.buffer) is .Some(_) }
+}
+
+/// Brings the rows of a text up to date. Call it after each edit, and when Git has something new to say.
+priv fn show_rows(mut unmerged: Unmerged, mut editor: iv.Editor, buffer: u64) {
+    let before = unmerged.rows.find { shown => shown.buffer == buffer }
+    let conflicts = editor.conflicts_in(buffer)
+    let file = unmerged_file(unmerged, editor.path_of(buffer) ?? "")
+    let about: Option<RowsAbout> = if !conflicts.is_empty() {
+        .Some(.Choices)
+    } else if file is .Some(known) {
+        .Some(if known.has_first && known.has_second { .Solved } else { .Deleted })
+    } else if before is .Some(ShownRows { about: .Solved | .Staged | .Deleted, .. }) && (unmerged.operation != .Nothing || !unmerged.files.is_empty()) {
+        .Some(.Staged)
+    } else {
+        .None
+    }
+    if about is .None && before is .None { return }
+    unmerged.rows.retain { shown => shown.buffer != buffer }
+    let rows: Vec<iv.OwnRow> = []
+    if about is .Some(now) {
+        unmerged.rows.push(ShownRows { buffer, about: now })
+        if now == .Choices {
+            for i in 0..conflicts.len() {
+                rows.push(iv.OwnRow { position: conflicts[i].start, side: .Above, parts: choices(editor, unmerged.operation, conflicts[i], "Conflict ${i + 1} of ${conflicts.len()}") })
+            }
+        } else {
+            let position = if before is .Some(shown) && shown.about != .Choices { place_of_row(editor, buffer) } else { place_of_solved(editor, buffer) }
+            let parts = match now {
+                .Solved | .Choices => solved_parts(editor)
+                .Deleted => deleted_parts(editor, unmerged.operation, file is .Some(UnmergedFile { has_first: true, .. }))
+                .Staged => staged_parts(editor, unmerged)
+            }
+            rows.push(iv.OwnRow { position, side: .Above, parts })
+        }
+    }
+    editor.set_own_rows(buffer, ROWS, rows)
+}
+
+/// The row stays where it was, also if somebody types above it.
+priv fn place_of_row(editor: iv.Editor, buffer: u64) -> u64 {
+    let rows = editor.own_rows_of(buffer, ROWS)
+    if rows.is_empty() { 0 } else { rows[0].position }
+}
+
+/// Where somebody has just solved the last conflict, or else the top.
+priv fn place_of_solved(editor: iv.Editor, buffer: u64) -> u64 {
+    let window = editor.windows[editor.active]
+    if window.buffer == buffer { window.selections.head() } else { 0 }
+}
+
+/// A command in a row, with its key.
+priv struct Offer { command: str, text: str, tone: iv.Tone = iv.Tone.Plain, gives_way: bool = false }
+
+priv fn choices(editor: iv.Editor, operation: Operation, conflict: iv.Conflict, title: str) -> Vec<iv.RowPart> {
+    if conflict.is_unclear { return [iv.RowPart { text: title.clone(), tone: .Heading }, iv.RowPart { text: "  has several lines with =======, so please solve it by hand" }] }
+    let (first, second) = names_of_sides(operation, conflict)
+    with_keys(editor, title, [
+        Offer { command: "gittake 1", text: first, tone: iv.FIRST_SIDE, gives_way: true }, Offer { command: "gittake 2", text: second, tone: iv.SECOND_SIDE, gives_way: true }
+        Offer { command: "gittake both", text: "both" }, Offer { command: "gittake none", text: "none" }
+    ])
+}
+
+priv fn solved_parts(editor: iv.Editor) -> Vec<iv.RowPart> {
+    with_keys(editor, "No conflict is left here", [Offer { command: "gitstage", text: "save and stage this file" }])
+}
+
+priv fn deleted_parts(editor: iv.Editor, operation: Operation, has_first: bool) -> Vec<iv.RowPart> {
+    let (first, second) = names_of_branches(operation)
+    let what = if has_first { ("keep it", "delete it") } else { ("delete it", "keep it") }
+    with_keys(editor, "${if has_first { second } else { first }} has deleted this file", [
+        Offer { command: "gittake 1", text: what.0, tone: iv.FIRST_SIDE }
+        Offer { command: "gittake 2", text: what.1, tone: iv.SECOND_SIDE }
+    ])
+}
+
+priv fn staged_parts(editor: iv.Editor, unmerged: Unmerged) -> Vec<iv.RowPart> {
+    let left = unmerged.files.len()
+    if left > 0 { return with_keys(editor, "This file is staged", [Offer { command: "gitnextconflict", text: "${files_with_conflicts(left)} left" }]) }
+    with_keys(editor, "All conflicts are solved", [Offer { command: "gitcontinue", text: if unmerged.operation is .Merge { .. } { "commit the merge" } else { "go on with the ${command_of(unmerged.operation)}" } }])
+}
+
+priv fn files_with_conflicts(count: u64) -> str { if count == 1 { "1 file with conflicts" } else { "$count files with conflicts" } }
+
+/// `Conflict 1 of 3   Space g  1 main  2 feat/auth`: what all keys start with stands only once.
+priv fn with_keys(editor: iv.Editor, title: str, offers: Vec<Offer>) -> Vec<iv.RowPart> {
+    let all = offers.map { offer => keys_of(editor, offer.command) }
+    let start = all[0].slice(0, std.u64.saturating_sub(all[0].len(), 1))
+    let is_same = offers.len() > 1 && !start.is_empty() && all.all { keys => keys.len() == start.len() + 1 && keys.slice(0, start.len()) == start }
+    let parts: Vec<iv.RowPart> = [iv.RowPart { text: title.clone(), tone: .Heading }]
+    if is_same { parts.push(iv.RowPart { text: "  ${written_keys(start)}" }) }
+    for i in 0..offers.len() {
+        let run = offers[i].command.clone()
+        let keys = if is_same { all[i].slice(start.len(), all[i].len()) } else { all[i].clone() }
+        // Somebody may have taken the key away. A click still works, and so does the name of the command.
+        let written = if keys.is_empty() { ":$run" } else { written_keys(keys) }
+        parts.push(iv.RowPart { text: "  " })
+        parts.push(iv.RowPart { text: "$written ", tone: .Matched, run: run.clone() })
+        parts.push(iv.RowPart { text: offers[i].text.clone(), tone: offers[i].tone, run, gives_way: offers[i].gives_way })
+    }
+    parts
+}
+
+/// The keys that run a command in Normal mode, as people write them: `Space`, `g`, `1`.
+priv fn keys_of(editor: iv.Editor, command: str) -> Vec<str> {
+    let target = iv.Target.Command { line: command.clone() }
+    let found = editor.keymaps.all.find({ keymap => keymap.mode == .Normal && keymap.target == target }) ?? { return [] }
+    found.keys.map { key =>
+        let written = key.written()
+        if written.len() > 2 { written.trim_matches("<>") } else { written }
+    }
+}
+
+/// `]x`, but `Space g s`: after a key with a name, the letters stand apart too.
+priv fn written_keys(keys: Vec<str>) -> str { std.text.join(keys, if keys.any({ key => key.len() > 1 }) { " " } else { "" }) }
+
+// ---- Going there ----
+
+priv fn go_to_next_conflict(mut state: State, mut editor: iv.Editor, way: iv.ConflictWay) {
+    if editor.go_to_conflict(way) is .Some(number) {
+        editor.message = "Conflict ${number + 1} of ${editor.conflicts_in(editor.windows[editor.active].buffer).len()}"
+        return
+    }
+    state.unmerged.wish = .Some(.GoToFile { way })
+    look_at_conflicts(mut state.unmerged, mut editor, folder_of_commit(editor))
+}
+
+/// We know the files now, and somebody waits for that.
+priv fn fulfil_wish(mut unmerged: Unmerged, mut editor: iv.Editor) {
+    match std.mem.take(mut unmerged.wish) ?? { return } {
+        .GoToFile { way } => go_to_file(mut unmerged, mut editor, way)
+        .Continue => go_on(mut unmerged, mut editor)
+        .SeeWhereItStopped => see_where_it_stopped(mut unmerged, mut editor)
+    }
+}
+
+/// The next file in the order of their paths, and after the last one the first.
+priv fn go_to_file(mut unmerged: Unmerged, mut editor: iv.Editor, way: iv.ConflictWay) {
+    let here = editor.path_of(editor.file_at_cursor().0) ?? ""
+    let others = unmerged.files.filter { file => file.path != here }
+    if others.is_empty() {
+        editor.message = if !unmerged.files.is_empty() {
+            "This is the last file with conflicts. ${written_leader(editor)} g s stages it when it is solved."
+        } else if unmerged.operation != .Nothing {
+            "All conflicts are solved. :gitcontinue goes on with the ${command_of(unmerged.operation)}."
+        } else {
+            "There are no conflicts."
+        }
+        return
+    }
+    let after = others.filter { file => file.path > here }
+    let before = others.filter { file => file.path < here }
+    let next = match way {
+        .Previous => if before.is_empty() { others[others.len() - 1].path.clone() } else { before[before.len() - 1].path.clone() }
+        .First | .Next => if after.is_empty() { others[0].path.clone() } else { after[0].path.clone() }
+    }
+    open_conflict(mut unmerged, mut editor, next)
+}
+
+priv fn open_conflict(mut unmerged: Unmerged, mut editor: iv.Editor, path: str) {
+    editor.open(path)
+    let buffer = editor.windows[editor.active].buffer
+    unmerged.opening = path.clone()
+    if editor.index_of(buffer) is .Some(index) && !editor.buffers[index].loading { arrive_at_conflict(mut unmerged, mut editor, buffer) }
+}
+
+/// The text of a file is there. If somebody wanted to see its conflicts, goes to the first one.
+priv fn arrive_at_conflict(mut unmerged: Unmerged, mut editor: iv.Editor, buffer: u64) {
+    if unmerged.opening.is_empty() || editor.path_of(buffer) != .Some(unmerged.opening.clone()) { return }
+    unmerged.opening = ""
+    if editor.windows[editor.active].buffer != buffer { return }
+    let left = files_with_conflicts(unmerged.files.len())
+    if editor.go_to_conflict(.First) is .Some(_) { editor.message = "Conflict 1 of ${editor.conflicts_in(buffer).len()}, and $left" }
+}
+
+// ---- Taking a side ----
+
+priv fn take(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
+    let choice: iv.ConflictChoice = match arguments.text {
+        "1" => .First
+        "2" => .Second
+        "both" => .Both
+        "none" => .Neither
+        _ => return editor.show_problem(":gittake needs to know what: 1, 2, both or none.")
+    }
+    let buffer = editor.windows[editor.active].buffer
+    let conflicts = if arguments.force { editor.conflicts_in(buffer) } else { editor.conflicts_at_cursor(arguments.lines) }
+    if conflicts.is_empty() {
+        if editor.conflicts_in(buffer).is_empty() && unmerged_file(state.unmerged, editor.path_of(buffer) ?? "") is .Some(file) { return take_file(mut state.unmerged, mut editor, file, choice) }
+        editor.message = "There is no conflict in this line. ]x goes to the next one."
+        return
+    }
+    if conflicts.any({ conflict => conflict.is_unclear }) {
+        return editor.show_problem("This conflict has several lines with =======, so iv can't know where one side ends. Please solve it by hand.")
+    }
+    let (first, second) = names_of_sides(state.unmerged.operation, conflicts[0])
+    let taken = match choice { .First => first, .Second => second, .Both => "both sides", .Neither => "none of the sides" }
+    if !editor.take_side(conflicts, choice) { return editor.show_problem("This text can't be changed.") }
+    editor.end_selection()
+    let left = editor.conflicts_in(buffer).len()
+    editor.message = "Took $taken. ${if left == 0 { "No conflict is left in this file." } else if left == 1 { "1 conflict is left: ]x" } else { "$left conflicts are left: ]x" }}"
+}
+
+// ---- Staging ----
+
+priv enum SolvingJob {
+    Stage { job: u64, name: str }
+    /// A side of a whole file, which may be that it is deleted. Then it has to be staged.
+    TakeFile { job: u64, buffer: u64, path: str, deletes: bool }
+    /// The steps of a rebase: first those that Git has begun, with the one that it stands at as the last, and then those that are left.
+    ReadSteps { job: u64, are_begun: bool }
+    Continue { job: u64, name: str }
+}
+
+priv fn git_at(unmerged: Unmerged, arguments: Vec<str>, path: str) -> iv.Program {
+    let all = arguments.clone()
+    all.push("--")
+    all.push(path.strip_prefix(if unmerged.top.ends_with("/") { unmerged.top.clone() } else { "${unmerged.top}/" }) ?? path.clone())
+    git_in(unmerged.top, all)
+}
+
+/// Stages a solved file, for `:gitstage`. Answers false if Git knows no conflict in it.
+priv fn stage_solved(mut unmerged: Unmerged, mut editor: iv.Editor, buffer: u64) -> bool {
+    let path = editor.path_of(buffer) ?? return false
+    let index = editor.index_of(buffer) ?? return false
+    if unmerged_file(unmerged, path) is .None { return false }
+    let left = editor.conflicts_in(buffer).len()
+    if left > 0 {
+        editor.show_problem("${if left == 1 { "1 conflict is" } else { "$left conflicts are" }} left in this file. ]x goes there.")
+    } else if editor.buffers[index].is_changed() {
+        unmerged.saving = .Some(buffer)
+        editor.run("write")
+    } else {
+        unmerged.job = .Some(.Stage { job: editor.start_job(.Run { program: git_at(unmerged, ["add"], path) }), name: iv.short_name(path) })
+    }
+    true
+}
+
+/// A file is saved. If it is the solved one, now comes the second half.
+priv fn stage_saved(mut unmerged: Unmerged, mut editor: iv.Editor, buffer: u64) {
+    if unmerged.saving != .Some(buffer) { return }
+    unmerged.saving = .None
+    let _ = stage_solved(mut unmerged, mut editor, buffer)
+}
+
+/// One side has deleted the file, or it is an image: then a side is the whole file.
+priv fn take_file(mut unmerged: Unmerged, mut editor: iv.Editor, file: UnmergedFile, choice: iv.ConflictChoice) {
+    let buffer = editor.windows[editor.active].buffer
+    let (has_side, option) = match choice {
+        .First => (file.has_first, "--ours")
+        .Second => (file.has_second, "--theirs")
+        .Both | .Neither => return editor.show_problem("Here, you can only take one of the two sides.")
+    }
+    let is_image = editor.image_of(buffer) is .Some(_)
+    if file.has_first && file.has_second && !is_image {
+        editor.message = "No conflict is left in this file. ${written_leader(editor)} g s stages it."
+        return
+    }
+    let arguments: Vec<str> = if !has_side { ["rm", "--quiet"] } else if is_image { ["checkout", option.clone()] } else { ["add"] }
+    let job = editor.start_job(.Run { program: git_at(unmerged, arguments, file.path) })
+    unmerged.job = .Some(if is_image && has_side { .TakeFile { job, buffer, path: file.path.clone(), deletes: false } } else if has_side {
+        .Stage { job, name: iv.short_name(file.path) }
+    } else {
+        .TakeFile { job, buffer, path: file.path.clone(), deletes: true }
+    })
+}
+
+priv fn finish_solving_job(mut unmerged: Unmerged, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let .Some(running) = std.mem.take(mut unmerged.job) else { return }
+    let wanted = match running { .Stage { job, .. } | .TakeFile { job, .. } | .ReadSteps { job, .. } | .Continue { job, .. } => job }
+    if wanted != job {
+        unmerged.job = .Some(move running)
+        return
+    }
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    match running {
+        .ReadSteps { are_begun, .. } => return check_steps(mut unmerged, mut editor, if result is .Text { text } { text.lines() } else { [] }, are_begun)
+        .Continue { name, .. } => return finish_continuing(mut unmerged, mut editor, name, result)
+        .Stage { .. } | .TakeFile { .. } if !has_worked => editor.show_problem("Git says: ${what_went_wrong(result)}")
+        .Stage { name, .. } => editor.message = "Staged $name."
+        .TakeFile { path, deletes: false, .. } => {
+            unmerged.job = .Some(.Stage { job: editor.start_job(.Run { program: git_at(unmerged, ["add"], path) }), name: iv.short_name(path) })
+            return
+        }
+        .TakeFile { buffer, path, .. } => {
+            // Its text is in the other branch, and what somebody has typed since then stays open.
+            editor.close_file(buffer, false)
+            editor.message = "Deleted ${iv.short_name(path)}."
+        }
+    }
+    look_at_conflicts(mut unmerged, mut editor, unmerged.top)
+}

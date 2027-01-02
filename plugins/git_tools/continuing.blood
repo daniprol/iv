@@ -1,0 +1,79 @@
+/// `:gitcontinue`: goes on with a merge, a rebase and the like when all conflicts are solved.
+namespace git_tools
+
+priv fn start_continuing(mut state: State, mut editor: iv.Editor) {
+    if state.unmerged.job is .Some(_) { return editor.show_problem("Git still works on the last step.") }
+    state.unmerged.wish = .Some(.Continue)
+    look_at_conflicts(mut state.unmerged, mut editor, folder_of_commit(editor))
+}
+
+/// We know where Git stands.
+priv fn go_on(mut unmerged: Unmerged, mut editor: iv.Editor) {
+    let command = command_of(unmerged.operation)
+    if command.is_empty() {
+        editor.message = "There is no merge or rebase to go on with."
+        return
+    }
+    if !unmerged.files.is_empty() { return editor.show_problem("${files_with_conflicts(unmerged.files.len())} ${if unmerged.files.len() == 1 { "is" } else { "are" }} left. ]x goes there.") }
+    // Git is about to change files, and then there would be two versions of them.
+    if unsaved_in(editor, unmerged.top) is .Some(name) { return editor.show_problem("$name isn't saved. Save it with :w first.") }
+    if unmerged.operation is .Merge { .. } {
+        // A merge ends with a commit, and that has a message like any other.
+        editor.run("gitcommit")
+        return
+    }
+    if unmerged.operation is .Rebase { .. } { read_steps(mut unmerged, mut editor, true) } else { run_continue(mut unmerged, mut editor) }
+}
+
+priv fn read_steps(mut unmerged: Unmerged, mut editor: iv.Editor, are_begun: bool) {
+    let path = "${unmerged.rebase}/${if are_begun { "done" } else { "git-rebase-todo" }}"
+    unmerged.job = .Some(.ReadSteps { job: editor.start_job(.ReadText { path }), are_begun })
+}
+
+/// A step such as `reword 9252e8b Add tokens` is there to ask for a message. We let Git take each message as it is, so it would be skipped without
+/// a word.
+priv fn check_steps(mut unmerged: Unmerged, mut editor: iv.Editor, steps: Vec<str>, are_begun: bool) {
+    let first = if are_begun { std.u64.saturating_sub(steps.len(), 1) } else { 0 }
+    for i in first..steps.len() {
+        if steps[i].split(" ")[0] is "reword" | "r" | "squash" | "s" {
+            return editor.show_problem("This rebase still has steps that ask for a message. Go on with :terminal git rebase --continue")
+        }
+    }
+    if are_begun { read_steps(mut unmerged, mut editor, false) } else { run_continue(mut unmerged, mut editor) }
+}
+
+priv fn run_continue(mut unmerged: Unmerged, mut editor: iv.Editor) {
+    let command = command_of(unmerged.operation)
+    let program = git_in(unmerged.top, [command.clone(), "--continue"])
+    // Git wants to show the message of the commit again. It stays as it is.
+    program.variables = ["GIT_EDITOR=true"]
+    program.time_limit_ms = COMMIT_MS
+    unmerged.job = .Some(.Continue { job: editor.start_job(.Run { program }), name: command.clone() })
+    editor.hold_open(ROWS)
+    editor.message = "Git goes on with the $command ..."
+}
+
+priv fn unsaved_in(editor: iv.Editor, top: str) -> Option<str> {
+    for buffer in editor.buffers {
+        let path = buffer.path.clone() ?? { continue }
+        if buffer.is_changed() && path.starts_with("$top/") { return .Some(iv.short_name(path)) }
+    }
+    .None
+}
+
+priv fn finish_continuing(mut unmerged: Unmerged, mut editor: iv.Editor, name: str, result: iv.JobResult) {
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    editor.message = if has_worked { "The $name is done." } else { "" }
+    editor.let_go(ROWS, has_worked)
+    unmerged.stopped = if has_worked { "" } else { what_went_wrong(result) }
+    unmerged.wish = .Some(.SeeWhereItStopped)
+    look_at_conflicts(mut unmerged, mut editor, unmerged.top)
+}
+
+/// Git has gone on. It can be done, stand at the next conflict, or refuse, for example because a hook says no.
+priv fn see_where_it_stopped(mut unmerged: Unmerged, mut editor: iv.Editor) {
+    let said = std.mem.take(mut unmerged.stopped)
+    if !unmerged.files.is_empty() { return open_conflict(mut unmerged, mut editor, unmerged.files[0].path) }
+    if !said.is_empty() { return editor.show_problem("Git says: $said") }
+    if unmerged.operation != .Nothing { editor.message = "Git has stopped. :gitcontinue goes on with the ${command_of(unmerged.operation)}." }
+}

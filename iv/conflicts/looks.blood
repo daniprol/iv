@@ -1,0 +1,50 @@
+/// How conflicts look: each side has a colour behind its lines, and the markers are pale.
+namespace iv
+
+/// The colour behind a line of a window, for its whole width.
+pub fn Editor.tint_of_line(editor: Editor, buffer: u64, line: u64) -> Option<Tone> {
+    let (conflict, position) = conflict_at_line(editor, buffer, line)?
+    if position < conflict.first.end { return .Some(FIRST_SIDE) }
+    if position >= conflict.second.start { return .Some(SECOND_SIDE) }
+    if conflict.base is .Some(base) && position < base.end { .Some(.Comment) } else { .None }
+}
+
+// The marker above the first side and the one below the second side have the colour of their side. They name it.
+pub const FIRST_SIDE: Tone = Tone.Changed
+pub const SECOND_SIDE: Tone = Tone.Added
+
+/// The conflict that has this line, and the position where the line starts. Each row asks, so most texts answer at once.
+priv fn conflict_at_line(editor: Editor, buffer: u64, line: u64) -> Option<(Conflict, u64)> {
+    let known = editor.conflicts.texts.find_index({ text => text.buffer == buffer })?
+    if editor.conflicts.texts[known].all.is_empty() { return .None }
+    let position = editor.buffers[editor.index_of(buffer)?].text.line_start(line)
+    let i = editor.conflicts.texts[known].all.view_of().partition_point { conflict => conflict.end <= position }
+    let conflict = editor.conflicts.texts[known].all.get_cloned(i)?
+    if conflict.start <= position { .Some((conflict, position)) } else { .None }
+}
+
+/// Makes the markers pale. `found` is what the parts of these lines mean otherwise.
+priv fn fade_markers(editor: Editor, buffer: u64, lines: Vec<u64>, mut found: Vec<Vec<Highlight>>) {
+    if editor.conflicts_in(buffer).is_empty() { return }
+    let index = editor.index_of(buffer) ?? { return }
+    let text = editor.buffers[index].text
+    while found.len() < lines.len() { found.push([]) }
+    for i in 0..lines.len() {
+        let (conflict, position) = conflict_at_line(editor, buffer, lines[i]) ?? { continue }
+        let is_in_part = is_in(conflict.first, position) || is_in(conflict.second, position) || conflict.base is .Some(base) && is_in(base, position)
+        if !is_in_part { found[i] = [Highlight { line: lines[i], start: 0, end: text.line_end(lines[i]) - position, tone: .Comment }] }
+    }
+}
+
+priv fn is_in(part: ConflictPart, position: u64) -> bool { part.start <= position && position < part.end }
+
+/// To a language server, markers and two versions of the same code are only mistakes, and what it says about them helps nobody.
+priv fn drop_problems_in_conflicts(mut editor: Editor, buffer: u64) {
+    let conflicts = editor.conflicts_in(buffer)
+    if conflicts.is_empty() { return }
+    for list in mut editor.language.problems {
+        if list.buffer != .Some(buffer) { continue }
+        list.problems.retain { problem => !conflicts.any { conflict => conflict.start <= problem.start && problem.start < conflict.end } }
+        list.count = count_kinds(list.problems)
+    }
+}
