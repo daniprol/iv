@@ -155,5 +155,7 @@ All of these are from Blood 0.0.30.
 | End a program that has left a copy of itself behind, such as `xclip`, with `IoChild.abort` | That ends the copy too, since both are in one process group | `IoChild.detach` once it has succeeded |
 | Go through a range with `.all { .. }` | Ranges don't have it | A `for` loop |
 | Write `if words.any { .. } { .. }` | Blood takes the second block for the one of `any` | Parentheses: `if words.any({ word => .. }) { .. }` |
+| Write two `push_linear(fork { .. })` into one loop | `check` is happy, `test` and `build` say `unsupported ownership` | One `fork` that looks itself what to do. `workers/workers.blood` does |
+| Put channels into a `linear struct` of ours and use them in a `fork` | Blood wants the whole struct to be `Shareable` | A variable for each channel |
 
 Found another one? Add a line at the end of the table.
