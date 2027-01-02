@@ -16,6 +16,7 @@ priv layer Listener: Plugins needs { Plugins } {
             .Command { name: "heard", .. } => editor.message = heard.with { heard => std.text.join(heard, ", ") }
             .Opened { .. } => heard.with { mut heard => heard.push("opened") }
             .Edited { .. } => heard.with { mut heard => heard.push("edited") }
+            .Hidden { buffer } => heard.with { mut heard => heard.push("hidden $buffer") }
             .JobEnded { job, .. } => heard.with { mut heard => heard.push("job $job") }
             _ => {}
         }
@@ -46,6 +47,39 @@ test "a plugin hears of events, and its command runs before the next key" {
         editor.handle(.Key { key: vim.Key.new("x") })
         assert editor.message == "opened, edited, job 7"
         assert editor.ended_jobs.is_empty()
+    }
+}
+
+test "a plugin hears when no window shows a text any more" {
+    provide { Listener, Plugins.Last } {
+        let editor = Editor.new("one")
+        Plugins.on_event(mut editor, .Started)
+        editor.announce()
+        editor.split(.Down)
+        editor.open_empty()
+        editor.announce()
+        // The other window still shows the first text.
+        editor.run("heard")
+        editor.announce()
+        assert editor.message == ""
+        editor.close_window(editor.windows[editor.active].id, false)
+        editor.announce()
+        editor.run("heard")
+        editor.announce()
+        assert editor.message == "hidden 2"
+    }
+}
+
+test "a command of a plugin gets lines only if it wants them" {
+    provide { Listener, Plugins.Last } {
+        let editor = Editor.new("one\ntwo\n")
+        editor.add_command("plain", "Takes no lines.")
+        editor.add_command_for_lines("lined", "Takes lines.")
+        editor.run("1,2plain")
+        assert editor.message == ":plain doesn't work on lines." && editor.events.is_empty()
+        editor.run("1,2lined")
+        let assert .Command { arguments, .. } = editor.events[0]
+        assert arguments.lines == .Some(vim.TypedLines { first: 1, last: 2 })
     }
 }
 

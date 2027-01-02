@@ -1,8 +1,24 @@
 /// What people can do with changes.
-namespace git_signs
+namespace git_tools
 
 @derive(Copy)
-priv enum Action { Go { direction: Direction }, Preview, Stage { all: bool }, Restore { all: bool }, Blame }
+priv enum Action {
+    Go { direction: Direction }
+    Preview
+    Stage { what: Which }
+    Unstage
+    Restore { what: Which }
+    Blame
+}
+
+/// Which changes of a file somebody means.
+@derive(Copy, Eq)
+priv enum Which {
+    AtCursor
+    /// Only the lines that are selected, also if the change goes on.
+    Lines { lines: Option<vim.TypedLines> }
+    All
+}
 
 priv const UNKNOWN_FILE: str = "Git doesn't know this file."
 
@@ -11,6 +27,7 @@ priv const UNKNOWN_FILE: str = "Git doesn't know this file."
 priv enum RunningAction {
     Stage { buffer: u64, count: u64 }
     StageFile { buffer: u64 }
+    Unstage { buffer: u64 }
     FindCommit { buffer: u64 }
     ReadCommit
 }
@@ -52,7 +69,7 @@ priv fn act_on_unknown_file(mut state: State, mut editor: iv.Editor, i: u64, act
 priv fn is_ready(file: File, action: Action, revision: u64) -> bool {
     match action {
         // These don't need the hunks of the latest text.
-        .Go { .. } | .Blame => file.revision is .Some(_)
+        .Go { .. } | .Blame | .Unstage => file.revision is .Some(_)
         .Preview | .Stage { .. } | .Restore { .. } => file.revision == .Some(revision)
     }
 }
@@ -63,6 +80,7 @@ priv fn do_action(mut state: State, mut editor: iv.Editor, i: u64, action: Actio
     match action {
         .Go { direction } => go_to_change(state.files[i], mut editor, direction)
         .Blame => blame(mut state, mut editor, i)
+        .Unstage => unstage_file(mut state, mut editor, i)
         .Preview | .Stage { .. } | .Restore { .. } => change_hunks(mut state, mut editor, i, action)
     }
 }
@@ -98,9 +116,15 @@ priv fn change_hunks(mut state: State, mut editor: iv.Editor, i: u64, action: Ac
     let .Some(Staged { text: staged, .. }) = state.files[i].staged else { return }
     let format = state.files[i].format
     let all = state.files[i].hunks
-    let wants_all = action is .Stage { all: true } | .Restore { all: true }
-    let at_cursor = touched(all, editor.buffers[current].text, selections)
-    let hunks = if wants_all { all.clone() } else { at_cursor }
+    let which = match action { .Stage { what } | .Restore { what } => what, .Preview | .Go { .. } | .Blame | .Unstage => Which.AtCursor }
+    let hunks = match which {
+        .All => all.clone()
+        .AtCursor => touched(all, editor.buffers[current].text, selections)
+        .Lines { lines } => {
+            if lines is .Some(typed) { selections = lines_of_file(mut editor, typed) }
+            selected_parts(all, editor.buffers[current].text, selections)
+        }
+    }
     if hunks.is_empty() {
         let next = if all.is_empty() { "in this file." } else { "in this line. :gitnext goes to the next one." }
         editor.message = "There are no changes $next"
@@ -123,8 +147,26 @@ priv fn change_hunks(mut state: State, mut editor: iv.Editor, i: u64, action: Ac
             restore(mut editor, buffer, selections, hunks, old)
             editor.finish_in_review(buffer)
         }
-        .Go { .. } | .Blame => {}
+        .Go { .. } | .Blame | .Unstage => {}
     }
+    if which is .Lines { .. } { editor.end_selection() }
+}
+
+/// Somebody has typed these lines, as in `:3,5gitstage`. They are lines of the window, which can show a text from several files.
+priv fn lines_of_file(mut editor: iv.Editor, typed: vim.TypedLines) -> edit.Selections {
+    let text = editor.buffers[editor.current()].text
+    let chosen = edit.Selections.one(text.line_start(std.u64.saturating_sub(typed.first, 1)))
+    chosen.all[0].head = text.line_end(std.u64.saturating_sub(typed.last, 1))
+    let before = std.mem.replace(mut editor.windows[editor.active].selections, chosen)
+    let (_, in_file) = editor.file_at_cursor()
+    editor.windows[editor.active].selections = before
+    in_file
+}
+
+/// Takes everything of a file out of the next commit. The file itself stays as it is.
+priv fn unstage_file(mut state: State, mut editor: iv.Editor, i: u64) {
+    let job = editor.start_job(.Run { program: unstage(state.files[i]) })
+    state.actions.insert(job, .Unstage { buffer: state.files[i].buffer })
 }
 
 /// Puts the old lines back, and the cursor at the start of those where it was.
@@ -177,6 +219,11 @@ priv fn finish_action(mut state: State, mut editor: iv.Editor, job: u64, result:
         }
         .StageFile { buffer } => {
             editor.message = "Staged this new file."
+            if file_of(state, buffer) is .Some(i) { ask(mut state.files[i], mut editor, .Version) }
+            look_at_review(mut state.review, mut editor)
+        }
+        .Unstage { buffer } => {
+            editor.message = "Nothing of this file is staged now."
             if file_of(state, buffer) is .Some(i) { ask(mut state.files[i], mut editor, .Version) }
             look_at_review(mut state.review, mut editor)
         }

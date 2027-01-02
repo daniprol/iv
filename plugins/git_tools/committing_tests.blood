@@ -1,0 +1,117 @@
+/// Writing commits. `plugin_tests.blood` has the helpers, and tests/whole/git_commit.py does it with the real Git.
+namespace git_tools
+
+/// The last time that Git should commit: the number of the job, and what iv said to Git. iv also asks for the signs of the message, as for
+/// every file.
+priv fn last_commit(editor: iv.Editor) -> (u64, str) {
+    let last = (0u64, "")
+    for request in editor.requests {
+        if request is .StartJob { job, work: .Run { program } } && program.arguments.contains("commit") {
+            last = (job, std.text.join(program.arguments.slice(4, program.arguments.len()), " "))
+        }
+    }
+    last
+}
+
+priv fn end_commit(mut editor: iv.Editor, exit_code: u64, output: str, error_output: str) needs { iv.Plugins } {
+    let (job, _) = last_commit(editor)
+    editor.receive(.JobEnded { job, result: .Ran { exit_code, output: output.clone(), error_output: error_output.clone() } })
+    editor.announce()
+}
+
+/// Git says that something is wrong, or that its editor failed.
+priv fn refuse(mut editor: iv.Editor, output: str, error_output: str) needs { iv.Plugins } { end_commit(mut editor, 1, output, error_output) }
+
+/// Somebody has asked for a commit, and Git has written this into the file for the message.
+priv fn editor_with_message(line: str, text: str) -> iv.Editor needs { iv.Plugins } {
+    let editor = editor_with("a\n", "a\n")
+    ask_for_message(mut editor, line, text)
+    editor
+}
+
+priv fn ask_for_message(mut editor: iv.Editor, line: str, text: str) needs { iv.Plugins } {
+    editor.run(line)
+    editor.announce()
+    assert last_commit(editor).1.starts_with("commit --verbose")
+    refuse(mut editor, "iv-message:/folder/.git/COMMIT_EDITMSG\n", "error: There was a problem with the editor")
+    editor.receive(.FileRead { buffer: editor.windows[editor.active].buffer, text: edit.Text.from_str(text) })
+    editor.announce()
+}
+
+/// Nothing has to be done before this text is saved, and the workers have written it.
+priv fn save(mut editor: iv.Editor, buffer: u64) needs { iv.Plugins } {
+    editor.save_prepared([])
+    let index = editor.index_of(buffer) ?? 0
+    editor.receive(.FileWritten { buffer, revision: editor.buffers[index].text_revision(), path: "/folder/.git/COMMIT_EDITMSG" })
+    editor.announce()
+}
+
+test "a saved message is committed when its window closes, and not before" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with_message("gitcommit", "\n# Comment\n")
+        let message = editor.windows[editor.active].buffer
+        press(mut editor, "iFirst<Esc>:w<CR>")
+        editor.announce()
+        save(mut editor, message)
+        assert last_commit(editor).1 == "commit --verbose --no-verify" && editor.windows.len() == 2
+        press(mut editor, ":q<CR>")
+        editor.announce()
+        assert last_commit(editor).1 == "commit --verbose" && editor.windows.len() == 1
+        end_commit(mut editor, 0, "[main 1234] First\n 1 file changed\n", "")
+        assert editor.message == "[main 1234] First"
+        assert editor.index_of(message) is .None
+    }
+}
+
+test "a message that isn't saved makes no commit" {
+    provide { Plugin, iv.Plugins.Last } {
+        for keys in [":q<CR>", "iNo<Esc>:q!<CR>"] {
+            let editor = editor_with_message("gitcommit", "\n# Comment\n")
+            press(mut editor, keys)
+            editor.announce()
+            assert last_commit(editor).1 == "commit --verbose --no-verify"
+            assert editor.message == "There is no commit, because the message wasn't saved."
+        }
+    }
+}
+
+test "after a hook said no, the next message starts with the last one" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with_message("gitcommit", "\n# Comment\n")
+        let message = editor.windows[editor.active].buffer
+        press(mut editor, "iFirst<Esc>:wq<CR>")
+        editor.announce()
+        save(mut editor, message)
+        refuse(mut editor, "", "lint says no")
+        assert editor.message == "There is no commit. lint says no\n:gitcommit shows your message again."
+        ask_for_message(mut editor, "gitcommit", "\n# New comment\n")
+        assert editor.buffers[editor.current()].text.to_str() == "First\n\n# New comment\n"
+        // It isn't about the last commit, so changing that one doesn't show it.
+        press(mut editor, ":q!<CR>")
+        editor.announce()
+        ask_for_message(mut editor, "gitcommit amend", "Old\n\n# Comment\n")
+        assert last_commit(editor).1 == "commit --verbose --amend --no-verify"
+        assert editor.buffers[editor.current()].text.to_str() == "Old\n\n# Comment\n"
+    }
+}
+
+test "without anything staged, there is no message to write" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with("a\n", "a\n")
+        editor.run("gitcommit")
+        editor.announce()
+        refuse(mut editor, "On branch main\nnothing to commit\n", "")
+        assert editor.message.starts_with("Nothing is staged") && editor.windows.len() == 1
+        editor.run("gitcommit")
+        editor.announce()
+        refuse(mut editor, "", "error: Committing is not possible because you have unmerged files.\n")
+        assert editor.message == "Git says: error: Committing is not possible because you have unmerged files."
+    }
+}
+
+test "comments and the changes below them aren't part of the message" {
+    assert without_comments("First\n\n# no\nbody # yes\n# ------------------------ >8 ------------------------\ndiff\n") == "First\n\nbody # yes\n"
+    // Some people let Git use another sign.
+    assert without_comments("#12 is done\n; no\n; ------------------------ >8 ------------------------\ndiff\n") == "#12 is done\n"
+    assert start_of_comments("a\nb\n# c") == 4 && start_of_comments("") == 0 && start_of_comments("a") == 1
+}

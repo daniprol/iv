@@ -25,7 +25,7 @@ to read needs a benchmark that shows the difference.
 - **Swap files, `netrw`, printing, encryption, menus, modelines**, and plugin hosts for Python or Ruby.
 - **Running Neovim plugins unchanged.** They need Neovim's `vim.*` functions. We make porting easy instead: similar names
   where the idea is the same, and a guide.
-- **In the core:** debuggers, tool installers, a full Git interface, AI chat. Plugins can add them.
+- **In the core:** debuggers, tool installers, AI chat, GitHub and GitLab. Plugins can add them.
 
 ## The whole picture
 
@@ -76,8 +76,8 @@ programs, and the compiler checks that.
 | `term` | The terminal frontend | `view`, `iv`, Blood's `tui` | the terminal |
 | `window` | The desktop frontend | `view`, `iv`, `desktop`, Blood's `ui` | the screen |
 | `desktop` | What Blood's `ui` doesn't have yet: the menu of a Mac, dropped files, notifications. With Objective-C code | Blood's `ui.desktop` | the system |
-| `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv`, Blood's `diff` | nothing |
-| `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers`, `git_signs` | files, programs |
+| `git_tools` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv`, Blood's `diff` | nothing |
+| `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers`, `git_tools` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
 | `web` | iv in a web page, with files in memory | `view`, `iv`, `script`, `workers`, `parser` | the page |
 
@@ -340,7 +340,7 @@ the tree. For `=`, iv counts the brackets of Blood.
 |:--|:--|
 | Tree-sitter, language servers, completion | Debuggers |
 | Picker for files, text, buffers, symbols, help | Installing tools and servers |
-| Git signs and hunks | A whole Git interface |
+| Git: signs, reviews, commits, branches, conflicts ([git-design.md](git-design.md)) | GitHub and GitLab |
 | The files of a project as a tree | Jump labels, surround and other motions |
 | Which-key popup, `:describe` | Themes beyond those that many people use |
 | Package manager for Lua plugins | AI chat and ghost text |

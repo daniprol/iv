@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+from files import wait_until
 from scripts import write_settings
 from session import Session
 from terminals import make_program
@@ -30,6 +31,9 @@ def serve(way):
                 time.sleep(60)
         elif method == "textDocument/didOpen":
             texts[params["textDocument"]["uri"]] = params["textDocument"]["text"]
+            if way == "crashes":
+                with open("opened.txt", "a") as opened:
+                    opened.write("once\n")
             tell_problems(params["textDocument"])
         elif method == "textDocument/didChange":
             texts[params["textDocument"]["uri"]] = params["contentChanges"][0]["text"]
@@ -263,16 +267,14 @@ def test_nobody_notices_a_server_that_hangs(iv, folder):
 def test_starts_a_server_again_after_a_crash(iv, folder):
     session = start(iv, folder, "crashes")
     session.wait_for("1 error")
-    session.type("K")
-    session.wait_for("gopls has stopped.")
-    # The new one finds the same.
-    session.wait_for("1 error")
-    for _ in range(3):
+    for starts in [1, 2, 3, 4]:
+        # Each new one has to know the text first, and it finds the same problem. The one before is still on the screen for a moment.
+        wait_until(lambda: (folder / "opened.txt").read_text().count("once") == starts)
+        session.wait_for("1 error")
         session.type("K")
         session.wait_for("gopls has stopped.")
         session.type("\x1b")
         session.wait_until(lambda screen: "stopped" not in screen.text(), "no message")
-        time.sleep(0.3)
     session.type(":servers\r")
     session.wait_for("has stopped. the server has a fault")
     session.type("\x1b")

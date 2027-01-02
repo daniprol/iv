@@ -1,5 +1,5 @@
 /// Hunks: places where the text is different from the version in the index.
-namespace git_signs
+namespace git_tools
 
 @derive(Copy)
 priv struct Hunk {
@@ -45,6 +45,47 @@ priv fn touched(hunks: Vec<Hunk>, text: edit.Text, selections: edit.Selections) 
             text.line_at(selection.start()) <= last && text.line_at(selection.end()) >= shown_line(hunk.lines)
         }) is .Some(_)
     }
+}
+
+/// What the selections cover of each hunk, as hunks of their own. So somebody can stage two lines of a large change.
+///
+/// A new line takes the place of the old line at the same height in the hunk. If there are more old lines, they go with the last new one:
+///
+///     old   new                      selected: B
+///     a     A
+///     b     B   <- selected          a, B, c, d
+///     c     C
+///     d
+priv fn selected_parts(hunks: Vec<Hunk>, text: edit.Text, selections: edit.Selections) -> Vec<Hunk> {
+    let parts: Vec<iv.Difference> = []
+    for hunk in touched(hunks, text, selections) {
+        let all = hunk.lines
+        // Between deleted lines, there is nothing to select.
+        if all.new_count == 0 {
+            parts.push(all)
+            continue
+        }
+        let line = all.new_line
+        let end = all.new_line + all.new_count
+        while line < end {
+            let first = line
+            while line < end && is_selected(line, text, selections) { line += 1 }
+            if line > first { parts.push(part_of(all, first, line)) }
+            line += 1
+        }
+    }
+    hunks_of(parts, text)
+}
+
+priv fn is_selected(line: u64, text: edit.Text, selections: edit.Selections) -> bool {
+    selections.all.any { selection => text.line_at(selection.start()) <= line && line <= text.line_at(selection.end()) }
+}
+
+/// The new lines from `first` up to `end`, which isn't one of them, and the old lines that they replace.
+priv fn part_of(all: iv.Difference, first: u64, end: u64) -> iv.Difference {
+    let old_first = std.num.min(first - all.new_line, all.old_count)
+    let old_end = if end == all.new_line + all.new_count { all.old_count } else { std.num.min(end - all.new_line, all.old_count) }
+    iv.Difference { old_line: all.old_line + old_first, old_count: old_end - old_first, new_line: first, new_count: end - first }
 }
 
 /// The position of the next or previous hunk, and its number. Goes on at the other end of the text.

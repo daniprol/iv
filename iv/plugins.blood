@@ -25,6 +25,8 @@ pub enum Event {
     Saving { buffer: u64, path: str }
     /// A buffer is saved. Its path may be new.
     Saved { buffer: u64 }
+    /// The last window that showed this buffer shows something else now, or is closed, or iv is about to end. The buffer may still be open.
+    Hidden { buffer: u64 }
     /// A buffer is gone.
     Closed { buffer: u64 }
     /// The lines of a buffer that are different from an older text. See `Editor.compare`. Every plugin hears of every
@@ -57,12 +59,20 @@ pub struct PluginCommand {
     pub name: str
     /// For `:describe`. The first sentence is enough on its own.
     pub description: str
+    /// Whether it gets `arguments.lines`, as in `:3,5gitstage`. After a selection, `:` types them by itself.
+    pub takes_lines: bool = false
 }
 
 /// Adds a command for `:`, keymaps and Lua.
 pub fn Editor.add_command(mut editor: Editor, name: str, description: str) {
     editor.plugin_commands.retain { old => old.name != name }
     editor.plugin_commands.push(PluginCommand { name: name.clone(), description: description.clone() })
+}
+
+/// The same for a command that can work on some lines of the text.
+pub fn Editor.add_command_for_lines(mut editor: Editor, name: str, description: str) {
+    editor.add_command(name, description)
+    for command in mut editor.plugin_commands { if command.name == name { command.takes_lines = true } }
 }
 
 /// Tells workers and plugins what has happened. Call it after everything that can change something.
@@ -80,6 +90,7 @@ pub fn Editor.announce(mut editor: Editor) needs { Plugins } {
         let EndedJob { job, result } = move ended
         editor.events.push(.JobEnded { job, result })
     }
+    note_hidden(mut editor)
     tell_plugins(mut editor)
     // Plugins may have changed a text too. They aren't asked again, since that might never end.
     send_edits(mut editor)
@@ -91,6 +102,22 @@ pub fn Editor.announce(mut editor: Editor) needs { Plugins } {
     go_on_with_proposals(mut editor)
     // Plugins and scripts may have brought what somebody has chosen before it was there.
     press_held_key(mut editor)
+}
+
+/// Whether a window shows this buffer, and will go on with it. When iv is about to end, no window does.
+pub fn Editor.is_shown(editor: Editor, buffer: u64) -> bool {
+    editor.quitting != .WhenSaved && editor.windows.any { window => window.buffer == buffer }
+}
+
+/// Compares the buffers in the windows with those of the last time.
+priv fn note_hidden(mut editor: Editor) {
+    let shown: Vec<u64> = editor.windows.map { window => window.buffer }
+    if editor.quitting == .WhenSaved { shown.clear() }
+    if shown == editor.shown_before { return }
+    for buffer in editor.shown_before.clone() {
+        if !shown.contains(buffer) { editor.events.push(.Hidden { buffer }) }
+    }
+    editor.shown_before = shown
 }
 
 /// The same for what scripts have changed when they heard of events. Plugins hear of it. Scripts aren't told of their

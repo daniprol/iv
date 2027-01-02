@@ -7,6 +7,7 @@ A test gets the path of iv and an empty folder. Each one runs in a process of it
 """
 
 import concurrent.futures
+import faulthandler
 import functools
 import importlib
 import os
@@ -59,8 +60,25 @@ def run_here(program, file, name):
     if sys.platform == "win32":
         # Python would write other line ends there, and the tests are about every byte.
         Path.write_text = functools.partialmethod(Path.write_text, newline="\n")
-    with tempfile.TemporaryDirectory() as folder:
-        getattr(importlib.import_module(file), name)(program, Path(folder))
+    # A test that hangs says in which line.
+    faulthandler.dump_traceback_later(SECONDS_PER_TEST - 5, exit=True)
+    folder = tempfile.TemporaryDirectory()
+    try:
+        getattr(importlib.import_module(file), name)(program, Path(folder.name))
+    finally:
+        remove(folder)
+
+
+def remove(folder):
+    """On Windows, nobody can remove the folder of a program that runs. A `git` that iv has started may need a moment to end."""
+    end = time.perf_counter() + 5
+    while True:
+        try:
+            return folder.cleanup()
+        except PermissionError:
+            if time.perf_counter() > end:
+                raise
+            time.sleep(0.1)
 
 
 def main():

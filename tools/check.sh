@@ -14,7 +14,7 @@ manifests=$(git ls-files --cached --others --exclude-standard '*package.blood' |
 for manifest in $manifests; do
     grep -q 'caps:' "$manifest" || fail "$manifest has no caps, so the package may touch everything."
 done
-for package in edit patterns vim iv view rpc lsp script plugins/git_signs; do
+for package in edit patterns vim iv view rpc lsp script plugins/git_tools; do
     grep -Eq '^ *caps: \[\]|^Package \{.* caps: \[\]' "$package/package.blood" || fail "The package $package must have caps: []."
 done
 # shellcheck disable=SC2086 # One word for each manifest.
