@@ -71,6 +71,7 @@ pub fn Window.rows_down(
 pub fn Window.follow_cursor(mut window: Window, text: edit.Text, mut ruler: vim.Ruler, measure: str -> f64) {
     if window.rows == 0 { return }
     stay_in_text(mut window, text, mut ruler, measure)
+    if window.is_resting() { return window.follow_sideways(text, mut ruler, measure) }
     let cursor = window.row_at(text, window.selections.head(), mut ruler, measure)
     let margin = window.margin(ruler.options)
     // At the end of the text there are fewer rows below the cursor than `margin`.
@@ -78,7 +79,14 @@ pub fn Window.follow_cursor(mut window: Window, text: edit.Text, mut ruler: vim.
     let last_top = window.rows_up(text, cursor, margin, mut ruler, measure)
     // What stands above and below a line, such as the name of a file, is worth some rows.
     let vim.LineRows { above, below, .. } = window.rows_of_line(text, cursor.line, mut ruler, measure)
-    if above > 0 && cursor.row == above { last_top = std.num.min(last_top, TextRow { line: cursor.line, row: std.u64.saturating_sub(above + 1, window.rows) }) }
+    // Of many empty ones, only some are.
+    if !window.empty_rows.is_empty() {
+        above = std.num.min(above, std.num.max(window.rows / 3, 1))
+        below = std.num.min(below, std.num.max(window.rows / 3, 1))
+    }
+    if above > 0 && window.is_first_row(text, cursor, mut ruler, measure) {
+        last_top = std.num.min(last_top, TextRow { line: cursor.line, row: cursor.row - std.num.min(above, window.rows - 1) })
+    }
     if below > 0 { last_visible = std.num.max(last_visible, window.rows_down(text, cursor, below, mut ruler, measure)) }
     let first_top = std.num.min(window.rows_up(text, last_visible, window.rows - 1, mut ruler, measure), last_top)
     let top = window.top()
@@ -92,6 +100,11 @@ pub fn Window.follow_cursor(mut window: Window, text: edit.Text, mut ruler: vim.
         window.set_top(if is_far { window.middle_top(text, cursor, mut ruler, measure) } else { last_top })
     }
     window.follow_sideways(text, mut ruler, measure)
+}
+
+/// Whether this is the first row of the text of a line. Those above it can be empty or have a name.
+priv fn Window.is_first_row(window: Window, text: edit.Text, row: TextRow, mut ruler: vim.Ruler, measure: str -> f64) -> bool {
+    window.rows_of_line(text, row.line, mut ruler, measure).above == row.row
 }
 
 /// The top at which the cursor is in the middle. At the end of the text it is lower, so that no row stays empty.
@@ -118,7 +131,7 @@ pub fn Window.scroll(
 pub enum Scrolling { Up, Down }
 
 /// Moves the main cursor into the visible part, as far as it has to.
-priv fn Window.pull_cursor(mut window: Window, text: edit.Text, mode: vim.Mode, mut ruler: vim.Ruler, measure: str -> f64) {
+pub fn Window.pull_cursor(mut window: Window, text: edit.Text, mode: vim.Mode, mut ruler: vim.Ruler, measure: str -> f64) {
     let top = window.top()
     let bottom = window.rows_down(text, top, window.rows - 1, mut ruler, measure)
     let margin = window.margin(ruler.options)
@@ -128,11 +141,37 @@ priv fn Window.pull_cursor(mut window: Window, text: edit.Text, mode: vim.Mode, 
     let first = if is_start { top } else { window.rows_down(text, top, margin, mut ruler, measure) }
     let last = if is_end { bottom } else { window.rows_up(text, bottom, margin, mut ruler, measure) }
     let cursor = window.row_at(text, window.selections.head(), mut ruler, measure)
-    if cursor < first {
-        window.move_cursor_to(text, first, mode, mut ruler, measure)
-    } else if cursor > last {
-        window.move_cursor_to(text, last, mode, mut ruler, measure)
+    window.resting = .None
+    if first <= cursor && cursor <= last { return }
+    let (to, direction) = if cursor < first { (first, Scrolling.Down) } else { (last, Scrolling.Up) }
+    if window.empty_rows.is_empty() { return window.move_cursor_to(text, to, mode, mut ruler, measure) }
+    // The cursor can't stand in an empty row, so it goes to a line that one can see, or it stays where it is until one can see some again.
+    if window.near_text(text, to, direction, mut ruler, measure) is .Some(row) { window.move_cursor_to(text, row, mode, mut ruler, measure) }
+    let now = window.row_at(text, window.selections.head(), mut ruler, measure)
+    if now < first || now > last { window.resting = .Some(window.selections.head()) }
+}
+
+/// The first row with text from `from` on, or for `.Up`, the last one up to there. If there is none in the window, another one. Nothing if all visible
+/// rows are empty.
+priv fn Window.near_text(
+    window: Window, text: edit.Text, from: TextRow, direction: Scrolling, mut ruler: vim.Ruler, measure: str -> f64,
+) -> Option<TextRow> {
+    let rows: Vec<TextRow> = []
+    let row = window.top()
+    for _ in 0..window.rows {
+        let vim.LineRows { above, starts, .. } = window.rows_of_line(text, row.line, mut ruler, measure)
+        if row.row >= above && row.row < above + starts.len() { rows.push(row) }
+        let next = window.rows_down(text, row, 1, mut ruler, measure)
+        if next == row { break }
+        row = next
     }
+    if rows.is_empty() { return .None }
+    let before = rows.filter { row => row <= from }
+    let after = rows.filter { row => row >= from }
+    .Some(match direction {
+        .Down => if after.is_empty() { rows[rows.len() - 1] } else { after[0] }
+        .Up => if before.is_empty() { rows[0] } else { before[before.len() - 1] }
+    })
 }
 
 /// Moves the main cursor to another row, and keeps its distance from the left.

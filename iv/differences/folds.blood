@@ -1,0 +1,39 @@
+/// Folding in windows that stay in step: what somebody folds in one of them is folded in the others too.
+namespace iv
+
+/// The others fold the lines that are folded in the leader, if that has changed.
+priv fn follow_folds(mut editor: Editor, g: u64, has_new_leader: bool) {
+    let leader = editor.in_step[g].leader
+    let .Some(w) = editor.window_index(leader) else { return }
+    let now = editor.windows[w].folds.hidden.all.clone()
+    if editor.in_step[g].folds_seen == now { return }
+    editor.in_step[g].folds_seen = now
+    // Nobody has folded anything since the other window was active.
+    if has_new_leader { return }
+    let text = editor.buffers[editor.index_of(editor.windows[w].buffer) ?? { return }].text
+    let folded: Vec<(u64, u64)> = editor.windows[w].folds.all.map { fold => (text.line_at(fold.start), text.line_at(fold.end)) }
+    for window in editor.windows_in_step(leader) {
+        if window == leader { continue }
+        let lines: Vec<(u64, u64)> = []
+        for (first, last) in folded {
+            lines.push((line_across(editor, g, leader, window, first), line_across(editor, g, leader, window, last + 1)))
+        }
+        fold_lines(mut editor, window, lines)
+    }
+}
+
+/// Folds these lines of a window, and nothing else. Each pair is the first line, and the one after the last. From the start to the end of the
+/// text, and an outer one before those inside it.
+priv fn fold_lines(mut editor: Editor, window: u64, lines: Vec<(u64, u64)>) {
+    let w = editor.window_index(window) ?? { return }
+    let b = editor.index_of(editor.windows[w].buffer) ?? { return }
+    let text = editor.buffers[b].text
+    let all: Vec<Fold> = []
+    for (first, line_end) in lines {
+        let end = std.num.min(line_end, vim.shown_lines(text))
+        // One line has nothing to hide.
+        if first + 1 < end { all.push(Fold { start: text.line_start(first), end: text.line_end(end - 1) }) }
+    }
+    editor.windows[w].folds.all = all
+    find_hidden_lines(mut editor.windows[w], editor.buffers[b])
+}
