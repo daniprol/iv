@@ -9,17 +9,36 @@ priv fn act_on_page(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitnext" => go_on_page(state.status, mut editor, .Next)
         "gitprevious" => go_on_page(state.status, mut editor, .Previous)
         "gitpreview" => if editor.chosen_on_page(PAGE).get_cloned(0) is .Some(id) { editor.turn_page_fold(PAGE, id) }
+        "gitcompare" if arguments.text.trim().is_empty() => open_points(mut state.points, mut editor, .Compare, state.status.top)
+        "gitlog" => log_on_page(mut state, mut editor, arguments.force)
         "gitblame" => editor.message = "This works in a file. Enter opens it."
         _ => return false
     }
     true
 }
 
+/// On a file, the commits that have changed it, and elsewhere all of them.
+priv fn log_on_page(mut state: State, mut editor: iv.Editor, wants_all: bool) {
+    let id = editor.chosen_on_page(PAGE).get_cloned(0) ?? ""
+    editor.end_selection()
+    match state.status.items.get_cloned(id) ?? Item.UnderWay {
+        .File { file, .. } | .Hunk { file, .. } | .Line { file, .. } if !wants_all && file.change != .Deleted => {
+            if file.change == .New {
+                editor.message = "${file.path} isn't in a commit yet."
+                return
+            }
+            let of = File { buffer: 0, path: iv.join_path(state.status.top, file.path), format: edit.FileFormat {} }
+            open_history(mut state.history, mut editor, HistoryOf { file: of, lines: .None })
+        }
+        _ => open_points(mut state.points, mut editor, .Show, state.status.top)
+    }
+}
+
 priv fn change_chosen(mut state: State, mut editor: iv.Editor, name: str, arguments: iv.Arguments) {
     let is_selection = arguments.lines is .Some(_) || editor.vim.mode.is_visual()
     let files = chosen_files(state.status, editor.chosen_on_page(PAGE, arguments.lines), is_selection)
     editor.end_selection()
-    if files.any({ file => file.area == .Conflicts }) { return editor.show_problem("There is a conflict. Enter opens the file, and there you can solve it.") }
+    if files.any({ file => file.area == .Conflicts }) { return editor.show_problem("There is a conflict. Enter opens the file. Solve it there, and Space g s stages it.") }
     // Somebody may select everything, and then only some of it is for this command.
     let wanted: Area = if name == "gitunstage" { .Staged } else { .Changed }
     let fitting = files.filter { file => file.area == wanted }
@@ -95,7 +114,7 @@ priv fn run_on_page(mut state: State, mut editor: iv.Editor, programs: Vec<iv.Pr
         editor.message = "There is no change in this line."
         return
     }
-    if run_step(mut state.step, mut editor, state.status.top, programs, words) { editor.hold_page(PAGE) }
+    if run_step(mut state.step, mut editor, state.status.top, programs, words) { wait_for_step(mut state.status, mut editor) }
 }
 
 priv fn whole_files(files: Vec<ChosenFile>) -> Vec<StatusFile> { files.filter({ file => file.hunks is .None }).map { file => file.file.clone() } }
@@ -174,10 +193,11 @@ priv fn open_item(mut state: State, mut editor: iv.Editor, id: str) {
         }
         .Hunk { file, hunk, .. } => open_change(mut state, mut editor, id, file, hunk, 0)
         .Line { file, hunk, line, .. } => open_change(mut state, mut editor, id, file, hunk, line)
-        .Commit { name } => {
-            let arguments: Vec<str> = ["show", "--stat=72", "--first-parent", "-m", "--no-show-signature", "--date=short", "--format=%h %aN, %ar (%ad)%n%B", name]
-            let job = editor.start_job(.Run { program: git_in(top, arguments) })
-            state.actions.insert(job, .ReadCommit)
+        .Commit { point } => start_review(mut state.review, mut editor, .Commit { point }, top)
+        .UnderWay => if state.status.changes is .Some(changes) && changes.conflicts.is_empty() {
+            editor.message = "All conflicts are solved. C goes on, and A stops it."
+        } else {
+            go_to_next_conflict(mut state, mut editor, .Next)
         }
         .Worktree { path } => {
             let all = state.status.surroundings.worktrees.clone()

@@ -10,7 +10,8 @@ priv fn answer_to(mut editor: iv.Editor, words: str, output: str) needs { iv.Plu
     for request in editor.requests {
         if request is .StartJob { job, work: .Run { program } } && " ${std.text.join(program.arguments, " ")} ".contains(" $words ") { found = .Some(job) }
     }
-    let .Some(job) = found else { assert "nobody has asked for $words" == ""; return }
+    assert "$words: ${found is .Some(_)}" == "$words: true"
+    let .Some(job) = found else { return }
     editor.receive(.JobEnded { job, result: .Ran { exit_code: 0, output: output.clone(), error_output: "" } })
     editor.announce()
 }
@@ -145,5 +146,55 @@ test "the page marks commits that no server has, whatever Git answers first" {
             let marked = page.lines.filter { line => line.parts.any({ part => part.text.contains("↑") }) }
             assert marked.map({ line => line.id.clone() }) == ["commit:aaa1"]
         }
+    }
+}
+
+test "an older answer doesn't let keys through while Git stages something" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_on_page()
+        // The next look has begun, and its first answer is there.
+        press(mut editor, "gr")
+        editor.announce()
+        answer_to(mut editor, "status", MANY)
+        type_keys(mut editor, "ss")
+        answer_to(mut editor, "--numstat --no-renames", "")
+        while editor.play_next_key() {}
+        editor.announce()
+        assert last_step(editor) == "add b.ts," && editor.message != "Git still works on the last step."
+    }
+}
+
+test "the page says which merge is under way, and what comes next" {
+    let conflict = "# branch.head main\0u UU N... 100644 100644 100644 100644 1 2 3 a.ts\0"
+    for (status, line, hint) in [(conflict, "Merge into main   1 file with conflicts left", "go on"), ("# branch.head main\0", "Merge into main   no conflicts left. C goes on, A stops it", "go on")] {
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_before_answers()
+            answer_to(mut editor, "status", status)
+            answer_to(mut editor, "--show-cdup", "${std.text.join([0u64, 1, 2, 3, 4, 5, 6].map { i => "/work/harbor/.git/$i" }, "\n")}\n\n")
+            let reading: u64 = 0
+            for request in editor.requests { if request is .StartJob { job, work: .ReadFirstText { .. } } { reading = job } }
+            editor.receive(.JobEnded { job: reading, result: .FirstText { place: 5, text: "1234\n" } })
+            editor.announce()
+            answer_to(mut editor, "symbolic-ref", "main\n")
+            answer_to(mut editor, "ls-files", "")
+            let .Some(page) = editor.own_page_in(editor.windows[editor.active].id) else { assert false; return }
+            let .Some(top) = page.lines.find({ line => line.id == "under way" }) else { assert false; return }
+            assert std.text.join(top.parts.map({ part => part.text.clone() }), "") == line
+            assert page.keys[0].hint == hint && page.keys[1].keys == "A"
+        }
+    }
+}
+
+test "the end of a stopped list doesn't close the next one" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_on_page()
+        type_keys(mut editor, "jl")
+        let (stopped, _) = last_job(editor)
+        type_keys(mut editor, "<Esc>")
+        assert !editor.picker.is_open
+        type_keys(mut editor, "D")
+        editor.receive(.JobEnded { job: stopped, result: .Failed { problem: "git was stopped." } })
+        editor.announce()
+        assert editor.picker.is_open && !editor.has_problem()
     }
 }
