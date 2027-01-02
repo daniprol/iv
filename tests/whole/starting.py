@@ -1,6 +1,7 @@
 """What `iv` opens when it starts: several files, a place in a file, a folder, and a text from a pipe."""
 
 import shlex
+import shutil
 import signal
 import time
 
@@ -11,9 +12,9 @@ def start(iv, folder, *arguments):
     return Session(iv, list(arguments), folder)
 
 
-def start_in_shell(iv, folder, line):
+def start_in_shell(iv, folder, line, shell="/bin/sh"):
     """Runs a line of a shell, in which `iv` is the program to test."""
-    return Session("/bin/sh", ["-c", line.replace("iv", shlex.quote(str(iv)))], folder)
+    return Session(shell, ["-c", line.replace("iv", shlex.quote(str(iv)))], folder)
 
 
 def quit(session):
@@ -103,9 +104,11 @@ def test_goes_back_to_the_shell(iv, folder):
     # Some programs that run tests ignore this signal, and then iv would too.
     signal.signal(signal.SIGTSTP, signal.SIG_DFL)
     (folder / "a.txt").write_text("some text")
+    # On macOS, bash and zsh don't run the rest of such a line after Ctrl-Z, whatever program it was. dash does.
+    shell = shutil.which("dash") or "/bin/sh"
     for line in ["iv a.txt", "echo some text | iv"]:
         # `read` waits for Enter. Otherwise iv could cover the word again before we have seen it.
-        session = start_in_shell(iv, folder, "set -m; " + line + "; echo back; read answer; fg >/dev/null; echo end")
+        session = start_in_shell(iv, folder, "set -m; " + line + "; echo back; read answer; fg >/dev/null; echo end", shell)
         session.wait_for("some text")
         # iv starts Git now. If Ctrl-Z comes in the same thousandth of a second, Linux stops the two halfway, and the shell
         # never hears of it. Nobody types that fast.

@@ -71,8 +71,12 @@ export async function startModule(onProgress) {
   }
   // The C library of Tree-sitter can print, but never does. 8 means that there is no such file.
   const nothing = { fd_close: () => 8, fd_seek: () => 8, fd_write: () => 8 }
+  // These marks show in the developer tools of a browser what takes long. The test prints them when iv doesn't open.
+  performance.mark("iv: starts to load")
   const bytes = await load(new URL("iv.wasm.gz", import.meta.url), onProgress)
+  performance.mark("iv: is loaded and unpacked")
   iv = (await WebAssembly.instantiate(bytes, { env: page, wasi_snapshot_preview1: nothing })).instance.exports
+  performance.mark("iv: is compiled")
   return module
 }
 

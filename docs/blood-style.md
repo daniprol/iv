@@ -139,6 +139,7 @@ All of these are from Blood 0.0.30.
 | Read a variable such as HOME in a `fork` | `worker_violation`: the C function behind it isn't safe there | Read it before the `fork`, as `workers.folders()` does |
 | Change something inside an `Option` | There is no `is .Some(mut x)` | A struct with its own "nothing", such as `Picker.is_open`. Or `.clone()` it, change it, and put it back |
 | Start a child of a `ui` view left of its parent, with negative padding | Nothing happens: `ui` takes 0 instead | A `col` with `align: .End, justify: .End` that ends where the child ends. `window/image.blood` does |
+| Ask `pixel_size()` of a `ui` window how many pixels it has | 0, because that is only for windows that nobody sees | `window_display()`, which has the `scale` |
 | Align the children of a `ui` `stack` | `align` does nothing there, only in a `row` and a `col` | A `col` around the child |
 | Wait for files and for a channel at the same time | `select` only knows channels | `std.sync.IoSlot` waits for both. `workers/terminals/terminals.blood` does |
 | Call a function with names, `draw(width: 3)` | `extra_struct_field` | A struct with defaults as the last parameter: `draw(Size { width: 3 })` |
