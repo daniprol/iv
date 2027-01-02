@@ -1,0 +1,63 @@
+/// What a line of a window in step looks like: different from the one next to it, or the same.
+namespace iv
+
+/// A line that the window next to this one doesn't have, or has in another way.
+@derive(Eq, Show)
+pub struct DifferentLine {
+    /// The colour behind it.
+    pub tone: Tone
+    /// What stands left of it.
+    pub sign: str
+    /// The words that are different, in bytes from the start of the line. Empty if all of it is.
+    pub words: Vec<(u64, u64)>
+}
+
+/// What is different about a line, if its window stays in step with another one. Of three windows, only those at the sides have colours for
+/// this, because the main one has those of a conflict.
+pub fn Editor.difference_at(editor: Editor, window: u64, line: u64) -> Option<DifferentLine> {
+    let group = editor.in_step[group_in_step(editor, window)?]
+    if group.sides.len() == 1 && group.main.window == window {
+        let side = group.sides[0]
+        let here = difference_with(side.shown, line)?
+        let pair: Option<u64> = if line - here.new_line < here.old_count { .Some(here.old_line + line - here.new_line) } else { .None }
+        return .Some(DifferentLine { tone: .Added, sign: "+", words: words_that_differ(editor, side.place.buffer, pair, group.main.buffer, line) })
+    }
+    let side = group.sides.find({ side => side.place.window == window })?
+    let here = difference_with_old(side.shown, line)?
+    let pair: Option<u64> = if line - here.old_line < here.new_count { .Some(here.new_line + line - here.old_line) } else { .None }
+    let words = words_that_differ(editor, group.main.buffer, pair, side.place.buffer, line)
+    .Some(if group.sides.len() == 1 { DifferentLine { tone: .Removed, sign: "-", words } } else { DifferentLine { tone: .Changed, sign: "", words } })
+}
+
+/// A text without anything still has a line for the cursor. Next to a text with lines, it looks like the empty rows.
+pub fn Editor.has_no_line_beside(editor: Editor, window: u64) -> bool {
+    let .Some(g) = group_in_step(editor, window) else { return false }
+    let places: Vec<WindowInStep> = editor.in_step[g].sides.map { side => side.place }
+    places.push(editor.in_step[g].main)
+    places.any { place => place.window == window && is_empty_buffer(editor, place.buffer) } && !places.all { place => is_empty_buffer(editor, place.buffer) }
+}
+
+priv fn is_empty_buffer(editor: Editor, buffer: u64) -> bool {
+    if editor.index_of(buffer) is .Some(index) { editor.buffers[index].text.len() == 0 } else { true }
+}
+
+/// The difference that has this line of the old text in it.
+priv fn difference_with_old(differences: Vec<Difference>, line: u64) -> Option<Difference> {
+    let count = differences.view_of().partition_point { lines => lines.old_line <= line }
+    for back in 0..count {
+        let lines = differences[count - 1 - back]
+        if line < lines.old_line + lines.old_count { return .Some(lines) }
+        if lines.old_count > 0 { return .None }
+    }
+    .None
+}
+
+/// The words of line `line` of `buffer` that line `pair` of the other buffer doesn't have.
+priv fn words_that_differ(editor: Editor, other: u64, pair: Option<u64>, buffer: u64, line: u64) -> Vec<(u64, u64)> {
+    let .Some(pair) = pair else { return [] }
+    let old = editor.buffers[editor.index_of(other) ?? { return [] }].text
+    let new = editor.buffers[editor.index_of(buffer) ?? { return [] }].text
+    // This runs for each picture, and nobody reads a very long line.
+    if old.line_end(pair) - old.line_start(pair) > MOST_COMPARED || new.line_end(line) - new.line_start(line) > MOST_COMPARED { return [] }
+    new_words(old.line(pair), new.line(line))
+}
