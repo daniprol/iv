@@ -19,7 +19,6 @@ button.addEventListener("click", async () => {
     const { tryIv } = await import("./try/try.js")
     const onProgress = (part) => (button.textContent = `Loading ${Math.round(part * 100)} %`)
     iv = await tryIv(picture, { theme: themes.value, font: '"JetBrains Mono"', onProgress })
-    picture.classList.add("is-running")
     button.disabled = false
     button.textContent = "Close iv"
     await iv.closed
@@ -30,7 +29,6 @@ button.addEventListener("click", async () => {
   }
   iv = null
   button.disabled = false
-  picture.classList.remove("is-running")
   button.focus()
 })
 
