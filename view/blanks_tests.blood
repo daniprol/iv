@@ -1,0 +1,76 @@
+/// Signs for tabs and blanks: the options `list` and `listchars`.
+namespace view
+
+/// The rows with `list`, where signs are between `{` and `}`.
+priv fn with_signs(mut editor: iv.Editor, listchars: str, columns: u64 = 24) -> Vec<str> {
+    editor.options.list = true
+    if !listchars.is_empty() { assert editor.options.set("listchars", .Text { text: listchars.clone() }) is .None }
+    editor.resize(columns, 12)
+    rows(editor, editor.windows[editor.active], 1.0, 0, vim.cells).map { row =>
+        let all = ""
+        for span in row.spans { all.push(if span.tone == .Blank { "{${span.text}}" } else { span.text.clone() }) }
+        all
+    }
+}
+
+priv const TEXT: str = "a b  c  \n\ttab\tx\n  \n\n    lead  two\u{a0}nb"
+
+test "without the option, blanks look as always" {
+    let editor = iv.Editor.new(TEXT)
+    editor.resize(24, 12)
+    let all = rows(editor, editor.windows[0], 1.0, 0, vim.cells)
+    assert all.all { row => row.spans.len() <= 1 }
+    assert all[1].spans[0].text == "        tab     x"
+}
+
+test "the signs are those that Neovim shows" {
+    let cases = [
+        ("", ["a b  c{··}", "{»       }tab{»    }x", "{··}", "", "    lead  two{␣}nb"])
+        ("tab:<->,space:.,trail:-", ["a{.}b{..}c{--}", "{<------>}tab{<--->}x", "{--}", "", "{....}lead{..}two\u{a0}nb"])
+        ("tab:ab,lead:l,trail:t,eol:↵", ["a b  c{tt}{↵}", "{abbbbbbb}tab{abbbb}x{↵}", "{tt}{↵}", "{↵}", "{llll}lead  two\u{a0}nb{↵}"])
+        ("leadmultispace:123", ["a b  c  ", "        tab     x", "  ", "", "{1231}lead  two\u{a0}nb"])
+    ]
+    for (listchars, expected) in cases {
+        let editor = iv.Editor.new(TEXT)
+        assert (listchars.clone(), with_signs(mut editor, listchars)) == (listchars.clone(), expected.to_vec())
+    }
+}
+
+test "without wrapping, signs say that a line goes on" {
+    let editor = iv.Editor.new("0123456789\nab\n\n\tx")
+    editor.options.vim.wrap = false
+    let signs = "tab:> ,extends:>,precedes:<"
+    assert with_signs(mut editor, signs, 6) == ["01234{>}", "ab", "", "{>    }{>}"]
+    editor.windows[0].left = 3
+    assert with_signs(mut editor, signs, 6) == ["4567{<}{>}", "{<}", "", "{>   }x{<}"]
+    // All of the line is visible now.
+    editor.windows[0].left = 4
+    assert with_signs(mut editor, signs, 6)[0] == "56789{<}"
+    // The cursor is where the sign is.
+    editor.windows[0].selections = edit.Selections.one(4)
+    assert rows(editor, editor.windows[0], 1.0, 0, vim.cells)[0].cursors[0].x == 0.0
+}
+
+test "a blank that was typed just now has no sign until the cursor is somewhere else" {
+    provide { iv.Plugins.Last } {
+        let editor = iv.Editor.new("")
+        type_keys(mut editor, "ione ")
+        assert with_signs(mut editor, "") == ["one "]
+        type_keys(mut editor, "<Esc>")
+        assert with_signs(mut editor, "") == ["one{·}"]
+    }
+}
+
+test "what iv has written itself, such as a page of the help, has no signs" {
+    let editor = iv.Editor.new(TEXT)
+    editor.buffers[0].locked = true
+    assert with_signs(mut editor, "eol:↵").all { row => !row.contains("{") }
+}
+
+test "signs that are wider than a column stand in their own columns" {
+    let editor = iv.Editor.new("  \nx")
+    editor.options.list = true
+    editor.resize(24, 12)
+    let all = rows(editor, editor.windows[0], 1.0, 0, { text => vim.cells(text) + if text.contains("·") { 0.2 } else { 0.0 } })
+    assert all[0].spans.map { span => span.x } == [0.0, 1.0]
+}
