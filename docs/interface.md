@@ -186,10 +186,10 @@ Its code is in `iv/menu.blood`.
   a space after it, for example where a `;` is missing.
 - **Code that nobody uses** is pale, in all its lines. It only has a line under it if it is an error.
 - **Next to the code** are messages, two columns away from it. They only use room where no code is, and never move a line. `view/messages.blood` draws them.
-  - **Each other line** has its worst error, and no warnings, or a file would turn into a wall: one row, at most 50 columns, in `.Comment` with a red sign. `+2` says that
+  - **Each other line** has its worst error, and no warnings, or a file would turn into a wall: one row, at most 70 columns, in `.Comment` with a red sign. `+2` says that
     there are more. If the line above says the same, the sign is enough.
   - **The line of the cursor** has all its messages below each other, the worst one first. The one at the cursor has the colour of its kind, and others are pale. Three
-    messages and 8 rows are the most, and then `+4 more`. They stand on a surface like that of a box, right of the longest line next to them.
+    messages and 8 rows are the most, and then `+4 more`. They stand on a surface like that of a box, right of the longest line next to them. If a long line below leaves no room, they end at the line of the cursor instead of starting there.
   - **They open when the cursor has rested** for 0.2 seconds, or the whole screen would flicker while somebody holds `j`. Until then the line looks as it did before.
   - **Without room,** there is as much as fits, or only the sign. Then the last line of the screen has the message, unless it has something else to say.
   - **While somebody types,** the line of the cursor has none.
