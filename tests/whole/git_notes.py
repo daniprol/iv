@@ -92,7 +92,9 @@ def test_notes_are_there_the_next_time(iv, folder):
             session.wait_for("a.txt:3")
             session.type("\x18")
             session.wait_until(lambda screen: "Number two" not in screen.text().replace("gone: Number two", ""), "no note")
-            quit_without_saving(session)
+            # Without `!`, iv waits until the file has it.
+            session.type(":qa\r")
+            assert session.exit_code() == 0
     assert json.loads((work / ".git" / "iv-notes.json").read_text() or '{"notes":[]}')["notes"] == []
 
 

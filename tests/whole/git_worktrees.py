@@ -18,7 +18,8 @@ def add_worktrees(project):
 
 
 def open_worktrees(iv, folder, project, arguments=(), columns=120):
-    return open_status(iv, folder, project, arguments, keys=" gw", columns=columns)
+    # Git says where a worktree really is. On a Mac, the folder of a test is behind a link, and then it would be outside the home folder.
+    return open_status(iv, folder.resolve(), project, arguments, keys=" gw", columns=columns)
 
 
 def line_with(session, *texts):
@@ -71,7 +72,7 @@ def test_looks_at_two_agents_without_closing_iv(iv, folder):
     session.type("gg\r")
     session.wait_for("You are in harbor now, on main.")
     session.type(":pwd\r")
-    session.wait_for(str(project))
+    session.wait_for(project.resolve().as_posix())
     quit(session)
 
 
