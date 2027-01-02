@@ -1,0 +1,165 @@
+/// Text from several files in one buffer. docs/many-files.md says why it works like this.
+///
+/// An excerpt is some neighbouring lines of an open file. The joint text has the lines of all excerpts, one after the other. It is an
+/// ordinary buffer, so Vim's keys know nothing of this. The files are the truth, and the joint text is a copy of parts of them:
+///
+///     a key in the joint text ........ `to_files.blood` changes the files
+///     a change in one of the files ... `from_files.blood` changes the joint text
+///
+/// Each excerpt is whole lines, and each line of a file is in one excerpt at most.
+namespace iv
+
+/// The joint text, if one is open. There is one at a time.
+@derive(std.Default)
+pub struct Excerpts {
+    /// Its buffer.
+    priv buffer: Option<u64> = .None
+    /// In the order in which people see them.
+    priv files: Vec<ExcerptFile> = []
+    /// The revision of the joint text that the files have.
+    priv revision: u64 = 0
+    /// The step of undo that the joint text was at when we last looked. A new one there is a new one in the files.
+    priv step: u64 = 0
+    /// What `u` takes back, the last one at the end, and what `Ctrl-R` does again.
+    priv done: Vec<JointStep> = []
+    priv undone: Vec<JointStep> = []
+    /// Files that are still loading, in their order. `opening.blood` adds them one after the other.
+    priv waiting: Vec<PlacesInFile> = []
+    /// Where the cursor goes as soon as that is there.
+    priv wanted: Option<ListedPlace> = .None
+    /// How many lines stand above and below a place.
+    priv lines_around: u64 = LINES_AROUND_PLACE
+    /// How the files were before, if this text was open already with other lines: by their buffers.
+    priv before: Vec<(u64, FileBefore)> = []
+    /// Files that couldn't be opened.
+    priv missing: u64 = 0
+    /// Places that were too many.
+    priv left_out: u64 = 0
+    priv next_number: u64 = 1
+    /// `:w` in the joint text, until all files are saved.
+    priv saving: Option<JointSave> = .None
+    title: str = ""
+}
+
+priv const LINES_AROUND_PLACE: u64 = 2
+
+/// A file of which the joint text has a part.
+priv struct ExcerptFile {
+    buffer: u64
+    excerpts: Vec<Excerpt> = []
+    /// Where its part starts in the joint text, also if nothing is left of that.
+    position: u64 = 0
+    /// Where the places of the list are in the file. Their line numbers stand out.
+    places: Vec<u64> = []
+    /// The revision of the file that the joint text has.
+    revision: u64
+    /// The step of undo that the file is at, and the newest one that we have seen.
+    step: u64
+    newest_step: u64
+    /// The excerpts as they were at other steps, so that undo brings back exactly those.
+    remembered: Vec<RememberedExcerpts> = []
+    /// How the file was before. `:q!` goes back there.
+    before: FileBefore
+}
+
+/// Lines of a file, from position `start` up to `end`.
+priv struct Excerpt {
+    /// Stays the same. They go up from one excerpt to the next.
+    number: u64
+    start: u64
+    end: u64
+    /// The number of its first line in the file, and how many lines it has.
+    first_line: u64 = 0
+    lines: u64 = 0
+    /// Where it starts in the joint text.
+    position: u64 = 0
+    line: u64 = 0
+    /// It is the end of a file that doesn't end with a newline. The joint text has one there.
+    lacks_newline: bool = false
+    colours: Colours = Colours {}
+}
+
+/// How many bytes an excerpt has in the joint text.
+priv fn length_of_excerpt(excerpt: Excerpt) -> u64 { excerpt.end - excerpt.start + if excerpt.lacks_newline { 1 } else { 0 } }
+
+@derive(Copy)
+priv struct FileBefore {
+    /// It wasn't open.
+    was_closed: bool
+    step: u64
+    saved_revision: u64
+}
+
+/// A place in one of the files. `position` is in the text of the file.
+@derive(Copy, Eq, Show)
+pub struct FilePlace { pub buffer: u64, pub position: u64 }
+
+/// Whether a buffer is the joint text.
+pub fn Editor.has_excerpts(editor: Editor, buffer: u64) -> bool { editor.excerpts.buffer == .Some(buffer) }
+
+/// Whether the joint text has a part of this file. Then closing a window of the file hides nothing.
+priv fn is_in_excerpts(editor: Editor, buffer: u64) -> bool { editor.excerpts.files.any { file => file.buffer == buffer && !file.excerpts.is_empty() } }
+
+/// Where a position of the joint text is in its file. Nothing for all other texts, and if nothing is left of the excerpts.
+pub fn Editor.place_in_file(editor: Editor, buffer: u64, position: u64) -> Option<FilePlace> {
+    if !editor.has_excerpts(buffer) { return .None }
+    for file in editor.excerpts.files {
+        for excerpt in file.excerpts {
+            if position >= excerpt.position + length_of_excerpt(excerpt) { continue }
+            return .Some(FilePlace { buffer: file.buffer, position: std.num.min(excerpt.start + position - excerpt.position, excerpt.end) })
+        }
+    }
+    .None
+}
+
+/// The other way: where a position of a file is in the joint text, if that part of the file is there.
+priv fn place_in_joint_text(editor: Editor, place: FilePlace) -> Option<u64> {
+    for file in editor.excerpts.files {
+        if file.buffer != place.buffer { continue }
+        for excerpt in file.excerpts {
+            if place.position < excerpt.start || place.position >= excerpt.start + length_of_excerpt(excerpt) { continue }
+            return .Some(excerpt.position + place.position - excerpt.start)
+        }
+    }
+    .None
+}
+
+/// Counts again where each excerpt stands in the joint text.
+priv fn count_excerpts(mut excerpts: Excerpts) {
+    let position: u64 = 0
+    let line: u64 = 0
+    for file in mut excerpts.files {
+        file.position = position
+        for excerpt in mut file.excerpts {
+            excerpt.position = position
+            excerpt.line = line
+            position += length_of_excerpt(excerpt)
+            line += excerpt.lines
+        }
+    }
+}
+
+/// Reads from a file what an excerpt has to know of its text.
+priv fn measure_excerpt(mut excerpt: Excerpt, text: edit.Text) {
+    excerpt.lacks_newline = excerpt.end == text.len() && excerpt.start < excerpt.end && !text.ends_with_newline()
+    excerpt.first_line = text.line_at(excerpt.start)
+    excerpt.lines = text.line_at(excerpt.end) - excerpt.first_line + if excerpt.lacks_newline { 1 } else { 0 }
+}
+
+/// The text of an excerpt as it is in the joint text.
+priv fn text_of_excerpt(excerpt: Excerpt, text: edit.Text) -> str {
+    let found = text.slice(excerpt.start, excerpt.end)
+    if excerpt.lacks_newline { found.push("\n") }
+    found
+}
+
+/// The joint text and its files agree now. Nobody has to save the joint text itself.
+priv fn note_agreement(mut editor: Editor) {
+    let index = joint_index(editor) ?? { return }
+    editor.excerpts.revision = editor.buffers[index].revision
+    editor.excerpts.step = editor.buffers[index].step()
+    editor.buffers[index].saved_revision = editor.buffers[index].text_revision()
+}
+
+/// Where the joint text is in `editor.buffers`.
+priv fn joint_index(editor: Editor) -> Option<u64> { editor.index_of(editor.excerpts.buffer?) }

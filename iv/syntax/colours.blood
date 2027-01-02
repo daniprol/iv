@@ -8,6 +8,10 @@
 /// 3. The reply goes into the window. While somebody types, the colours move along with the text.
 namespace iv
 
+/// Who shows a text: a window, or an excerpt of a text from several files.
+@derive(Copy, Eq, Show)
+pub enum ColourViewer { Window { id: u64 }, Excerpt { number: u64 } }
+
 /// What the parts of a text mean, as far as the worker has told us.
 pub struct Colours {
     /// Between these positions we know it.
@@ -35,16 +39,24 @@ priv const LARGEST_TREE: u64 = 20_000_000
 pub fn Editor.want_colours(mut editor: Editor, window: u64, start: u64, end: u64) {
     let Window { id, buffer, rows, .. } = editor.windows[window]
     let .Some(index) = editor.index_of(buffer) else { return }
-    if editor.buffers[index].loading { return }
+    if editor.has_excerpts(buffer) {
+        let text = editor.buffers[index].text
+        return want_excerpt_colours(mut editor, window, text.line_at(start), text.line_at(end) + 1)
+    }
+    let asked = editor.windows[window].colours.asked
+    let .Some(wanted) = colours_to_ask_for(mut editor, index, asked, start, end, rows) else { return }
+    editor.windows[window].colours.asked = .Some(wanted)
+    editor.requests.push(.FindColours { viewer: .Window { id }, buffer, start: wanted.start, end: wanted.end })
+}
+
+/// What to ask the worker, if somebody sees a text from `start` to `end`. Nothing if we have `asked` for that already, or if there are no colours.
+priv fn colours_to_ask_for(mut editor: Editor, index: u64, asked: Option<AskedColours>, start: u64, end: u64, rows: u64) -> Option<AskedColours> {
+    if editor.buffers[index].loading { return .None }
     let revision = editor.buffers[index].revision
     let visible = AskedColours { revision, start, end: std.num.min(end, start + MOST_COLOURED) }
-    if editor.windows[window].colours.asked is .Some(asked) {
-        if asked.revision == revision && asked.start <= visible.start && visible.end <= asked.end { return }
-    }
-    if !follow_code(mut editor, index) { return }
-    let wanted = with_room(editor.buffers[index].text, visible, rows)
-    editor.windows[window].colours.asked = .Some(wanted)
-    editor.requests.push(.FindColours { window: id, buffer, start: wanted.start, end: wanted.end })
+    if asked is .Some(known) && known.revision == revision && known.start <= visible.start && visible.end <= known.end { return .None }
+    if !follow_code(mut editor, index) { return .None }
+    .Some(with_room(editor.buffers[index].text, visible, rows))
 }
 
 /// Gives the worker a copy of the text, unless it has one. Answers false if there is no language or too much text.
@@ -82,11 +94,9 @@ priv fn with_room(text: edit.Text, visible: AskedColours, rows: u64) -> AskedCol
 
 /// The worker has answered. Its text may be older than ours.
 priv fn take_colours(
-    mut editor: Editor, window: u64, buffer: u64, revision: u64, start: u64, end: u64, parts: Vec<ColouredPart>,
+    mut editor: Editor, viewer: ColourViewer, buffer: u64, revision: u64, start: u64, end: u64, parts: Vec<ColouredPart>,
 ) {
     let .Some(index) = editor.index_of(buffer) else { return }
-    let .Some(shown) = editor.window_index(window) else { return }
-    if editor.windows[shown].buffer != buffer { return }
     let open = editor.buffers[index]
     let .Some(new_start) = open.position_now(start, revision, .Before) else { return }
     let .Some(new_end) = open.position_now(end, revision, .After) else { return }
@@ -96,8 +106,16 @@ priv fn take_colours(
         let .Some(part_end) = open.position_now(part.end, revision, .After) else { return }
         if part_start < part_end { new_parts.push(ColouredPart { start: part_start, end: part_end, tone: part.tone }) }
     }
-    let asked = editor.windows[shown].colours.asked
-    editor.windows[shown].colours = Colours { start: new_start, end: new_end, parts: move new_parts, asked }
+    let found = Colours { start: new_start, end: new_end, parts: move new_parts }
+    match viewer {
+        .Window { id } => for window in mut editor.windows {
+            if window.id == id && window.buffer == buffer { window.colours = Colours { asked: window.colours.asked, ..found.clone() } }
+        }
+        .Excerpt { number } => for file in mut editor.excerpts.files {
+            if file.buffer != buffer { continue }
+            for excerpt in mut file.excerpts { if excerpt.number == number { excerpt.colours = Colours { asked: excerpt.colours.asked, ..found.clone() } } }
+        }
+    }
 }
 
 /// Moves the colours along with an edit. What somebody types at the end of a word looks like that word, until the worker
@@ -122,6 +140,7 @@ pub fn Editor.code_highlights(editor: Editor, window: Window, lines: Vec<u64>) -
         return highlights_by_line(page, editor.buffers[index].text, lines[0], lines[lines.len() - 1] + 1)
     }
     if window.is_tree { return tree_highlights(editor, editor.buffers[index].text, lines) }
+    if editor.has_excerpts(window.buffer) { return colours_of_excerpts(editor, lines) }
     if bottom_text(editor, window.buffer) is .Some(BottomText { kind: .Places, .. }) { return colours_of_places(editor, editor.buffers[index].text, lines) }
     let .Some(language) = editor.filetype(window.buffer) else { return [] }
     let all: Vec<Vec<Highlight>> = []
