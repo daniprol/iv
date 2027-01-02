@@ -1,5 +1,7 @@
 """Conflicts in a real repository, solved without leaving iv."""
 
+import re
+
 from git_signs import git, quit_without_saving
 from mouse import mouse
 from session import Session
@@ -186,4 +188,40 @@ def test_git_solves_a_conflict_outside(iv, folder):
     session.wait_until(lambda screen: "other 3" in screen.text() and "Space g" not in screen.text(), "the text of main")
     session.type("]x")
     session.wait_for("There are no conflicts.")
+    quit_without_saving(session)
+
+
+def test_three_windows(iv, folder):
+    """Both sides stand beside the file, and the next file gets them too."""
+    start_two_branches(folder)
+    git(folder, "checkout", "-q", "feat/auth")
+    commit(folder, "Add b", {"b.txt": "two\n"})
+    git(folder, "checkout", "-q", "main")
+    commit(folder, "Add b too", {"b.txt": "one\n"})
+    git_stops(folder, "merge", "feat/auth")
+    session = start(iv, folder, ["a.txt"], [])
+    session.wait_for("Conflict 1 of 2")
+    session.type(" gm")
+    # Lines that belong together are at the same height, although only the middle has markers.
+    session.wait_until(
+        lambda screen: any(line.count("line 4") == 3 for line in screen.lines()), "the same line in three windows"
+    )
+    # These keys were faster than Git, which has to say what `HEAD` is.
+    names = re.compile(r"main .* a\.txt .* feat/auth ")
+    session.wait_until(lambda screen: names.search(screen.lines()[-2]), "the names of both sides")
+    # Taking a side works from there too.
+    session.type("]x\x17l g2")
+    session.wait_for("1 conflict is left: ]x")
+    session.type(":gittake! 1\r gs")
+    session.wait_for("Staged a.txt.")
+    session.type("]x")
+    session.wait_for("Conflict 1 of 1, and 1 file with conflicts")
+    session.wait_until(lambda screen: any("one" in line and "two" not in line for line in screen.lines()), "b.txt")
+    session.wait_until(lambda screen: "feat/auth" in screen.lines()[-2], "the sides of b.txt")
+    session.type(" gm")
+    session.wait_until(lambda screen: "feat/auth" not in screen.lines()[-2], "only the file")
+    session.type(" g1 gs")
+    session.wait_for("All conflicts are solved  Space g C commit the merge")
+    assert git(folder, "show", ":a.txt") == numbered({3: "token 3", 20: "other 20"})
+    assert git(folder, "show", ":b.txt") == "one\n"
     quit_without_saving(session)

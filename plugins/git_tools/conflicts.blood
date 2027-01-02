@@ -33,6 +33,7 @@ priv fn suggest_conflict_keys(mut editor: iv.Editor) {
         suggest_key(mut editor, mode, "${start}3", "gittake both", "Conflict: take both sides")
         suggest_key(mut editor, mode, "${start}0", "gittake none", "Conflict: take none")
     }
+    suggest_key(mut editor, .Normal, "${start}m", "gitmergewindow", "Conflict: three windows, and back to one")
     suggest_key(mut editor, .Normal, "${start}C", "gitcontinue", "Go on with the merge or rebase")
 }
 
@@ -63,6 +64,8 @@ priv fn show_rows(mut unmerged: Unmerged, mut editor: iv.Editor, buffer: u64) {
     if about is .Some(now) {
         unmerged.rows.push(ShownRows { buffer, about: now })
         if now == .Choices {
+            let (first, second) = names_of_sides(unmerged.operation, conflicts[0])
+            editor.name_merge_sides(buffer, first, second)
             for i in 0..conflicts.len() {
                 rows.push(iv.OwnRow { position: conflicts[i].start, side: .Above, parts: choices(editor, unmerged.operation, conflicts[i], "Conflict ${i + 1} of ${conflicts.len()}") })
             }
@@ -97,10 +100,13 @@ priv struct Offer { command: str, text: str, tone: iv.Tone = iv.Tone.Plain, give
 priv fn choices(editor: iv.Editor, operation: Operation, conflict: iv.Conflict, title: str) -> Vec<iv.RowPart> {
     if conflict.is_unclear { return [iv.RowPart { text: title.clone(), tone: .Heading }, iv.RowPart { text: "  has several lines with =======, so please solve it by hand" }] }
     let (first, second) = names_of_sides(operation, conflict)
-    with_keys(editor, title, [
+    let offers: Vec<Offer> = [
         Offer { command: "gittake 1", text: first, tone: iv.FIRST_SIDE, gives_way: true }, Offer { command: "gittake 2", text: second, tone: iv.SECOND_SIDE, gives_way: true }
         Offer { command: "gittake both", text: "both" }, Offer { command: "gittake none", text: "none" }
-    ])
+    ]
+    // With three windows, each one is narrow, and whoever has opened them knows the key.
+    if !editor.has_merge_windows() { offers.push(Offer { command: "gitmergewindow", text: "side by side" }) }
+    with_keys(editor, title, offers)
 }
 
 priv fn solved_parts(editor: iv.Editor) -> Vec<iv.RowPart> {
@@ -159,6 +165,7 @@ priv fn written_keys(keys: Vec<str>) -> str { std.text.join(keys, if keys.any({ 
 // ---- Going there ----
 
 priv fn go_to_next_conflict(mut state: State, mut editor: iv.Editor, way: iv.ConflictWay) {
+    editor.go_to_merged_text()
     if editor.go_to_conflict(way) is .Some(number) {
         editor.message = "Conflict ${number + 1} of ${editor.conflicts_in(editor.windows[editor.active].buffer).len()}"
         return
@@ -201,6 +208,7 @@ priv fn go_to_file(mut unmerged: Unmerged, mut editor: iv.Editor, way: iv.Confli
 }
 
 priv fn open_conflict(mut unmerged: Unmerged, mut editor: iv.Editor, path: str) {
+    close_sides(mut unmerged, mut editor)
     editor.open(path)
     let buffer = editor.windows[editor.active].buffer
     unmerged.opening = path.clone()
@@ -213,7 +221,31 @@ priv fn arrive_at_conflict(mut unmerged: Unmerged, mut editor: iv.Editor, buffer
     unmerged.opening = ""
     if editor.windows[editor.active].buffer != buffer { return }
     let left = files_with_conflicts(unmerged.files.len())
-    if editor.go_to_conflict(.First) is .Some(_) { editor.message = "Conflict 1 of ${editor.conflicts_in(buffer).len()}, and $left" }
+    if editor.go_to_conflict(.First) is .Some(_) {
+        if std.mem.take(mut unmerged.wants_sides) { show_sides(mut unmerged, mut editor) }
+        editor.message = "Conflict 1 of ${editor.conflicts_in(buffer).len()}, and $left"
+    }
+}
+
+/// `:gitmergewindow`
+priv fn show_or_close_sides(mut unmerged: Unmerged, mut editor: iv.Editor) {
+    if editor.has_merge_windows() { editor.close_merge_windows() } else { show_sides(mut unmerged, mut editor) }
+    show_all_rows(mut unmerged, mut editor)
+}
+
+/// The file is done. If somebody likes three windows, the next one gets them too.
+priv fn close_sides(mut unmerged: Unmerged, mut editor: iv.Editor) {
+    if !editor.has_merge_windows() { return }
+    unmerged.wants_sides = true
+    editor.close_merge_windows()
+}
+
+priv fn show_sides(mut unmerged: Unmerged, mut editor: iv.Editor) {
+    let buffer = editor.windows[editor.active].buffer
+    let conflicts = editor.conflicts_in(buffer)
+    let (first, second) = if conflicts.is_empty() { ("", "") } else { names_of_sides(unmerged.operation, conflicts[0]) }
+    editor.open_merge_windows(first, second)
+    show_rows(mut unmerged, mut editor, buffer)
 }
 
 // ---- Taking a side ----
@@ -226,6 +258,7 @@ priv fn take(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
         "none" => .Neither
         _ => return editor.show_problem(":gittake needs to know what: 1, 2, both or none.")
     }
+    editor.go_to_merged_text()
     let buffer = editor.windows[editor.active].buffer
     let conflicts = if arguments.force { editor.conflicts_in(buffer) } else { editor.conflicts_at_cursor(arguments.lines) }
     if conflicts.is_empty() {
@@ -321,7 +354,10 @@ priv fn finish_solving_job(mut unmerged: Unmerged, mut editor: iv.Editor, job: u
         .ReadSteps { are_begun, .. } => return check_steps(mut unmerged, mut editor, if result is .Text { text } { text.lines() } else { [] }, are_begun)
         .Continue { name, .. } => return finish_continuing(mut unmerged, mut editor, name, result)
         .Stage { .. } | .TakeFile { .. } if !has_worked => editor.show_problem("Git says: ${what_went_wrong(result)}")
-        .Stage { name, .. } => editor.message = "Staged $name."
+        .Stage { name, .. } => {
+            close_sides(mut unmerged, mut editor)
+            editor.message = "Staged $name."
+        }
         .TakeFile { path, deletes: false, .. } => {
             unmerged.job = .Some(.Stage { job: editor.start_job(.Run { program: git_at(unmerged, ["add"], path) }), name: iv.short_name(path) })
             return
