@@ -1,6 +1,7 @@
 """Language servers as people meet them: one that works, one that hangs, and one that crashes. The server is a small program of our
 own, so this needs nothing installed. docs/plan.md says how to try real ones."""
 
+import itertools
 import json
 import os
 import sys
@@ -34,6 +35,8 @@ def serve(way):
             if way == "crashes":
                 with open("opened.txt", "a") as opened:
                     opened.write("once\n")
+            if way == "floods":
+                flood()
             tell_problems(params["textDocument"])
         elif method == "textDocument/didChange":
             texts[params["textDocument"]["uri"]] = params["contentChanges"][0]["text"]
@@ -81,6 +84,16 @@ def tell_problems(document):
         for number, line in enumerate(document["text"].split("\n")) if line.startswith("bad")
     ]
     send({"method": "textDocument/publishDiagnostics", "params": {"uri": document["uri"], "diagnostics": problems}})
+
+
+def flood():
+    """Tells problems of more and more files, until nobody listens. The text is ready before, so that this is faster than iv."""
+    problems = [{"range": part(line, 0, 3), "severity": 1, "message": "This is bad.", "source": "fake"} for line in range(20)]
+    uri = Path("0000000.go").absolute().as_uri()
+    data = json.dumps({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": problems}})
+    message = f"Content-Length: {len(data)}\r\n\r\n{data}"
+    for i in itertools.count():
+        sys.stdout.buffer.write(message.replace("0000000.go", f"{i:07}.go").encode())
 
 
 def start(iv, folder, way="works", name="gopls", file="main.go"):
@@ -158,6 +171,19 @@ def test_the_mouse_goes_to_a_definition(iv, folder):
     session.wait_for("Go to definition       gd")
     session.type("j\r")
     session.wait_for("other.go")
+    quit_without_saving(session)
+
+
+def test_stays_usable_beside_a_server_that_never_stops(iv, folder):
+    """It once took in one message after the other, and never drew again."""
+    session = start(iv, folder, "floods")
+    # So many files that looking through all of them for each message would be too slow.
+    opened = time.monotonic()
+    session.wait_until(lambda _: time.monotonic() - opened > 1, "a second")
+    session.type("Ostill here")
+    session.wait_for("still here", seconds=5)
+    session.type("\x1b")
+    session.wait_for("NORMAL")
     quit_without_saving(session)
 
 

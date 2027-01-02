@@ -2,6 +2,8 @@
 ///
 /// It is for `sh`, because Git always brings one, also on Windows. And all of it runs at once: if iv ended in the middle, nothing would be half
 /// saved. tests/whole/git_status.py tries it with real repositories.
+///
+/// On Windows, each program that it starts takes some hundredths of a second. So where Git can do several things at once, it does.
 namespace git_tools
 
 /// Before and after the step, it makes a commit that no branch has, with these things in its tree:
@@ -25,8 +27,10 @@ priv const UNDO_SCRIPT: str = r#"
 iv() {
     how=$1
     shift
-    home=$(git rev-parse --absolute-git-dir)/iv
-    index=$(git rev-parse --git-path index)
+    { read -r home; read -r index; } << PLACES
+$(git rev-parse --absolute-git-dir --git-path index)
+PLACES
+    home=$home/iv
     list=$home/undo
     temporary=$home/undo.$$
     mkdir -p "$home" || exit 1
@@ -61,10 +65,15 @@ UNDER_WAY='MERGE_HEAD MERGE_MSG MERGE_MODE AUTO_MERGE CHERRY_PICK_HEAD REVERT_HE
 
 # What Git remembers about a merge or a rebase that isn't done.
 under_way() {
+    (cd "$home/.." && find $UNDER_WAY -type f 2> /dev/null) > "$temporary.state"
+    if [ ! -s "$temporary.state" ]; then
+        git mktree < /dev/null
+        return
+    fi
     rm -f "$temporary.index"
-    (cd "$home/.." && find $UNDER_WAY -type f 2> /dev/null) | while read -r name; do
+    while read -r name; do
         printf '100644 %s\t%s\n' "$(git hash-object -w --no-filters "$home/../$name")" "$name"
-    done | GIT_INDEX_FILE=$temporary.index git update-index --add --index-info &&
+    done < "$temporary.state" | GIT_INDEX_FILE=$temporary.index git update-index --add --index-info &&
     GIT_INDEX_FILE=$temporary.index git write-tree
 }
 
@@ -75,11 +84,14 @@ stashes() { git stash list --format='%H %gs'; }
 settings() { git config --local --get-regexp '^branch[.]'; }
 
 everything() {
-    files=$(files_known) && state=$(under_way) && staged=$(staged) && branches=$(branches | git hash-object -w --stdin) &&
-    index_now=$(if [ -e "$index" ]; then git hash-object -w --no-filters "$index"; else git hash-object -w --stdin < /dev/null; fi) &&
-    stashes=$(stashes | git hash-object -w --stdin) && settings=$(settings | git hash-object -w --stdin) &&
+    files=$(files_known) && state=$(under_way) && git ls-files --stage > "$temporary.staged" && branches > "$temporary.branches" || return 1
+    stashes > "$temporary.stashes"
+    settings > "$temporary.settings"
+    if [ -e "$index" ]; then cp "$index" "$temporary.copy"; else : > "$temporary.copy"; fi
+    set -- $(git hash-object -w --no-filters "$temporary.branches" "$temporary.copy" "$temporary.settings" "$temporary.staged" "$temporary.stashes")
+    [ $# = 5 ] || return 1
     printf '100644 blob %s\tbranches\n040000 tree %s\tfiles\n100644 blob %s\tindex\n100644 blob %s\tsettings\n100644 blob %s\tstaged\n100644 blob %s\tstashes\n040000 tree %s\tunder-way\n' \
-        "$branches" "$files" "$index_now" "$settings" "$staged" "$stashes" "$state" | git mktree
+        "$1" "$files" "$2" "$3" "$4" "$5" "$state" | git mktree
 }
 
 only_files() { files=$(files_named "$1") && printf '040000 tree %s\tfiles\n' "$files" | git mktree; }
