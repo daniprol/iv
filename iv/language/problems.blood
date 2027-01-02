@@ -41,15 +41,22 @@ priv struct ProblemList {
 @derive(Copy, Eq, Show)
 pub struct ProblemCount { pub errors: u64, pub warnings: u64, pub others: u64 = 0 }
 
+/// Puts a new list in the place of the old one for the same file. A server can send lists for thousands of files at once, so this
+/// doesn't touch those of other files.
 priv fn take_problems(mut editor: Editor, move list: ProblemList) {
-    editor.language.problems.retain { old => old.server != list.server || old.path != list.path }
-    if list.buffer is .Some(buffer) && editor.index_of(buffer) is .None { return }
-    if list.problems.is_empty() { return }
+    let old = editor.language.problems.find_index { other => other.path == list.path && other.server == list.server }
+    let buffer = list.buffer
+    let index: Option<u64> = if buffer is .Some(id) { editor.index_of(id) } else { .None }
+    // Somebody may have closed the file in the meantime.
+    let is_closed = buffer is .Some(_) && index is .None
+    if is_closed || list.problems.is_empty() {
+        if old is .Some(place) { let _ = editor.language.problems.try_remove(place) }
+        return
+    }
     sort_problems(mut list.problems)
     list.count = count_kinds(list.problems)
-    let buffer = list.buffer
-    editor.language.problems.push(list)
-    move_problems(mut editor)
+    if index is .Some(i) { list.follow_edits(editor.buffers[i]) }
+    if old is .Some(place) { editor.language.problems[place] = list } else { editor.language.problems.push(list) }
     if buffer is .Some(id) { drop_problems_in_conflicts(mut editor, id) }
 }
 
@@ -57,13 +64,12 @@ priv fn take_problems(mut editor: Editor, move list: ProblemList) {
 priv fn move_problems(mut editor: Editor) {
     for list in mut editor.language.problems {
         let .Some(id) = list.buffer else { continue }
-        for buffer in editor.buffers {
-            if buffer.id == id && buffer.revision != list.revision { list.follow_edits(buffer) }
-        }
+        for buffer in editor.buffers { if buffer.id == id { list.follow_edits(buffer) } }
     }
 }
 
 priv fn ProblemList.follow_edits(mut list: ProblemList, buffer: edit.Buffer) {
+    if list.revision == buffer.revision { return }
     let moved: Vec<Problem> = []
     for problem in move std.mem.take(mut list.problems) {
         let .Some(start) = buffer.position_now(problem.start, list.revision, .After) else { continue }
