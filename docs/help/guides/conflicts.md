@@ -48,7 +48,8 @@ One branch has changed the file, and the other one has deleted it. Then there is
 ## Good to know
 
 - To see what was there before both changes, run `git config --global merge.conflictStyle zdiff3` once. New conflicts then have a third part, in grey.
-- To give up, run `:!git merge --abort` or `:!git rebase --abort`. Everything is then as it was before.
+- To give up, press `Space g A`. Everything is then as it was before the merge or the rebase. `Space g U` brings you back into it.
+- The [status page](git-status.md), `Space g g`, says what is under way and how many files are left.
 - At the end of a merge, `Space g C` opens [the message of the commit](commit.md). `:wq` commits.
 - Steps of a rebase that ask for a message, `reword` and `squash`, need [a terminal](terminal.md): `:terminal git rebase --continue`.
 - Problems that a [language server](language-servers.md) finds inside a conflict aren't shown. They come back when it is solved.
