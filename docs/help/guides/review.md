@@ -25,6 +25,7 @@ The red lines with a `-` are the old ones. They are only there to read: the curs
 | `do` | Takes it back, as in Neovim. It leaves the review too, and `u` brings it back. `Space g x` does the same, also with selected lines |
 | `:gitstage!` and `:gitrestore!` | The same for all changes in the file |
 | `Space g v` or `:gitpreview` | Shows all the old lines, if there are more than fit |
+| `Space g n` or `:gitnote` | Writes [a note](notes.md) on the line, for a coding agent. `Space g a` gives it all of them |
 | `Enter` | Goes to the file. `Ctrl-O` comes back |
 | `:w` | Saves all files that you have changed here |
 | `:q` | Closes the review. You can go on later, because Git remembers what is staged |
@@ -51,4 +52,4 @@ What you commit or stage in another terminal leaves the review within a second.
 - Files outside the folder that iv works in, if that is only a part of the repository.
 - New permissions of a file, without another text.
 
-See also: [Committing](commit.md), [Git signs](git.md), [Editing many files at once](many-files.md), [Driving iv from another program](ctl.md)
+See also: [Committing](commit.md), [Notes for a coding agent](notes.md), [Git signs](git.md), [Editing many files at once](many-files.md), [Driving iv from another program](ctl.md)

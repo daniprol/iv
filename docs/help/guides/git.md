@@ -26,6 +26,7 @@ Press `Space`, then `g`, and wait a moment: iv shows every key for Git. Those in
 | | `:gitstage!` and `:gitrestore!` | The same for all changes in the file |
 | `Space g B` | `:gitblame` | Shows the commit that this line comes from, with its message |
 | `Space g d` | `:gitreview` | Shows the changes of all files [as one text](review.md), where the same keys work |
+| `Space g n` | `:gitnote` | Writes [a note](notes.md) on this line, for a coding agent |
 | `Space g c c` | `:gitcommit` | [Commits](commit.md) what is staged |
 
 **Only some lines of a change:** select them with `V`, then press `Space g s` or `Space g x`. Without a selection, it is always the whole change.

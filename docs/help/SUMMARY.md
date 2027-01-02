@@ -49,6 +49,7 @@
 - [Colours for code](guides/colours.md)
 - [Git signs](guides/git.md)
 - [Reviewing changes before a commit](guides/review.md)
+- [Notes for a coding agent](guides/notes.md)
 - [Committing](guides/commit.md)
 
 ## How iv looks

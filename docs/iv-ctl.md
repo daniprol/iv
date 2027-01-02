@@ -7,6 +7,7 @@
 | `iv ctl open src/main.rs:12` | Shows a file, at a line |
 | `iv ctl diff src/main.rs new.rs` | Shows how a new version differs, waits until somebody has decided, and says what they have taken |
 | `iv ctl diagnostics --json src/main.rs` | Says what language servers find wrong |
+| `iv ctl notes` | Prints the notes that somebody has written on lines, for a coding agent |
 
 This page is for people who work on iv. The one for users is [iv ctl](help/guides/ctl.md).
 
@@ -53,6 +54,7 @@ or type into the wrong one, because of a program.**
 |:--|:--|
 | Show a file | Yes |
 | Read what language servers say | Yes, for files that are open. Another one is opened for that, without a window |
+| Read the notes on lines | Yes, they are for agents. iv shows them as sent after that, and says so |
 | Change a text, or a file | Only what the person takes, change by change |
 | Run a command, keys or Lua | No. There is no such message. `iv --headless` does that, with an editor of its own |
 | Trust a project | No. `.iv.lua` and language servers that run code still wait for `:trust` |
@@ -90,6 +92,7 @@ JSON-RPC 2.0, in UTF-8, with one message per line. The Agent Client Protocol doe
 | `open` | `files`: each with `path`, and maybe `line` and `column` | nothing |
 | `diff` | `path`, `text`, and maybe `program`: who asks | `taken` and `refused`: how many changes. `is_saved` |
 | `diagnostics` | `paths`, empty for all | `problems`, `checked_by`: the names of servers that have looked, and `not_ready`: sentences that say what is missing, such as a server that wasn't ready in time |
+| `notes` | none | `notes`: each with `path`, `line`, `end_line`, `code` and `text`. A plugin has them, so iv asks its plugins and answers with an empty list if none does |
 
 Paths start at the root. Lines and columns count from 1, as in the messages of compilers, and a column counts bytes. An iv that doesn't know a method answers with the error -32601, so an older one can say what it lacks. New
 fields may come at any time, and who doesn't know them leaves them out.

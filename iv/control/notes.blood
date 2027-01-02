@@ -1,0 +1,59 @@
+/// Notes about lines of code, for a coding agent. Somebody writes them while they read a review. A plugin keeps them, and this is what
+/// agents get to read.
+namespace iv
+
+/// Lines count from 0, and `last_line` belongs to the note.
+@derive(Eq, Show, bind.Pack)
+pub struct CodeNote {
+    /// Starts at the root.
+    pub path: str
+    pub line: u64
+    pub last_line: u64
+    /// The text of these lines.
+    pub code: str
+    pub text: str
+}
+
+/// A program has asked for the notes. Whoever keeps them hears `Event.NotesAsked`.
+priv fn ask_for_notes(mut editor: Editor, question: u64) {
+    editor.control.notes_asked.push(question)
+    editor.events.push(.NotesAsked { question })
+}
+
+/// The answer to `Event.NotesAsked`, from a plugin.
+pub fn Editor.answer_with_notes(mut editor: Editor, question: u64, notes: Vec<CodeNote>) {
+    if !editor.control.notes_asked.contains(question) { return }
+    editor.control.notes_asked.retain { asked => asked != question }
+    answer_program(mut editor, question, .Notes { notes: notes.clone() })
+}
+
+/// All plugins have heard of the questions. If none of them keeps notes, there are none, and the program must not wait for ever.
+priv fn end_questions_for_notes(mut editor: Editor) {
+    for question in std.mem.take(mut editor.control.notes_asked) { answer_program(mut editor, question, .Notes { notes: [] }) }
+}
+
+/// More lines of code than that are no help, because an agent can read the file.
+priv const MOST_QUOTED_LINES: u64 = 8
+
+/// The notes as an agent gets them. Agents know this form from mails and from comments on GitHub:
+///
+///     src/cart.ts:12-13
+///     > let total = 0
+///     > print(total)
+///     Use the price without tax.
+///
+/// Paths are as seen from `folder`, where the agent works.
+pub fn written_notes(notes: Vec<CodeNote>, folder: str) -> str {
+    let all: Vec<str> = []
+    for note in notes {
+        let path = if folder.is_empty() { note.path.clone() } else { note.path.strip_prefix("${folder.strip_suffix("/") ?? folder}/") ?? note.path.clone() }
+        let place = if note.last_line > note.line { "$path:${note.line + 1}-${note.last_line + 1}" } else { "$path:${note.line + 1}" }
+        let lines: Vec<str> = [place]
+        let code = note.code.lines()
+        for i in 0..std.num.min(code.len(), MOST_QUOTED_LINES) { lines.push("> ${code[i]}".trim_end()) }
+        if code.len() > MOST_QUOTED_LINES { lines.push("> ...") }
+        lines.push(note.text.clone())
+        all.push(std.text.join(lines, "\n"))
+    }
+    std.text.join(all, "\n\n")
+}

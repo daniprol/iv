@@ -25,15 +25,21 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             look_up(mut state, mut editor, buffer)
             check_file_in_review(mut state.review, mut editor, buffer)
             fill_in_message(mut state.commit, mut editor, buffer)
+            follow_text(mut state.notes, mut editor, buffer, true)
         }
+        .Edited { buffer } => follow_text(mut state.notes, mut editor, buffer, false)
         .Hidden { buffer } => finish_message(mut state.commit, mut editor, buffer)
         .Saved { buffer } => {
             keep_message(mut state.commit, mut editor, buffer)
             if is_new_to_us(state, editor, buffer) { look_up(mut state, mut editor, buffer) }
             ask_about_project(mut state.project, mut editor)
             look_at_review(mut state.review, mut editor)
+            write_notes(mut state.notes, mut editor)
         }
-        .Closed { buffer } => forget(mut state, mut editor, buffer)
+        .Closed { buffer } => {
+            forget(mut state, mut editor, buffer)
+            leave_closed_text(mut state.notes, mut editor, buffer)
+        }
         .FileChanged { path } => {
             look_again(mut state, mut editor, path)
             if state.project.index == path { ask_about_project(mut state.project, mut editor) }
@@ -47,10 +53,15 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             take_project(mut state.project, mut editor, job, result)
             continue_review(mut state.review, mut editor, job, result)
             continue_commit(mut state.commit, mut editor, job, result)
+            find_files_of_notes(mut state.notes, mut editor, state.files)
+            take_note_file(mut state.notes, mut editor, job, result)
         }
+        .PickerUsed { picker, how } => use_picker(mut state.notes, mut editor, picker, how)
+        .NotesAsked { question } => answer_agent(mut state.notes, mut editor, question)
         .Command { name, arguments } => run_command(mut state, mut editor, name, arguments)
         _ => {}
     }
+    wait_for_notes(mut state.notes, mut editor, state.files)
 }
 
 /// Adds our commands and suggests keys.
@@ -63,6 +74,8 @@ priv fn introduce(mut editor: iv.Editor) {
     editor.add_command("gitunstage", "Takes this file out of the next commit. The file itself stays as it is.")
     editor.add_command_for_lines("gitrestore", "Takes the change at the cursor back. With selected lines, only those. With !, all changes of the file. Undo brings them back.")
     editor.add_command("gitcommit", "Opens a text for the message of a commit, with what is staged below it. :wq commits, and :q doesn't. With amend, changes the last commit.")
+    editor.add_command_for_lines("gitnote", "Writes a note about this line, for a coding agent. With selected lines, about those. On a line that has one, you can change it, and with !, it goes away.")
+    editor.add_command("gitnotes", "Lists your notes about the code. With send, they go to your agent in a terminal of iv, or to the clipboard. With copy, always to the clipboard. With clear, all of them go away.")
     editor.add_command("gitblame", "Shows the commit that the line of the cursor comes from.")
     for mode in [vim.Mode.Normal, vim.Mode.Visual, vim.Mode.VisualLine, vim.Mode.VisualBlock] {
         suggest_key(mut editor, mode, "]c", "gitnext", "To the next Git change")
@@ -87,12 +100,14 @@ priv fn suggest_letters(mut editor: iv.Editor) {
         ("s", "gitstage", "Stage this change"), ("u", "gitunstage", "Unstage this file"), ("x", "gitrestore", "Throw this change away")
         ("v", "gitpreview", "See what this change replaces"), ("d", "gitreview", "Review all changes"), ("B", "gitblame", "See who wrote this line")
         ("cc", "gitcommit", "Commit what is staged"), ("ca", "gitcommit amend", "Change the last commit")
+        ("n", "gitnote", "Write a note about this line"), ("N", "gitnotes", "List your notes"), ("a", "gitnotes send", "Give your notes to an agent")
     ] {
         suggest_key(mut editor, .Normal, "$start$letters", command, description)
     }
     for mode in [vim.Mode.Visual, vim.Mode.VisualLine, vim.Mode.VisualBlock] {
         suggest_key(mut editor, mode, "${start}s", "gitstage", "Stage the selected lines")
         suggest_key(mut editor, mode, "${start}x", "gitrestore", "Throw the selected lines away")
+        suggest_key(mut editor, mode, "${start}n", "gitnote", "Write a note about the selected lines")
     }
 }
 
@@ -113,6 +128,8 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitrestore" => act(mut state, mut editor, .Restore { what: which })
         "gitunstage" => act(mut state, mut editor, .Unstage)
         "gitcommit" => start_commit(mut state.commit, mut editor, arguments.text)
+        "gitnote" => note_command(mut state, mut editor, arguments)
+        "gitnotes" => notes_command(mut state.notes, mut editor, arguments.text)
         "gitblame" => act(mut state, mut editor, .Blame)
         // A command of somebody else.
         _ => {}
