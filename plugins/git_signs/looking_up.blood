@@ -7,8 +7,9 @@
 /// committed something, we ask the last two questions again.
 namespace git_signs
 
-/// Starts from the beginning with a file. Its old signs stay until we know more.
+/// Starts from the beginning with a file. Its old signs stay until we know more, and so does what somebody waits for.
 priv fn look_up(mut state: State, mut editor: iv.Editor, buffer: u64) {
+    let waiting: Option<Action> = if file_of(state, buffer) is .Some(i) { state.files[i].waiting } else { .None }
     forget(mut state, mut editor, buffer)
     let .Some(index) = editor.index_of(buffer) else { return }
     let .Some(path) = editor.buffers[index].path.clone() else { return }
@@ -17,7 +18,7 @@ priv fn look_up(mut state: State, mut editor: iv.Editor, buffer: u64) {
         remove_signs(mut editor, buffer)
         return
     }
-    let file = File { buffer, path, format: editor.buffers[index].format }
+    let file = File { buffer, path, format: editor.buffers[index].format, waiting }
     ask(mut file, mut editor, .Index)
     state.files.push(move file)
 }
@@ -64,6 +65,10 @@ priv fn continue_looking_up(mut state: State, mut editor: iv.Editor, job: u64, r
             .Text { hash } => take_text(mut file, mut editor, hash, answer)
         }
     }
+    for i in 0..state.files.len() {
+        if state.files[i].staged is .Some(_) || state.files[i].question is .Some(_) { continue }
+        if std.mem.take(mut state.files[i].waiting) is .Some(action) { act_on_unknown_file(mut state, mut editor, i, action) }
+    }
 }
 
 priv fn take_index(mut file: File, mut editor: iv.Editor, path: str) {
@@ -77,6 +82,7 @@ priv fn take_index(mut file: File, mut editor: iv.Editor, path: str) {
 }
 
 priv fn take_version(mut file: File, mut editor: iv.Editor, answer: str) {
+    file.is_new = answer.is_empty()
     let .Some(hash) = staged_hash(answer) else {
         give_up(mut file, mut editor)
         return
@@ -94,7 +100,7 @@ priv fn take_text(mut file: File, mut editor: iv.Editor, hash: str, text: str) {
     file.staged = .Some(Staged { hash: hash.clone(), text: text.clone() })
     // This makes room for the signs at once, and not when somebody types the first change.
     if editor.sign_columns(file.buffer) == 0 { editor.set_signs(file.buffer, NAME, []) }
-    editor.compare(file.buffer, NAME, as_in_buffer(text, file.format))
+    editor.compare(file.buffer, NAME, iv.as_in_buffer(text, file.format))
 }
 
 /// Git doesn't know this file, or no longer.
@@ -103,7 +109,6 @@ priv fn give_up(mut file: File, mut editor: iv.Editor) {
     file.hunks.clear()
     file.revision = .None
     remove_signs(mut editor, file.buffer)
-    if std.mem.take(mut file.waiting) is .Some(_) { editor.message = UNKNOWN_FILE }
 }
 
 /// iv has compared the text. Shows its signs, and does what had to wait for this.

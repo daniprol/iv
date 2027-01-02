@@ -114,8 +114,12 @@ def test_notices_what_others_do_with_git(iv, folder):
     wait_for_signs(session, "  ")
     git(folder, "rm", "-q", "--cached", "inner/a file.txt")
     session.wait_until(lambda screen: screen.lines()[0].startswith("ine 1"), "no room for signs")
-    session.type(":gitstage\r")
+    session.type(":gitblame\r")
     session.wait_for("Git doesn't know this file.")
+    # So it is a new one, and can be added again.
+    session.type(":gitstage\r")
+    session.wait_for("Staged this new file.")
+    session.wait_until(lambda screen: screen.lines()[0].startswith("  ine 1"), "room for signs")
     quit_without_saving(session)
 
 

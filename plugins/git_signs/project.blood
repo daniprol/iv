@@ -27,8 +27,7 @@ priv enum ProjectJob { FindTop { job: u64 }, FindChanges { job: u64 } }
 priv fn look_at_project(mut project: Project, mut editor: iv.Editor, folder: str) {
     if project.folder == folder { return ask_about_project(mut project, mut editor) }
     if !project.index.is_empty() { editor.unwatch(project.index) }
-    let program = git_in(folder, ["rev-parse", "--path-format=absolute", "--git-path", "index", "--show-prefix"])
-    project = Project { folder: folder.clone(), job: .Some(.FindTop { job: editor.start_job(.Run { program }) }) }
+    project = Project { folder: folder.clone(), job: .Some(.FindTop { job: editor.start_job(.Run { program: find_top(folder) }) }) }
 }
 
 priv fn ask_about_project(mut project: Project, mut editor: iv.Editor) {
@@ -43,21 +42,14 @@ priv fn ask_about_project(mut project: Project, mut editor: iv.Editor) {
     project.job = .Some(.FindChanges { job: editor.start_job(.Run { program }) })
 }
 
-priv fn git_in(folder: str, arguments: Vec<str>) -> iv.Program {
-    let all: Vec<str> = ["-c", "core.fsmonitor=false", "--no-pager"]
-    for argument in arguments { all.push(argument.clone()) }
-    iv.Program { name: "git", arguments: all, folder: .Some(folder.clone()) }
-}
-
 priv fn take_project(mut project: Project, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
     let output = if result is .Ran { exit_code: 0, output, .. } { output.clone() } else { "" }
     match project.job {
         .Some(.FindTop { job: wanted }) if wanted == job => {
             project.job = .None
-            let lines = output.lines()
-            if lines.is_empty() { return }
-            project.index = lines[0].clone()
-            if lines.len() > 1 { project.prefix = lines[1].clone() }
+            let (index, prefix) = read_top(output) ?? return
+            project.index = index
+            project.prefix = prefix
             editor.watch(project.index)
             ask_about_project(mut project, mut editor)
         }

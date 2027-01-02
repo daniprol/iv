@@ -15,7 +15,7 @@ case "$*" in
     *-o*|*no-newline*) cat "$HOME/clipboard" ;;
     *) case "$0" in
         *pbpaste) cat "$HOME/clipboard" ;;
-        *) cat > "$HOME/new" && mv "$HOME/new" "$HOME/clipboard"; (sleep 1; echo alive > "$HOME/left-behind") & ;;
+        *) cat > "$HOME/new" && mv "$HOME/new" "$HOME/clipboard"; (sleep 1; echo alive >> "$HOME/left-behind") & ;;
     esac ;;
 esac
 """
@@ -83,10 +83,10 @@ def test_copies_to_other_programs(iv, folder):
     # The next copy doesn't wait for what the first one has left behind.
     session.type('"+yy')
     wait_for_text(folder / "clipboard", "één two\n")
-    (folder / "left-behind").unlink(missing_ok=True)
     session.type(":q\r")
     assert session.exit_code() == 0
-    wait_for_text(folder / "left-behind", "alive\n")
+    # Both copies, so that nothing writes into the folder when it is deleted.
+    wait_for_text(folder / "left-behind", "alive\nalive\n")
 
 
 def test_pastes_from_other_programs(iv, folder):
