@@ -2,12 +2,6 @@
 /// gives back the answer. What it does is in `script/api`, or in the package `iv`.
 namespace script
 
-/// What is easier to write in Lua. A table with a metatable makes `iv.opt.number = true` a function call.
-priv const PRELUDE: str = r#"
-iv.opt = setmetatable({}, { __newindex = iv.set_option, __index = iv.get_option })
-iv.set_option, iv.get_option = nil, nil
-"#
-
 priv fn add_functions(mut vm: luna.Vm<World>) {
     add_general_functions(mut vm)
     add_keymap_functions(mut vm)
@@ -16,11 +10,6 @@ priv fn add_functions(mut vm: luna.Vm<World>) {
     add_buffer_functions(mut vm)
     add_window_functions(mut vm)
     add_plugin_functions(mut vm)
-    // These are our own scripts and always the same, so a mistake in them is a mistake in iv.
-    for source in [PRELUDE, MODULES, PICKERS] {
-        let problem: Option<str> = try { vm.run(source, "iv")?; .None } catch { error => .Some(vm.explain(error)) }
-        assert problem is .None
-    }
 }
 
 /// Gives scripts a function, and describes it for the help.
@@ -106,15 +95,23 @@ priv fn add_general_functions(mut vm: luna.Vm<World>) {
         answer(mut vm, try enable_server(mut vm.world.editor, name, on ?? true))?
     } }
 
-    // Called for `iv.opt.number = true`. The first argument is the table `iv.opt`.
+    add_options(mut vm)
+}
+
+/// `iv.opt` is an object, so that `iv.opt.number = true` calls a function.
+priv fn add_options(mut vm: luna.Vm<World>) {
     describe(mut vm, "iv.opt", "", "Your options: iv.opt.number = true sets one, and iv.opt.number is its value.")
-    vm.register("iv.set_option") { mut vm => try {
+    let kind = vm.new_kind("iv.opt")
+    let table: Result<(), luna.Error> = try vm.set_global("iv.opt", luna.Object { kind, id: 0 })
+    assert table.is_ok()
+    // The first argument is `iv.opt` itself.
+    vm.method(kind, "__newindex") { mut vm => try {
         let name: str = vm.arg(2)?
         let value = option_value(mut vm, 3)?
         let line = script_line(vm)
         if vm.world.editor.set_option(name, value, line) is .Some(problem) { fail vm.fault(problem) }
     } }
-    vm.register("iv.get_option") { mut vm => try {
+    vm.method(kind, "__index") { mut vm => try {
         let name: str = vm.arg(2)?
         match vm.world.editor.options.get(name) {
             .Some(.Switch { on }) => vm.give(on)?
