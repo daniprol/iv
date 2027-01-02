@@ -11,15 +11,27 @@ priv struct Scroll {
     waiting: f64 = 0.0
     /// Whether `waiting` is spread over several pictures.
     glides: bool = false
+    /// How many seconds have passed since the last step.
+    seconds: f64 = FIRST_SECONDS
+    /// When the system has last said that it is time for a picture, in nanoseconds. Nothing at the start of a movement.
+    last_time: Option<u64> = .None
 }
 
-/// How much of the way is done in each picture. The movement is fast at first and then slows down.
-priv const PART_PER_PICTURE: f64 = 0.3
+/// How long it takes until about a third of the way is left, in seconds. The movement is fast at first and then slows down. It depends
+/// on the time and not on the number of pictures, so it looks the same on a screen with 60 pictures a second and on one with 120.
+priv const GLIDE_SECONDS: f64 = 0.047
+
+/// For the first pictures of a movement, which have nothing before them to measure from.
+priv const FIRST_SECONDS: f64 = 1.0 / 60.0
 
 /// A trackpad sends many small movements, which we follow at once. A wheel sends big ones, which would jump.
 /// `window` is the `id` of the window under the mouse.
 priv fn add_movement(mut scroll: Scroll, window: u64, points: f64, is_precise: bool) {
     if window != scroll.window { scroll = Scroll { window } }
+    if !is_moving(scroll) {
+        scroll.seconds = FIRST_SECONDS
+        scroll.last_time = .None
+    }
     // Turning back ends the movement at once.
     if scroll.waiting * points < 0.0 { scroll.waiting = 0.0 }
     scroll.waiting += points
@@ -28,11 +40,18 @@ priv fn add_movement(mut scroll: Scroll, window: u64, points: f64, is_precise: b
 
 priv fn is_moving(scroll: Scroll) -> bool { scroll.waiting != 0.0 }
 
+/// The system says that it is time for the next picture. `now` counts nanoseconds.
+priv fn pass_time(mut scroll: Scroll, now: u64) {
+    scroll.seconds += if scroll.last_time is .Some(last) { std.u64.saturating_sub(now, last).to_f64() / 1_000_000_000.0 } else { FIRST_SECONDS }
+    scroll.last_time = .Some(now)
+}
+
 /// How far the text moves for the next picture.
 priv fn take_step(mut scroll: Scroll) -> f64 {
     let step = scroll.waiting
     // The last point is not worth another picture.
-    if scroll.glides && step.abs() > 1.0 { step *= PART_PER_PICTURE }
+    if scroll.glides && step.abs() > 1.0 { step *= 1.0 - (0.0 - scroll.seconds / GLIDE_SECONDS).exp() }
+    scroll.seconds = 0.0
     scroll.waiting -= step
     step
 }

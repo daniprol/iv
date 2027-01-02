@@ -7,12 +7,18 @@ priv const FIRST_PICTURE_MS: u64 = 5
 /// How long we play the keys of a macro before iv draws again and looks at the keyboard.
 priv const PLAYING_MS: u64 = 20
 
+/// How long iv takes in replies before it draws and looks for keys again. A language server that sends without a pause would
+/// otherwise stop it forever.
+priv const RECEIVING_MS: u64 = 10
+
 pub struct Session {
     pub editor: iv.Editor
     priv engine: script.Engine
     priv open_work: OpenWork
     /// Other programs can talk to this iv.
     priv is_listening: bool = false
+    /// There was no time for all replies of the workers.
+    priv has_more_replies: bool = false
 }
 
 /// Starts to read the file, runs the settings as soon as they are there, and waits a moment for the file. The editor should know
@@ -57,7 +63,11 @@ pub fn start(
 pub fn Session.catch_up(
     mut session: Session, to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
 ) needs { std.sys.Clock, iv.Plugins } {
-    while workers.next_reply(from_workers) is .Some(reply) { receive(mut session.open_work, mut session.editor, reply) }
+    let end = std.sys.Clock.now() + RECEIVING_MS * 1_000_000
+    while std.sys.Clock.now() < end && workers.next_reply(from_workers) is .Some(reply) {
+        receive(mut session.open_work, mut session.editor, reply)
+    }
+    session.has_more_replies = from_workers.len() > 0
     session.run_scripts()
     session.play_macro()
     session.editor.announce()
@@ -97,7 +107,7 @@ pub fn Session.handle(mut session: Session, move inputs: Vec<iv.Input>) needs { 
 
 /// Plays a part of a macro. If it is a long one, the rest comes after the next picture, so that somebody can stop it.
 priv fn Session.play_macro(mut session: Session) needs { std.sys.Clock, iv.Plugins } {
-    if !session.is_busy() { return }
+    if !session.editor.has_keys_to_play() { return }
     let end = std.sys.Clock.now() + PLAYING_MS * 1_000_000
     while !session.is_over() && std.sys.Clock.now() < end && session.editor.play_next_key() { session.run_scripts() }
 }
@@ -115,7 +125,7 @@ priv fn Session.run_scripts(mut session: Session) needs { iv.Plugins } {
 pub fn Session.is_settled(session: Session) -> bool { !session.engine.is_starting() && session.editor.pack.is_ready() }
 
 /// Whether there is something to do without waiting for a key or a reply.
-pub fn Session.is_busy(session: Session) -> bool { session.editor.has_keys_to_play() }
+pub fn Session.is_busy(session: Session) -> bool { session.editor.has_keys_to_play() || session.has_more_replies }
 
 pub fn Session.is_over(session: Session) -> bool { session.editor.quitting == .Now }
 
