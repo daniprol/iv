@@ -12,6 +12,18 @@ from pathlib import Path
 LINE = Path(__file__).with_name("slow_line.py")
 
 
+def server_command():
+    """How to start the server of OpenSSH. None if this computer can't."""
+    server = shutil.which("sshd", path="/usr/sbin:/usr/local/sbin")
+    if not server or not shutil.which("ssh"):
+        return None
+    if sys.platform == "darwin" and os.getuid() != 0:
+        # On macOS, sshd writes down who logs in, which only root may do. Without that, it ends the connection. GitHub's Macs give us
+        # root without a password. We don't try that on the Mac of a person.
+        return f"/usr/bin/sudo -n {server}" if os.environ.get("CI") else None
+    return server
+
+
 class OtherComputer:
     """`folder` has everything: the files of the other computer are in `home`. `program` is the iv that is installed there, if one is."""
 
@@ -56,7 +68,7 @@ class OtherComputer:
         client = keys / "ssh_config"
         client.write_text(
             f"Host web\n  IdentityFile {keys}/user\n  IdentitiesOnly yes\n  UserKnownHostsFile {known}\n"
-            f"  ProxyCommand {sys.executable} {LINE} {self.line} {shutil.which('sshd', path='/usr/sbin:/usr/local/sbin')} -i -f {server}\n"
+            f"  ProxyCommand {sys.executable} {LINE} {self.line} {server_command()} -i -f {server}\n"
         )
         return f'exec {shutil.which("ssh")} -F "{client}" "$@"'
 
