@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Says which links and pictures of index.html lead nowhere: files, places on the page, and files of this repository on GitHub.
+Links to the docs work only after tools/help/make_website.py.
 
     website/check_links.py
 """
@@ -27,7 +28,8 @@ for link in links:
     elif link.startswith("https://"):
         continue
     else:
-        exists = (HERE / link).is_file()
+        file = HERE / link
+        exists = file.is_file() or (file / "index.html").is_file()
     if not exists:
         broken.append(link)
 
