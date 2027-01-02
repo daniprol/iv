@@ -192,6 +192,12 @@ priv fn fulfil_wish(mut unmerged: Unmerged, mut editor: iv.Editor) {
         .GoToFile { way } => go_to_file(mut unmerged, mut editor, way)
         .Continue => go_on(mut unmerged, mut editor)
         .Stage { buffer } => if !stage_solved(mut unmerged, mut editor, buffer) { editor.message = "This file has no conflict any more." }
+        .TakeImage { buffer, choice } => if unmerged_file(unmerged, editor.path_of(buffer) ?? "") is .Some(file) {
+            take_file(mut unmerged, mut editor, file, choice)
+        } else {
+            editor.message = "This image has no conflict."
+        }
+        .SayHowToTakeImage { buffer } => say_how_to_take_image(unmerged, mut editor, buffer)
         .SeeWhereItStopped => see_where_it_stopped(mut unmerged, mut editor)
     }
 }
@@ -273,6 +279,10 @@ priv fn take(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
     editor.go_to_merged_text()
     let buffer = editor.windows[editor.active].buffer
     let conflicts = if arguments.force { editor.conflicts_in(buffer) } else { editor.conflicts_at_cursor(arguments.lines) }
+    if editor.image_of(buffer) is .Some(_) {
+        state.unmerged.wish = .Some(.TakeImage { buffer, choice })
+        return look_at_conflicts(mut state.unmerged, mut editor, iv.parent_folder(editor.path_of(buffer) ?? "") ?? editor.folder)
+    }
     if conflicts.is_empty() {
         if editor.conflicts_in(buffer).is_empty() && unmerged_file(state.unmerged, editor.path_of(buffer) ?? "") is .Some(file) { return take_file(mut state.unmerged, mut editor, file, choice) }
         editor.message = "There is no conflict in this line. ]x goes to the next one."
@@ -352,6 +362,21 @@ priv fn take_file(mut unmerged: Unmerged, mut editor: iv.Editor, file: UnmergedF
     } else {
         .TakeFile { job, buffer, path: file.path.clone(), deletes: true }
     })
+}
+
+/// An image has no lines, so there is no row that says what somebody can choose.
+priv fn ask_about_image(mut unmerged: Unmerged, mut editor: iv.Editor, buffer: u64) {
+    if unmerged.wish is .Some(_) { return }
+    unmerged.wish = .Some(.SayHowToTakeImage { buffer })
+    look_at_conflicts(mut unmerged, mut editor, iv.parent_folder(editor.path_of(buffer) ?? "") ?? editor.folder)
+}
+
+priv fn say_how_to_take_image(unmerged: Unmerged, mut editor: iv.Editor, buffer: u64) {
+    let file = unmerged_file(unmerged, editor.path_of(buffer) ?? "") ?? { return }
+    if !editor.is_shown(buffer) { return }
+    let (first, second) = names_of_branches(unmerged.operation)
+    let what = if !file.has_first { "$first has deleted this image" } else if !file.has_second { "$second has deleted this image" } else { "Both sides have changed this image" }
+    editor.message = "$what. ${written_leader(editor)} g 1 takes the side of $first, and 2 that of $second."
 }
 
 priv fn finish_solving_job(mut unmerged: Unmerged, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
