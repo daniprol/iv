@@ -1,6 +1,8 @@
 """Conflicts in a real repository, solved without leaving iv."""
 
 import re
+import struct
+import zlib
 
 from git_signs import git, quit_without_saving
 from mouse import mouse
@@ -224,4 +226,37 @@ def test_three_windows(iv, folder):
     session.wait_for("All conflicts are solved  Space g C commit the merge")
     assert git(folder, "show", ":a.txt") == numbered({3: "token 3", 20: "other 20"})
     assert git(folder, "show", ":b.txt") == "one\n"
+    quit_without_saving(session)
+
+
+def test_an_image_that_both_sides_have_changed(iv, folder):
+    """It has no lines, so a side is the whole file."""
+    def image(colour):
+        def part(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+        header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", header) + part(b"IDAT", zlib.compress(b"\0" + colour)) + part(b"IEND", b"")
+
+    def commit_image(message, colour):
+        (folder / "logo.png").write_bytes(image(colour))
+        git(folder, "add", "logo.png")
+        git(folder, "commit", "-qm", message)
+
+    git(folder, "init", "-q", "-b", "main")
+    commit_image("Start", b"\0\0\0")
+    git(folder, "checkout", "-qb", "feat/logo")
+    commit_image("Red", b"\xff\0\0")
+    git(folder, "checkout", "-q", "main")
+    commit_image("Blue", b"\0\0\xff")
+    git_stops(folder, "merge", "feat/logo")
+    session = start(iv, folder, ["logo.png"], [])
+    session.wait_for("Both sides have changed this image. Space g 1 takes the side of main")
+    session.type(" g2")
+    session.wait_for("Staged logo.png.")
+    session.type(" gC")
+    session.wait_for("Merge branch 'feat/logo'")
+    session.type(":wq\r")
+    session.wait_for("] Merge branch 'feat/logo'")
+    assert (folder / "logo.png").read_bytes() == image(b"\xff\0\0")
+    assert git(folder, "diff", "HEAD", "feat/logo") == ""
     quit_without_saving(session)
