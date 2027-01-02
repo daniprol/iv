@@ -99,7 +99,15 @@ def test_changes_that_are_in_the_way(iv, folder):
         if key == "z":
             assert not (project / "new.txt").exists()
             session.type("zp")
-            session.wait_for("Your changes are back.")
+            import time, subprocess
+            began = time.perf_counter()
+            try:
+                session.wait_for("Your changes are back.", 4)
+            except AssertionError:
+                print("SLOW", session.picture())
+                print(subprocess.run(["powershell", "-c", "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'git|sh|iv' } | Select-Object ProcessId,ParentProcessId,CreationDate,CommandLine | Format-List | Out-String -Width 300"], capture_output=True, text=True).stdout)
+                session.wait_for("Your changes are back.", 40)
+            print("POP", time.perf_counter() - began)
             assert (project / "src/main.ts").read_text() == "zero\none\nfixed\nthree\n" and (project / "new.txt").exists()
         quit(session)
 
