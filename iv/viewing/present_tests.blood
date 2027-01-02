@@ -247,3 +247,48 @@ test "only Markdown can be presented" {
         assert editor.presented.is_empty() && editor.message.starts_with("Only Markdown can be presented.")
     }
 }
+
+test "whatever somebody does in two windows, all cursors are at letters of their texts" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        let parts = ["# A *walk* 漢", "Pack **warm** clothes é漢,\nand [more](#a-walk).", "> quote é", "- Lampé\n  - small\n- Rope", "| a | é |\n|--|--|\n| 漢 | d |", "", "- [ ] task"]
+        let text = ""
+        for _ in 0..random.below(9) { text.push("${parts[random.below(parts.len())]}\n\n") }
+        let keys = [
+            "j", "k", "G", "gg", "w", "$", "}", "{", "V", "<C-d>", "<C-o>", "<C-o>", "<Tab>", "/o<CR>", "n", "<C-w>v", "<C-w>w", "<C-w>w", "<C-w>o", "<Space>m", "<Space>m"
+            ":%s/a/é/<CR>", ":%s/é/b/<CR>", ":2m$<CR>", ":g/a/d<CR>", ":2,3d<CR>", ":undo<CR>", "ixé<CR><Esc>", "ddp", "<Esc>"
+        ]
+        let editor = presenting(text)
+        editor.options.vim.clipboard = .Named
+        let typed = ""
+        for _ in 0..40u64 {
+            let next = keys[random.below(keys.len())]
+            typed.push(" $next")
+            for key in vim.keys(next) {
+                editor.question = .None
+                editor.handle(.Key { key: key.clone() })
+                // Sometimes the worker is slow.
+                if random.below(3) > 0 { let _ = make_pages(mut editor) }
+                while editor.play_next_key() {}
+                assert "$typed: ${misplaced_cursors(editor)}" == "$typed: 0"
+            }
+        }
+        let _ = make_pages(mut editor)
+        for presented in editor.presented {
+            let .Some(version) = presented.made else { continue }
+            assert "$typed: ${presented.page.text}" == "$typed: ${page_from_markdown(editor.buffers[0].text.to_str(), version.columns).text}"
+        }
+    }
+}
+
+/// Cursors that are behind the end of their text, or in the middle of a letter. Drawing them would end iv.
+priv fn misplaced_cursors(editor: Editor) -> u64 {
+    let count: u64 = 0
+    for window in editor.windows {
+        let text = editor.buffers[editor.index_of(window.buffer) ?? 0].text
+        let source = editor.buffers[0].text
+        let (head, behind) = (window.selections.head(), editor.place_behind(window))
+        if head > text.len() || text.boundary_before(head) != head || behind > source.len() || source.boundary_before(behind) != behind { count += 1 }
+    }
+    count
+}
