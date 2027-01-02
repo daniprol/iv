@@ -39,10 +39,14 @@ pub enum Input {
     /// The wheel over the list of the picker, or over its preview.
     ScrollPicker { rows: u64, direction: Scrolling, in_preview: bool }
     ChooseInMenu { place: u64 }
+    /// A click on a hint below a page, or on a tab at the left edge.
+    PressAtEdge { press: PagePress }
     /// A click on a project or a file on the start screen.
     OpenRecentPlace { choice: Choice }
     /// A click on the contents of the help.
     OpenHelp { target: str }
+    /// A click on a part of a row next to a line, such as a choice above a conflict. See `Editor.set_own_rows`.
+    PressOwnRow { window: u64, line: u64, command: str }
     /// Somebody closes the window of the desktop, with the mouse or a key of the system.
     Quit
 }
@@ -134,7 +138,7 @@ priv fn has_to_wait(editor: Editor) -> bool { editor.waits_for_worker() || edito
 priv fn Editor.waits_for_worker(editor: Editor) -> bool {
     let buffer = editor.buffers[editor.current()]
     buffer.loading || buffer.waits_for_past || editor.wanted_file is .Some(_) || editor.question is .Some(_) || is_loading_for_key(editor)
-        || editor.wanted_mark is .Some(_) || waits_for_tree(editor) || waits_for_excerpts(editor)
+        || editor.wanted_mark is .Some(_) || editor.awaited_job is .Some(_) || waits_for_tree(editor) || waits_for_page(editor) || waits_for_excerpts(editor)
 }
 
 /// A key that isn't new has been here before. Plugins have seen it then, and it was for a keymap.
@@ -154,7 +158,7 @@ priv fn take_in(mut editor: Editor, move input: Input, is_new: bool) needs { Plu
     if input is .Key { .. } && waits_for_excerpts(editor) { editor.message = WAITS_FOR_FILES }
     // Keys typed while the file loads are not lost: they are for its text. A click is for what was on the screen.
     if editor.waits_for_worker() {
-        if !(input is .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .PressFileTab { .. } | .OpenRecentPlace { .. } | .ChooseInMenu { .. }) { editor.waiting.push(move input) }
+        if !(input is .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .PressFileTab { .. } | .OpenRecentPlace { .. } | .PressOwnRow { .. } | .PressAtEdge { .. } | .ChooseInMenu { .. }) { editor.waiting.push(move input) }
         return
     }
     if press_on_plan(mut editor, input) { return }
@@ -178,7 +182,9 @@ priv fn take_in(mut editor: Editor, move input: Input, is_new: bool) needs { Plu
             editor.go_to_window(window)
         }
         .PressFileTab { buffer, closes } => press_file_tab(mut editor, buffer, closes)
+        .PressAtEdge { press } => if editor.vim.mode != .CommandLine { press_at_edge(mut editor, press) }
         .OpenRecentPlace { choice } => if editor.vim.mode == .Normal { run_choice(mut editor, choice, .ThisWindow) }
+        .PressOwnRow { window, line, command } => if editor.vim.mode != .CommandLine { press_own_row(mut editor, window, line, command) }
         .Scroll { .. } | .ScrollSideways { .. } | .MoveBorder { .. } | .MoveImage { .. } | .ZoomImage { .. } | .Quit | .FrontChanged { .. }
             | .OpenPaths { .. } | .PressItem { .. } | .ScrollPicker { .. } | .ChooseInMenu { .. } => {}
     }
@@ -201,7 +207,16 @@ priv fn stop_waiting(mut editor: Editor) -> bool {
         editor.waiting = []
     }
     if stop_programs(mut editor) { return true }
+    if editor.awaited_job is .Some(job) {
+        editor.awaited_job = .None
+        editor.stop_job(job)
+        return true
+    }
     if waits_for_tree(editor) { stop_reading_tree(mut editor) }
+    if waits_for_page(editor) {
+        stop_waiting_for_page(mut editor)
+        return true
+    }
     if waits_for_excerpts(editor) {
         stop_waiting_for_excerpts(mut editor)
         return true
@@ -227,6 +242,7 @@ priv fn start_key(mut editor: Editor, key: Option<vim.Key>) -> BeforeKey {
 /// What belongs to the text at the cursor follows the key.
 priv fn finish_key(mut editor: Editor, before: BeforeKey) {
     settle_in_tree(mut editor)
+    settle_on_page(mut editor)
     let typed = typed_character(editor, before.typed, before.revision)
     settle_bottom_texts(mut editor)
     move_places(mut editor, .None)
@@ -257,7 +273,8 @@ priv fn take_key(mut editor: Editor, key: vim.Key, is_new: bool) needs { Plugins
         editor.key_for_script = .Some(key.clone())
         return
     }
-    if press_on_page(mut editor, key) || press_in_tree(mut editor, key) { return }
+    if press_in_key_menu(mut editor, key) || press_on_tabs(mut editor, key) { return }
+    if press_on_page(mut editor, key) || press_in_tree(mut editor, key) || press_on_own_page(mut editor, key) { return }
     if is_new && Plugins.on_key(mut editor, key) { return }
     press(mut editor, key)
 }
@@ -306,7 +323,7 @@ priv fn stop_waiting_for_key(mut editor: Editor) {
 }
 
 priv fn press_without_keymap(mut editor: Editor, key: vim.Key) {
-    if press_in_places(mut editor, key) || press_in_proposal(mut editor, key) || press_in_excerpts(mut editor, key) { return }
+    if press_in_places(mut editor, key) || press_in_proposal(mut editor, key) || press_in_excerpts(mut editor, key) || press_in_compared(mut editor, key) { return }
     if press_in_typed_lines(mut editor, key) || press_in_line_completion(mut editor, key) { return }
     if press_in_completion(mut editor, key) || press_in_snippet(mut editor, key) { return }
     if run_system_key(mut editor, key) { return }

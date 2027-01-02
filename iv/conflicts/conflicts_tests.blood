@@ -1,0 +1,215 @@
+/// Conflicts in a text: finding them, going there, and taking a side.
+namespace iv
+
+priv const TWO_CONFLICTS: str = "a\n<<<<<<< main\none\n=======\neins\nzwei\n>>>>>>> feat/auth\nb\n<<<<<<< main\n||||||| 1234\nold\n=======\nnew\n>>>>>>> feat/auth\n"
+
+priv fn find_conflicts(text: str) -> Vec<Conflict> { look_for_conflicts(edit.Text.from_str(text)).0 }
+
+/// Each conflict as its parts, such as `main:one|feat/auth:eins,zwei`.
+priv fn shown_conflicts(text: str) -> str {
+    let all = find_conflicts(text)
+    std.text.join(all.map { conflict =>
+        let parts: Vec<str> = [shown_part(text, conflict.first)]
+        if conflict.base is .Some(base) { parts.push(shown_part(text, base)) }
+        parts.push(shown_part(text, conflict.second))
+        "${if conflict.is_unclear { "?" } else { "" }}${std.text.join(parts, "|")}"
+    }, " ")
+}
+
+priv fn shown_part(text: str, part: ConflictPart) -> str { "${part.label}:${text[part.start..part.end].trim().replace("\n", ",")}" }
+
+test "conflicts have two sides, and sometimes what was there before" {
+    for (text, expected) in [
+        (TWO_CONFLICTS, "main:one|feat/auth:eins,zwei main:|1234:old|feat/auth:new")
+        ("<<<<<<<\n=======\n>>>>>>>", ":|:")
+        ("<<<<<<< a\nx\n=======\ny\n>>>>>>> b c\n", "a:x|b c:y")
+        // Not at the start of a line, too long, without an end, or in the wrong order.
+        (" <<<<<<< a\nx\n=======\ny\n>>>>>>> b\n", ""), ("<<<<<<<< a\nx\n=======\ny\n>>>>>>> b\n", ""), ("<<<<<<< a\nx\n=======\ny\n", "")
+        ("<<<<<<< a\nx\n>>>>>>> b\n=======\n", ""), ("Title\n=======\n", "")
+        // Somebody has deleted the end of the first one.
+        ("<<<<<<< a\nx\n<<<<<<< c\n1\n=======\n2\n>>>>>>> d\n", "c:1|d:2")
+        // A conflict in what was there before has longer markers.
+        ("<<<<<<< a\nx\n||||||| m\n<<<<<<<<< p\n=========\n>>>>>>>>> q\n=======\ny\n>>>>>>> b\n", "a:x|m:<<<<<<<<< p,=========,>>>>>>>>> q|b:y")
+        // The text has a title with the same line below it.
+        ("<<<<<<< a\nTitle\n=======\n=======\ny\n>>>>>>> b\n", "?a:Title|b:=======,y")
+    ] { assert shown_conflicts(text) == expected }
+}
+
+test "a marker can be in two pieces of the text" {
+    for cut in 1..TWO_CONFLICTS.len() {
+        let text = edit.Text.from_str(TWO_CONFLICTS[0..cut])
+        text.append(TWO_CONFLICTS[cut..TWO_CONFLICTS.len()])
+        assert look_for_conflicts(text).0.len() == 2
+    }
+}
+
+priv fn editor_with_conflicts(text: str) -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.open("/p/a.txt")
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str(text) })
+    editor.announce()
+    editor
+}
+
+priv fn take_here(mut editor: Editor, choice: ConflictChoice) -> bool needs { Plugins } {
+    let has_taken = editor.take_side(editor.conflicts_at_cursor(.None), choice)
+    editor.announce()
+    has_taken
+}
+
+test "taking a side leaves its lines, and undo brings the conflict back" {
+    for (choice, expected) in [
+        (ConflictChoice.First, "a\none\nb\n"), (.Second, "a\neins\nzwei\nb\nnew\n"), (.Both, "a\none\neins\nzwei\nb\nnew\n"), (.Neither, "a\nb\n")
+    ] {
+        provide { Plugins.Last } {
+            let editor = editor_with_conflicts(TWO_CONFLICTS)
+            assert editor.conflicts_in(2).len() == 2
+            // The cursor is in front of the first one.
+            assert !take_here(mut editor, choice)
+            for _ in 0..2 {
+                assert editor.go_to_conflict(.Next) is .Some(_)
+                assert take_here(mut editor, choice)
+            }
+            assert editor.buffers[0].text.to_str() == expected
+            assert editor.conflicts_in(2).is_empty()
+            editor.handle(.Key { key: vim.Key.new("u") })
+            editor.announce()
+            assert editor.conflicts_in(2).len() == 1
+            editor.handle(.Key { key: vim.Key.new("u") })
+            editor.announce()
+            assert editor.buffers[0].text.to_str() == TWO_CONFLICTS && editor.conflicts_in(2).len() == 2
+        }
+    }
+}
+
+test "selected and typed lines can have several conflicts" {
+    provide { Plugins.Last } {
+        let editor = editor_with_conflicts(TWO_CONFLICTS)
+        assert editor.conflicts_at_cursor(.Some(vim.TypedLines { first: 1, last: 8 })).len() == 1
+        for key in move vim.keys("VG") { editor.handle(.Key { key }) }
+        let all = editor.conflicts_at_cursor(.None)
+        assert all.len() == 2 && editor.take_side(all, .First)
+        assert editor.buffers[0].text.to_str() == "a\none\nb\n"
+    }
+}
+
+test "the keys go round, and from inside a conflict back to its start" {
+    provide { Plugins.Last } {
+        let editor = editor_with_conflicts(TWO_CONFLICTS)
+        let numbers: Vec<u64> = []
+        for way in [ConflictWay.Next, .Next, .Next, .Previous] { numbers.push(editor.go_to_conflict(way) ?? 9) }
+        assert numbers == [0, 1, 0, 1]
+        for key in move vim.keys("jj") { editor.handle(.Key { key }) }
+        assert editor.go_to_conflict(.Previous) == .Some(1)
+    }
+}
+
+test "each side has a colour, markers are pale, and servers are quiet there" {
+    provide { Plugins.Last } {
+        let editor = editor_with_conflicts(TWO_CONFLICTS)
+        let tints = ""
+        for line in 0..14u64 {
+            let tint = editor.tint_of_line(2, line)
+            tints.push(if tint == .Some(FIRST_SIDE) { "1" } else if tint == .Some(SECOND_SIDE) { "2" } else if tint == .Some(.Comment) { "0" } else { "." })
+        }
+        assert tints == ".11.222.100.22"
+        let problem = Problem { start: 15, end: 16, line: 2, column: 0, severity: .Error, message: "bad", source: "" }
+        let other = Problem { start: 0, end: 1, line: 0, column: 0, ..problem.clone() }
+        editor.receive(.ProblemsFound { server: "s", buffer: .Some(2), path: "/p/a.txt", revision: 0, problems: [other, problem] })
+        assert editor.problems(2).len() == 1 && editor.count_problems(2).errors == 1
+        let pale = editor.code_highlights(editor.windows[0], [0, 1, 2, 3])
+        assert pale.map({ parts => parts.len() }) == [0, 1, 0, 1] && pale[1][0].tone == .Comment
+    }
+}
+
+test "a text that gets a conflict later is noticed" {
+    provide { Plugins.Last } {
+        let editor = editor_with_conflicts("a\n")
+        assert editor.conflicts_in(2).is_empty()
+        editor.receive(.FileChanged { buffer: 2 })
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str(TWO_CONFLICTS) })
+        editor.announce()
+        assert editor.conflicts_in(2).len() == 2
+        editor.open_empty()
+        editor.close_file(2, true)
+        assert editor.conflicts.texts.is_empty()
+    }
+}
+
+test "a conflict comes into view as a whole, or from its start" {
+    let windows: [(u64, u64); 2] = [(8, 6), (4, 8)]
+    for (rows, top) in windows {
+        provide { Plugins.Last } {
+            let editor = editor_with_conflicts(TWO_CONFLICTS)
+            editor.windows[0].rows = rows
+            editor.go_to_conflict(.Previous)
+            assert editor.windows[0].top_line == top
+        }
+    }
+}
+
+test "both sides stand beside a text, with its own names and colours" {
+    provide { Plugins.Last } {
+        let editor = editor_with_conflicts(TWO_CONFLICTS)
+        editor.open_merge_windows("main", "feat/auth")
+        let windows = editor.layout.windows().map { id => editor.windows[editor.window_index(id) ?? 0].clone() }
+        assert windows.map { window => editor.file_title(window.buffer) } == ["main", "/p/a.txt", "feat/auth"]
+        let texts = windows.map { window => editor.buffers[editor.index_of(window.buffer) ?? 0].text.to_str() }
+        assert texts[0] == "a\none\nb\n"
+        assert texts[2] == "a\neins\nzwei\nb\nnew\n"
+        assert tinted_lines(editor, windows[0].buffer) == [1]
+        assert tinted_lines(editor, windows[2].buffer) == [1, 2, 4]
+        // From a side, commands go to the text in the middle.
+        editor.go_to_window(windows[2].id)
+        editor.go_to_merged_text()
+        assert editor.windows[editor.active].buffer == 2
+        // They close together, and only the file is left.
+        editor.go_to_window(windows[0].id)
+        editor.run("quit")
+        editor.announce()
+        assert editor.windows.len() == 1
+        assert editor.windows[0].buffer == 2
+        assert editor.buffers.len() == 1
+    }
+}
+
+priv fn tinted_lines(editor: Editor, buffer: u64) -> Vec<u64> {
+    let lines: Vec<u64> = []
+    for line in 0..6 { if editor.tint_of_line(buffer, line) is .Some(_) { lines.push(line) } }
+    lines
+}
+
+test "another text in one of the three windows closes the sides" {
+    for w in 0..3 {
+        provide { Plugins.Last } {
+            let editor = editor_with_conflicts(TWO_CONFLICTS)
+            editor.open_merge_windows("main", "feat/auth")
+            let id = editor.layout.windows()[w]
+            editor.go_to_window(id)
+            editor.open("/p/b.txt")
+            editor.announce()
+            assert !editor.has_merge_windows()
+            assert editor.path_of(editor.windows[editor.active].buffer) == .Some("/p/b.txt")
+            // The file in the middle stays, unless it was the one that somebody left.
+            assert editor.windows.len() == if w == 1 { 1 } else { 2 }
+        }
+    }
+}
+
+test "conflicts that only move are where a new look would find them" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        for _ in 0..3 {
+            let editor = editor_with_conflicts(TWO_CONFLICTS)
+            for _ in 0..8 {
+                let text = editor.buffers[editor.current()].text
+                let start = random.below(text.len() + 1)
+                let end = std.num.min(start + random.below(3) * random.below(6), text.len())
+                let added: [str; 7] = ["", "x", "\n", "=", "<", "x\n", "\n>>>>>>> c\n"]
+                editor.change(2, edit.Edit { changes: [edit.Change { start, end, added: added[random.below(7)].clone() }] })
+                editor.announce()
+                assert editor.conflicts_in(2) == find_conflicts(editor.buffers[editor.current()].text.to_str())
+            }
+        }
+    }
+}

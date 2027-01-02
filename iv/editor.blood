@@ -29,6 +29,8 @@ pub struct Editor {
 
     /// Signs next to lines, such as those of Git.
     priv sign_lists: Vec<SignList> = []
+    /// Rows next to lines that aren't in the text, such as the choices above a conflict.
+    priv own_rows: Vec<OwnRowList> = []
     /// Texts of which the worker that finds colours has a copy.
     priv followed_code: Vec<FollowedCode> = []
     /// The text for which Vim's keys know the indentation.
@@ -41,8 +43,22 @@ pub struct Editor {
     priv copied: CopiedPlaces = CopiedPlaces {}
     /// Open files that are images, and how the windows show them.
     pub viewing: Viewing = Viewing {}
+    priv conflicts: Conflicts = Conflicts {}
+    priv merge_windows: MergeWindows = MergeWindows {}
     /// Text from several files in one buffer.
     priv excerpts: Excerpts = Excerpts {}
+    /// Windows that scroll together, with the lines at the same height that belong together.
+    priv in_step: Vec<WindowsInStep> = []
+    /// Windows with texts that are compared, as after `:diffsplit`.
+    priv compared: Vec<ComparedWindows> = []
+    /// Where somebody has typed `:diffthis`. One window alone has nothing to be compared with yet.
+    priv marked_for_diff: Vec<u64> = []
+    /// Older versions of texts that iv shows left of them.
+    priv side_texts: Vec<SideText> = []
+    /// The old lines of a review, if they have a window of their own.
+    priv old_column: Option<OldColumn> = .None
+    /// Whether somebody wants to see reviews in two columns. Nothing means that it depends on how wide the window is.
+    priv two_columns: Option<bool> = .None
 
     // ---- Files that are loaded, saved or renamed ----
 
@@ -53,6 +69,8 @@ pub struct Editor {
     /// What `gf` waits for.
     priv wanted_file: Option<WantedFile> = .None
     priv wanted_mark: Option<WantedMark> = .None
+    /// The job of a plugin that keys wait for. See `hold_keys_for`.
+    priv awaited_job: Option<u64> = .None
     /// What is about to be saved. See `saving.blood`.
     priv saves: Vec<Save> = []
     /// Ends the time that scripts have before a save.
@@ -101,6 +119,8 @@ pub struct Editor {
     priv next_picker: u64 = 1
     /// The files of the project, left of the windows.
     pub tree: Tree = Tree {}
+    /// Lists of plugins, such as the status of Git.
+    pub pages: Pages = Pages {}
     /// Whether a row above the windows shows the open files.
     priv has_file_bar: bool = false
     /// The first file that the row of open files shows, if there is no room for all.
@@ -199,6 +219,8 @@ pub struct Editor {
     pub requests: Vec<Request> = []
     /// The number of the last `Pause`. Who asks for one remembers its own.
     priv last_pause: u64 = 0
+    /// The pauses that plugins have asked for.
+    priv timers: Vec<u64> = []
     /// The time, for undo, in seconds since 1970. The main loop sets it before each key.
     pub seconds: u64 = 0
     /// Whether somebody can see iv. A frontend that knows sends `Input.FrontChanged`.
@@ -338,6 +360,8 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
     editor.requests.push(.Closed { buffer })
     editor.events.push(.Closed { buffer })
     editor.sign_lists.retain { list => list.buffer != buffer }
+    editor.own_rows.retain { list => list.buffer != buffer }
+    forget_conflicts(mut editor, buffer)
     forget_code(mut editor, buffer)
     forget_image(mut editor, buffer)
     forget_served_text(mut editor, buffer)
@@ -349,10 +373,11 @@ priv fn close_buffer(mut editor: Editor, buffer: u64) {
 }
 
 /// It is a page of the help or the like, and no text of the user.
-priv fn belongs_to_iv(editor: Editor, buffer: u64) -> bool { editor.is_page(buffer) || bottom_text(editor, buffer) is .Some(_) }
+priv fn belongs_to_iv(editor: Editor, buffer: u64) -> bool { editor.is_page(buffer) || is_own_page(editor, buffer) || bottom_text(editor, buffer) is .Some(_) }
 
 priv fn is_needed(editor: Editor, buffer: edit.Buffer, shown: Vec<u64>) -> bool {
     shown.contains(buffer.id) || editor.has_excerpts(buffer.id) || editor.is_page(buffer.id) || is_wanted_later(editor, buffer.id) || buffer.path is .Some(_)
+        || is_version(editor, buffer.id)
         || buffer.is_changed() || is_being_saved(editor, buffer)
 }
 
@@ -391,6 +416,8 @@ priv fn is_locked(mut editor: Editor) -> bool {
     if !editor.buffers[editor.current()].locked { return false }
     editor.message = if is_in_tree(editor) {
         "That key does nothing here. a makes a file, r renames, d deletes, ? shows all keys."
+    } else if active_page(editor) is .Some(_) {
+        "That key does nothing here. ? shows all keys."
     } else {
         "This text can't be changed."
     }
@@ -487,11 +514,13 @@ priv fn send_edits(mut editor: Editor) {
         editor.is_untouched = false
         let buffer = editor.buffers[i].id
         let revision = editor.buffers[i].revision - edits.len()
+        follow_edits_in_step(mut editor, i, edits)
         for edit in move edits {
             revision += 1
             let moves = edit.moves()
             for window in mut editor.windows {
                 if window.buffer != buffer { continue }
+                window.resting = .None
                 move_colours(mut window.colours, moves)
                 move_hints(mut window.hints, moves)
             }
@@ -499,6 +528,8 @@ priv fn send_edits(mut editor: Editor) {
                 if file.buffer != buffer { continue }
                 for excerpt in mut file.excerpts { move_colours(mut excerpt.colours, moves) }
             }
+            note_markers(mut editor, buffer, edit)
+            if revision == editor.buffers[i].revision { move_conflicts(mut editor, i, edit, moves) }
             editor.requests.push(.Edited { buffer, revision, edit })
         }
         if !editor.edited.contains(buffer) { editor.edited.push(buffer) }

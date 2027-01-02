@@ -1,0 +1,215 @@
+/// A review in two columns: the old lines stand in a window of their own, left of the new ones, and both stay in step.
+///
+///     ─── src/cart.ts ─────────────│─── src/cart.ts ─────────────
+///      4   let total = 0           │ 4   let total = 0
+///     -5   for item in items {     │+5   for (const item of items) {
+///      6     total += item.price   │ 6     total += item.price
+///
+/// The text at the left has the lines that belong to the excerpts at the right, and nobody can change it. We make it again when iv has compared
+/// the files. While somebody types, `in_step.blood` guesses what is different.
+namespace iv
+
+/// A window with the old lines of a review.
+priv struct OldColumn {
+    window: u64
+    buffer: u64
+    /// The window with the review, and its buffer.
+    main: WindowInStep
+    /// Where the lines come from, from the top to the bottom. Each excerpt has one, maybe without lines.
+    parts: Vec<OldPart> = []
+    /// What the parts were made from.
+    made_from: Option<ReviewState> = .None
+}
+
+/// Lines of an older version: `lines` from `first` on. In the window, they start at `line`.
+@derive(Copy, Eq, Show)
+priv struct OldPart { file: u64, first: u64, lines: u64, line: u64 }
+
+/// If this is the same, all differences are too: the revision of the joint text, and for each file the number of its older version and the revision
+/// that we have compared with that.
+@derive(Eq)
+priv struct ReviewState { revision: u64, files: Vec<(u64, Option<u64>)> }
+
+/// What we know about the code of an older version.
+priv struct OldCode {
+    /// Workers know it by this number, as if it were a buffer.
+    number: u64 = 0
+    colours: Colours = Colours {}
+}
+
+/// Two columns need this much room, or most lines would wrap.
+priv const ENOUGH_FOR_TWO: u64 = 160
+
+/// Shows the review in the active window in two columns, or in one again. From then on, all reviews look like that. Answers false if there is no
+/// review in the window.
+pub fn Editor.change_review_columns(mut editor: Editor) -> bool {
+    leave_old_column(mut editor)
+    if !editor.has_review() || !is_in_excerpts_window(editor) { return false }
+    let has_two = editor.old_column is .Some(_)
+    editor.two_columns = .Some(!has_two)
+    if has_two { close_old_column(mut editor) } else { open_old_column(mut editor, editor.windows[editor.active].id) }
+    true
+}
+
+/// Whether the active window has the old lines of a review.
+priv fn is_in_old_column(editor: Editor) -> bool { editor.old_column is .Some(column) && column.window == editor.windows[editor.active].id }
+
+/// Goes from the old lines to the new ones, at the same height. Only those can be changed.
+priv fn leave_old_column(mut editor: Editor) { if is_in_old_column(editor) { leave_side_text(mut editor) } }
+
+/// Whether the old lines of this window are in another one, and not between the new ones.
+priv fn has_old_column(editor: Editor, window: u64) -> bool { editor.old_column is .Some(column) && column.main.window == window }
+
+/// Opens and closes the column as it is needed, and brings it up to date. This runs after each event, so most of the time there is nothing to do.
+priv fn update_old_column(mut editor: Editor) {
+    if editor.old_column is .Some(column) {
+        let is_open = is_open_with(editor.windows, column.window, column.buffer)
+        let has_review = editor.has_review() && editor.has_excerpts(column.main.buffer) && place_in_step(editor, column.main.window) == .Some(column.main)
+        // Somebody has closed it.
+        if has_review && !is_open { editor.two_columns = .Some(false) }
+        if !has_review || !is_open || !wants_two_columns(editor, column.main.window) { close_old_column(mut editor) }
+    }
+    if editor.old_column is .None && editor.has_review() {
+        let shown = editor.windows.find({ window => editor.has_excerpts(window.buffer) })
+        if shown is .Some(window) && wants_two_columns(editor, window.id) { open_old_column(mut editor, window.id) }
+    }
+    fill_old_column(mut editor)
+}
+
+priv fn wants_two_columns(editor: Editor, main: u64) -> bool {
+    if editor.two_columns is .Some(choice) { return choice }
+    // A rename changes a word in each line, and the lines are next to each other in one column.
+    if editor.has_review_of(SERVER_CHANGES) { return false }
+    let room: u64 = 0
+    for window in editor.windows {
+        if window.id == main { room += window.columns }
+        if editor.old_column is .Some(column) && window.id == column.window { room += window.columns + 1 }
+    }
+    room >= ENOUGH_FOR_TWO
+}
+
+priv fn open_old_column(mut editor: Editor, main: u64) {
+    let place = place_in_step(editor, main) ?? { return }
+    let window = open_side_text(mut editor, main, editor.excerpts.review ?? "", "Before", "") ?? { return }
+    let w = editor.window_index(window) ?? { return }
+    editor.old_column = .Some(OldColumn { window, buffer: editor.windows[w].buffer, main: place })
+    fill_old_column(mut editor)
+}
+
+priv fn close_old_column(mut editor: Editor) {
+    let .Some(column) = std.mem.take(mut editor.old_column) else { return }
+    editor.stop_step(column.main.window)
+    if is_open_with(editor.windows, column.window, column.buffer) { close_side_text(mut editor, column.window) }
+}
+
+// ---- Lines ----
+
+priv fn fill_old_column(mut editor: Editor) {
+    let column = editor.old_column ?? { return }
+    let state = review_state(editor) ?? { return }
+    if column.made_from == .Some(state.clone()) { return }
+    let side = SideWindow { window: column.window, differences: [] }
+    let parts = match_old_lines(editor, mut side)
+    let is_same = column.made_from is .Some(before) && parts == column.parts && before.files.map({ file => file.0 }) == state.files.map({ file => file.0 })
+    let (window, main) = (column.window, column.main.window)
+    let text = if is_same { "" } else { text_of_old_parts(editor, parts) }
+    editor.old_column = .Some(OldColumn { parts, made_from: .Some(state), ..column.clone() })
+    if !is_same { replace_side_text(mut editor, window, text) }
+    editor.keep_in_step(main, [side])
+}
+
+/// Nothing while a file waits for its comparison.
+priv fn review_state(editor: Editor) -> Option<ReviewState> {
+    let files: Vec<(u64, Option<u64>)> = []
+    for file in editor.excerpts.files {
+        let index = editor.index_of(file.buffer)?
+        if file.compared != .Some(editor.buffers[index].revision) { return .None }
+        files.push((file.old_code.number, file.compared))
+    }
+    .Some(ReviewState { revision: editor.buffers[joint_index(editor)?].revision, files })
+}
+
+/// Finds the old lines of each excerpt, and tells `side` what is different in lines of both windows.
+priv fn match_old_lines(editor: Editor, mut side: SideWindow) -> Vec<OldPart> {
+    let all: Vec<OldPart> = []
+    let line: u64 = 0
+    for f in 0..editor.excerpts.files.len() {
+        let file = editor.excerpts.files[f]
+        let index = editor.index_of(file.buffer) ?? { continue }
+        if file.kind == .Gone {
+            // Its old lines are all that there is, so both sides show them.
+            for excerpt in file.excerpts {
+                side.parts.push(PartStart { line, main_line: excerpt.line })
+                all.push(OldPart { file: f, first: excerpt.first_line, lines: excerpt.lines, line })
+                line += excerpt.lines
+            }
+            continue
+        }
+        let changes = differences_of(file, editor.buffers[index].text)
+        let next: u64 = 0
+        let done: u64 = 0
+        for excerpt in file.excerpts {
+            let end = excerpt.first_line + excerpt.lines
+            while next < changes.len() && changes[next].new_line + changes[next].new_count < excerpt.first_line { next += 1 }
+            let first = std.num.max(old_line_of(changes, next, excerpt.first_line), done)
+            let old_end = std.num.max(old_line_of(changes, next, end), first)
+            let c = next
+            while c < changes.len() && changes[c].new_line <= end {
+                let change = changes[c]
+                c += 1
+                // Lines that are gone after the last one of the excerpt.
+                if change.new_line == end { if change.new_count == 0 { old_end = std.num.max(old_end, change.old_line + change.old_count) } else { continue } }
+                let (new_from, new_to) = common_part(change.new_line, change.new_count, excerpt.first_line, end)
+                let (old_from, old_to) = common_part(change.old_line, change.old_count, first, old_end)
+                if new_from == new_to && old_from == old_to { continue }
+                side.differences.push(Difference {
+                    old_line: line + old_from - first, old_count: old_to - old_from, new_line: excerpt.line + new_from - excerpt.first_line, new_count: new_to - new_from
+                })
+            }
+            side.parts.push(PartStart { line, main_line: excerpt.line })
+            all.push(OldPart { file: f, first, lines: old_end - first, line })
+            line += old_end - first
+            done = old_end
+        }
+    }
+    all
+}
+
+/// The changes of a file as lines, and not as positions.
+priv fn differences_of(file: ExcerptFile, text: edit.Text) -> Vec<Difference> {
+    file.changes.map { change =>
+        let is_after_all = change.new_count == 0 && change.position == text.len() && text.len() > 0 && !text.ends_with_newline()
+        let new_line = text.line_at(change.position) + if is_after_all { 1 } else { 0 }
+        Difference { old_line: change.old_line, old_count: change.old_count, new_line, new_count: change.new_count }
+    }
+}
+
+/// The old line next to a new one. Changes before number `next` are all above it.
+priv fn old_line_of(changes: Vec<Difference>, next: u64, line: u64) -> u64 {
+    let (old, new): (u64, u64) = if next == 0 { (0, 0) } else { (changes[next - 1].old_line + changes[next - 1].old_count, changes[next - 1].new_line + changes[next - 1].new_count) }
+    for c in next..changes.len() {
+        let change = changes[c]
+        if change.new_line >= line { break }
+        if line < change.new_line + change.new_count { return change.old_line + std.num.min(line - change.new_line, change.old_count) }
+        old = change.old_line + change.old_count
+        new = change.new_line + change.new_count
+    }
+    old + line - new
+}
+
+/// From where to where `count` lines from `start` on are also between `first` and `end`.
+priv fn common_part(start: u64, count: u64, first: u64, end: u64) -> (u64, u64) {
+    let from = std.num.clamp(start, first, end)
+    (from, std.num.clamp(start + count, from, end))
+}
+
+priv fn text_of_old_parts(editor: Editor, parts: Vec<OldPart>) -> str {
+    let text = ""
+    for part in parts {
+        if part.lines == 0 { continue }
+        let old = editor.excerpts.files[part.file].old ?? { continue }
+        text.push(old.slice(start_or_end(old, part.first), start_or_end(old, part.first + part.lines)))
+        if !text.ends_with("\n") { text.push("\n") }
+    }
+    text
+}

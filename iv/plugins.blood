@@ -18,6 +18,8 @@ pub enum Event {
     /// A buffer has the text of its file now. Also after the file was loaded again, and for a file that doesn't
     /// exist yet.
     Opened { buffer: u64 }
+    /// The file of a buffer is an image, so there is no text. Also when the file has changed.
+    OpenedImage { buffer: u64 }
     /// Somebody has changed the text of a buffer. What plugins change while they hear of events isn't told.
     Edited { buffer: u64 }
     /// Somebody saves a buffer. What plugins change in its text now is saved with it, so this is the place to format it. `path`
@@ -42,8 +44,14 @@ pub enum Event {
     JobEnded { job: u64, result: JobResult }
     /// Lines that a program has written. Only with `Program.tells_lines`, and always before `JobEnded`.
     JobWrote { job: u64, lines: Vec<str> }
+    /// See `Editor.start_timer`. Every plugin hears of every timer, so compare the number.
+    TimerEnded { timer: u64 }
     /// What somebody does with a picker. See `Editor.open_own_picker`, and compare the number here too.
     PickerUsed { picker: u64, how: PickerUse }
+    /// An agent asks with `iv ctl notes` what people have noted about the code. See `Editor.answer_with_notes`.
+    NotesAsked { question: u64 }
+    /// What somebody does on a page. See `Editor.show_own_page`, and compare the name.
+    PageUsed { page: str, how: PageUse }
 }
 
 /// Stands behind the last plugin, and does nothing.
@@ -81,22 +89,33 @@ pub fn Editor.announce(mut editor: Editor) needs { Plugins } {
     end_steps(mut editor)
     follow_current_file(mut editor)
     send_edits(mut editor)
+    follow_conflicts(mut editor)
+    follow_merge_windows(mut editor)
     for buffer in std.mem.take(mut editor.edited) { editor.events.push(.Edited { buffer }) }
     for written in move std.mem.take(mut editor.job_lines) {
         let JobLines { job, lines } = move written
         editor.events.push(.JobWrote { job, lines })
     }
+    let awaited = editor.awaited_job
+    let has_come = editor.ended_jobs.any { ended => awaited == .Some(ended.job) }
     for ended in move std.mem.take(mut editor.ended_jobs) {
         let EndedJob { job, result } = move ended
         editor.events.push(.JobEnded { job, result })
     }
     note_hidden(mut editor)
     tell_plugins(mut editor)
+    // Not before the plugin has done what the keys waited for. It may want them to wait for one more job.
+    if has_come && editor.awaited_job == awaited { editor.awaited_job = .None }
+    end_questions_for_notes(mut editor)
     // Plugins may have changed a text too. They aren't asked again, since that might never end.
     send_edits(mut editor)
+    follow_conflicts(mut editor)
     editor.edited.clear()
     move_signs(mut editor)
+    move_own_rows(mut editor)
     move_problems(mut editor)
+    update_compared(mut editor)
+    update_old_column(mut editor)
     follow_new_texts(mut editor)
     go_on_with_reports(mut editor)
     go_on_with_proposals(mut editor)

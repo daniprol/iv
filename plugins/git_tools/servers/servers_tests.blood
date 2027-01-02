@@ -1,0 +1,109 @@
+namespace git_tools
+
+priv fn server_in(place: str) -> str { place.replace("refs/remotes/", "").split("/")[0].clone() }
+
+/// What Git says about a branch. `*` in front of the name is for the one where we are.
+priv fn standing_line(name: str, upstream: str, push: str) -> str {
+    let sign = if name.starts_with("*") { "*" } else { " " }
+    std.text.join([sign, "refs/heads/${name.replace("*", "")}", upstream.clone(), server_in(upstream), push.clone(), server_in(push)], FIELD)
+}
+
+test "where a branch belongs" {
+    let answer = std.text.join([
+        standing_line("main", "refs/remotes/origin/main", "refs/remotes/origin/main"), standing_line("*fix/login", "refs/remotes/origin/main", "")
+    ], "\n")
+    assert read_standing(answer) == .Some(Standing { branch: "fix/login", upstream: "refs/remotes/origin/main", upstream_server: "origin" })
+    let .Some(main) = read_standing(answer, "main") else { assert false; return }
+    assert main.branch == "main" && main.push_server == "origin"
+    assert read_standing(answer, "gone") is .None && read_standing("") is .None
+}
+
+priv fn told_place(name: str, upstream: str, push: str) -> str {
+    let standing = read_standing(standing_line(name, upstream, push), name) ?? Standing {}
+    if place_there(standing) is .Some((server, there)) { "$server $there" } else { "" }
+}
+
+test "a branch that only follows main never deletes it" {
+    assert told_place("fix", "refs/remotes/origin/main", "") == ""
+    assert told_place("fix", "refs/remotes/origin/fix", "") == "origin fix"
+    assert told_place("fix", "refs/remotes/origin/main", "refs/remotes/fork/fix") == "fork fix"
+    assert told_place("fix", "refs/heads/main", "") == ""
+}
+
+test "the server of a new branch" {
+    for (known, servers, expected) in [
+        ("", "origin", "origin"), ("", "fork origin", "origin"), ("", "work", "work"), ("", "fork work", ""), ("fork", "fork origin", "fork"), ("gone", "fork origin", "origin")
+    ] {
+        let found = first_server(Standing { push_server: known.clone() }, servers.split(" ")) ?? ""
+        assert "$known, $servers: $found" == "$known, $servers: $expected"
+    }
+}
+
+test "what a push has done" {
+    let refs = read_pushed("To /server.git\n*\tHEAD:refs/heads/fix\t[new branch]\n!\tHEAD:refs/heads/main\t[rejected] (fetch first)\nDone\n")
+    assert refs == [PushedRef { sign: "*", to: "refs/heads/fix", reason: "" }, PushedRef { sign: "!", to: "refs/heads/main", reason: "fetch first" }]
+    for (sign, expected) in [
+        ("*", "Pushed to origin/fix, which is new there."), (" ", "Pushed to origin/fix."), ("+", "origin/fix is the same as your branch now."), ("=", "origin/fix has everything already.")
+    ] {
+        assert words_of_push([PushedRef { sign: sign.clone(), to: "refs/heads/fix", reason: "" }], .Branch, "origin") == expected
+    }
+    assert words_of_push([], .Tags, "origin") == "origin has all of your tags already."
+    assert words_of_push([PushedRef { sign: "*", to: "refs/tags/v1", reason: "" }], .Tags, "origin") == "Pushed 1 tag to origin."
+}
+
+test "only a link for a pull request counts" {
+    let said = "remote: Create a pull request for 'fix' on GitHub by visiting:\nremote:      https://github.com/ada/harbor/pull/new/fix\nremote:\n"
+    assert link_for_pull_request(said) == .Some("https://github.com/ada/harbor/pull/new/fix")
+    assert link_for_pull_request("remote: GitHub found 2 vulnerabilities:\nremote:      https://github.com/ada/harbor/security/dependabot\n") is .None
+}
+
+/// The words, and the keys that are offered.
+priv fn told(problem: Trouble) -> str { "${problem.words} ${std.text.join(problem.items.map({ item => item.keys.clone() }), "")}" }
+
+test "each trouble with a server says what to do next" {
+    for (said, expected) in [
+        ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", "origin wants a password or a key, and Git can only ask you for it in a terminal. t")
+        ("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.", "origin wants a password or a key, and Git can only ask you for it in a terminal. t")
+        ("remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/'", "origin doesn't accept the password or token that Git has for it. t")
+        ("Host key verification failed.\nfatal: Could not read from remote repository.", "ssh doesn't know this server yet, and wants to ask you whether it is the right one. t")
+        ("ssh: Could not resolve hostname work: Name or service not known\nfatal: Could not read from remote repository.", "Git can't reach the server: Could not resolve hostname work: Name or service not known a")
+        ("git was stopped.", "Stopped. "), ("fatal: something else", "Git says: fatal: something else ")
+    ] { assert told(trouble_with_server(said, "gitpush", "origin")) == expected }
+}
+
+priv fn refused(reason: str, said: str) -> str {
+    told(trouble_with_push([PushedRef { sign: "!", to: "refs/heads/main", reason: reason.clone() }], said, "origin"))
+}
+
+test "each refused push says what to do next" {
+    assert refused("fetch first", "") == "origin/main has commits that you don't have, so nothing was pushed. rmlf"
+    assert refused("stale info", "") == "Somebody has pushed to origin/main since you have looked at it. So nothing was replaced. l"
+    assert refused("protected branch hook declined", "remote: error: Changes must be made through a pull request.\nremote:\n") == "origin doesn't take it: error: Changes must be made through a pull request. "
+    assert refused("pre-receive hook declined", "") == "origin doesn't take it: pre-receive hook declined "
+    assert told(trouble_with_push([PushedRef { sign: "!", to: "refs/tags/v1", reason: "already exists" }], "", "origin")) == "origin has another v1 already, and a tag shouldn't move. "
+    assert told(trouble_with_push([], "3 tests failed\nerror: failed to push some refs to '/server.git'", "origin")) == "The hook before a push says no: 3 tests failed an"
+}
+
+test "each refused step says what to do next" {
+    let in_the_way = "error: Your local changes to the following files would be overwritten by checkout:\n\tsrc/a b.ts\n\tc.ts\nPlease commit your changes or stash them before you switch branches.\nAborting"
+    assert names_in(in_the_way) == ["src/a b.ts", "c.ts"]
+    assert told(trouble_with_step(in_the_way, "gitswitch main")) == "Your changes in src/a b.ts and c.ts are in the way. Commit them first, or choose: za"
+    assert told(trouble_with_step(in_the_way, "gitmerge main")) == "Your changes in src/a b.ts and c.ts are in the way. Commit them first, or choose: z"
+    assert told(trouble_with_step(in_the_way, "gitstash pop")) == "Your changes in src/a b.ts and c.ts are in the way. Commit them first. "
+    let new = "error: The following untracked working tree files would be overwritten by merge:\n\tnotes.txt\nPlease move or remove them before you merge.\nAborting"
+    assert told(trouble_with_step(new, "gitpull")) == "notes.txt is new here, and a file with the same name would come. Commit it, or choose another name. "
+    assert told(trouble_with_step("fatal: invalid reference: fxi", "gitswitch fxi")) == "There is no branch fxi. nb"
+    let both = trouble_with_step("fatal: Need to specify how to reconcile divergent branches.", "gitpull merge push")
+    assert both.items.map({ item => item.command.clone() }) == ["gitpull rebase push", "gitpull merge push"]
+}
+
+test "a shell gets a name as it is" {
+    assert in_shell("fix/login-2") == "fix/login-2" && in_shell("") == "''"
+    assert in_shell("a;rm -rf ~") == "'a;rm -rf ~'" && in_shell("$$(x)") == "'$$(x)'"
+    if !std.os.windows() { assert in_shell("it's") == "'it'\\''s'" }
+}
+
+test "long words of a question stay readable" {
+    let lines = in_short_lines("${"word ".repeat(20)}end\nnext")
+    assert lines.len() == 3 && lines[2] == "next" && lines.all({ line => line.len() <= WORDS_COLUMNS })
+}

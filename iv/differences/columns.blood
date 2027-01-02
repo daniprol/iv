@@ -1,0 +1,164 @@
+/// The lines of one window in step, and the empty rows between them, while `alignment.blood` goes through all windows together.
+namespace iv
+
+/// The empty rows next to a line of a window.
+@derive(Eq, Show)
+pub struct EmptyRows { pub line: u64, pub above: Vec<RowBeside> = [], pub below: Vec<RowBeside> = [] }
+
+/// Lines of a window, and the height at which they start. All windows count from the same height.
+@derive(Copy)
+priv struct Placed { line: u64, lines: u64, height: u64, rows: u64 }
+
+/// One of the windows, while we go through the lines. `w` and `b` are its places in `editor.windows` and `editor.buffers`.
+priv struct Column {
+    w: u64
+    b: u64
+    ruler: vim.Ruler
+    shown_lines: u64
+    /// Whether the text has nothing at all.
+    is_empty: bool
+    /// Only the lines around these ones are measured. Of a change with thousands of lines, all others count as one row.
+    near: Vec<u64>
+    /// How far around.
+    around: u64
+    placed: Vec<Placed> = []
+    empty: Vec<EmptyRows> = []
+    /// So far, there are only empty rows above the first line of the text.
+    is_above_text: bool = false
+}
+
+priv fn column_of(editor: Editor, place: WindowInStep, column_width: f64, measure: str -> f64) -> Column {
+    // `tidy_windows_in_step` has just looked that both are open.
+    let w = editor.window_index(place.window) ?? 0
+    let b = editor.index_of(place.buffer) ?? 0
+    let text = editor.buffers[b].text
+    Column {
+        w, b, ruler: editor.windows[w].ruler(editor.options, text, column_width, measure), shown_lines: vim.shown_lines(text), is_empty: text.len() == 0
+        near: [center_line(editor, place.window), editor.windows[w].top_line], around: 2 * editor.windows[w].rows + 3
+    }
+}
+
+/// Shows empty rows after the last placed line, or above the first line of the text.
+priv fn leave_empty(mut column: Column, rows: RowBeside, height: u64) {
+    let count = rows.count()
+    if count == 0 { return }
+    let last = column.placed.len()
+    if last == 0 {
+        // `start_walk` has placed a line if there is one above.
+        column.placed.push(Placed { line: 0, lines: 1, height, rows: count })
+        column.is_above_text = true
+    } else {
+        column.placed[last - 1].rows += count
+    }
+    let Placed { line, lines, .. } = column.placed[column.placed.len() - 1]
+    add_empty(mut column.empty, line + lines - 1, column.is_above_text, rows)
+}
+
+priv fn add_empty(mut all: Vec<EmptyRows>, line: u64, is_above: bool, rows: RowBeside) {
+    if all.is_empty() || all[all.len() - 1].line != line { all.push(EmptyRows { line }) }
+    let last = all.len() - 1
+    if is_above { add_beside(mut all[last].above, rows) } else { add_beside(mut all[last].below, rows) }
+}
+
+/// Many empty rows are one entry.
+priv fn add_beside(mut all: Vec<RowBeside>, rows: RowBeside) {
+    let last = all.len()
+    if last > 0 && rows is .Missing { rows: more } && all[last - 1] is .Missing { rows: before } { all[last - 1] = .Missing { rows: before + more } } else { all.push(rows.clone()) }
+}
+
+priv fn place_line(mut column: Column, line: u64, lines: u64, height: u64, rows: u64) {
+    if column.is_above_text { column.placed[0].rows += rows } else { column.placed.push(Placed { line, lines, height, rows }) }
+    column.is_above_text = false
+}
+
+/// The first line from `line` on that isn't hidden in a fold.
+priv fn visible_line(column: Column, line: u64) -> u64 {
+    let shown = column.ruler.folds.shown(line)
+    if shown == line { line } else { column.ruler.folds.below(shown) }
+}
+
+/// How many rows of its own a line has: above its text, and from there on.
+priv fn rows_in_column(mut column: Column, editor: Editor, line: u64, measure: str -> f64) -> (u64, u64) {
+    let rows = editor.windows[column.w].rows_of_line(editor.buffers[column.b].text, line, mut column.ruler, measure)
+    (rows.above, rows.starts.len() + rows.below)
+}
+
+/// Places the lines from `first` up to `end`, one below the other. Answers how many rows they have.
+priv fn place_lines(mut column: Column, editor: Editor, first: u64, end: u64, height: u64, measure: str -> f64) -> u64 {
+    let line = visible_line(column, first)
+    let all: u64 = 0
+    while line < end {
+        let next = column.ruler.folds.below(line)
+        let rows: u64 = 0
+        if is_near(column, line) {
+            let (above, text) = rows_in_column(mut column, editor, line, measure)
+            rows = above + text
+        } else {
+            next = visible_line(column, std.num.min(next_near(column, line), end))
+            rows = next - line - hidden_lines(column.ruler.folds, line, next)
+        }
+        let lines: u64 = if is_near(column, line) { 1 } else { next - line }
+        place_line(mut column, line, lines, height + all, rows)
+        all += rows
+        line = next
+    }
+    all
+}
+
+priv fn is_near(column: Column, line: u64) -> bool {
+    column.near.any { near => line <= near + column.around && near <= line + column.around }
+}
+
+/// Where the next lines start that are worth measuring.
+priv fn next_near(column: Column, line: u64) -> u64 {
+    let next = std.u64.MAX
+    for near in column.near {
+        let first = std.u64.saturating_sub(near, column.around)
+        if first > line { next = std.num.min(next, first) }
+    }
+    next
+}
+
+priv fn hidden_lines(folds: vim.Folds, first: u64, end: u64) -> u64 {
+    let all: u64 = 0
+    for hidden in folds.all {
+        let (from, to) = (std.num.max(hidden.first, first), std.num.min(hidden.last + 1, end))
+        if from < to { all += to - from }
+    }
+    all
+}
+
+// ---- Counting rows ----
+
+/// How many rows of the screen this stands for.
+pub fn RowBeside.count(beside: RowBeside) -> u64 {
+    match beside {
+        .Missing { rows } | .Rest { rows } => rows
+        .File { .. } | .Gap | .Old { .. } | .MoreOld { .. } | .Note { .. } | .NothingLeft | .Own { .. } => 1
+    }
+}
+
+pub fn count_rows(all: Vec<RowBeside>) -> u64 {
+    let count: u64 = 0
+    for beside in all { count += beside.count() }
+    count
+}
+
+/// Both lists go from the first line to the last one.
+priv fn with_empty_rows(own: Vec<vim.ExtraRows>, empty: Vec<EmptyRows>) -> Vec<vim.ExtraRows> {
+    if empty.is_empty() { return own.clone() }
+    let all: Vec<vim.ExtraRows> = []
+    let next: u64 = 0
+    for rows in empty {
+        while next < own.len() && own[next].line <= rows.line {
+            all.push(own[next])
+            next += 1
+        }
+        add_extra_rows(mut all, vim.ExtraRows { line: rows.line, above: count_rows(rows.above), below: count_rows(rows.below) })
+    }
+    while next < own.len() {
+        all.push(own[next])
+        next += 1
+    }
+    all
+}

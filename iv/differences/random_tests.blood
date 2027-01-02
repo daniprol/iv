@@ -1,0 +1,65 @@
+/// Random texts, edits, folds and scrolling in windows that stay in step. `fault_in_step` says each time whether lines that belong together are
+/// at the same height.
+namespace iv
+
+priv fn random_text(mut random: std.rand.Rng, like: str) -> str {
+    let lines = like.lines()
+    let all: str = ""
+    for line in lines {
+        match random.below(12) {
+            0 => {}
+            1 => all.push("$line and more\n")
+            2 => for _ in 0..random.below(20) { all.push("new ${random.below(100)}\n") }
+            3 => all.push("$line ${"long ".repeat(random.below(40))}\n")
+            _ => all.push("$line\n")
+        }
+    }
+    all
+}
+
+test "whatever somebody does, lines that belong together stay at the same height" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        let start: str = ""
+        for i in 0..random.below(60) { start.push("line ${if random.below(5) == 0 { 0 } else { i }}\n") }
+        let texts: Vec<str> = [random_text(mut random, start), start.clone()]
+        if random.below(4) == 0 { texts.push(random_text(mut random, start)) }
+        let editor = editor_in_step(texts, 30 + random.below(60), 5 + random.below(20))
+        editor.options.vim.wrap = random.below(2) == 0
+        editor.options.vim.scrolloff = random.below(4)
+        prepare(mut editor)
+        assert fault_in_step(editor) == ""
+        let keys = [
+            "j", "j", "k", "5j", "5k", "G", "gg", "<C-d>", "<C-u>", "<C-f>", "<C-b>", "<C-e>", "<C-e>", "<C-y>", "zt", "zz", "zb", "7<C-e>", "9<C-y>", "20G", "$", "0", "20zl"
+            "<C-w>w", "<C-w>w", "x", "dd", "3dd", "yyp", "ofoo<Esc>", "Obar<CR>two<Esc>", "u", "<C-r>", "J", "dG", "zR", "zo"
+        ]
+        let typed = ""
+        for _ in 0..40u64 {
+            let old_line = cursor_line(editor)
+            let next = keys[random.below(keys.len())].clone()
+            if random.below(12) == 0 {
+                next = "fold"
+                let first = random.below(40)
+                fold_lines(mut editor, editor.windows[editor.active].id, [(first, first + 2 + random.below(10))])
+                show_cursor(mut editor)
+            } else {
+                for key in move vim.keys(next) {
+                    editor.handle(.Key { key })
+                    editor.announce()
+                }
+            }
+            typed.push(" $next")
+            // The worker isn't always fast enough.
+            if random.below(2) == 0 { compare_by_hand(mut editor) }
+            prepare(mut editor)
+            let fault = fault_in_step(editor)
+            assert (if fault.is_empty() { "" } else { "$fault: $typed" }) == ""
+            let window = editor.windows[editor.active]
+            // The cursor is in its window, unless only empty rows are, and it can only be far outside if somebody has scrolled.
+            if !window.is_resting() {
+                let is_visible = rows_on_screen(editor, window.id).contains(.Line { line: cursor_line(editor) }) || rows_on_screen(editor, window.id).contains(.More { line: cursor_line(editor) })
+                assert (if is_visible { "" } else { "the cursor is gone, top ${window.top()}, line ${cursor_line(editor)}, before $old_line, folds ${window.folds.hidden.all}:$typed" }) == ""
+            }
+        }
+    }
+}

@@ -1,0 +1,229 @@
+/// A review in two columns. Random keys find most faults: after each of them, both windows have to agree.
+namespace iv
+
+/// The terminal is wide enough for two columns.
+priv fn review_in_columns(mut disk: Map<str, str>, files: Vec<ReviewFile>) -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.folder = "/p"
+    editor.resize(200, 24)
+    editor.open_review("test", "Changes", files)
+    work_in_columns(mut editor, mut disk)
+    editor
+}
+
+priv fn work_in_columns(mut editor: Editor, mut disk: Map<str, str>) needs { Plugins } {
+    work_on(mut editor, mut disk)
+    answer_comparisons(mut editor)
+    work_on(mut editor, mut disk)
+    prepare(mut editor)
+}
+
+priv fn press_in_columns(mut editor: Editor, mut disk: Map<str, str>, keys: str) needs { Plugins } {
+    for key in move vim.keys(keys) {
+        editor.handle(.Key { key })
+        work_in_columns(mut editor, mut disk)
+    }
+}
+
+/// What is wrong with the two columns, or "".
+priv fn fault_in_columns(editor: Editor) -> str {
+    let column = editor.old_column ?? { return "" }
+    if has_nothing_left(editor) { return "" }
+    let (old, new) = (text_of_window(editor, column.window).lines(), text_of_window(editor, column.main.window).lines())
+    let g = group_in_step(editor, column.main.window) ?? { return "not in step" }
+    let (o, n): (u64, u64) = (0, 0)
+    for difference in editor.in_step[g].sides[0].differences {
+        while o < difference.old_line || n < difference.new_line {
+            if o >= old.len() || n >= new.len() || old[o] != new[n] { return "line $o isn't line $n" }
+            o += 1
+            n += 1
+        }
+        if o != difference.old_line || n != difference.new_line { return "a difference at $o and $n starts too late" }
+        o += difference.old_count
+        n += difference.new_count
+    }
+    if old.slice(std.num.min(o, old.len()), old.len()) != new.slice(std.num.min(n, new.len()), new.len()) { return "the ends after $o and $n aren't the same" }
+    fault_in_step(editor)
+}
+
+test "a wide window shows the old lines of a review left of the new ones" {
+    provide { Plugins.Last } {
+        for (old, new, expected) in [
+            ("1 2 3 4 5 6 7 8 9", "1 2 3 4 X 6 7 8 9", "=|=\n2|2\n3|3\n4|4\n5|X\n6|6\n7|7\n8|8"),
+            ("1 2 3 4 5 6 7 8 9", "1 2 3 4 6 7 8 9", "=|=\n2|2\n3|3\n4|4\n5|#\n6|6\n7|7\n8|8"),
+            ("1 2 3 4 5 6 7 8 9", "1 2 3 4 5 X 6 7 8 9", "=|=\n3|3\n4|4\n5|5\n#|X\n6|6\n7|7\n8|8"),
+            ("1 2 3 4 5", "2 3 4 5", "=|=\n1|#\n2|2\n3|3\n4|4\n5|5"),
+            ("1 2 3 4 5", "1 2 3 4", "=|=\n2|2\n3|3\n4|4\n5|#"),
+            ("1 2 3 4 5 6 7 8 9 10", "X 2 3 4 5 6 7 8 9 Y", "=|=\n1|X\n2|2\n3|3\n4|4\n=|=\n7|7\n8|8\n9|9\n10|Y"),
+            // A new file.
+            ("", "1 2", "=|=\n|1\n#|2")
+        ] {
+            let disk: Map<str, str> = Map.new()
+            disk.insert("/p/a.txt", "${new.replace(" ", "\n")}\n")
+            let editor = review_in_columns(mut disk, [to_review("a.txt", if old.is_empty() { "" } else { "${old.replace(" ", "\n")}\n" })])
+            assert fault_in_columns(editor) == ""
+            assert "$old: ${screen_of(editor)}" == "$old: $expected"
+        }
+    }
+}
+
+test "old lines have the line numbers of their file, and no old lines stand between the new ones" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.txt", "new\n1\n2\n3\n4\n5\nX\n")
+        let editor = review_in_columns(mut disk, [to_review("a.txt", "1\n2\n3\n4\n5\n6\n")])
+        let column = editor.old_column ?? { fail NotFound {} }
+        assert editor.line_of_file(column.buffer, 5).map({ move place => (place.line, place.position) }) == .Some((5, 10))
+        assert editor.difference_at(column.window, 5).map({ move different => different.sign }) == .Some("-")
+        assert !(shown_review(editor).contains("-6"))
+        // The choice stays for the next review.
+        press_in_columns(mut editor, mut disk, "<C-w>h:q<CR>")
+        assert editor.windows.len() == 1
+        assert shown_review(editor).contains("-6")
+        press_in_columns(mut editor, mut disk, ":q<CR>")
+        editor.open_review("test", "Changes", [to_review("a.txt", "1\n2\n3\n4\n5\n6\n")])
+        work_in_columns(mut editor, mut disk)
+        assert editor.windows.len() == 1
+        assert editor.change_review_columns()
+        assert editor.windows.len() == 2
+        // Closing the review closes both.
+        press_in_columns(mut editor, mut disk, ":q<CR>")
+        assert editor.windows.len() == 1
+        assert !editor.has_review()
+    }
+}
+
+test "a file that is gone stands on both sides, and nothing of the left side stays when the review ends" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        let old = "1\n2\n"
+        let editor = review_in_columns(mut disk, [ReviewFile { path: "/p/gone.txt", old: .Text { text: old }, new: .Gone }])
+        assert screen_of(editor) == "=|=\n1|1\n2|2"
+        let column = editor.old_column ?? { fail NotFound {} }
+        assert editor.line_of_file(column.buffer, 0).map({ move place => place.difference }) == .Some(.Gone)
+        assert editor.difference_at(column.window, 0) is .None
+        press_in_columns(mut editor, mut disk, ":q<CR>")
+        assert editor.windows.len() == 1
+        assert editor.buffers[editor.current()].text.len() == 0
+    }
+}
+
+test "a narrow terminal shows one column, until there is enough room" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.txt", "1\n2\n")
+        let editor = editor_with_review(mut disk, [to_review("a.txt", "1\n3\n")])
+        assert editor.windows.len() == 1
+        editor.resize(180, 24)
+        work_in_columns(mut editor, mut disk)
+        assert screen_of(editor) == "=|=\n1|1\n3|2"
+        editor.resize(100, 24)
+        work_in_columns(mut editor, mut disk)
+        assert editor.windows.len() == 1
+    }
+}
+
+test "keys for a change also work beside it, at the old lines" {
+    provide { Plugins.Last } {
+        for keys in ["jdo", "<C-w>hjdo", "<C-w>hjdp"] {
+            let disk: Map<str, str> = Map.new()
+            disk.insert("/p/a.txt", "1\nX\n3\n")
+            let editor = review_in_columns(mut disk, [to_review("a.txt", "1\n2\n3\n")])
+            press_in_columns(mut editor, mut disk, keys)
+            assert "$keys: ${shown_review(editor)}" == "$keys: nothing left"
+            press_in_columns(mut editor, mut disk, "u")
+            assert "$keys: ${screen_of(editor)}" == "$keys: =|=\n1|1\n2|X\n3|3"
+        }
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.txt", "1\nX\n3\n")
+        let editor = review_in_columns(mut disk, [to_review("a.txt", "1\n2\n3\n")])
+        // The file opens instead of the review, so its old lines go too. `Ctrl-O` brings both back.
+        press_in_columns(mut editor, mut disk, "<C-w>hj<CR>")
+        assert editor.windows.len() == 1
+        assert line_at_cursor(editor) == "X"
+        press_in_columns(mut editor, mut disk, "<C-o>")
+        assert editor.windows.len() == 2
+        assert fault_in_columns(editor) == ""
+    }
+}
+
+test "the colours of old lines come from the whole old file" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.js", "/*\n1\n2\n3\n4\n5\nX\n*/\n")
+        let editor = review_in_columns(mut disk, [to_review("a.js", "/*\n1\n2\n3\n4\n5\n6\n*/\n")])
+        let column = editor.old_column ?? { fail NotFound {} }
+        let w = editor.window_index(column.window) ?? 0
+        editor.want_colours(w, 0, 100)
+        let asked: Option<u64> = .None
+        for request in editor.requests { if request is .FindColours { viewer: .OldVersion { number }, start, .. } { if start == 0 { asked = .Some(number) } } }
+        let number = asked ?? { fail NotFound {} }
+        let comment = ColouredPart { start: 0, end: 17, tone: .Comment }
+        editor.receive(.ColoursFound { viewer: .OldVersion { number }, buffer: number, revision: 0, start: 0, end: 18, parts: [comment] })
+        let all = editor.code_highlights(editor.windows[w], [0, 3])
+        assert all == [[Highlight { line: 0, start: 0, end: 1, tone: .Comment }], [Highlight { line: 3, start: 0, end: 1, tone: .Comment }]]
+        // Nobody needs it after the review.
+        press_in_columns(mut editor, mut disk, ":q<CR>")
+        assert !editor.followed_code.any { code => code.buffer == number }
+    }
+}
+
+test "whatever somebody does in two columns, both stay in step" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        let disk: Map<str, str> = Map.new()
+        let names = ["a", "b", "c"]
+        let files: Vec<ReviewFile> = []
+        for name in names {
+            let (old, new): (Vec<str>, Vec<str>) = ([], [])
+            for i in 1..3 + random.below(30) {
+                let line = "$name$i"
+                match random.below(12) {
+                    0 => old.push(line)
+                    1 => {
+                        old.push(line)
+                        new.push("other")
+                    }
+                    2 => new.push("more")
+                    _ => {
+                        old.push(line.clone())
+                        new.push(line)
+                    }
+                }
+            }
+            let end = if random.below(4) == 0 { "" } else { "\n" }
+            disk.insert("/p/$name.txt", if new.is_empty() { "" } else { "${std.text.join(new, "\n")}$end" })
+            files.push(to_review("$name.txt", if old.is_empty() { "" } else { "${std.text.join(old, "\n")}\n" }))
+        }
+        let editor = review_in_columns(mut disk, files)
+        assert fault_in_columns(editor) == ""
+        let keys = [
+            "j", "j", "k", "G", "gg", "x", "dd", "2dd", "yyp", "P", "D", "ofoo<Esc>", "Obar<Esc>", "ccall<Esc>", "Vjd", "V3jp", "do", "do", "u", "u", "3u", "<C-r>"
+            ":%s/1/22/<CR>", ":g/1/d<CR>", "dG", "<C-w>w", "<C-w>h", "<C-w>l", "<C-d>", "<C-u>", "<C-e>", "zt", "zfj", "zR", ":w<CR>", "<C-w>o", ":split a.txt<CR>", ":q<CR>"
+        ]
+        let typed = ""
+        for _ in 0..25u64 {
+            let next = keys[random.below(keys.len())].clone()
+            typed.push(" $next")
+            press_in_columns(mut editor, mut disk, next)
+            assert "$typed: ${fault_in_columns(editor)}" == "$typed: "
+            if !editor.has_review() { return }
+            if random.below(8) == 0 {
+                let _ = editor.change_review_columns()
+                typed.push(" (columns)")
+            }
+            if random.below(6) == 0 {
+                let chosen = "/p/${names[random.below(3)]}.txt"
+                typed.push(" (stage $chosen)")
+                let now = editor.buffers.find({ buffer => buffer.path == .Some(chosen.clone()) })
+                let staged: str = if now is .Some(open) { open.text.to_str() } else { "" }
+                editor.update_review("test", names.map { name =>
+                    let path = "/p/$name.txt"
+                    if path == chosen { ReviewFile { path, old: .Text { text: staged.clone() } } } else { ReviewFile { path, old: .Same } }
+                })
+            }
+            work_in_columns(mut editor, mut disk)
+            assert "$typed: ${fault_in_columns(editor)}" == "$typed: "
+        }
+    }
+}

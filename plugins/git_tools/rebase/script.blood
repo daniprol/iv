@@ -1,0 +1,168 @@
+/// The program that runs a rebase. It uses the functions of `undo_script.blood`, so that `:gitundo` can undo the whole rebase at once, also if it
+/// has stopped a few times.
+///
+/// Git wants an editor twice: for the list of steps, and for messages. We can't be that editor, because Git would wait as long as somebody writes.
+/// So Git gets the list from us at the start, and when it asks for a message, it gets an editor that fails. Git stops then, we open the message in iv,
+/// and go on when it is written: `going_on.blood`.
+namespace git_tools
+
+/// The last line for iv says where the rebase is: see `words_of_rebase`.
+priv const REBASE_SCRIPT: str = r#"
+# Writes our list. The branches in between are in the list of Git, if somebody wants them to move along (rebase.updateRefs). They stay behind
+# their commit, and behind what goes into it.
+STEPS_EDITOR='steps() {
+    cat > "$1.iv" && awk '\''
+        FNR == 1 { file++ }
+        file == 1 && $1 == "update-ref" { refs[commit] = refs[commit] $0 "\n"; next }
+        file == 1 { if (NF > 1 && $1 !~ /^(#|s|squash|f|fixup)$/) commit = substr($2, 1, 7); next }
+        $1 !~ /^(s|squash|f|fixup)$/ { printf "%s", waiting; waiting = "" }
+        { print; key = substr($2, 1, 7); waiting = waiting refs[key]; delete refs[key] }
+        END { printf "%s", waiting }
+    '\'' "$1" "$1.iv" > "$1.new" && mv "$1.new" "$1" && rm -f "$1.iv"
+}; steps'
+
+# Writes the message that iv has, if there is one. Otherwise it asks for one, and fails. After a conflict, Git also asks about commits that
+# shall stay as they are.
+MESSAGE_EDITOR='message() {
+    case $(tail -n 1 "$(git rev-parse --git-path rebase-merge/done)" 2> /dev/null) in
+        r\ * | reword\ * | s\ * | squash\ * | f\ * | fixup\ *) ;;
+        *) exit 0 ;;
+    esac
+    cat > "$1.iv"
+    if [ -s "$1.iv" ]; then mv "$1.iv" "$1"; return; fi
+    rm -f "$1.iv"
+    echo "iv-message:$1"
+    exit 1
+}; message'
+
+# The step where Git is: `edit 9252e8b Add tokens`.
+last_step() { tail -n 1 "$home/../rebase-merge/done" 2> /dev/null; }
+
+# With `echo`, some shells would change a title that has a `\n` in it.
+tell() { printf 'iv: %s %s\n' "$1" "$(last_step)"; }
+
+is_rebasing() { [ -d "$home/../rebase-merge" ] || [ -d "$home/../rebase-apply" ]; }
+
+# say_where CODE OUTPUT: tells iv where the rebase is now. Nothing if Git didn't want to, and then iv shows what it has said.
+say_where() {
+    if [ -n "$(git ls-files --unmerged | head -c 1)" ]; then
+        if is_rebasing; then tell conflict; else echo 'iv: own-changes'; fi
+    elif grep -q '^iv-message:' "$2"; then
+        grep '^iv-message:' "$2" | tail -n 1
+        tell message
+    elif [ "$1" = 0 ]; then
+        if is_rebasing; then tell stopped; fi
+    fi
+    exit "$1"
+}
+
+# rebase WORDS ARGUMENTS...: starts one. The input is the list of steps, if Git asks for one.
+rebase() {
+    words=$1
+    shift
+    export GIT_SEQUENCE_EDITOR="$STEPS_EDITOR" GIT_EDITOR="$MESSAGE_EDITOR"
+    before=$(everything) || exit 1
+    git rebase "$@" > "$temporary.output"
+    code=$?
+    after=$(everything) && remember "$before" "$after" "$words"
+    say_where "$code" "$temporary.output"
+}
+
+# The place in our list of the step that has started this rebase. Nothing if it was somebody else, for example in a terminal.
+started_by_us() {
+    place=$(sed 's/ .*/:branches/' "$list" 2> /dev/null | git cat-file --batch-check='%(objecttype)' | grep -n '^blob$' | tail -n 1)
+    place=${place%%:*}
+    [ -n "$place" ] || return 0
+    commit=$(sed -n "${place}s/ .*//p" "$list")
+    [ "$(git rev-parse --quiet --verify "$commit:under-way/rebase-merge/orig-head")" = "$(git hash-object "$home/../rebase-merge/orig-head" 2> /dev/null)" ] || return 0
+    echo "$place"
+}
+
+# go_on continue, or go_on skip. The input is the message that Git has asked for, or nothing.
+go_on() {
+    export GIT_EDITOR="$MESSAGE_EDITOR"
+    is_rebasing || refuse nothing-under-way
+    place=$(started_by_us)
+    if [ -n "$place" ]; then
+        entry=$(sed -n "${place}p" "$list")
+        words=${entry#* }
+        before=$(git rev-parse "${entry%% *}^^{tree}")
+    else
+        words='The rebase is where it was before the last step.'
+        before=$(everything) || exit 1
+    fi
+    cat > "$temporary.message"
+    : > "$temporary.output"
+    code=0
+    if [ "$1" = continue ] && [ -s "$temporary.message" ] && git diff --cached --quiet; then
+        # Git has made this commit already, with the old message, and would go on without asking again.
+        git commit --amend --only --allow-empty < "$temporary.message" > "$temporary.output"
+        code=$?
+        : > "$temporary.message"
+    fi
+    if [ $code = 0 ]; then
+        git rebase "--$1" < "$temporary.message" > "$temporary.output"
+        code=$?
+    fi
+    if after=$(everything); then
+        if [ -n "$place" ]; then sed "${place}d" "$list" > "$temporary" && mv "$temporary" "$list"; fi
+        remember "$before" "$after" "$words"
+    fi
+    say_where "$code" "$temporary.output"
+}
+
+# can_stop WORDS COMMAND...: runs a command that stops at a conflict, such as `git cherry-pick`.
+can_stop() {
+    change_all "$@" > "$temporary.output"
+    code=$?
+    [ -z "$(git ls-files --unmerged | head -c 1)" ] || echo 'iv: conflict'
+    exit $code
+}
+
+# change_steps: writes the steps that are left. They are the input.
+change_steps() {
+    GIT_SEQUENCE_EDITOR=$STEPS_EDITOR git rebase --edit-todo
+}
+
+steps_left() { sed -n 's/^[^#]/left &/p' "$home/../rebase-merge/git-rebase-todo"; }
+
+# plan COMMIT: tells iv which commits are between this one and the last one. Without a commit, those that belong to this branch alone.
+plan() {
+    if [ -d "$home/../rebase-merge" ]; then
+        echo under-way
+        sed 's|^refs/heads/|branch |' "$home/../rebase-merge/head-name"
+        steps_left
+        return
+    fi
+    if [ -n "$1" ]; then
+        first=$(git rev-parse --quiet --verify "$1^{commit}") || refuse unknown "$1"
+        git merge-base --is-ancestor "$first" HEAD 2> /dev/null || refuse elsewhere "$1"
+        base=$(git rev-parse --quiet --verify "$first^")
+    else
+        here=$(git rev-parse --quiet --verify HEAD) || refuse no-commits
+        for name in origin/HEAD origin/main origin/master upstream/main upstream/master main master '@{upstream}' HEAD~10; do
+            base=$(git merge-base HEAD "$name" 2> /dev/null)
+            [ -z "$base" ] || [ "$base" = "$here" ] || break
+            base=
+        done
+    fi
+    branch=$(git symbolic-ref --quiet --short HEAD)
+    range=${base:+$base..}HEAD
+    echo "branch $branch"
+    echo "base $base"
+    [ -z "$base" ] || git log -1 --no-show-signature --format='onto %h %s' "$base"
+    echo "merges $(git rev-list --count --merges "$range")"
+    echo "all $(git rev-list --count "$range")"
+    echo "only-here $(git rev-list --count "$range" --not --remotes)"
+    git diff-index --quiet HEAD || echo 'changed yes'
+    git log --reverse --topo-order --no-merges --no-show-signature --format='commit %H%x1f%s%x1f%aN, %ar' "$range"
+}
+
+# Tells iv how far a rebase is, and which steps are left.
+progress() {
+    [ -d "$home/../rebase-merge" ] || return
+    echo "step $(cat "$home/../rebase-merge/msgnum") $(cat "$home/../rebase-merge/end")"
+    printf 'now %s\n' "$(last_step)"
+    steps_left
+}
+"#

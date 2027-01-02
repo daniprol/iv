@@ -1,0 +1,113 @@
+/// The lines and the keys of the page with the worktrees.
+///
+///     feat/refunds  ../harbor-refunds  ✳ Claude Code        3 files, 2 commits to review   10 minutes ago
+///
+/// Below each one, folded at first, are its files and commits.
+namespace git_tools
+
+/// The letters are those of the status page, as far as they make sense here. So `d` reviews, and `x` takes something away.
+priv fn keys_of_worktrees() -> Vec<iv.PageKey> {
+    [
+        iv.PageKey { keys: "<CR>", description: "works in this worktree from now on. On a file, opens it, and on a commit, shows it", hint: "open" }
+        iv.PageKey { keys: "d", command: "gitreview", description: "reviews its changes as one text. If all are committed, its commits", hint: "review" }
+        iv.PageKey { keys: "n", command: "gitworktree", description: "makes a new worktree, with a branch of its own", hint: "new" }
+        iv.PageKey { keys: "x", description: "removes the worktree, after a question", hint: "remove" }
+        iv.PageKey { keys: "T", description: "goes to the program that runs there in a terminal of iv, or opens a terminal", hint: "terminal" }
+        iv.PageKey { keys: "<Tab>", description: "shows its files and commits", hint: "show changes" }
+        iv.PageKey { keys: "D", command: "gitcompare", description: "compares its files with a branch or commit" }
+        iv.PageKey { keys: "w", command: "gitworktrees", description: "closes this page" }
+        iv.PageKey { keys: "gr", description: "looks again. It does so by itself every few seconds" }
+    ]
+}
+
+priv struct WorktreeSheet { lines: Vec<iv.PageLine> = [], items: Map<str, WorktreeItem> = Map.new() }
+
+priv fn add_worktree_line(mut sheet: WorktreeSheet, move item: WorktreeItem, move line: iv.PageLine) {
+    sheet.items.insert(line.id.clone(), item)
+    sheet.lines.push(line)
+}
+
+priv fn page_of_worktrees(mut worktrees: Worktrees, editor: iv.Editor) -> iv.OwnPage {
+    let sheet = WorktreeSheet {}
+    let name = if worktrees.all.is_empty() { "" } else { iv.short_name(worktrees.all[0].listed.path) }
+    let count = worktrees.all.len()
+    sheet.lines.push(iv.PageLine { id: "", parts: [part(name, .Bold), part(if count == 1 { "  1 worktree" } else { "  $count worktrees" }, .Quiet)] })
+    sheet.lines.push(iv.empty_page_line())
+    for worktree in worktrees.all { add_worktree(mut sheet, worktrees, editor, worktree) }
+    if count == 1 {
+        sheet.lines.push(iv.empty_page_line())
+        for words in ["A worktree is a second folder for the same repository, with a branch of its own.", "An agent can work there, and doesn't get into your way. n makes one."] {
+            sheet.lines.push(iv.PageLine { id: "", parts: [part(words, .Quiet)] })
+        }
+    }
+    let WorktreeSheet { lines, items } = move sheet
+    worktrees.items = items
+    iv.OwnPage { name: WORKTREES_PAGE, title: "Worktrees › $name", lines, keys: keys_of_worktrees() }
+}
+
+priv fn id_of_worktree(path: str) -> str { "worktree:$path" }
+
+priv fn add_worktree(mut sheet: WorktreeSheet, worktrees: Worktrees, editor: iv.Editor, worktree: Worktree) {
+    let listed = worktree.listed
+    let is_here = listed.path == worktrees.here
+    let can_unfold = worktree.changes is .Some(changes) && to_review_in(worktree) + changes.staged.len() > 0
+    // All names stand below each other, also without the sign of a fold.
+    let parts = [part(if can_unfold { "" } else { "  " }, .Plain), part(listed.branch, if is_here { .Bold } else { .Changed }), part("  ${name_of_worktree(worktrees, editor, listed.path)}", .Quiet)].to_vec()
+    if is_here { parts.push(part("  you are here", .Quiet)) }
+    if agent_in(editor, listed.path) is .Some(agent) { parts.push(part("  ${agent.name}", .Function)) }
+    let age = worktrees.refs.ages.get_cloned(listed.branch) ?? ""
+    add_worktree_line(mut sheet, .Worktree { path: listed.path.clone() }, iv.PageLine {
+        id: id_of_worktree(listed.path), parts, right: [part(what_waits(worktree), if to_review_in(worktree) > 0 { .Plain } else { .Quiet }), part("  ${aligned(age)}", .Quiet)]
+        fold: if can_unfold { .Closed } else { .Never }, about: about_worktree(worktree, editor)
+    })
+    let changes = worktree.changes ?? return
+    add_files_of_worktree(mut sheet, listed.path, changes.conflicts, "")
+    add_files_of_worktree(mut sheet, listed.path, changes.changed, "")
+    add_files_of_worktree(mut sheet, listed.path, changes.staged, "  staged")
+    for commit in worktree.commits {
+        add_worktree_line(mut sheet, .Commit { path: listed.path.clone(), name: commit.hash.clone() }, iv.PageLine {
+            id: "commit:${listed.path}\n${commit.hash}", depth: 1, parts: [part(commit.short, .Number), part("  ${commit.title}", .Plain)], right: [part(aligned(commit.age), .Quiet)]
+        })
+    }
+}
+
+priv fn add_files_of_worktree(mut sheet: WorktreeSheet, path: str, files: Vec<StatusFile>, note: str) {
+    for i in 0..std.num.min(files.len(), MOST_LISTED_FILES) {
+        let file = files[i]
+        let (sign, tone) = file.change.sign()
+        add_worktree_line(mut sheet, .File { path: path.clone(), file: file.clone() }, iv.PageLine {
+            id: "file$note:$path\n${file.path}", depth: 1, parts: [part(file.path, if note.is_empty() { tone } else { .Quiet }), part(note, .Quiet)], right: [part(sign, tone)]
+            about: "${file.path}  ${file.change.words()}${if note.is_empty() { "" } else { ", staged" }}"
+        })
+    }
+}
+
+/// `2 conflicts, 3 files, 1 commit to review`
+priv fn what_waits(worktree: Worktree) -> str {
+    if worktree.listed.is_gone { return "its folder is gone" }
+    if worktree.listed.is_bare { return "has no files" }
+    let changes = worktree.changes ?? return "..."
+    let all: Vec<str> = []
+    for (count, one, many) in [
+        (changes.conflicts.len(), "conflict", "conflicts"), (changes.changed.len(), "file", "files"), (worktree.commits.len(), "commit", "commits")
+    ] { if count > 0 { all.push("$count ${if count == 1 { one } else { many }}") } }
+    if !all.is_empty() { return "${std.text.join(all, ", ")} to review" }
+    if changes.staged.is_empty() { "nothing to review" } else { "${files_in_words(changes.staged.len())} staged" }
+}
+
+/// For the last line of the screen.
+priv fn about_worktree(worktree: Worktree, editor: iv.Editor) -> str {
+    let path = editor.shown_folder(worktree.listed.path)
+    let lock = worktree.listed.lock ?? return path
+    "$path  locked${if lock.is_empty() { "" } else { ": $lock" }}"
+}
+
+/// A program in a terminal of iv that was started in this folder. An agent is more interesting than a shell.
+priv fn program_in(editor: iv.Editor, path: str) -> Option<iv.TerminalProgram> {
+    let all = editor.running_programs().filter { program => is_in_folder(program.folder, path) }
+    if agent_in(editor, path) is .Some(agent) { .Some(agent) } else { all.get_cloned(0) }
+}
+
+priv fn agent_in(editor: iv.Editor, path: str) -> Option<iv.TerminalProgram> {
+    editor.running_programs().find { program => is_in_folder(program.folder, path) && is_agent(program) }
+}

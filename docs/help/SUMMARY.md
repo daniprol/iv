@@ -47,9 +47,18 @@
 - [Folding code](guides/folds.md)
 - [Tabs, spaces and indentation](guides/indentation.md)
 - [Colours for code](guides/colours.md)
+- [Comparing two texts side by side](guides/compare.md)
 - [Git signs](guides/git.md)
+- [What has changed: the status of Git](guides/git-status.md)
 - [Reviewing changes before a commit](guides/review.md)
+- [Notes for a coding agent](guides/notes.md)
+- [Worktrees: several agents at once](guides/worktrees.md)
 - [Committing](guides/commit.md)
+- [Pushing and pulling](guides/push.md)
+- [Branches and stashes](guides/branches.md)
+- [Comparing branches, and history](guides/history.md)
+- [Changing commits: rebase](guides/rebase.md)
+- [Solving conflicts](guides/conflicts.md)
 
 ## How iv looks
 
@@ -64,4 +73,5 @@
 - [Writing a Lua plugin](guides/lua-plugin.md)
 - [Writing a plugin in Blood](guides/blood-plugins.md)
 - [Building your own picker](guides/own-picker.md)
+- [Building your own page](guides/own-page.md)
 - [Learn Blood with iv](inside/learn-blood.md)

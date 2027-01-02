@@ -18,6 +18,7 @@ priv struct Shown {
     row: u64 = 0
     column: u64 = 0
     wants_mouse: bool = false
+    takes_pastes: bool = false
 }
 
 priv fn plain_line(text: str) -> TerminalLine { TerminalLine { text: text.clone() } }
@@ -25,6 +26,7 @@ priv fn plain_line(text: str) -> TerminalLine { TerminalLine { text: text.clone(
 priv fn shows(mut editor: Editor, shown: Shown) needs { Plugins } {
     let output = TerminalOutput {
         scrolled: shown.scrolled.map(plain_line), screen: shown.screen.map(plain_line), history: shown.history, wants_mouse: shown.wants_mouse
+        takes_pastes: shown.takes_pastes
         cursor: .Some(ProgramCursor { row: shown.row, column: shown.column })
     }
     editor.receive(.TerminalChanged { buffer: editor.terminals.open[0].buffer, output })
@@ -262,5 +264,25 @@ test "the 16 colours can be read in every theme" {
         }
         let (letters, behind) = theme.program_colours(Look { is_reversed: true })
         assert letters == theme.background && behind == .Some(theme.foreground)
+    }
+}
+
+test "a text for a program goes to its window, and never to one that would take it for typed lines" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        let buffer = editor.terminals.open[0].buffer
+        shows(mut editor, Shown { screen: ["$ "] })
+        assert editor.programs_that_take_pastes().is_empty() && !editor.paste_in_program(buffer, "rm a\n") && typed(mut editor) == ""
+        shows(mut editor, Shown { screen: ["> "], takes_pastes: true })
+        assert editor.programs_that_take_pastes() == [TerminalProgram { buffer, name: "shell", command: "", folder: editor.folder.clone() }]
+        // Without a window, it gets one again.
+        for key in move vim.keys("<C-\\><C-n>") { editor.handle(.Key { key }) }
+        editor.open("/work/a.txt")
+        editor.requests.clear()
+        assert editor.paste_in_program(buffer, "two\nlines")
+        assert typed(mut editor) == "[two\nlines]" && editor.windows.len() == 2
+        assert editor.windows[editor.active].buffer == buffer && editor.vim.mode == .Terminal && editor.windows[editor.active].is_terminal
+        editor.receive(.TerminalEnded { buffer, end: .WithCode { code: 0 } })
+        assert !editor.paste_in_program(buffer, "late")
     }
 }

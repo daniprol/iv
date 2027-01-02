@@ -145,6 +145,16 @@ It is off until somebody sets the option `bufferline`, because the text needs th
 - No button to close: the middle button does that, and `:bd`. No signs for errors either, since the tree and the status line have them.
 - It stands beside the tree, and not above it.
 
+## Two texts side by side
+
+`iv/differences/` keeps windows in step, for `:diffsplit`, the review in two columns and whoever needs it next: `Editor.keep_in_step`.
+
+- **What belongs together is at the same height.** If a line wraps, the one next to it gets empty rows. So do names of files, which stand in both columns.
+- **The whole row has a colour,** up to the edge: 10 % of `.Added` at the right, and of `.Removed` at the left. Words that are different have 25 %. Nothing else marks them, so the code keeps the colours of its letters.
+- **`+` and `-`** stand where signs do, for everybody who doesn't see red and green, and for themes without colours.
+- **Where a text has no line,** the row has a pale shade of `.Comment` and nothing in it. No dashes, and no words.
+- **The cursor** is in one of them, and only that window has a line of the cursor.
+
 ## Pages and prose
 
 In the window, a page of the help, a card and documentation have proportional letters: `Span.face` says which ones, and `Span.places` where they stand. In the terminal the same pages have the same words.

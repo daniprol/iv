@@ -5,6 +5,8 @@ pub struct Picture {
     /// Above the windows, if somebody wants it.
     pub file_bar: Option<FileBar> = .None
     pub windows: Vec<WindowPicture>
+    /// The tabs at the left edge, and the hints below pages.
+    pub edges: Vec<PageEdge> = []
     pub last_line: LastLine
     /// What floats over the windows. The last one is on top.
     pub boxes: Vec<BoxPicture>
@@ -28,6 +30,21 @@ pub struct WindowPicture {
     /// Where the columns start that the option `colorcolumn` marks, from the left of the window.
     pub marked: Vec<f64> = []
     pub is_active: bool
+    /// The `id` of the window that it follows when somebody scrolls, if there is one.
+    pub scrolls_with: Option<u64> = .None
+}
+
+/// Tells all windows what they need to know before they can scroll: how wide the side is, and what stands between the lines.
+priv fn prepare_windows(mut editor: iv.Editor, extra_rows: u64) {
+    for w in 0..editor.windows.len() {
+        let .Some(b) = editor.index_of(editor.windows[w].buffer) else { continue }
+        if editor.windows[w].is_terminal || editor.image_of(editor.windows[w].buffer) is .Some(_) { continue }
+        // The tree has a place of its own for its signs.
+        editor.windows[w].sign_columns = if editor.windows[w].is_tree { 0 } else { editor.sign_columns(editor.buffers[b].id) }
+        editor.prepare_rows_beside(w)
+        editor.windows[w].page_margin = editor.page_margin(editor.windows[w])
+        editor.windows[w].set_lines = editor.set_lines_near(w, extra_rows)
+    }
 }
 
 /// What the screen looks like now. First scrolls each window so that its cursor is visible.
@@ -38,6 +55,8 @@ pub fn picture(mut editor: iv.Editor, column_width: f64, extra_rows: u64, measur
     editor.watch_cursor()
     // It takes a row from the windows, so it comes before them.
     let file_bar = file_bar(mut editor, column_width, measure)
+    prepare_windows(mut editor, extra_rows)
+    editor.align_windows(column_width, measure)
     let windows: Vec<WindowPicture> = []
     // What is wrong at the cursor, if there is no room for it next to the line.
     let unseen: Option<iv.Problem> = .None
@@ -52,17 +71,14 @@ pub fn picture(mut editor: iv.Editor, column_width: f64, extra_rows: u64, measur
             windows.push(terminal_window(mut editor, w, b, place, column_width, extra_rows, measure))
             continue
         }
-        // The tree has a place of its own for its signs.
-        editor.windows[w].sign_columns = if editor.windows[w].is_tree { 0 } else { editor.sign_columns(editor.buffers[b].id) }
-        editor.prepare_excerpts(w)
-        editor.windows[w].page_margin = editor.page_margin(editor.windows[w])
-        editor.windows[w].set_lines = editor.set_lines_near(w, extra_rows)
         let ruler = editor.windows[w].ruler(editor.options, editor.buffers[b].text, column_width, measure)
-        editor.windows[w].follow_cursor(editor.buffers[b].text, mut ruler, measure)
+        // `align_windows` has scrolled the others.
+        if !editor.is_in_step(place.window) { editor.windows[w].follow_cursor(editor.buffers[b].text, mut ruler, measure) }
         let rows = rows_with(mut ruler, editor, editor.windows[w], column_width, extra_rows, measure)
         if add_messages(mut rows, editor, editor.windows[w], column_width, measure) is .Some(problem) { unseen = .Some(move problem) }
         add_title_lines(mut rows, editor, editor.windows[w], column_width)
         if editor.windows[w].is_tree { finish_tree_rows(mut rows, editor, editor.windows[w], column_width, measure) }
+        if editor.windows[w].is_own_page { finish_page_rows(mut rows, editor, editor.windows[w], column_width, measure) }
         if !rows.is_empty() {
             let end = editor.buffers[b].text.line_end(rows[rows.len() - 1].line)
             editor.want_colours(w, rows[0].start, end)
@@ -84,17 +100,19 @@ pub fn picture(mut editor: iv.Editor, column_width: f64, extra_rows: u64, measur
             rows
             contents: contents_rows(editor, editor.windows[w], column_width, measure)
             status: status_line(editor, editor.windows[w], column_width, measure)
-            has_tildes: !editor.options.has_numbers() && editor.windows[w].page_margin is .None && !editor.windows[w].is_tree
+            has_tildes: !editor.options.has_numbers() && editor.windows[w].page_margin is .None && !editor.windows[w].is_list()
             marked: move marked
             is_active: w == editor.active
+            scrolls_with: if editor.is_in_step(place.window) { .Some(editor.leader_of(place.window)) } else { .None }
         })
     }
+    let edges = page_edges(editor, column_width, measure)
     let last = last_line(editor, column_width, measure)
     if unseen is .Some(problem) { add_unseen(mut last, problem, editor, column_width, measure) }
     let boxes = picker_boxes(mut editor, column_width, measure)
     boxes.append_move(box_pictures(editor, windows, last, column_width, measure))
     hide_covered_cursors(mut windows, boxes, column_width)
-    Picture { file_bar, boxes, windows, last_line: last }
+    Picture { file_bar, boxes, windows, edges, last_line: last }
 }
 
 /// Only for texts that people write, and not for a list or a page of the help.

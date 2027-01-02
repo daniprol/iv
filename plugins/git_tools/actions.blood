@@ -6,9 +6,11 @@ priv enum Action {
     Go { direction: Direction }
     Preview
     Stage { what: Which }
-    Unstage
+    Unstage { what: Which }
     Restore { what: Which }
     Blame
+    /// Shows the staged version next to the file, or closes it.
+    Compare
 }
 
 /// Which changes of a file somebody means.
@@ -28,14 +30,35 @@ priv enum RunningAction {
     Stage { buffer: u64, count: u64 }
     StageFile { buffer: u64 }
     Unstage { buffer: u64 }
+    UnstageInReview
     FindCommit { buffer: u64 }
     ReadCommit
+}
+
+/// `:gitcolumns`: one column, or the old and the new lines side by side.
+priv fn change_columns(mut state: State, mut editor: iv.Editor) {
+    if editor.change_review_columns() { return }
+    if editor.buffer_with_beside(NAME) is .Some(buffer) {
+        let is_here = editor.file_at_cursor().0 == buffer
+        editor.close_beside(NAME)
+        if is_here { return }
+    }
+    act(mut state, mut editor, .Compare)
+}
+
+priv fn compare_with_staged(file: File, mut editor: iv.Editor) {
+    let Staged { text, .. } = file.staged ?? return
+    editor.show_beside(NAME, "${iv.short_name(file.path)}, as it is staged", iv.as_in_buffer(text, file.format))
+    if file.hunks.is_empty() { editor.message = "This file is as it is staged. ${written_leader(editor)} g t closes the older version." }
 }
 
 /// Does something with the file in the active window, or as soon as we know enough for it.
 priv fn act(mut state: State, mut editor: iv.Editor, action: Action) {
     let (buffer, _) = editor.file_at_cursor()
     if action is .Go { direction } && is_in_review(editor) { return go_to(mut editor, editor.changes_in_review(), direction) }
+    if act_in_review(mut state, mut editor, action) { return }
+    // Next to another text, what is different from that is more important than what Git knows.
+    if action is .Go { direction } && editor.starts_of_differences() is .Some(starts) { return go_to(mut editor, starts, direction) }
     // In a text from several files, we hear of each one when it is on the screen, and keys can be faster.
     if file_of(state, buffer) is .None { look_up(mut state, mut editor, buffer) }
     let (.Some(i), .Some(index)) = (file_of(state, buffer), editor.index_of(buffer)) else {
@@ -55,6 +78,14 @@ priv fn act(mut state: State, mut editor: iv.Editor, action: Action) {
 priv fn act_on_unknown_file(mut state: State, mut editor: iv.Editor, i: u64, action: Action) {
     let file = state.files[i]
     let index = editor.index_of(file.buffer) ?? return
+    if file.is_unmerged {
+        if action is .Stage { .. } {
+            state.unmerged.wish = .Some(.Stage { buffer: file.buffer })
+            return look_at_conflicts(mut state.unmerged, mut editor, iv.parent_folder(file.path) ?? editor.folder)
+        }
+        editor.message = "This file has conflicts. ]x goes to the next one."
+        return
+    }
     match action {
         .Stage { .. } if file.is_new => {
             if editor.buffers[index].is_changed() { return editor.show_problem("Save this file first. Git takes new files from the disk.") }
@@ -69,7 +100,7 @@ priv fn act_on_unknown_file(mut state: State, mut editor: iv.Editor, i: u64, act
 priv fn is_ready(file: File, action: Action, revision: u64) -> bool {
     match action {
         // These don't need the hunks of the latest text.
-        .Go { .. } | .Blame | .Unstage => file.revision is .Some(_)
+        .Go { .. } | .Blame | .Unstage { .. } | .Compare => file.revision is .Some(_)
         .Preview | .Stage { .. } | .Restore { .. } => file.revision == .Some(revision)
     }
 }
@@ -80,7 +111,8 @@ priv fn do_action(mut state: State, mut editor: iv.Editor, i: u64, action: Actio
     match action {
         .Go { direction } => go_to_change(state.files[i], mut editor, direction)
         .Blame => blame(mut state, mut editor, i)
-        .Unstage => unstage_file(mut state, mut editor, i)
+        .Compare => compare_with_staged(state.files[i], mut editor)
+        .Unstage { .. } => unstage_file(mut state, mut editor, i)
         .Preview | .Stage { .. } | .Restore { .. } => change_hunks(mut state, mut editor, i, action)
     }
 }
@@ -116,7 +148,7 @@ priv fn change_hunks(mut state: State, mut editor: iv.Editor, i: u64, action: Ac
     let .Some(Staged { text: staged, .. }) = state.files[i].staged else { return }
     let format = state.files[i].format
     let all = state.files[i].hunks
-    let which = match action { .Stage { what } | .Restore { what } => what, .Preview | .Go { .. } | .Blame | .Unstage => Which.AtCursor }
+    let which = match action { .Stage { what } | .Restore { what } => what, .Preview | .Go { .. } | .Blame | .Unstage { .. } | .Compare => Which.AtCursor }
     let hunks = match which {
         .All => all.clone()
         .AtCursor => touched(all, editor.buffers[current].text, selections)
@@ -126,8 +158,7 @@ priv fn change_hunks(mut state: State, mut editor: iv.Editor, i: u64, action: Ac
         }
     }
     if hunks.is_empty() {
-        let next = if all.is_empty() { "in this file." } else { "in this line. :gitnext goes to the next one." }
-        editor.message = "There are no changes $next"
+        editor.message = why_no_changes(state.review, editor, all.is_empty())
         return
     }
     let old = edit.Text.from_str(iv.as_in_buffer(staged, format))
@@ -147,9 +178,14 @@ priv fn change_hunks(mut state: State, mut editor: iv.Editor, i: u64, action: Ac
             restore(mut editor, buffer, selections, hunks, old)
             editor.finish_in_review(buffer)
         }
-        .Go { .. } | .Blame | .Unstage => {}
+        .Go { .. } | .Blame | .Unstage { .. } | .Compare => {}
     }
     if which is .Lines { .. } { editor.end_selection() }
+}
+
+priv fn why_no_changes(review: Review, editor: iv.Editor, in_file: bool) -> str {
+    if is_in_own_review(review, editor) && review.of is .Since { .. } { return "This is in a commit already. do brings the old lines back." }
+    if in_file { "There are no changes in this file." } else { "There are no changes in this line. :gitnext goes to the next one." }
 }
 
 /// Somebody has typed these lines, as in `:3,5gitstage`. They are lines of the window, which can show a text from several files.
@@ -227,6 +263,7 @@ priv fn finish_action(mut state: State, mut editor: iv.Editor, job: u64, result:
             if file_of(state, buffer) is .Some(i) { ask(mut state.files[i], mut editor, .Version) }
             look_at_review(mut state.review, mut editor)
         }
+        .UnstageInReview => look_at_review(mut state.review, mut editor)
         .FindCommit { buffer } => {
             let .Some(i) = file_of(state, buffer) else { return }
             let .Some(hash) = commit_of(output) else {

@@ -1,0 +1,254 @@
+namespace git_tools
+
+priv const CODE: str = "one\ntwo\nthree\nfour\n"
+
+/// The notes of an editor: the text, and which lines they belong to. A `+` means that an agent has it.
+priv fn notes_in(mut editor: iv.Editor) -> Vec<str> needs { iv.Plugins } {
+    editor.prepare_rows_beside(0)
+    let window = editor.windows[0]
+    let all: Vec<str> = []
+    for line in 0..editor.buffers[0].text.line_count() {
+        for row in editor.rows_beside(window, line).1 {
+            if row is .Own { parts } { all.push("$line ${parts[1].text}") }
+        }
+    }
+    all
+}
+
+priv fn run(mut editor: iv.Editor, line: str) needs { iv.Plugins } {
+    editor.run(line)
+    editor.announce()
+}
+
+/// Another program has written the file.
+priv fn load_again(mut editor: iv.Editor, text: str) needs { iv.Plugins } {
+    editor.receive(.FileChanged { buffer: 2 })
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str(text) })
+    editor.announce()
+}
+
+/// What iv has typed into terminals.
+priv fn pasted(editor: iv.Editor) -> Vec<(u64, str)> {
+    let all: Vec<(u64, str)> = []
+    for request in editor.requests { if request is .TypeInTerminal { buffer, input: .Paste { text } } { all.push((buffer, text.clone())) } }
+    all
+}
+
+/// Opens a terminal in another window, with a program that is ready for a text, and goes back.
+priv fn open_program(mut editor: iv.Editor, command: str, title: str, takes_pastes: bool = true) -> u64 needs { iv.Plugins } {
+    editor.split(.Down)
+    editor.open_terminal(command)
+    let buffer = editor.windows[editor.active].buffer
+    editor.receive(.TerminalChanged { buffer, output: iv.TerminalOutput { screen: [iv.TerminalLine { text: "ready" }], history: 0, title: title.clone(), takes_pastes } })
+    editor.vim.leave_mode()
+    editor.go_to_window(editor.windows[0].id)
+    editor.announce()
+    buffer
+}
+
+test "a note is a row below its lines, and can be changed and deleted" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with(CODE, CODE)
+        press(mut editor, "jVj:gitnote Why two of them?<CR>")
+        assert notes_in(mut editor) == ["2 Why two of them?"]
+        press(mut editor, "gg:gitnote First<CR>")
+        assert editor.message == "2 notes. Space g a gives them to your agent"
+        assert notes_in(mut editor) == ["0 First", "2 Why two of them?"]
+        // On a line with a note, the command line has its text already.
+        press(mut editor, "j:gitnote<CR>")
+        assert editor.vim.command_line.text == "gitnote Why two of them?"
+        press(mut editor, " Really.<CR>")
+        assert notes_in(mut editor) == ["0 First", "2 Why two of them? Really."]
+        press(mut editor, ":gitnote!<CR>")
+        assert notes_in(mut editor) == ["0 First"] && editor.message == "This note is gone: Why two of them? Really."
+    }
+}
+
+test "the key for a note asks for its text, also about selected lines" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with(CODE, CODE)
+        press(mut editor, "<Space>gnHere.<CR>")
+        press(mut editor, "jVj<Space>gnThese | two<CR>")
+        assert notes_in(mut editor) == ["0 Here.", "2 These | two"]
+        run(mut editor, "gitnotes copy")
+        let copied = editor.vim.registers.copied ?? ""
+        assert copied == "Please go through these 2 notes from my review:\n\nfolder/a.txt:1\n> one\nHere.\n\nfolder/a.txt:2-3\n> two\n> three\nThese | two\n"
+    }
+}
+
+test "notes stay at their lines while somebody types" {
+    for (keys, expected) in [("ggOnew<Esc>", "3 N"), ("2Gonew<Esc>", "3 N"), ("3Gonew<Esc>", "2 N"), ("3GA more<Esc>", "2 N"), ("3GIsome <Esc>", "2 N"), ("2Gdd", "1 N"), ("3Gdd", "2 N"), ("3GdG", "1 N"), ("ggdG", "0 N"), ("2Gddu", "2 N")] {
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_with(CODE, CODE)
+            press(mut editor, "3G:gitnote N<CR>$keys")
+            editor.announce()
+            assert "$keys: ${std.text.join(notes_in(mut editor), ", ")}" == "$keys: $expected"
+        }
+    }
+}
+
+test "a new version of the file keeps the notes at their lines" {
+    // Everything between the first and the last change counts as new.
+    for (text, expected) in [("zero\none\ntwo\nthree\nfour\nfive\n", "3 N"), ("ONE\nnew\ntwo\nthree\nFOUR\n", "3 N"), ("ONE\ntwo\nTHREE\nFOUR\n", "2 N"), ("x\n", "0 N"), ("", "0 N")] {
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_with(CODE, CODE)
+            press(mut editor, "3G:gitnote N<CR>")
+            load_again(mut editor, text)
+            assert "$text: ${std.text.join(notes_in(mut editor), ", ")}" == "$text: $expected"
+        }
+    }
+}
+
+test "a note that an agent has goes away when its lines change, and not before" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with(CODE, CODE)
+        press(mut editor, "2G:gitnote A<CR>3G:gitnote B<CR>:gitnotes copy<CR>gg:gitnote C<CR>")
+        editor.announce()
+        assert notes_in(mut editor) == ["0 C", "1 A  (sent)", "2 B  (sent)"]
+        load_again(mut editor, "ONE\ntwo\nTHREE\nfour\n")
+        assert notes_in(mut editor) == ["0 C", "1 A  (sent)"]
+        // Whoever changes the note has something new to say.
+        press(mut editor, "2G:gitnote A, again<CR>")
+        assert notes_in(mut editor) == ["0 C", "1 A, again"]
+    }
+}
+
+test "notes go to the terminal where an agent runs, and iv shows it" {
+    for (command, title) in [("claude --resume", "✳ Fix the cart"), ("", "✳ Claude Code"), ("npx codex", ""), ("/usr/bin/aider", "")] {
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_with(CODE, CODE)
+            let _ = open_program(mut editor, "", "ada@home: ~/claude")
+            let agent = open_program(mut editor, command, title)
+            press(mut editor, "2G:gitnote Why?<CR>:gitnotes send<CR>")
+            editor.announce()
+            assert pasted(editor) == [(agent, "Please look at this note from my review:\n\nfolder/a.txt:2\n> two\nWhy?\n")]
+            assert editor.windows[editor.active].buffer == agent && editor.vim.mode == .Terminal
+            assert editor.message == "1 note typed here. Enter sends it."
+        }
+    }
+}
+
+test "if nobody knows where the agent is, iv asks, and only the first time" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with(CODE, CODE)
+        let _ = open_program(mut editor, "", "first")
+        let second = open_program(mut editor, "", "second")
+        press(mut editor, ":gitnote Why?<CR>:gitnotes send<CR>")
+        editor.announce()
+        assert editor.picker.is_open && editor.picker.results.map({ item => item.text.clone() }) == ["first", "second", "The clipboard"]
+        press(mut editor, "<Down><CR>")
+        editor.announce()
+        assert pasted(editor).len() == 1 && pasted(editor)[0].0 == second
+        editor.vim.leave_mode()
+        editor.go_to_window(editor.windows[0].id)
+        press(mut editor, ":gitnotes send<CR>")
+        editor.announce()
+        assert editor.message == "Your agent has all notes already. :gitnotes send all sends them again."
+        press(mut editor, ":gitnotes send all<CR>")
+        editor.announce()
+        assert pasted(editor).len() == 2 && pasted(editor)[1].0 == second && !editor.picker.is_open
+    }
+}
+
+test "a program that would run each line never gets notes" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with(CODE, CODE)
+        let _ = open_program(mut editor, "claude", "", false)
+        press(mut editor, "ix<Esc>:gitnote Why?<CR>:gitnotes send<CR>")
+        editor.announce()
+        assert pasted(editor).is_empty() && editor.vim.registers.copied is .Some(_)
+        assert editor.message == "1 note copied. Paste it into your agent. But a.txt isn't saved yet."
+    }
+}
+
+test "the list goes to a note, and deletes some" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with(CODE, CODE)
+        press(mut editor, "3G:gitnote B<CR>gg:gitnote A<CR>:gitnotes<CR>")
+        editor.announce()
+        assert editor.picker.results.map({ item => "${item.text} ${item.detail}" }) == ["A folder/a.txt:1", "B folder/a.txt:3"]
+        press(mut editor, "<C-x>")
+        editor.announce()
+        assert editor.picker.is_open && notes_in(mut editor) == ["2 B"]
+        press(mut editor, "<CR>")
+        editor.announce()
+        assert editor.buffers[0].text.line_at(editor.windows[0].selections.head()) == 2
+        press(mut editor, ":gitnotes clear<CR>")
+        editor.announce()
+        assert notes_in(mut editor).is_empty() && editor.message == "1 note deleted."
+    }
+}
+
+test "an agent that asks gets all notes that aren't done" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with(CODE, CODE)
+        press(mut editor, "2G:gitnote Why?<CR>")
+        for _ in 0..2 {
+            editor.receive(.ProgramAsks { question: 7, asked: .Notes })
+            editor.announce()
+            assert notes_in(mut editor) == ["1 Why?  (sent)"]
+        }
+        let answers = editor.requests.filter { request => request is .AnswerProgram { .. } }
+        assert answers.len() == 2
+        let assert .AnswerProgram { question: 7, answer: .Notes { notes } } = answers[1]
+        assert notes == [iv.CodeNote { path: "folder/a.txt", line: 1, last_line: 1, code: "two", text: "Why?" }]
+    }
+}
+
+/// The last file that iv was told to write, and the number of that job.
+priv fn written(editor: iv.Editor) -> (u64, str, str) {
+    let last: (u64, str, str) = (0, "", "")
+    for request in editor.requests { if request is .StartJob { job, work: .WriteText { path, text } } { last = (job, path.clone(), text.clone()) } }
+    last
+}
+
+/// iv has looked for the notes of this repository, and this is what it has found.
+priv fn read_notes(mut editor: iv.Editor, move result: iv.JobResult) needs { iv.Plugins } {
+    let asked = editor.requests.find({ request => request is .StartJob { work: .ReadText { .. }, .. } })
+    let assert .Some(.StartJob { job, work: .ReadText { path } }) = asked
+    assert path == "/folder/.git/iv-notes.json"
+    editor.receive(.JobEnded { job, result })
+    editor.announce()
+}
+
+test "notes are still there the next time" {
+    provide { Plugin, iv.Plugins.Last } {
+        let first = editor_with(CODE, CODE)
+        // iv doesn't know yet whether there are others, so it writes nothing.
+        press(mut first, "3G:gitnote Why \"three\"?<CR>")
+        first.announce()
+        assert written(first).1 == ""
+        read_notes(mut first, .Missing { problem: "" })
+        let (job, path, text) = written(first)
+        assert path == "/folder/.git/iv-notes.json"
+        // `:q` waits until they are safe.
+        press(mut first, ":q<CR>")
+        first.announce()
+        assert first.quitting == .WhenSaved
+        first.receive(.JobEnded { job, result: .Written })
+        first.announce()
+        assert first.quitting == .Now
+    }
+    // Everything that a plugin remembers is in its layer, so this is another iv.
+    provide { Plugin, iv.Plugins.Last } {
+        let kept = "{\"notes\":[{\"path\":\"folder/a.txt\",\"first\":2,\"last\":2,\"code\":\"three\",\"text\":\"Why?\",\"is_sent\":false}]}"
+        let second = editor_with("new\n$CODE", "new\n$CODE")
+        read_notes(mut second, .Text { text: kept })
+        assert notes_in(mut second) == ["3 Why?"]
+        press(mut second, ":gitnotes clear<CR>")
+        second.announce()
+        assert written(second).1 == "/folder/.git/iv-notes.json"
+    }
+}
+
+test "a file with notes that makes no sense does no harm" {
+    for text in ["", "{", "[]", "{\"notes\":[{\"path\":\"folder/a.txt\",\"first\":9,\"last\":1,\"code\":\"\",\"text\":\"\",\"is_sent\":false}]}", "{\"notes\":[{\"path\":\"folder/a.txt\",\"first\":900,\"last\":18446744073709551615,\"code\":\"x\",\"text\":\"N\",\"is_sent\":false}]}"] {
+        provide { Plugin, iv.Plugins.Last } {
+            let editor = editor_with(CODE, CODE)
+            read_notes(mut editor, .Text { text: text.clone() })
+            assert notes_in(mut editor).len() <= 1
+            press(mut editor, ":gitnote Fine<CR>")
+            assert notes_in(mut editor)[0] == "0 Fine"
+        }
+    }
+}

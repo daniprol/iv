@@ -1,0 +1,156 @@
+/// What has changed in one file, as Git writes it, and how to take only some of it.
+///
+///     --- a/src/main.ts
+///     +++ b/src/main.ts
+///     @@ -19,3 +19,4 @@ export function book() {
+///        berth.taken = true
+///     -  send(boat)
+///     +  const receipt = price(berth)
+///     +  send(boat, receipt)
+///        return berth
+///
+/// From this we make a patch with the selected lines only, and `git apply` stages it, takes it out again, or throws it away.
+namespace git_tools
+
+@derive(Eq, Show)
+priv struct FileDiff {
+    /// The lines before the first hunk.
+    header: Vec<str> = []
+    hunks: Vec<DiffHunk> = []
+    /// Why there is nothing to show, such as for an image.
+    note: str = ""
+}
+
+/// Changes that are close to each other, with a few lines around them.
+@derive(Eq, Show)
+priv struct DiffHunk {
+    /// The numbers of its first line in both versions, from 1.
+    old_start: u64
+    new_start: u64
+    /// The function or the heading that it is in, if Git knows.
+    place: str
+    /// With their sign at the start: ` `, `-`, `+`, or `\` for `\ No newline at end of file`.
+    lines: Vec<str>
+}
+
+/// Lines of a hunk that somebody has selected. Nothing means all of it.
+@derive(Eq, Show)
+priv struct ChosenHunk { hunk: u64, lines: Option<Vec<u64>> }
+
+/// What to do with a patch: put the change in, or take it out.
+@derive(Copy, Eq, Show)
+priv enum PatchWay { Forward, Back }
+
+priv const DIFF_OPTIONS: [str; 9] = [
+    "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/"
+]
+
+priv fn ask_for_diff(file: StatusFile, is_staged: bool) -> Vec<str> {
+    let arguments: Vec<str> = []
+    for option in DIFF_OPTIONS { arguments.push(option.clone()) }
+    if file.is_unknown {
+        // Git compares it with nothing then. It says with its exit code that there is a difference.
+        for more in ["--no-index", "--", "/dev/null"] { arguments.push(more.clone()) }
+    } else {
+        if is_staged { arguments.push("--cached") }
+        arguments.push("--")
+    }
+    arguments.push(file.path.clone())
+    arguments
+}
+
+priv fn read_diff(answer: str) -> FileDiff {
+    let diff = FileDiff {}
+    for line in answer.split("\n") {
+        if line.starts_with("@@ ") {
+            diff.hunks.push(read_hunk_line(line))
+        } else if diff.hunks.is_empty() {
+            if line.starts_with("Binary files ") { diff.note = "not a text" }
+            diff.header.push(line.clone())
+        } else {
+            let last = diff.hunks.len() - 1
+            // With some settings, Git writes nothing at all for an empty line that is the same in both.
+            diff.hunks[last].lines.push(if line.is_empty() { " " } else { line.clone() })
+        }
+    }
+    // The answer ends with a newline.
+    let last = diff.hunks.len()
+    if last > 0 && diff.hunks[last - 1].lines.len() > 0 { diff.hunks[last - 1].lines.truncate(diff.hunks[last - 1].lines.len() - 1) }
+    if diff.hunks.is_empty() && diff.note.is_empty() { diff.note = note_without_hunks(diff.header) }
+    diff
+}
+
+priv fn note_without_hunks(header: Vec<str>) -> str {
+    if header.any({ line => line.starts_with("old mode ") }) { return "only its permissions are different" }
+    if header.any({ line => line.starts_with("new file ") || line.starts_with("deleted file ") }) { return "an empty file" }
+    "no change in its lines"
+}
+
+/// `@@ -19,3 +19,4 @@ export function book() {`
+priv fn read_hunk_line(line: str) -> DiffHunk {
+    let words = line.splitn(" ", 5)
+    let old = words.get_cloned(1) ?? ""
+    let new = words.get_cloned(2) ?? ""
+    DiffHunk { old_start: first_number(old), new_start: first_number(new), place: words.get_cloned(4) ?? "", lines: [] }
+}
+
+/// 19 in `-19,3`.
+priv fn first_number(range: str) -> u64 { number_in((range.split(",").get_cloned(0) ?? "").trim_matches("-+")) }
+
+/// A patch with the selected lines of some hunks. Nothing if there is no change in them.
+priv fn patch_of(diff: FileDiff, chosen: Vec<ChosenHunk>, way: PatchWay) -> Option<str> {
+    let parts: Vec<str> = []
+    let has_all = chosen.len() == diff.hunks.len() && chosen.all({ one => one.lines is .None })
+    for one in chosen {
+        let hunk = diff.hunks.get_cloned(one.hunk) ?? continue
+        let lines = match one.lines { .Some(numbers) => only_some(hunk, numbers, way), .None => hunk.lines.clone() }
+        if !lines.any({ line => is_change(line) }) { continue }
+        parts.push("@@ -${hunk.old_start},${count(lines, "+")} +${hunk.new_start},${count(lines, "-")} @@\n${std.text.join(lines, "\n")}\n")
+    }
+    if parts.is_empty() { return .None }
+    .Some("${std.text.join(header_for(diff.header, way, has_all), "\n")}\n${std.text.join(parts, "")}")
+}
+
+priv fn is_change(line: str) -> bool { line.starts_with("+") || line.starts_with("-") }
+
+/// How many lines one side has: all without those that only the other side has.
+priv fn count(lines: Vec<str>, other_side: str) -> u64 { lines.filter({ line => !line.starts_with(other_side) && !line.starts_with("\\") }).len() }
+
+/// Lines that stay out of it are what is there already, or aren't there yet. Which of both depends on the way: a new line that isn't staged
+/// has to be missing in the patch. But to take others out again, Git must find it where it is.
+priv fn only_some(hunk: DiffHunk, numbers: Vec<u64>, way: PatchWay) -> Vec<str> {
+    let (stays, leaves) = match way { .Forward => ("-", "+"), .Back => ("+", "-") }
+    let lines: Vec<str> = []
+    let was_kept = true
+    for i in 0..hunk.lines.len() {
+        let line = hunk.lines[i]
+        // `\ No newline at end of file` is about the line above it.
+        if line.starts_with("\\") {
+            if was_kept { lines.push(line.clone()) }
+            continue
+        }
+        was_kept = !line.starts_with(leaves) || numbers.contains(i)
+        if !was_kept { continue }
+        lines.push(if line.starts_with(stays) && !numbers.contains(i) { " ${line[1..line.len()]}" } else { line.clone() })
+    }
+    lines
+}
+
+/// If a part of a new or deleted file is left on both sides, it is a change of an ordinary file for Git.
+priv fn header_for(header: Vec<str>, way: PatchWay, has_all: bool) -> Vec<str> {
+    let old = header.find({ line => line.starts_with("--- ") }) ?? ""
+    let new = header.find({ line => line.starts_with("+++ ") }) ?? ""
+    let makes_file = old == "--- /dev/null" && way == .Forward
+    let removes_file = new == "+++ /dev/null" && way == .Back
+    if has_all || makes_file || removes_file { return header.clone() }
+    if old == "--- /dev/null" { old = with_prefix(new, "+++ ", "b/", "--- ", "a/") }
+    if new == "+++ /dev/null" { new = with_prefix(old, "--- ", "a/", "+++ ", "b/") }
+    [old, new]
+}
+
+/// `--- a/src/main.ts` from `+++ b/src/main.ts`. Git puts quotes around a strange name, in front of the `b/`.
+priv fn with_prefix(line: str, sign: str, prefix: str, new_sign: str, new_prefix: str) -> str {
+    let name = line.strip_prefix(sign) ?? ""
+    if (try name.strip_prefix("\"$prefix")).ok() is .Some(rest) { return "$new_sign\"$new_prefix$rest" }
+    "$new_sign$new_prefix${name.strip_prefix(prefix) ?? ""}"
+}

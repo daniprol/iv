@@ -1,0 +1,57 @@
+/// The keys of the status page. Every letter is the one that comes after `Space g` in a text: see the table in docs/git-design.md.
+namespace git_tools
+
+/// The line at the bottom has the keys with a `hint`, as far as there is room. Beside the code, that is enough for three.
+/// In the middle of a merge or a rebase, how to go on comes first.
+priv fn keys_of_status(place: iv.PagePlace, operation: Operation) -> Vec<iv.PageKey> {
+    let stage = iv.PageKey { keys: "s", command: "gitstage", description: "stages the file, the change or the selected lines", hint: "stage" }
+    let unstage = iv.PageKey { keys: "u", command: "gitunstage", description: "takes them out of the next commit again", hint: "unstage" }
+    let commit = iv.PageKey { keys: "c", command: "gitmenu commit", description: "commits what is staged, and more about commits", hint: "commit" }
+    let push = iv.PageKey { keys: "p", command: "gitmenu push", description: "pushes your commits to a server", hint: "push" }
+    let is_busy = operation != .Nothing
+    let go_on = iv.PageKey { keys: "C", command: "gitcontinue", description: "goes on with a merge or a rebase", hint: if is_busy { "go on" } else { "" } }
+    let stop = iv.PageKey { keys: "A", command: "gitabort", description: "stops a merge or a rebase. U brings it back", hint: if is_busy { "stop" } else { "" } }
+    let under_way: Vec<iv.PageKey> = [go_on, stop]
+    let keys: Vec<iv.PageKey> = if is_busy { under_way.clone() } else { [] }
+    for first in match place { .Whole => [stage, unstage, commit, push], .Left => [stage, commit, push, unstage] } { keys.push(first.clone()) }
+    for more in [
+        iv.PageKey { keys: "x", command: "gitrestore", description: "throws changes away, or deletes a branch or a stash. U brings them back", hint: "throw away" }
+        iv.PageKey { keys: "<Tab>", description: "shows the changes of a file, or folds a section", hint: if place == .Whole { "show changes" } else { "" } }
+        iv.PageKey { keys: "<CR>", description: "opens the file, shows the commit, or says what to do with a branch" }
+        iv.PageKey { keys: "F", command: "gitmenu pull", description: "pulls, or only looks what is new on the server" }
+        iv.PageKey { keys: "b", command: "gitmenu branch", description: "goes to another branch, and more about branches" }
+        iv.PageKey { keys: "z", command: "gitmenu stash", description: "puts changes away for later, and brings them back" }
+        iv.PageKey { keys: "U", command: "gitundo", description: "undoes the last thing that could lose work" }
+        iv.PageKey { keys: "d", command: "gitreview", description: "reviews all changes as one text" }
+        iv.PageKey { keys: "D", command: "gitcompare", description: "compares your files with a branch or a commit" }
+        iv.PageKey { keys: "l", command: "gitlog", description: "shows the history of the file, or elsewhere of the project" }
+        iv.PageKey { keys: "w", command: "gitworktrees", description: "shows the worktrees, and what there is to review in each" }
+        iv.PageKey { keys: "r", command: "gitmenu rebase", description: "changes older commits, or puts the branch on top of another one" }
+        iv.PageKey { keys: "N", command: "gitnotes", description: "lists your notes for an agent" }
+        iv.PageKey { keys: "a", command: "gitnotes send", description: "gives your notes to an agent" }
+        iv.PageKey { keys: "]c", command: "gitnext", description: "goes to the next file or change" }
+        iv.PageKey { keys: "[c", command: "gitprevious", description: "goes to the one before" }
+        iv.PageKey { keys: "e", command: "gitstatus side", description: if place == .Whole { "shows this beside your code" } else { "goes back to your code" } }
+        iv.PageKey { keys: "gr", description: "looks again. It does so by itself every few seconds" }
+    ] { keys.push(more.clone()) }
+    if !is_busy { for last in under_way { keys.push(last.clone()) } }
+    keys
+}
+
+/// `:gitmenu commit`. The letters after `c` are the same everywhere.
+priv fn open_commit_menu(state: State, mut editor: iv.Editor) {
+    let is_pushed = state.status.changes is .Some(changes) && !changes.upstream.is_empty() && changes.ahead == 0
+    let items: Vec<iv.KeyMenuItem> = [
+        iv.KeyMenuItem { keys: "c", command: "gitcommit", description: "what is staged" }
+        iv.KeyMenuItem { keys: "a", command: "gitcommit amend", description: if is_pushed { "into the last commit, which is pushed already" } else { "into the last commit" } }
+        iv.KeyMenuItem { keys: "r", command: "gitcommit reword", description: "only another message for the last commit" }
+    ]
+    if commit_at_cursor(state, editor) is .Some(CommitAtCursor { hash, short, title }) {
+        items.push(iv.KeyMenuItem { keys: "f", command: "gitcommit fixup $hash", description: "as a repair of: $title" })
+        items.push(iv.KeyMenuItem { keys: "p", command: "gitpick $hash", description: "take $short over into your branch" })
+        items.push(iv.KeyMenuItem { keys: "v", command: "gitrevert $hash", description: "take $short back, with a new commit" })
+    }
+    editor.open_key_menu(iv.KeyMenu {
+        title: "Commit", items, switches: [iv.KeyMenuSwitch { keys: "-n", argument: "--no-verify", description: "without running hooks" }]
+    })
+}

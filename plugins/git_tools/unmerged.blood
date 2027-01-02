@@ -1,0 +1,275 @@
+/// What Git is in the middle of, such as a rebase, and which files have conflicts.
+///
+/// We ask after each sign of a change, but never twice at the same time. A look has up to five steps, one after the other, because most
+/// of them need the answer of the one before.
+namespace git_tools
+
+priv struct Unmerged {
+    /// The folder at the top of the repository. Empty until we know it.
+    top: str = ""
+    /// Where the index is. We watch it from the first conflict on.
+    index: str = ""
+    operation: Operation = Operation.Nothing
+    /// The files that aren't solved yet, in the order of their paths.
+    files: Vec<UnmergedFile> = []
+    look: Option<Look> = .None
+    /// Something has changed since the look has started. This is the folder to look at after it.
+    next_folder: Option<str> = .None
+    /// What somebody wants as soon as we know the files.
+    wish: Option<Wish> = .None
+    /// The file that iv is opening, to go to its first conflict.
+    opening: str = ""
+    /// That file shall have both sides beside it.
+    wants_sides: bool = false
+    /// What Git does for somebody.
+    job: Option<SolvingJob> = .None
+    /// A solved file that is being saved, and is staged after that.
+    saving: Option<u64> = .None
+    rows: Vec<ShownRows> = []
+    /// Somebody wants to go on with a rebase, and nothing is in the way.
+    goes_on_with_rebase: bool = false
+    /// What Git said when it didn't want to go on.
+    stopped: str = ""
+}
+
+/// What Git hasn't finished, because of a conflict or because somebody has stopped it.
+@derive(Eq, Show)
+priv enum Operation {
+    Nothing
+    /// `branch` is the one that gets the other one.
+    Merge { branch: str }
+    /// The commits of `branch` come on top of `onto`, one by one.
+    Rebase { branch: str, onto: str }
+    CherryPick { branch: str }
+    Revert { branch: str }
+    /// `git am`, which makes commits from mails.
+    Mails { branch: str }
+}
+
+/// A file with conflicts. Git keeps up to three versions of it: the one of each side, and the one from before.
+@derive(Eq, Show)
+priv struct UnmergedFile {
+    path: str
+    has_first: bool = false
+    has_second: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Wish {
+    GoToFile { way: iv.ConflictWay }
+    Continue
+    /// Keys can be faster than Git.
+    Stage { buffer: u64 }
+    TakeImage { buffer: u64, choice: iv.ConflictChoice }
+    SayHowToTakeImage { buffer: u64 }
+    /// Git has just gone on, and may have stopped at the next conflict.
+    SeeWhereItStopped
+    /// The same after a step that says itself how it went.
+    OpenFirstConflict
+    /// Somebody has solved the conflict before the step has ended that it is from.
+    ContinueOrOpenConflict
+}
+
+priv struct Look { folder: str, job: u64, step: LookStep, found: Found }
+
+/// What a look knows already.
+priv struct Found {
+    top: str = ""
+    index: str = ""
+    /// The folders `rebase-merge` and `rebase-apply`.
+    rebases: Vec<str> = []
+    operation: Operation = Operation.Nothing
+    rebase: str = ""
+}
+
+@derive(Copy, Eq)
+priv enum LookStep { FindPlaces, FindOperation, FindOnto, FindName, FindFiles }
+
+/// The files that say what Git is in the middle of. A rebase can leave a `CHERRY_PICK_HEAD` too, so it comes first.
+priv const SIGNS: [str; 6] = ["rebase-merge/head-name", "rebase-apply/head-name", "rebase-apply/applying", "CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_HEAD"]
+
+/// Looks at the repository that has this folder.
+priv fn look_at_conflicts(mut unmerged: Unmerged, mut editor: iv.Editor, folder: str) {
+    if unmerged.look is .Some(_) {
+        unmerged.next_folder = .Some(folder.clone())
+        return
+    }
+    let arguments: Vec<str> = ["rev-parse", "--path-format=absolute", "--git-path", "index"]
+    for sign in SIGNS {
+        arguments.push("--git-path")
+        arguments.push(sign.clone())
+    }
+    arguments.push("--show-cdup")
+    let job = editor.start_job(.Run { program: git_in(folder, arguments) })
+    unmerged.look = .Some(Look { folder: folder.clone(), job, step: .FindPlaces, found: Found {} })
+}
+
+priv fn continue_look(mut unmerged: Unmerged, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let .Some(look) = std.mem.take(mut unmerged.look) else { return }
+    if look.job != job {
+        unmerged.look = .Some(move look)
+        return
+    }
+    let output = if result is .Ran { exit_code: 0, output, .. } { output.clone() } else { "" }
+    let next: Option<(LookStep, iv.Job)> = match look.step {
+        .FindPlaces => if read_places(output, look.folder) is .Some((found, paths)) {
+            look.found = found
+            .Some((.FindOperation, .ReadFirstText { paths }))
+        } else { .None }
+        .FindOperation => {
+            let (place, text): (u64, str) = if result is .FirstText { place, text } { (place, text.trim()) } else { (SIGNS.len(), "") }
+            look.found.operation = operation_of(place, text)
+            if look.found.operation is .Rebase { .. } && place < look.found.rebases.len() {
+                look.found.rebase = look.found.rebases[place].clone()
+                .Some((.FindOnto, .ReadText { path: "${look.found.rebase}/onto" }))
+            } else {
+                .Some((.FindName, .Run { program: git_in(look.folder, ["symbolic-ref", "--quiet", "--short", "HEAD"]) }))
+            }
+        }
+        .FindOnto => {
+            let hash = if result is .Text { text } { text.trim() } else { "HEAD" }
+            look.found.operation = with_name(look.found.operation, short_hash(hash))
+            let places: Vec<str> = ["for-each-ref", "--points-at", hash, "--format=%(refname:short)", "refs/heads", "refs/remotes", "refs/tags"]
+            .Some((.FindName, .Run { program: git_in(look.folder, places) }))
+        }
+        .FindName => {
+            if first_line(output).trim() != "" { look.found.operation = with_name(look.found.operation, first_line(output).trim()) }
+            .Some((.FindFiles, .Run { program: git_in(look.found.top, ["ls-files", "--unmerged", "-z"]) }))
+        }
+        .FindFiles => {
+            take_found(mut unmerged, mut editor, look.found, read_unmerged(output, look.found.top))
+            .None
+        }
+    }
+    if next is .Some((step, work)) {
+        unmerged.look = .Some(Look { job: editor.start_job(work.clone()), step, ..look })
+        return
+    }
+    if std.mem.take(mut unmerged.next_folder) is .Some(folder) { return look_at_conflicts(mut unmerged, mut editor, folder) }
+    if look.step == .FindPlaces { unmerged = Unmerged { rows: unmerged.rows.clone(), wish: unmerged.wish, ..Unmerged {} } }
+    fulfil_wish(mut unmerged, mut editor)
+}
+
+priv fn take_found(mut unmerged: Unmerged, mut editor: iv.Editor, found: Found, move files: Vec<UnmergedFile>) {
+    // Without a conflict, nobody has to hear of each change.
+    let is_busy = !files.is_empty() || found.operation != .Nothing
+    let wanted = if is_busy { found.index.clone() } else { "" }
+    if unmerged.index != wanted {
+        if !unmerged.index.is_empty() { editor.unwatch(unmerged.index) }
+        if !wanted.is_empty() { editor.watch(wanted) }
+        unmerged.index = wanted
+    }
+    unmerged.top = found.top.clone()
+    unmerged.operation = found.operation.clone()
+    unmerged.files = files
+    show_all_rows(mut unmerged, mut editor)
+}
+
+/// Where the index, the repository and the `SIGNS` are. Nothing if the folder isn't in a repository.
+priv fn read_places(answer: str, folder: str) -> Option<(Found, Vec<str>)> {
+    let lines = answer.lines()
+    if lines.len() < SIGNS.len() + 1 { return .None }
+    let signs = lines.slice(1, SIGNS.len() + 1)
+    // At the top, the last line is empty. Otherwise it is `../../`.
+    let top = iv.normal_path(iv.join_path(folder, lines.get_cloned(SIGNS.len() + 1) ?? ""))
+    let rebases = [iv.parent_folder(signs[0]) ?? "", iv.parent_folder(signs[1]) ?? ""]
+    .Some((Found { top, index: lines[0].clone(), rebases: rebases.to_vec() }, signs))
+}
+
+/// `place` is that of the sign that is there, and `text` what its file says.
+priv fn operation_of(place: u64, text: str) -> Operation {
+    match place {
+        0 | 1 => .Rebase { branch: text.strip_prefix("refs/heads/") ?? "HEAD", onto: "" }
+        2 => .Mails { branch: "HEAD" }
+        3 => .CherryPick { branch: "HEAD" }
+        4 => .Revert { branch: "HEAD" }
+        5 => .Merge { branch: "HEAD" }
+        _ => .Nothing
+    }
+}
+
+/// `name` is the branch that the first side of each conflict comes from.
+priv fn with_name(operation: Operation, name: str) -> Operation {
+    match operation {
+        .Nothing => .Nothing
+        .Merge { .. } => .Merge { branch: name.clone() }
+        .Rebase { branch, .. } => .Rebase { branch: branch.clone(), onto: name.clone() }
+        .CherryPick { .. } => .CherryPick { branch: name.clone() }
+        .Revert { .. } => .Revert { branch: name.clone() }
+        .Mails { .. } => .Mails { branch: name.clone() }
+    }
+}
+
+priv fn short_hash(hash: str) -> str { hash[0..hash.floor_char_boundary(std.num.min(hash.len(), 7))].clone() }
+
+/// What it's called in Git: `git rebase --continue`.
+priv fn command_of(operation: Operation) -> str {
+    match operation {
+        .Nothing => ""
+        .Merge { .. } => "merge"
+        .Rebase { .. } => "rebase"
+        .CherryPick { .. } => "cherry-pick"
+        .Revert { .. } => "revert"
+        .Mails { .. } => "am"
+    }
+}
+
+/// The answer of `git ls-files --unmerged -z` has parts such as `100644 b77b4eb1 2<Tab>src/main.ts`, one for each version: 1 is from before, 2 is
+/// the first side, and 3 the second one.
+priv fn read_unmerged(answer: str, top: str) -> Vec<UnmergedFile> {
+    let files: Vec<UnmergedFile> = []
+    for part in answer.split("\0") {
+        let tab = part.find("\t") ?? continue
+        let path = iv.normal_path(iv.join_path(top, part[tab + 1..part.len()].clone()))
+        if files.is_empty() || files[files.len() - 1].path != path { files.push(UnmergedFile { path }) }
+        let last = files.len() - 1
+        if part[0..tab].ends_with(" 2") { files[last].has_first = true }
+        if part[0..tab].ends_with(" 3") { files[last].has_second = true }
+    }
+    files.sort_by_key { file => file.path.clone() }
+    files
+}
+
+priv fn unmerged_file(unmerged: Unmerged, path: str) -> Option<UnmergedFile> { unmerged.files.find { file => file.path == path } }
+
+/// The names of both sides, for people. The markers say `HEAD` for the branch that is there already, which helps nobody, and in a rebase this is
+/// not the branch that somebody works on.
+priv fn names_of_sides(operation: Operation, conflict: iv.Conflict) -> (str, str) {
+    let (first, second) = (conflict.first.label.clone(), conflict.second.label.clone())
+    if first == "HEAD" {
+        first = match operation {
+            .Nothing => first
+            .Merge { branch } | .CherryPick { branch } | .Revert { branch } | .Mails { branch } => branch.clone()
+            .Rebase { onto, .. } => onto.clone()
+        }
+    }
+    // What somebody hasn't committed comes back, after a rebase or from a stash.
+    if first == "Updated upstream" { first = "the commits" }
+    if second == "Stashed changes" { second = "your own changes" }
+    // Here, the marker names the commit: `9252e8b (Add tokens)`.
+    if title_of_commit(second) is .Some(title) {
+        second = match operation {
+            .Rebase { branch, .. } => "$branch: $title"
+            .CherryPick { .. } => title
+            .Revert { .. } => "without $title"
+            .Nothing | .Merge { .. } | .Mails { .. } => second
+        }
+    }
+    (if first.is_empty() { "first side" } else { first }, if second.is_empty() { "second side" } else { second })
+}
+
+priv fn title_of_commit(label: str) -> Option<str> {
+    let start = label.find(" (") ?? return .None
+    if !label.ends_with(")") { return .None }
+    .Some(label[start + 2..label.len() - 1].clone())
+}
+
+/// The same where no marker says anything, because one side has deleted the file.
+priv fn names_of_branches(operation: Operation) -> (str, str) {
+    match operation {
+        .Nothing => ("first side", "second side")
+        .Merge { branch } => (branch.clone(), "the other branch")
+        .Rebase { branch, onto } => (onto.clone(), branch.clone())
+        .CherryPick { branch } | .Revert { branch } | .Mails { branch } => (branch.clone(), "the commit")
+    }
+}

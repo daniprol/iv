@@ -4,7 +4,7 @@ namespace workers
 priv fn shown(old: str, new: str) -> Vec<str> {
     let differ = diff.Differ.new(std.bytes.of_str(old))
     differ.update(new, .Standard)
-    differences(differ.edits()).map { found =>
+    slide_differences(differences(differ.edits()), edit.Text.from_str(old), edit.Text.from_str(new)).map { found =>
         "${found.old_line},${found.old_count} > ${found.new_line},${found.new_count}"
     }
 }
@@ -20,6 +20,54 @@ test "lines that were added, changed and deleted are found" {
     assert shown("a\n", "a") == ["0,1 > 0,1"]
     assert shown("a\nb\nc\nd\n", "a\nx\nc\ny\n") == ["1,1 > 1,1", "3,1 > 3,1"]
 }
+
+test "added and deleted lines stand where people read them best, as in Git" {
+    let (one, two, three) = ("fn one() {\n    a\n}\n", "fn two() {\n    a\n}\n", "fn three() {\n    a\n}\n")
+    let (short, long) = ("$one\n$three", "$one\n$two\n$three")
+    assert shown(short, long) == ["4,0 > 4,4"]
+    assert shown(long, short) == ["4,4 > 4,0"]
+    // At the end, the empty line in front of it belongs to it.
+    assert shown(one, "$one\n$two") == ["3,0 > 3,4"]
+    // Another `if` in a function. The one before it stays whole.
+    let (a, b) = ("    if a {\n        x\n    }\n", "    if b {\n        x\n    }\n")
+    assert shown("{\n$a    y\n}\n", "{\n$a$b    y\n}\n") == ["4,0 > 4,3"]
+    // Where two of them can be one, they are.
+    assert shown("a\nb\n", "a\na\nb\nb\n") == ["1,0 > 1,2"]
+    assert shown("old\n\nz\n", "new\n\ntext\n\nz\n") == ["0,1 > 0,3"]
+    // All lines are the same, or the last one has no newline.
+    assert shown("a\na\n", "a\na\na\n") == ["2,0 > 2,1"]
+    assert shown("x\n\n\ny\n", "x\n\ny\n") == ["2,1 > 2,0"]
+    assert shown("a\nb", "a\nb\nb") == shown("a\nb", "a\nb\nb")
+}
+
+/// Few different lines, so that there are many ways to compare them.
+priv fn random_lines(mut random: std.rand.Rng) -> Vec<str> {
+    let lines: Vec<str> = []
+    for _ in 0..random.below(12) { lines.push(["", "a", "  a", "}"][random.below(4)].clone()) }
+    lines
+}
+
+test "wherever lines stand, old and new fit together" (seed: u64) {
+    let random = std.rand.seeded(seed)
+    let (old, new) = (std.text.join(random_lines(mut random), "\n"), std.text.join(random_lines(mut random), "\n"))
+    let (old_text, new_text) = (edit.Text.from_str(old), edit.Text.from_str(new))
+    let differ = diff.Differ.new(std.bytes.of_str(old))
+    differ.update(new, .Standard)
+    let all = slide_differences(differences(differ.edits()), old_text, new_text)
+    let (made, next) = ("", 0u64)
+    for found in all {
+        // Otherwise, this and the one before would be one.
+        assert made.is_empty() || found.old_line > next
+        // What both share, and then what is new.
+        made.push(lines_of(old_text, next, found.old_line))
+        made.push(lines_of(new_text, found.new_line, found.new_line + found.new_count))
+        next = found.old_line + found.old_count
+    }
+    made.push(lines_of(old_text, next, old_text.line_count()))
+    assert made == new
+}
+
+priv fn lines_of(text: edit.Text, first: u64, end: u64) -> str { text.slice(text.line_start(first), text.line_start(end)) }
 
 test "a comparison follows the edits of its buffer, and answers only for the last one" {
     let requests = std.sync.Channel.unbounded<iv.Request>()

@@ -1,0 +1,105 @@
+/// Going to a worktree: to work there, to review it, or to talk to the program in it.
+namespace git_tools
+
+/// Until we know whether the worktree has the file that somebody was in.
+priv struct OpenedWorktree { job: u64, path: str, file: str, line: u64, column: u64, words: str }
+
+/// Enter, or a click.
+priv fn open_in_worktree(mut state: State, mut editor: iv.Editor, id: str) {
+    let item = state.worktrees.items.get_cloned(id) ?? return
+    match item {
+        .Worktree { path } => {
+            let all = state.worktrees.all.map { worktree => worktree.listed.clone() }
+            if all.find({ listed => listed.path == path }) is .Some(listed) { enter_worktree(mut state, mut editor, listed, all) }
+        }
+        .File { path, file } => {
+            if file.change == .Deleted { return editor.show_problem("${file.path} is deleted. d shows what was in it.") }
+            if file.is_repository { return editor.show_problem("${file.path} is a repository of its own.") }
+            editor.open(iv.join_path(path, file.path))
+        }
+        .Commit { path, name } => start_review(mut state.review, mut editor, .Commit { point: point(name) }, path)
+    }
+}
+
+/// iv works in this folder from now on. Whoever was in a file sees the same file there, because both look the same, and it is too easy to
+/// change the wrong one.
+priv fn enter_worktree(mut state: State, mut editor: iv.Editor, listed: ListedWorktree, all: Vec<ListedWorktree>) {
+    if listed.is_bare { return editor.show_problem("This is only the repository. There are no files in it.") }
+    if listed.is_gone { return editor.show_problem("The folder is gone. :gitworktrees shows it, and x removes it there.") }
+    let path = listed.path.clone()
+    // The pages cover the file that somebody has come from.
+    editor.close_own_page(WORKTREES_PAGE)
+    if editor.own_page_place(PAGE) == .Some(.Whole) { editor.close_own_page(PAGE) }
+    let (buffer, selections) = editor.file_at_cursor()
+    let file = if editor.path_of(buffer) is .Some(name) { way_in_worktree(all, name) } else { "" }
+    let (line, column) = place_of(editor, buffer, selections.head())
+    editor.enter_folder(path)
+    let words = "You are in ${iv.short_name(path)} now, on ${listed.branch}. ${written_leader(editor)} g w shows all worktrees."
+    editor.message = words.clone()
+    follow_folder(mut state.status, mut editor)
+    if file.is_empty() { return show_files(mut editor, path) }
+    let wanted = iv.join_path(path, file)
+    let job = editor.start_job(.ReadText { path: wanted.clone() })
+    // Or a fast key would change the file in the old worktree.
+    editor.hold_keys_for(job)
+    state.worktrees.opened = .Some(OpenedWorktree { job, path: path.clone(), file: wanted, line, column, words })
+}
+
+/// The path of a file inside its worktree. Empty if it is in none. One can be inside another, and then the inner one counts.
+priv fn way_in_worktree(all: Vec<ListedWorktree>, file: str) -> str {
+    let best = ""
+    for listed in all { if listed.path.len() > best.len() && is_in_folder(file, listed.path) { best = listed.path.clone() } }
+    if best.is_empty() { "" } else { name_from(best, file) }
+}
+
+/// The line and the column of a position, as `Editor.open_at` wants them.
+priv fn place_of(editor: iv.Editor, buffer: u64, position: u64) -> (u64, u64) {
+    let index = editor.index_of(buffer) ?? return (1, 0)
+    let text = editor.buffers[index].text
+    let line = text.line_at(std.num.min(position, text.len()))
+    (line + 1, std.num.min(position, text.len()) - text.line_start(line))
+}
+
+priv fn continue_opening(mut worktrees: Worktrees, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let opened = worktrees.opened ?? return
+    if opened.job != job { return }
+    let OpenedWorktree { path, file, line, column, words, .. } = std.mem.take(mut worktrees.opened) ?? return
+    // Somebody has gone on already.
+    if editor.folder != path { return }
+    if result is .Missing { .. } { return show_files(mut editor, path) }
+    // If it is open already, the cursor is where somebody has left it there.
+    if editor.buffers.any({ buffer => buffer.path == .Some(file.clone()) }) { editor.open(file) } else { editor.open_at(file, line, column) }
+    editor.message = words
+}
+
+priv fn show_files(mut editor: iv.Editor, path: str) { editor.open_picker("Files in ${iv.short_name(path)}", .Files { folder: "" }) }
+
+/// `d`. Answers false if somebody has typed what to compare, or isn't on our page. iv stays where it works, so `:q` goes back to that.
+priv fn review_worktree(mut state: State, mut editor: iv.Editor, typed: str) -> bool {
+    if !typed.trim().is_empty() || !editor.is_on_page(WORKTREES_PAGE) { return false }
+    let worktree = worktree_here(state.worktrees, editor) ?? return true
+    if worktree.listed.is_bare || worktree.listed.is_gone {
+        editor.show_problem("There are no files to review.")
+        return true
+    }
+    if to_review_in(worktree) == 0 {
+        editor.message = "There is nothing to review in ${iv.short_name(worktree.listed.path)}."
+        return true
+    }
+    let id = editor.chosen_on_page(WORKTREES_PAGE).get_cloned(0) ?? ""
+    let start_at = if state.worktrees.items.get_cloned(id) is .Some(.File { path, file }) { iv.join_path(path, file.path) } else { "" }
+    let of: Comparison = if has_only_commits(worktree) { .Since { point: point(state.worktrees.refs.main_branch) } } else { .Unstaged }
+    start_review(mut state.review, mut editor, of, worktree.listed.path, start_at)
+    true
+}
+
+/// `T`
+priv fn open_terminal_in_worktree(worktrees: Worktrees, mut editor: iv.Editor) {
+    let worktree = worktree_here(worktrees, editor) ?? return
+    let path = worktree.listed.path.clone()
+    if worktree.listed.is_gone { return editor.show_problem("The folder is gone. x removes it from this list.") }
+    let running = program_in(editor, path)
+    editor.close_own_page(WORKTREES_PAGE)
+    if running is .Some(program) && editor.go_to_program_in(program.buffer) { return }
+    editor.open_terminal("", path)
+}

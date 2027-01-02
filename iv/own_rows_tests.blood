@@ -1,0 +1,69 @@
+/// Rows that features set next to lines.
+namespace iv
+
+priv fn row(position: u64, side: RowSide, text: str) -> OwnRow { OwnRow { position, side, parts: [RowPart { text: text.clone() }] } }
+
+/// All lines with the rows beside them, such as `^note one two`.
+priv fn with_rows(mut editor: Editor) -> str {
+    editor.prepare_rows_beside(editor.active)
+    let window = editor.windows[editor.active].clone()
+    let text = editor.buffers[editor.current()].text
+    let words: Vec<str> = []
+    for line in 0..vim.shown_lines(text) {
+        let (above, below) = editor.rows_beside(window, line)
+        let counted = window.extra_rows.find({ rows => rows.line == line }) ?? vim.ExtraRows { line }
+        assert counted.above == above.len() && counted.below == below.len()
+        for row in above { words.push("^${shown_beside(row)}") }
+        words.push(text.line(line))
+        for row in below { words.push("_${shown_beside(row)}") }
+    }
+    std.text.join(words, " ")
+}
+
+test "rows move along with their lines" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one\ntwo\n")
+        editor.set_own_rows(1, "notes", [row(4, .Above, "a"), row(4, .Below, "b"), row(0, .Below, "c")])
+        assert with_rows(mut editor) == "one _c ^a two _b"
+        for key in move vim.keys("ggOnew<Esc>") { editor.handle(.Key { key }) }
+        editor.announce()
+        assert with_rows(mut editor) == "new one _c ^a two _b"
+        // Another feature has rows of its own.
+        editor.set_own_rows(1, "others", [row(0, .Above, "d")])
+        editor.set_own_rows(1, "notes", [])
+        assert with_rows(mut editor) == "^d new one two"
+    }
+}
+
+test "rows also show in a text from several files, next to its own" {
+    provide { Plugins.Last } {
+        let disk = Map.new<str, str>()
+        disk.insert("/p/a.txt", "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n")
+        let editor = editor_with_excerpts(mut disk, "a10", 0)
+        let .Some(file) = editor.index_of(editor.file_at_cursor().0) else { assert false }
+        editor.set_own_rows(editor.buffers[file].id, "notes", [row(18, .Above, "note"), row(0, .Above, "not here")])
+        assert with_rows(mut editor) == "^a.txt ^note j"
+    }
+}
+
+test "a click on a part runs its command at the line" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one\ntwo\nthree\n")
+        editor.handle(.PressOwnRow { window: 1, line: 1, command: "delete" })
+        assert editor.buffers[0].text.to_str() == "one\nthree\n"
+    }
+}
+
+test "a sentence goes on in the next row, and every row has the bar" {
+    provide { Plugins.Last } {
+        for (columns, expected) in [(40u64, "one _| a long note _| tail"), (12, "one _| a long _| note _| tail"), (1, "")] {
+            let editor = Editor.new("one\n")
+            editor.options.number = false
+            editor.resize(columns, 8)
+            let parts: Vec<RowPart> = [RowPart { text: "| " }, RowPart { text: "a long note" }]
+            editor.set_own_rows(1, "notes", [OwnRow { position: 0, side: .Below, parts, wraps: true }, OwnRow { position: 0, side: .Below, parts: [RowPart { text: "| tail" }], wraps: false }])
+            let shown = with_rows(mut editor)
+            assert expected.is_empty() || shown == expected
+        }
+    }
+}

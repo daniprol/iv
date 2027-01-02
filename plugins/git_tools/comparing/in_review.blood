@@ -1,0 +1,144 @@
+/// What the keys for changes do in a review that doesn't compare the index with the files. Those changes aren't the ones that
+/// the signs show, so iv's review says what they are.
+namespace git_tools
+
+/// What we are taking out of the next commit.
+priv struct Unstaging {
+    job: u64
+    folder: str
+    file: ChangedFile
+    hunks: Vec<Hunk>
+    /// Both versions, the staged one first.
+    hashes: Vec<str>
+}
+
+/// Answers whether the action is done. All others are about the file itself, as in any window.
+priv fn act_in_review(mut state: State, mut editor: iv.Editor, action: Action) -> bool {
+    let of = state.review.of.clone()
+    if of is .Unstaged || !is_in_own_review(state.review, editor) { return false }
+    let (buffer, _) = editor.file_at_cursor()
+    let is_file = editor.path_of(buffer) is .Some(_)
+    match action {
+        .Go { .. } | .Compare => return false
+        .Preview => preview_in_review(mut editor)
+        .Unstage { what } if of is .Staged => {
+            state.unstage_next.push(what)
+            unstage_next(mut state, mut editor)
+        }
+        .Stage { .. } if of is .Staged => editor.message = "This is staged already. u takes it out again."
+        .Stage { .. } | .Unstage { .. } | .Restore { .. } | .Blame => {
+            if is_file { return false }
+            editor.show_problem("This can only be read. Enter goes to the file, if there is one.")
+        }
+    }
+    true
+}
+
+/// `u` in the review of what is staged, and `q` in a commit from a page. Nothing can be typed there, so the letters need no `Space g`.
+priv fn press_in_review(mut state: State, mut editor: iv.Editor, key: vim.Key) -> bool {
+    if !editor.has_review() { return false }
+    let written = key.written()
+    let goes_back = written == "q" && !state.review.page.is_empty()
+    if !goes_back && !(state.review.of is .Staged && written == "u") || !is_in_own_review(state.review, editor) { return false }
+    let is_free = editor.vim.pending.is_empty() && editor.keymaps.pending.is_empty() && (editor.vim.mode == .Normal || editor.vim.mode.is_visual())
+    if !is_free { return false }
+    if goes_back {
+        if state.review.page == LOG { open_log(mut state.log, mut editor, state.log.top.clone(), state.log.which.clone()) } else { open_status(mut state.status, mut editor, "", state.status.top) }
+        return true
+    }
+    act(mut state, mut editor, .Unstage { what: if editor.vim.mode.is_visual() { .Lines { lines: .None } } else { .AtCursor } })
+    true
+}
+
+/// The file at the cursor, and its hunks there.
+priv fn hunks_in_review(mut editor: iv.Editor, which: Which) -> Option<(iv.ReviewedFile, Vec<Hunk>, Vec<Hunk>)> {
+    let file = editor.reviewed_file() ?? {
+        editor.message = "There is no change here. ]c goes to the next one."
+        return .None
+    }
+    let index = editor.index_of(file.buffer)?
+    let text = editor.buffers[index].text.clone()
+    let all = hunks_of(file.differences, text)
+    let (_, selections) = editor.file_at_cursor()
+    if which is .Lines { lines: .Some(typed) } { selections = lines_of_file(mut editor, typed) }
+    let hunks = match which { .All => all.clone(), .AtCursor => touched(all, text, selections), .Lines { .. } => selected_parts(all, text, selections) }
+    if hunks.is_empty() {
+        editor.message = "There is no change in this line. ]c goes to the next one."
+        return .None
+    }
+    .Some((file, all, hunks))
+}
+
+priv fn preview_in_review(mut editor: iv.Editor) {
+    let (file, all, hunks) = hunks_in_review(mut editor, .AtCursor) ?? return
+    let index = editor.index_of(file.buffer) ?? return
+    let number = all.find_index({ hunk => hunk.start == hunks[0].start }) ?? 0
+    let box = preview(hunks[0], "Change ${number + 1} of ${all.len()}", file.old, editor.buffers[index].text)
+    editor.show_box(move box)
+}
+
+/// Takes out what somebody has asked for, as soon as the text shows what is staged now. Until then, the change at the cursor can be one that is out
+/// already.
+priv fn unstage_next(mut state: State, mut editor: iv.Editor) {
+    if state.unstage_next.is_empty() { return }
+    if !is_in_own_review(state.review, editor) || editor.changes_in_review().is_empty() { return state.unstage_next.clear() }
+    let is_busy = state.review.job is .Some(_) || !state.unstaging.is_empty() || state.actions.values_view().any { action => action is .UnstageInReview }
+    if is_busy || editor.reviewed_file() is .None { return }
+    let what = state.unstage_next[0]
+    state.unstage_next.drop_front(1)
+    unstage_in_review(mut state, mut editor, what)
+}
+
+/// We need both versions as they are in Git, because iv has changed their line ends. A file that is new or gone goes as a whole, unless
+/// somebody has selected some lines.
+priv fn unstage_in_review(mut state: State, mut editor: iv.Editor, which: Which) {
+    let (reviewed, all, hunks) = hunks_in_review(mut editor, which) ?? return
+    if which is .Lines { .. } { editor.end_selection() }
+    let file = state.review.files.find({ file => file.path == reviewed.path }) ?? return
+    let folder = state.review.folder.clone()
+    let is_all = hunks.len() == all.len() && hunks.all { hunk => all.any { other => other.lines == hunk.lines } }
+    let (.Hash { hash: staged }, .Hash { hash: old }) = (file.new.clone(), file.old.clone()) else {
+        let is_gone = file.new is .Missing
+        if is_all || is_gone { return take_out_file(mut state, mut editor, file) }
+        // The old side of a new file is empty.
+        let hashes: Vec<str> = if file.new is .Hash { hash } { [hash.clone()] } else { return }
+        return read_both(mut state, mut editor, Unstaging { job: 0, folder, file: file.clone(), hunks, hashes })
+    }
+    read_both(mut state, mut editor, Unstaging { job: 0, folder, file: file.clone(), hunks, hashes: [staged, old] })
+}
+
+priv fn read_both(mut state: State, mut editor: iv.Editor, move unstaging: Unstaging) {
+    unstaging.job = editor.start_job(.Run { program: git_in(unstaging.folder, ["cat-file", "--batch"], "${std.text.join(unstaging.hashes, "\n")}\n") })
+    state.unstaging.push(move unstaging)
+}
+
+priv fn take_out_file(mut state: State, mut editor: iv.Editor, file: ChangedFile) {
+    let name = editor.shown_path(file.path)
+    // The path starts at the folder of the review, because its own folder may be gone too.
+    let program = git_in(state.review.folder, ["reset", "--quiet", "--", name_from(state.review.folder, file.path)])
+    state.actions.insert(editor.start_job(.Run { program }), .UnstageInReview)
+    editor.message = "$name isn't in the next commit any more."
+}
+
+/// The way from a folder to a file in it.
+priv fn name_from(folder: str, path: str) -> str { path.strip_prefix(if folder.ends_with("/") { folder.clone() } else { "$folder/" }) ?? path.clone() }
+
+/// Git has read both versions. Now it gets the staged one without these hunks.
+priv fn continue_unstaging(mut state: State, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let unstaging = state.unstaging.find({ known => known.job == job }) ?? return
+    state.unstaging.retain { known => known.job != job }
+    let output = if result is .Ran { exit_code: 0, output, .. } { output.clone() } else { return editor.show_problem("Git can't read what is staged.") }
+    let versions = split_versions(output, unstaging.hashes)
+    let (.Some(.Some(staged)), old) = (versions.get_cloned(0), (versions.get_cloned(1) ?? .Some("")) ?? "") else { return }
+    let format = edit.FileFormat { line_ends: if staged.contains("\r\n") { .Windows } else { .Unix } }
+    // What is new now goes, and what was there before comes back.
+    let back = unstaging.hunks.map { hunk =>
+        let iv.Difference { old_line, old_count, new_line, new_count } = hunk.lines
+        Hunk { lines: iv.Difference { old_line: new_line, old_count: new_count, new_line: old_line, new_count: old_count }, start: 0 }
+    }
+    let without = with_hunks(staged, format, back, edit.Text.from_str(iv.as_in_buffer(old, format)))
+    let name = name_from(unstaging.folder, unstaging.file.path)
+    let program = apply_to_index(git_in(unstaging.folder, []), name, staged, without)
+    state.actions.insert(editor.start_job(.Run { program }), .UnstageInReview)
+    editor.message = "Took ${changes(unstaging.hunks.len())} out of the next commit."
+}

@@ -1,0 +1,38 @@
+namespace git_tools
+
+priv const ANSWER: str = "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -3,4 +3,5 @@ place\n same\n-old one\n-old two\n+new one\n+new two\n+new three\n last\n\\ No newline at end of file\n@@ -20 +21 @@\n-x\n+y\n"
+priv const NEW_FILE: str = "diff --git a/b c.txt b/b c.txt\nnew file mode 100644\nindex 0..2\n--- /dev/null\n+++ b/b c.txt\t\n@@ -0,0 +1,2 @@\n+one\n+two\n"
+
+test "the answer of git diff becomes hunks" {
+    let diff = read_diff(ANSWER)
+    assert diff.hunks.len() == 2 && diff.hunks[0].lines.len() == 8 && diff.hunks[1].lines == ["-x", "+y"]
+    assert diff.hunks[0].old_start == 3 && diff.hunks[1].new_start == 21 && diff.hunks[0].place == "place"
+    assert read_diff("diff --git a/a.png b/a.png\nBinary files a/a.png and b/a.png differ\n").note == "not a text"
+    assert read_diff("diff --git a/a b/a\nold mode 100644\nnew mode 100755\n").note == "only its permissions are different"
+}
+
+test "a patch has only the selected lines" {
+    for (way, lines, expected) in [
+        (PatchWay.Forward, [2u64, 4], " same\n old one\n-old two\n+new two\n last\n\\ No newline at end of file\n")
+        (.Back, [2, 4], " same\n-old two\n new one\n+new two\n new three\n last\n\\ No newline at end of file\n")
+        (.Forward, [3, 5], " same\n old one\n old two\n+new one\n+new three\n last\n\\ No newline at end of file\n")
+    ] {
+        let patch = patch_of(read_diff(ANSWER), [ChosenHunk { hunk: 0, lines: .Some(lines.to_vec()) }], way) ?? ""
+        let (old, new) = (expected.split("\n").filter({ line => line.starts_with(" ") || line.starts_with("-") }).len(), expected.split("\n").filter({ line => line.starts_with(" ") || line.starts_with("+") }).len())
+        assert patch == "--- a/a.txt\n+++ b/a.txt\n@@ -3,$old +3,$new @@\n$expected"
+    }
+    assert patch_of(read_diff(ANSWER), [ChosenHunk { hunk: 0, lines: .Some([0]) }], .Forward) is .None
+}
+
+test "whole hunks stay as Git has written them" {
+    let patch = patch_of(read_diff(ANSWER), [ChosenHunk { hunk: 1, lines: .None }], .Forward) ?? ""
+    assert patch == "--- a/a.txt\n+++ b/a.txt\n@@ -20,1 +21,1 @@\n-x\n+y\n"
+}
+
+test "a part of a new file makes it, and taking a part out leaves the rest" {
+    let chosen = [ChosenHunk { hunk: 0, lines: .Some([1]) }].to_vec()
+    let forward = patch_of(read_diff(NEW_FILE), chosen, .Forward) ?? ""
+    assert forward == "diff --git a/b c.txt b/b c.txt\nnew file mode 100644\nindex 0..2\n--- /dev/null\n+++ b/b c.txt\t\n@@ -0,0 +1,1 @@\n+two\n"
+    let back = patch_of(read_diff(NEW_FILE), chosen, .Back) ?? ""
+    assert back == "--- a/b c.txt\t\n+++ b/b c.txt\t\n@@ -0,1 +1,2 @@\n one\n+two\n"
+}

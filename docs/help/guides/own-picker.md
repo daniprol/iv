@@ -181,7 +181,7 @@ priv fn item_of(line: str) -> iv.PickerItem {
 | `iv.picker.open` | `editor.open_own_picker(title, source, keys, query)`. It answers a number, and all events about the picker have it |
 | `items` | The source `.List { items }`, or `.Brought`. Then `.ItemsWanted` asks for them: `editor.add_items(list, items)`, and at the end `editor.finish_items(list)` |
 | `search` | The source `.Searched`. `.ItemsWanted` comes for each query, with a new number for the list |
-| `choose`, `keys` | `.Chosen`, with the items and the key. What `Enter` does is the `choice` of an item. `.Tell` leaves it to you |
+| `choose`, `keys` | `.Chosen`, with the items and the key. What `Enter` does is the `choice` of an item. `.Tell` leaves it to you. `selected` is the item at the cursor, also if others are marked |
 | `preview` | The `preview` of an item. With `.Asked`, `.PreviewWanted` comes when somebody selects it, and `editor.show_in_preview` answers. `iv.preview_of_text(text, "diff")` makes a preview with colours |
 | `on_lines` | A program with `tells_lines: true`, and the event `.JobWrote` |
 

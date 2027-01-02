@@ -1,0 +1,85 @@
+/// The page with the worktrees without Git. tests/whole/git_worktrees.py does it with real repositories.
+namespace git_tools
+
+priv const A_LIST: str = "worktree /work/harbor\nHEAD 11\nbranch refs/heads/main\n\nworktree /work/harbor-a b\nHEAD 22\nbranch refs/heads/feat/a\nlocked an agent works here\n\nworktree /work/harbor-c\nHEAD 33\ndetached\nprunable gitdir file points to non-existent location\n"
+priv const SOME_REFS: str = "refs/heads/main\u{1f}11\u{1f}2 days ago\nrefs/heads/feat/a\u{1f}22\u{1f}1 hour ago\n"
+
+test "the list of worktrees says which are special" {
+    assert read_worktrees(A_LIST) == [
+        ListedWorktree { path: "/work/harbor", branch: "main" }
+        ListedWorktree { path: "/work/harbor-a b", branch: "feat/a", lock: .Some("an agent works here") }
+        ListedWorktree { path: "/work/harbor-c", branch: NO_BRANCH, is_gone: true }
+    ]
+    assert read_worktrees("worktree /work/harbor/.bare\nbare\n\n") == [ListedWorktree { path: "/work/harbor/.bare", branch: NO_BRANCH, is_bare: true }]
+    assert read_worktrees("worktree /a\nHEAD 1\ndetached\nlocked\n")[0].lock == .Some("") && read_worktrees("").is_empty()
+}
+
+test "a new worktree is next to the first one" {
+    for (first, is_bare, expected) in [
+        ("/work/harbor", false, "/work/harbor-feat-a"), ("/work/harbor.git", true, "/work/harbor-feat-a"), ("/work/harbor/.bare", true, "/work/harbor/feat-a")
+        ("/harbor", false, "/harbor-feat-a")
+    ] {
+        assert path_for(ListedWorktree { path: first.clone(), branch: "main", is_bare }, "feat/a") == expected
+    }
+}
+
+test "commits wait for a review if the main branch doesn't have them" {
+    let refs = read_refs(SOME_REFS)
+    assert refs.main_branch == "main" && refs.main_commit == "11" && refs.ages.get_cloned("feat/a") == .Some("1 hour ago")
+    // What the server has is newer than a branch here that nobody has used for months.
+    assert read_refs("${SOME_REFS}refs/remotes/origin/main\u{1f}44\u{1f}1 hour ago\n").main_commit == "44"
+    for (branch, main_branch, expected) in [
+        ("feat/a", "origin/main", true), ("", "main", true), ("main", "origin/main", false), ("main", "main", false), ("feat/a", "", false), ("feat/main", "origin/main", true)
+    ] {
+        assert has_own_commits(Changes { branch: branch.clone(), commit: "1" }, main_branch) == expected
+    }
+}
+
+test "a file belongs to the inner one of two worktrees" {
+    let all = [ListedWorktree { path: "/work/harbor", branch: "main" }, ListedWorktree { path: "/work/harbor/.trees/a", branch: "a" }].to_vec()
+    for (file, expected) in [("/work/harbor/src/a.ts", "src/a.ts"), ("/work/harbor/.trees/a/src/a.ts", "src/a.ts"), ("/work/harbor-b/a.ts", "")] {
+        assert way_in_worktree(all, file) == expected
+    }
+}
+
+/// The page with a list, and Git hasn't said anything about files yet.
+priv fn editor_with_worktrees() -> iv.Editor needs { iv.Plugins } {
+    let editor = iv.Editor.new()
+    editor.folder = "/work/harbor"
+    editor.resize(100, 30)
+    iv.Plugins.on_event(mut editor, .Started)
+    editor.run("gitworktrees")
+    editor.announce()
+    answer_to(mut editor, "worktree list", A_LIST)
+    answer_to(mut editor, "--show-toplevel", "/work/harbor\n")
+    answer_to(mut editor, "for-each-ref", SOME_REFS)
+    editor
+}
+
+/// The rows of the page that are about worktrees, with what stands at the right.
+priv fn rows_of_page(editor: iv.Editor) -> Vec<str> {
+    let window = editor.windows[editor.active].id
+    let all: Vec<str> = []
+    for number in 2..8 {
+        if editor.page_line(window, number) is .Some((line, _)) { all.push("${std.text.join(line.parts.map { part => part.text.clone() }, "").trim()} | ${line.right[0].text}") }
+    }
+    all
+}
+
+test "the page says what waits in each worktree, as soon as Git has answered" {
+    provide { Plugin, iv.Plugins.Last } {
+        let editor = editor_with_worktrees()
+        assert rows_of_page(editor) == ["main  harbor  you are here | ...", "feat/a  ../harbor-a b | ...", "no branch  ../harbor-c | its folder is gone"]
+        // Both are asked at the same time. The last question is about the second one.
+        answer_to(mut editor, "status", "# branch.oid 22\0# branch.head feat/a\01 .M N... 1 1 1 1 1 a.ts\01 M. N... 1 1 1 1 1 b.ts\0")
+        assert rows_of_page(editor)[1] == "feat/a  ../harbor-a b | 1 file to review"
+        answer_to(mut editor, "log", "22\u{1f}22\u{1f}Ada\u{1f}1 hour ago\u{1f}Begin\n")
+        assert rows_of_page(editor)[1] == "feat/a  ../harbor-a b | 1 file, 1 commit to review"
+        press(mut editor, "j<Tab>")
+        editor.announce()
+        assert rows_of_page(editor).slice(2, 5) == ["a.ts | ${iv.FileState.Changed.sign().0}", "b.ts  staged | ${iv.FileState.Changed.sign().0}", "22  Begin | ${aligned("1 hour ago")}"]
+        press(mut editor, "kx")
+        editor.announce()
+        assert editor.message == "harbor has the repository, and all others need it."
+    }
+}

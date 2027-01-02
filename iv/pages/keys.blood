@@ -1,0 +1,193 @@
+/// What keys and clicks do on a page. All other keys do what they do in any text, so `j`, `gg`, `/` and `Ctrl-D` work.
+namespace iv
+
+/// A key that a plugin has for its page.
+pub struct PageKey {
+    /// As people write them in settings: `s`, `<CR>`, or `gr`.
+    pub keys: str
+    /// What `:` would run, such as `gitstage`. Empty if the plugin wants to hear of the key: `PageUse.Pressed`.
+    pub command: str = ""
+    /// For the list of all keys. Empty if the key does the same as the one before it.
+    pub description: str
+    /// A word for the line at the bottom. Empty for keys that not everybody needs. A key that works on every page can be here only for
+    /// this, such as `<Tab>`.
+    pub hint: str = ""
+}
+
+/// Keys that work on every page.
+priv struct KeyOfPages { keys: str, description: str, run: fn(mut Editor, u64) -> () }
+
+priv fn keys_of_pages() -> Vec<KeyOfPages> {
+    [
+        KeyOfPages { keys: "<Tab>", description: "folds what belongs to this line, or shows it", run: turn_fold_here }
+        KeyOfPages { keys: "l", description: "shows it, and goes into it", run: go_into_line }
+        KeyOfPages { keys: "<Right>", description: "", run: go_into_line }
+        KeyOfPages { keys: "h", description: "folds it, or goes to the line that this one belongs to", run: go_out_of_line }
+        KeyOfPages { keys: "<Left>", description: "", run: go_out_of_line }
+        KeyOfPages { keys: "q", description: "closes this page", run: { mut editor, p => editor.close_own_page(editor.pages.all[p].page.name.clone()) } }
+        KeyOfPages { keys: "?", description: "shows these keys", run: show_page_keys }
+    ]
+}
+
+/// Answers whether the key was for a page. The keys of the plugin come first.
+priv fn press_on_own_page(mut editor: Editor, key: vim.Key) -> bool {
+    let p = active_page(editor) ?? return false
+    let has_several = editor.vim.mode.is_visual()
+    if editor.vim.mode != .Normal && !has_several { return false }
+    // Of two keys such as `gr`, Vim or a keymap has the first one already.
+    let typed = "${vim.written(editor.keymaps.pending)}${vim.written(editor.vim.pending)}${key.written()}"
+    let found = editor.pages.all[p].page.keys.find { own => own.keys == typed }
+    let general = keys_of_pages().find { known => known.keys == typed }
+    // A plugin can have another command for a key of all pages.
+    let is_general = general is .Some(_) && !(found is .Some(own) && !own.command.is_empty())
+    if found is .None && !is_general || is_general && has_several { return false }
+    editor.keymaps.pending.clear()
+    editor.vim.pending.clear()
+    if is_general && general is .Some(known) {
+        let run = known.run
+        run(mut editor, p)
+    } else if found is .Some(own) {
+        run_page_key(mut editor, p, own)
+    }
+    true
+}
+
+priv fn run_page_key(mut editor: Editor, p: u64, key: PageKey) {
+    // The plugin asks itself which lines are selected, and then ends the selection.
+    if !key.command.is_empty() { return editor.run(key.command) }
+    let name = editor.pages.all[p].page.name.clone()
+    let lines = editor.chosen_on_page(name)
+    editor.end_selection()
+    editor.events.push(.PageUsed { page: name, how: .Pressed { keys: key.keys.clone(), lines } })
+}
+
+/// After any key, the cursor goes back to the start of its line.
+priv fn settle_on_page(mut editor: Editor) {
+    let p = active_page(editor) ?? return
+    if editor.vim.mode != .Normal { return }
+    let (number, _) = selected_rows(editor, editor.active)
+    select_page_line(mut editor, p, number)
+}
+
+priv fn line_here(editor: Editor, p: u64) -> Option<PageLine> { line_of_page(editor, p, editor.pages.all[p].cursor_line) }
+
+/// On a line that can't fold, the one that it belongs to folds.
+priv fn turn_fold_here(mut editor: Editor, p: u64) {
+    let line = line_here(editor, p) ?? return
+    let name = editor.pages.all[p].page.name.clone()
+    if line.fold != .Never { return editor.turn_page_fold(name, line.id) }
+    let number = line_around(editor, p) ?? return
+    select_page_line(mut editor, p, number)
+    if line_here(editor, p) is .Some(around) { editor.turn_page_fold(name, around.id) }
+}
+
+priv fn go_into_line(mut editor: Editor, p: u64) {
+    let line = line_here(editor, p) ?? return
+    if line.fold == .Never { return }
+    if !is_unfolded(editor.pages.all[p], line) { return editor.turn_page_fold(editor.pages.all[p].page.name.clone(), line.id) }
+    let number = editor.pages.all[p].cursor_line + 1
+    if line_of_page(editor, p, number) is .Some(next) && next.depth > line.depth { select_page_line(mut editor, p, number) }
+}
+
+priv fn go_out_of_line(mut editor: Editor, p: u64) {
+    let line = line_here(editor, p) ?? return
+    if line.fold != .Never && is_unfolded(editor.pages.all[p], line) { return editor.turn_page_fold(editor.pages.all[p].page.name.clone(), line.id) }
+    if line_around(editor, p) is .Some(number) { select_page_line(mut editor, p, number) }
+}
+
+/// The line that the one of the cursor belongs to.
+priv fn line_around(editor: Editor, p: u64) -> Option<u64> {
+    let depth = line_here(editor, p)?.depth
+    let number = editor.pages.all[p].cursor_line
+    while number > 0 {
+        number -= 1
+        if line_of_page(editor, p, number) is .Some(line) && line.fold != .Never && line.depth < depth { return .Some(number) }
+    }
+    .None
+}
+
+priv fn show_page_keys(mut editor: Editor, p: u64) {
+    let all = editor.pages.all[p].page.keys.map { key => (key.keys.clone(), key.description.clone()) }
+    for key in keys_of_pages() { if !all.any({ own => own.0 == key.keys }) { all.push((key.keys.clone(), key.description.clone())) } }
+    if editor.pages.all[p].place == .Left { all.push((NEXT_TAB, "goes to the next tab")) }
+    editor.show_box(box_with_keys_of(editor.pages.all[p].page.title, all))
+}
+
+/// A box with one key in each line, and what it does.
+priv fn box_with_keys_of(title: str, keys: Vec<(str, str)>) -> FloatingBox {
+    let box = FloatingBox { name: "page keys", title: title.clone(), lines: [], anchor: .Cursor, closes_on_key: true, rows: 60 }
+    for (key, description) in keys {
+        if description.is_empty() { continue }
+        let shown = name_of_key(key)
+        box.highlights.push(Highlight { line: box.lines.len(), start: 0, end: shown.len(), tone: .Matched })
+        box.lines.push("$shown${" ".repeat(std.num.max(std.u64.saturating_sub(8, shown.len()), 1))}$description")
+    }
+    box
+}
+
+/// As it stands on the keyboard.
+pub fn name_of_key(written: str) -> str {
+    match written {
+        "<CR>" => "Enter"
+        "<Tab>" => "Tab"
+        "<Right>" => "Right"
+        "<Left>" => "Left"
+        _ => if written.starts_with("<C-") && written.ends_with(">") { "Ctrl-${std.text.upper(written[3..written.len() - 1])}" } else { written.clone() }
+    }
+}
+
+/// A click does what Enter does, or unfolds the line. The right button opens the menu.
+priv fn click_on_page(mut editor: Editor, window: u64, action: MouseAction, position: u64) {
+    stop_command(mut editor)
+    editor.go_to_window(window)
+    let p = active_page(editor) ?? return
+    let text = editor.buffers[editor.current()].text
+    let number = text.line_at(std.num.min(position, text.len()))
+    match action {
+        // The second click of two would fold the line again.
+        .Press { clicks: 1 } | .GoToDefinition | .AddCursor => {
+            select_page_line(mut editor, p, number)
+            let line = line_here(editor, p) ?? return
+            if line.fold != .Never { turn_fold_here(mut editor, p) } else { let _ = press_on_own_page(mut editor, vim.Key.new("Enter")) }
+        }
+        .OpenMenu => {
+            let (first, last) = selected_rows(editor, editor.active)
+            if number < first || number > last { select_page_line(mut editor, p, number) }
+            open_menu(mut editor, position)
+        }
+        .Press { .. } | .Drag | .DragPast { .. } | .Paste => {}
+    }
+}
+
+/// What the menu of the right button has on a page: what the line at the bottom has, in more words.
+priv fn page_menu(editor: Editor, p: u64) -> Vec<MenuItem> {
+    editor.pages.all[p].page.keys.filter { key => !key.hint.is_empty() && !key.description.is_empty() }.map { key => menu_keys(key.description, key.keys) }
+}
+
+/// Where the hints of a window are, if it shows a page: in the row above its status line. A very low window needs the row itself.
+pub fn Editor.hints_place(editor: Editor, place: Place) -> Option<Place> {
+    let page = editor.own_page_in(place.window)?
+    if place.rows < LEAST_ROWS_FOR_HINTS || !page.keys.any({ key => !key.hint.is_empty() }) { return .None }
+    .Some(Place { row: place.row + place.rows - 2, rows: 1, ..place })
+}
+
+priv const LEAST_ROWS_FOR_HINTS: u64 = 5
+
+/// Something at the edge of a page that the mouse can press.
+@derive(Eq, Show)
+pub enum PagePress {
+    /// A hint in the line at the bottom of a window.
+    Hint { window: u64, keys: str }
+    Tab { name: str }
+}
+
+priv fn press_at_edge(mut editor: Editor, press: PagePress) {
+    stop_command(mut editor)
+    match press {
+        .Hint { window, keys } => {
+            editor.go_to_window(window)
+            for key in move vim.keys(keys) { let _ = press_on_own_page(mut editor, key) }
+        }
+        .Tab { name } => go_to_tab(mut editor, name)
+    }
+}

@@ -1,0 +1,51 @@
+/// What Git is in the middle of, such as a rebase: the line at the top of the status page, which says what is left and how to go on.
+///
+/// `unmerged.blood` asks Git about it. Here we only follow its answer, because the page can come from another repository than the file with the
+/// conflict that somebody looks at.
+namespace git_tools
+
+priv fn follow_operation(mut state: State, mut editor: iv.Editor) {
+    if editor.own_page_place(PAGE) is .None { return }
+    if std.mem.replace(mut state.status.asks_operation, false) {
+        look_at_conflicts(mut state.unmerged, mut editor, state.status.top)
+        state.status.asks_progress = true
+    }
+    if state.unmerged.look is .Some(_) { return }
+    let now = if state.unmerged.top == iv.normal_path(state.status.top) { state.unmerged.operation.clone() } else { Operation.Nothing }
+    let is_same = now == state.status.operation
+    state.status.operation = now
+    // It can be at another step although it is the same rebase. The page shows all of it when the answer is there.
+    if std.mem.replace(mut state.status.asks_progress, false) && state.status.operation is .Rebase { .. } {
+        return ask_status(mut state.status, mut editor, .Progress, with_rebase(state.status.top, ["progress"]))
+    }
+    if is_same { return }
+    draw_status(mut state.status, mut editor)
+}
+
+/// `Rebase of feat/refunds onto main  step 2 of 4   2 files with conflicts left`
+priv fn add_operation(mut sheet: Sheet, operation: Operation, progress: RebaseProgress, conflicts: u64) {
+    if operation == .Nothing { return }
+    let (title, more) = operation_in_words(operation)
+    let step = if operation is .Rebase { .. } { progress_in_words(progress) } else { "" }
+    let left = if conflicts > 0 { "${files_with_conflicts(conflicts)} left" } else if sheet.is_wide { "no conflicts left. C goes on, A stops it" } else { "C goes on" }
+    let rest = if sheet.is_wide { "$more$step   $left" } else { "  $left" }
+    let next = if conflicts > 0 { "Enter goes to the next conflict" } else { "C goes on" }
+    sheet.items.insert("under way", .UnderWay)
+    sheet.lines.push(iv.PageLine { id: "under way", parts: [part(title, .Warning), part(rest, .Quiet)], about: "$title$more. $next, and A stops it." })
+    if sheet.is_wide && !step.is_empty() { add_known_steps(mut sheet, progress) }
+    sheet.lines.push(iv.empty_page_line())
+}
+
+/// What it is, and between which branches. Git says `HEAD` if it's on none.
+priv fn operation_in_words(operation: Operation) -> (str, str) {
+    match operation {
+        .Nothing => ("", "")
+        .Merge { branch } => ("Merge", with_branch("into", branch))
+        .Rebase { branch, onto } => ("Rebase", "${with_branch("of", branch)}${with_branch("onto", onto)}")
+        .CherryPick { branch } => ("Cherry-pick", with_branch("onto", branch))
+        .Revert { branch } => ("Revert", with_branch("on", branch))
+        .Mails { branch } => ("Commits from mails", with_branch("onto", branch))
+    }
+}
+
+priv fn with_branch(word: str, branch: str) -> str { if branch.is_empty() || branch == "HEAD" { "" } else { " $word $branch" } }

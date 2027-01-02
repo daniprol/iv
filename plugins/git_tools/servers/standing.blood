@@ -1,0 +1,51 @@
+/// Which branch somebody is on, and where it goes when it is pushed.
+namespace git_tools
+
+/// A branch, and its place on a server.
+///
+/// It can have two: where it pulls from, and where it is pushed to. A branch that began at `origin/main` pulls from there, and Git refuses to push
+/// it there, because it has another name. Then `push` is empty.
+@derive(Eq, Show)
+priv struct Standing {
+    branch: str = ""
+    /// Whole names, such as `refs/remotes/origin/main`. Empty if there is none.
+    upstream: str = ""
+    push: str = ""
+    /// The servers of both, such as `origin`.
+    upstream_server: str = ""
+    push_server: str = ""
+}
+
+priv const STANDING_FORMAT: str = "--format=%(HEAD)%1f%(refname)%1f%(upstream)%1f%(upstream:remotename)%1f%(push)%1f%(push:remotename)"
+
+priv fn ask_for_standing(folder: str) -> iv.Program {
+    let program = git_in(folder, ["--no-optional-locks", "for-each-ref", STANDING_FORMAT, "refs/heads"])
+    program.time_limit_ms = 60_000
+    program
+}
+
+/// The branch with this name, or the current one if `name` is empty. Nothing if somebody is on no branch, as in the middle of a rebase.
+priv fn read_standing(answer: str, name: str = "") -> Option<Standing> {
+    for line in answer.lines() {
+        let words = line.split(FIELD)
+        if words.len() < 6 { continue }
+        let branch = words[1].strip_prefix("refs/heads/") ?? continue
+        if if name.is_empty() { words[0] != "*" } else { branch != name } { continue }
+        return .Some(Standing {
+            branch: branch.clone(), upstream: words[2].clone(), upstream_server: words[3].clone(), push: words[4].clone(), push_server: words[5].clone()
+        })
+    }
+    .None
+}
+
+/// `origin/main` instead of `refs/remotes/origin/main`, as people write it.
+priv fn short_ref(name: str) -> str { name.strip_prefix("refs/remotes/") ?? name.strip_prefix("refs/heads/") ?? name.clone() }
+
+/// What the server calls it: `main` for `refs/remotes/origin/main`.
+priv fn name_there(name: str, server: str) -> str { short_ref(name).strip_prefix("$server/") ?? short_ref(name) }
+
+/// Where a branch goes that was never pushed. Nothing if people have to choose, or if there is no server.
+priv fn first_server(standing: Standing, servers: Vec<str>) -> Option<str> {
+    for name in [standing.push_server.clone(), "origin"] { if servers.contains(name) { return .Some(name.clone()) } }
+    if servers.len() == 1 { .Some(servers[0].clone()) } else { .None }
+}

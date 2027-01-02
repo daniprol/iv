@@ -5,6 +5,10 @@ namespace iv
 priv struct PlacesInFile {
     buffer: u64
     was_closed: bool
+    /// As in `ExcerptFile`.
+    kind: PartKind = PartKind.File
+    path: str = ""
+    note: str = ""
     places: Vec<WantedLine> = []
     /// In a review, there are no places, but the differences from this older version.
     old: Option<str> = .None
@@ -93,9 +97,14 @@ priv fn keep_from_before(mut editor: Editor, move old: Excerpts) {
         editor.excerpts.done = old.done
         editor.excerpts.undone = old.undone
     }
-    for known in old.files { if known.old is .Some(_) { editor.stop_comparing(known.buffer, REVIEW) } }
+    for known in old.files {
+        if known.old is .None { continue }
+        editor.stop_comparing(known.buffer, REVIEW)
+        forget_old_version(mut editor, known.old_code)
+    }
     let gone = old.files.filter { known => !editor.excerpts.waiting.any { file => file.buffer == known.buffer } }
     close_files_of_list(mut editor, gone)
+    close_versions(mut editor, old.versions)
     if old.buffer is .Some(buffer) { close_old_joint_text(mut editor, buffer) }
 }
 
@@ -137,8 +146,8 @@ priv fn add_arrived_files(mut editor: Editor) {
 priv fn add_file(mut editor: Editor, arrived: PlacesInFile, index: u64) {
     let buffer = editor.buffers[index]
     // There is no such file, or it can't be read. If somebody has emptied it, undo still has to find it here.
-    let is_missing = buffer.path is .None || buffer.text.len() == 0 && buffer.last_step() == 0
-    if arrived.comparing is .Impossible { why } { return note_file_without_text(mut editor, buffer.id, why) }
+    let is_missing = arrived.kind == .File && buffer.path is .None || buffer.text.len() == 0 && buffer.last_step() == 0
+    if arrived.comparing is .Impossible { why } { return editor.excerpts.notes.push((path_of_part(editor, arrived.buffer, arrived.path), why.clone())) }
     if arrived.old is .None && (is_missing || editor.image_of(buffer.id) is .Some(_)) {
         editor.excerpts.missing += 1
         return
@@ -146,16 +155,17 @@ priv fn add_file(mut editor: Editor, arrived: PlacesInFile, index: u64) {
     let text = buffer.text.clone()
     let places = arrived.places.map { place => position_of(text, place.line, place.column) }
     places.sort()
-    let changes = if arrived.comparing is .Done { differences } { changes_from(differences, text) } else { [] }
+    let changes = if arrived.comparing is .Done { differences } { changes_from(differences, text) } else if arrived.kind == .Gone { all_lines(text) } else { [] }
     let before = FileBefore { was_closed: arrived.was_closed, step: buffer.step(), saved_revision: buffer.saved_revision }
     if editor.excerpts.before.find({ known => known.0 == arrived.buffer }) is .Some(known) { before = known.1 }
-    let file = ExcerptFile { buffer: arrived.buffer, revision: buffer.revision, step: buffer.step(), newest_step: buffer.last_step(), before, places, changes }
+    let file = ExcerptFile { buffer: arrived.buffer, kind: arrived.kind, path: arrived.path.clone(), note: arrived.note.clone(), revision: buffer.revision, step: buffer.step(), newest_step: buffer.last_step(), before, places, changes }
     if arrived.old is .Some(old) {
         file.old = .Some(edit.Text.from_str(old))
         file.compared = .Some(buffer.revision)
+        file.old_code = number_old_version(mut editor)
     }
     let added = ""
-    let shown = if arrived.old is .Some(_) { ranges_of_changes(text, file.changes, editor.excerpts.lines_around) } else { ranges_around(text, file.places, editor.excerpts.lines_around) }
+    let shown: Vec<(u64, u64)> = if arrived.kind == .Words { [(0, text.len())] } else if arrived.old is .Some(_) { ranges_of_changes(text, file.changes, editor.excerpts.lines_around) } else { ranges_around(text, file.places, editor.excerpts.lines_around) }
     for (start, end) in shown {
         let excerpt = Excerpt { number: editor.excerpts.next_number, start, end }
         editor.excerpts.next_number += 1
@@ -164,8 +174,15 @@ priv fn add_file(mut editor: Editor, arrived: PlacesInFile, index: u64) {
         file.excerpts.push(excerpt)
     }
     remember_excerpts(mut file, buffer)
+    let position = if joint_index(editor) is .Some(joint) { editor.buffers[joint].text.len() } else { 0 }
+    let is_wanted = !editor.excerpts.start_at.is_empty() && path_of_part(editor, file.buffer, file.path) == editor.excerpts.start_at && !file.changes.is_empty() && !file.excerpts.is_empty()
+    if is_wanted { position += file.changes[0].position - file.excerpts[0].start }
     editor.excerpts.files.push(file)
     append_to_joint_text(mut editor, added)
+    if is_wanted && is_in_excerpts_window(editor) {
+        editor.excerpts.start_at = ""
+        put_cursor(mut editor, position)
+    }
 }
 
 /// The whole lines around these positions, which are sorted.

@@ -17,7 +17,7 @@ priv fn handle_in_picker(mut editor: Editor, move input: Input) needs { Plugins 
         .Paste { text } => change_query(mut editor, "${editor.picker.query}${text.replace("\n", " ")}")
         // A click on the text behind the picker.
         .Mouse { action: .Drag | .DragPast { .. }, .. } => {}
-        .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .PressFileTab { .. } | .OpenRecentPlace { .. } => editor.close_picker()
+        .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } | .PressFileTab { .. } | .OpenRecentPlace { .. } | .PressOwnRow { .. } | .PressAtEdge { .. } => editor.close_picker()
         .PressItem { place, clicks } => {
             // The list may have changed between two clicks. Then the second one only selects.
             let is_same = clicks == 2 && place == editor.picker.selected
@@ -62,8 +62,7 @@ priv fn press_in_picker(mut editor: Editor, key: vim.Key) needs { Plugins } {
         "<CR>" | "<C-j>" | "<C-m>" => choose(mut editor, "<CR>")
         "<C-s>" | "<C-v>" => choose(mut editor, keys)
         _ if goes_in_list(keys) => go_in_list(mut editor, keys)
-        "<Tab>" | "<C-i>" => mark(mut editor, "<Down>")
-        "<S-Tab>" => mark(mut editor, "<Up>")
+        _ if marks(keys) => mark(mut editor, keys)
         _ if sends_to_list(keys) => send_to_list(mut editor, keys)
         "<C-f>" => scroll_preview(mut editor, PAGE, .Down)
         "<C-b>" => scroll_preview(mut editor, PAGE, .Up)
@@ -82,16 +81,24 @@ priv fn change_query(mut editor: Editor, query: str) {
     find_results(mut editor)
 }
 
-/// Marks the selected item, or takes its mark away, and goes to the next one with `keys`.
+priv fn marks(keys: str) -> bool { keys is "<Tab>" | "<C-i>" | "<S-Tab>" }
+
+/// Marks the selected item, or takes its mark away, and goes to the next one, or with Shift to the one before.
 priv fn mark(mut editor: Editor, keys: str) {
+    if editor.picker.is_question { return }
+    if editor.picker.progress == .Waiting {
+        editor.picker.held = .Some(keys.clone())
+        return
+    }
+    editor.picker.held = .None
     let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else { return }
-    if editor.picker.progress == .Waiting || editor.picker.is_question || !fits_with_others(item.choice) { return }
+    if !fits_with_others(item.choice) { return }
     if editor.picker.has_marked(item) {
         editor.picker.marked.retain { marked => !marked.is_same(item) }
     } else {
         editor.picker.marked.push(item)
     }
-    go_in_list(mut editor, keys)
+    go_in_list(mut editor, if keys == "<S-Tab>" { "<Up>" } else { "<Down>" })
 }
 
 /// Linux closes the window of iv with `Ctrl-Q`, so there is another key.
@@ -148,7 +155,7 @@ priv fn choose(mut editor: Editor, keys: str) needs { Plugins } {
     if !items.is_empty() {
         let is_own_key = editor.picker.keys.any { own => own.keys == keys }
         let choices = items.map { item => item.choice.clone() }
-        tell_user(mut editor, .Chosen { items, keys: keys.clone(), query: editor.picker.query.clone() })
+        tell_user(mut editor, .Chosen { items, selected: editor.picker.results.get_cloned(editor.picker.selected), keys: keys.clone(), query: editor.picker.query.clone() })
         forget_picker(mut editor)
         if !is_own_key { run_choices(mut editor, choices, window_for(keys)) }
     }

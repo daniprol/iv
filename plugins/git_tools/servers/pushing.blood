@@ -1,0 +1,220 @@
+/// What `:gitpush` tells Git, and what the answer means.
+namespace git_tools
+
+@derive(Eq)
+priv enum PushWay {
+    /// Where the branch belongs. If it isn't on a server yet, it gets a place there.
+    Branch
+    To { server: str }
+    /// Replaces the branch there, but only if `commit` is still its last one. Empty if nobody has looked and agreed yet.
+    Force { commit: str }
+    Tags
+    /// Deletes this branch there, and then here.
+    Delete { branch: str }
+}
+
+/// `:gitpush`, with words behind it. With `!`, iv doesn't ask.
+priv fn push_command(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
+    let words = arguments.text.split(" ").filter { word => !word.is_empty() }
+    let how = PushWay.Branch
+    let (skips_hooks, in_terminal) = (false, false)
+    for i in 0..words.len() {
+        let before = if i == 0 { "" } else { words[i - 1].clone() }
+        match words[i] {
+            "stop" => return stop_talk(mut state, mut editor)
+            "force" => how = .Force { commit: "" }
+            "tags" => how = .Tags
+            "to" => how = .To { server: "" }
+            "terminal" => in_terminal = true
+            "--no-verify" => skips_hooks = true
+            _ => match before {
+                "to" => how = .To { server: words[i].clone() }
+                "force" => how = .Force { commit: words[i].clone() }
+                _ => return editor.show_problem(":gitpush pushes this branch. Or did you mean force, tags, or to and the name of a server?")
+            }
+        }
+    }
+    if arguments.force && how == (PushWay.Force { commit: "" }) { return editor.show_problem(":gitpush force shows what would be lost there, and asks.") }
+    start_talk(mut state, mut editor, .Push { how, skips_hooks, in_terminal })
+}
+
+/// We know the branch.
+priv fn go_on_pushing(mut state: State, mut editor: iv.Editor, move talk: Talk) {
+    let wish = talk.wish.clone()
+    let .Push { how, .. } = wish else { return }
+    let Standing { branch, push, push_server, .. } = talk.standing.clone()
+    match how {
+        .Delete { .. } => {
+            let (server, name) = place_there(talk.standing) ?? { return end_with(mut state, mut editor, trouble("$branch isn't on a server. x deletes it here.")) }
+            talk.server = server.clone()
+            let_git_talk(mut state, mut editor, talk, ["push", "--porcelain", "--delete", server.clone(), "refs/heads/$name"])
+        }
+        .To { server } if !server.is_empty() => {
+            talk.server = server.clone()
+            let_git_talk(mut state, mut editor, talk, push_arguments(wish, [server.clone(), "HEAD"]))
+        }
+        .To { .. } | .Tags => next_part(mut state, mut editor, talk, .FindServers, ["remote"])
+        // Git knows a place for it.
+        .Branch if !push.is_empty() => {
+            talk.server = push_server
+            let_git_talk(mut state, mut editor, talk, push_arguments(wish, []))
+        }
+        .Force { commit } if !push.is_empty() => {
+            talk.server = push_server.clone()
+            if commit.is_empty() { return next_part(mut state, mut editor, talk, .FindCommitThere, ["rev-parse", "--verify", "--quiet", push]) }
+            let name = name_there(push, push_server)
+            let_git_talk(mut state, mut editor, talk, push_arguments(wish, ["--force-with-lease=refs/heads/$name:$commit", push_server, "HEAD:refs/heads/$name"]))
+        }
+        .Branch | .Force { .. } => next_part(mut state, mut editor, talk, .FindServers, ["remote"])
+    }
+}
+
+priv fn push_arguments(wish: ServerWish, more: Vec<str>) -> Vec<str> {
+    let arguments: Vec<str> = ["push", "--porcelain"]
+    if wish is .Push { skips_hooks: true, .. } { arguments.push("--no-verify") }
+    for argument in more { arguments.push(argument.clone()) }
+    arguments
+}
+
+/// The server of a branch, and its name there. A branch that began at `origin/main` still has that as its upstream, and nobody wants to delete `main`
+/// with it. So only the same name counts, or the place where Git itself would push it.
+priv fn place_there(standing: Standing) -> Option<(str, str)> {
+    if !standing.push.is_empty() { return .Some((standing.push_server.clone(), name_there(standing.push, standing.push_server))) }
+    let name = name_there(standing.upstream, standing.upstream_server)
+    if standing.upstream.starts_with("refs/remotes/") && name == standing.branch { .Some((standing.upstream_server.clone(), name)) } else { .None }
+}
+
+/// The branch is new for servers, or somebody wants to choose one.
+priv fn push_to_one_of(mut state: State, mut editor: iv.Editor, move talk: Talk, servers: Vec<str>) {
+    let .Push { how, .. } = talk.wish else { return }
+    let found = if how is .To { .. } { Option<str>.None } else { first_server(talk.standing, servers) }
+    let .Some(server) = found else {
+        state.server.talk = .None
+        let what = if how == .Tags { "tags" } else { "" }
+        return ask_which_server(mut editor, servers, what)
+    }
+    talk.server = server.clone()
+    // `--set-upstream` makes it the place of this branch. So the next push and pull know it.
+    let more: Vec<str> = if how == .Tags { ["--tags", server] } else { ["--set-upstream", server, "HEAD"] }
+    let arguments = push_arguments(talk.wish, more)
+    let_git_talk(mut state, mut editor, talk, arguments)
+}
+
+priv fn ask_which_server(mut editor: iv.Editor, servers: Vec<str>, what: str) {
+    if what == "tags" { return editor.show_problem("There are several servers. Push them with :terminal git push SERVER --tags") }
+    let items: Vec<iv.KeyMenuItem> = []
+    for i in 0..std.num.min(servers.len(), 9) { items.push(iv.KeyMenuItem { keys: "${i + 1}", command: "gitpush to ${servers[i]}", description: servers[i].clone() }) }
+    editor.open_key_menu(iv.KeyMenu { title: "Push to", items, opens_at_once: true })
+}
+
+// ---- Replacing what is there ----
+
+priv fn ask_what_is_lost(mut state: State, mut editor: iv.Editor, move talk: Talk, commit: str) {
+    // We have never seen it there, so there is nothing that we could replace.
+    if commit.is_empty() {
+        talk.wish = .Push { how: .Branch, skips_hooks: talk.wish is .Push { skips_hooks: true, .. }, in_terminal: is_for_terminal(talk.wish) }
+        return go_on_pushing(mut state, mut editor, talk)
+    }
+    // Commits that are the same in another place, as after a rebase, don't count.
+    let arguments: Vec<str> = ["log", "--right-only", "--cherry-pick", "--max-count=$MOST_ONLY_HERE", "--no-show-signature", COMMIT_FORMAT, "HEAD...$commit", "--"]
+    next_part(mut state, mut editor, talk, .FindLost { commit: commit.clone() }, arguments)
+}
+
+/// Lines of a question that lists something.
+priv const MOST_NAMED: u64 = 8
+
+/// A forced push is the one thing here that nobody can take back, so this asks each time, and shows what would be gone.
+///
+/// Git gets the commit that somebody has seen. If another one is there by then, it refuses. Without the commit, it would compare with what iv has
+/// fetched last, and that can be newer than what somebody has looked at.
+priv fn ask_before_force(mut state: State, mut editor: iv.Editor, talk: Talk, commit: str, lost: Vec<ListedCommit>) {
+    state.server.talk = .None
+    let there = short_ref(talk.standing.push)
+    let words: Vec<str> = []
+    if lost.is_empty() {
+        words.push("Your branch has all changes that $there has.")
+    } else {
+        words = in_short_lines("$there has ${counted_commits(lost.len())} that you don't have. ${if lost.len() == 1 { "It" } else { "They" }} would be gone there:")
+        for i in 0..std.num.min(lost.len(), MOST_NAMED) { words.push("  ${lost[i].short}  ${lost[i].title}  (${lost[i].author}, ${lost[i].age})") }
+        if lost.len() > MOST_NAMED { words.push("  and ${lost.len() - MOST_NAMED} more") }
+    }
+    words.push("Nobody can undo this.")
+    words.push("")
+    let hooks = if talk.wish is .Push { skips_hooks: true, .. } { " --no-verify" } else { "" }
+    ask_yes_or_no(mut editor, "Replace $there", words, "gitpush! force $commit$hooks", "replace it with your branch")
+}
+
+/// A question for what can't be undone. Any other key than `y` means no.
+priv fn ask_yes_or_no(mut editor: iv.Editor, title: str, words: Vec<str>, command: str, what: str) {
+    editor.open_key_menu(iv.KeyMenu {
+        title: title.clone(), words: words.clone(), opens_at_once: true
+        items: [iv.KeyMenuItem { keys: "y", command: command.clone(), description: what.clone() }, iv.KeyMenuItem { keys: "n", command: "", description: "leave it as it is" }]
+    })
+}
+
+priv fn counted_commits(count: u64) -> str { if count == 1 { "1 commit" } else { "$count commits" } }
+
+// ---- The answer ----
+
+/// What happened to one branch or tag.
+@derive(Eq, Show)
+priv struct PushedRef {
+    /// ` ` is newer there now, `*` is new there, `+` was replaced, `-` was deleted, `=` was there already, and `!` was refused.
+    sign: str
+    /// `refs/heads/main`
+    to: str
+    /// Why it was refused: `fetch first`.
+    reason: str
+}
+
+/// With `--porcelain`, a line for each is `*<Tab>HEAD:refs/heads/main<Tab>[new branch]`, or `!<Tab>..<Tab>[rejected] (fetch first)`.
+priv fn read_pushed(answer: str) -> Vec<PushedRef> {
+    let all: Vec<PushedRef> = []
+    for line in answer.lines() {
+        let parts = line.splitn("\t", 3)
+        if parts.len() < 3 || parts[0].len() != 1 { continue }
+        let names = parts[1].splitn(":", 2)
+        let reason = (parts[2].splitn("(", 2).get_cloned(1) ?? "").trim_matches(")")
+        all.push(PushedRef { sign: parts[0].clone(), to: names.get_cloned(1) ?? parts[1].clone(), reason })
+    }
+    all
+}
+
+priv fn end_push(mut state: State, mut editor: iv.Editor, talk: Talk, how: PushWay, result: iv.JobResult) {
+    let .Ran { exit_code, output, error_output } = result else { return end_with(mut state, mut editor, trouble_with_server(what_went_wrong(result), "gitpush", talk.server)) }
+    let refs = read_pushed(output)
+    if exit_code != 0 { return end_with(mut state, mut editor, trouble_with_push(refs, error_output, talk.server)) }
+    if how is .Delete { branch } {
+        show_talk(mut state, mut editor)
+        return delete_branches(mut state, mut editor, talk.folder, [branch.clone()], talk.server)
+    }
+    editor.message = words_of_push(refs, how, talk.server)
+    if link_for_pull_request(error_output) is .Some(link) { editor.message = "${editor.message}\nOpen a pull request: $link" }
+    look_after_talk(mut state, mut editor)
+}
+
+priv fn words_of_push(refs: Vec<PushedRef>, how: PushWay, server: str) -> str {
+    let changed = refs.filter { one => one.sign != "=" }
+    if how == .Tags {
+        return if changed.is_empty() { "$server has all of your tags already." } else { "Pushed ${changed.len()} ${if changed.len() == 1 { "tag" } else { "tags" }} to $server." }
+    }
+    if refs.is_empty() { return "Pushed." }
+    let there = "$server/${name_there(refs[0].to, server)}"
+    if changed.is_empty() { return "$there has everything already." }
+    if changed.len() > 1 { return "Pushed ${changed.len()} branches to $server." }
+    match changed[0].sign {
+        "*" => "Pushed to $there, which is new there."
+        "+" => "$there is the same as your branch now."
+        _ => "Pushed to $there."
+    }
+}
+
+/// GitHub and GitLab answer a new branch with a link for a pull request. Their other links aren't about what somebody has just done.
+priv fn link_for_pull_request(answer: str) -> Option<str> {
+    for line in answer.lines() {
+        let said = line.strip_prefix("remote:") ?? continue
+        let link = said.trim()
+        if link.starts_with("https://") && !link.contains(" ") && (link.contains("/pull/new/") || link.contains("/merge_requests/new")) { return .Some(link) }
+    }
+    .None
+}

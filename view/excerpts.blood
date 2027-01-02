@@ -1,4 +1,5 @@
-/// The rows between the lines of a text from several files: the name of a file, `⋯` where lines are left out, or what was there before.
+/// The rows between the lines that aren't in the text: in one from several files the name of a file, `⋯` where lines are left out, or what was
+/// there before. And in all texts what features have set.
 namespace view
 
 /// Where a row stands, and how much room it has. `side_width` is what is left of the text, and `width` what the window has.
@@ -16,12 +17,16 @@ priv fn row_beside(beside: iv.RowBeside, room: RoomBeside, ruler: vim.Ruler, mea
     let row = Row { line: room.line, start: room.start, spans: [] }
     match beside {
         .Gap => row.spans.push(Span { x: std.num.max(room.side_width - 2.0 * room.column, 0.0), text: "⋯", tone: .LineNumber })
-        .File { path, is_changed, is_new } => {
-            add_file_name(mut row, path, "${if is_changed { " [+]" } else { "" }}${if is_new { "  new" } else { "" }}", if is_changed { .Plain } else { .LineNumber }, room, measure)
+        .File { path, is_changed, note } => {
+            add_file_name(mut row, path, "${if is_changed { " [+]" } else { "" }}${if note.is_empty() { "" } else { "  $note" }}", if is_changed { .Plain } else { .LineNumber }, room, measure)
         }
         .Note { path, text } => add_file_name(mut row, path, "  $text", .LineNumber, room, measure)
         .Old { text } => return old_line_row(text, room, ruler, measure)
         .MoreOld { count } => add_note(mut row, if count == 1 { "⋯ 1 more line" } else { "⋯ $count more lines" }, room, measure)
+        .Own { parts } => add_own_parts(mut row, parts, room, measure)
+        .Missing { .. } => row.tint = .Some(.Comment)
+        // The line that wraps next to it has its colour there, and here is just nothing.
+        .Rest { .. } => {}
         .NothingLeft => add_note(mut row, "Nothing is left to review. :q closes this.", room, measure)
     }
     row
@@ -37,6 +42,46 @@ priv fn add_file_name(mut row: Row, path: str, note: str, tone: iv.Tone, room: R
     if !note.is_empty() { row.spans.push(Span { x: end, text: note.clone(), tone }) }
     let rest = end + measure(note) + column
     if rest < width { row.spans.push(Span { x: rest, text: dashes(width - rest, column), tone: .LineNumber }) }
+}
+
+/// The parts of a row that a feature has set. If there isn't room for all of them, those that give way get shorter, and then
+/// the end is cut off.
+priv fn add_own_parts(mut row: Row, parts: Vec<iv.RowPart>, room: RoomBeside, measure: str -> f64) {
+    let all: f64 = 0.0
+    let long: Vec<f64> = []
+    for part in parts {
+        all += measure(part.text)
+        if part.gives_way { long.push(measure(part.text)) }
+    }
+    let most = std.num.max(longest_width(long, all - (room.width - room.side_width)), FEWEST_LETTERS * room.column)
+    let x = room.side_width
+    for part in parts {
+        let left = room.width - x
+        let text = start_of(part.text, if part.gives_way { std.num.min(most, left) } else { left }, measure)
+        let width = measure(text)
+        if !part.run.is_empty() && width > 0.0 { row.presses.push(Press { x, width, command: part.run.clone() }) }
+        if !text.is_empty() { row.spans.push(Span { x, text, tone: part.tone }) }
+        x += width
+    }
+}
+
+/// A shorter name says nothing.
+priv const FEWEST_LETTERS: f64 = 8.0
+
+/// How wide each of these may be, so that all together lose `excess`. What is shorter than that stays as it is, and leaves more for the others.
+priv fn longest_width(widths: Vec<f64>, excess: f64) -> f64 {
+    let room: f64 = 0.0
+    for width in widths { room += width }
+    if excess > 0.0 { room = std.num.max(room - excess, 0.0) }
+    let long = widths.clone()
+    while !long.is_empty() {
+        let share = room / long.len().to_f64()
+        let count = long.len()
+        for width in long { if width <= share { room -= width } }
+        long.retain { width => width > share }
+        if long.len() == count { return share }
+    }
+    std.f64.MAX
 }
 
 priv fn add_note(mut row: Row, text: str, room: RoomBeside, measure: str -> f64) {

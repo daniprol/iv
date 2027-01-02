@@ -1,0 +1,143 @@
+/// Keys that lead to more keys: `c` on the status page of Git opens a menu with everything about commits.
+///
+/// The menu looks like the box with the next keys, and waits like it. So whoever knows `cc` never sees it. It can have switches, which stay on
+/// while somebody chooses: `-n` and then `c` runs `gitcommit --no-verify`.
+namespace iv
+
+/// What a plugin opens with `Editor.open_key_menu`.
+pub struct KeyMenu {
+    pub title: str = ""
+    /// Stands above the keys, for a menu that is a question. Each one is a line of its own, and long ones are cut.
+    pub words: Vec<str> = []
+    pub items: Vec<KeyMenuItem> = []
+    pub switches: Vec<KeyMenuSwitch> = []
+    /// Nobody has pressed a key for this menu, so nobody knows that the next one is for it.
+    pub opens_at_once: bool = false
+}
+
+priv struct OpenKeyMenu {
+    menu: KeyMenu = KeyMenu {}
+    /// The first keys of an item or a switch with several.
+    typed: str = ""
+    /// After it, the box opens. 0 if it is open.
+    pause: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct KeyMenuItem {
+    pub keys: str
+    /// What `:` would run. The switches that are on come after it. Empty if the key only closes the menu.
+    pub command: str
+    pub description: str
+}
+
+@derive(Eq, Show)
+pub struct KeyMenuSwitch {
+    /// Such as `-n`.
+    pub keys: str
+    /// What the command gets, such as `--no-verify`.
+    pub argument: str
+    pub description: str
+    pub is_on: bool = false
+}
+
+pub const KEY_MENU: str = "key menu"
+
+/// The next key is for this menu. Its box opens after a moment.
+pub fn Editor.open_key_menu(mut editor: Editor, move menu: KeyMenu) {
+    if menu.opens_at_once {
+        editor.pages.open_menu = OpenKeyMenu { menu: move menu }
+        return show_key_menu(mut editor)
+    }
+    // With a mouse or a slow hand, somebody wants to see it.
+    let pause = start_pause(mut editor, PAUSE_BEFORE_KEYS)
+    editor.pages.open_menu = OpenKeyMenu { menu: move menu, pause }
+}
+
+/// Puts better words into a menu that is open, such as the name of a branch that had to be found out first. Nothing happens if it is closed, or if
+/// another one is open: the title says which one it is. Switches stay as they are.
+pub fn Editor.update_key_menu(mut editor: Editor, move menu: KeyMenu) {
+    if !is_key_menu_open(editor) || editor.pages.open_menu.menu.title != menu.title { return }
+    for switch in mut menu.switches { switch.is_on = editor.pages.open_menu.menu.switches.any({ old => old.keys == switch.keys && old.is_on }) }
+    editor.pages.open_menu.menu = move menu
+    if editor.pages.open_menu.pause == 0 { show_key_menu(mut editor) }
+}
+
+priv fn is_key_menu_open(editor: Editor) -> bool { !editor.pages.open_menu.menu.items.is_empty() }
+
+priv fn close_key_menu(mut editor: Editor) {
+    editor.pages.open_menu = OpenKeyMenu {}
+    editor.close_box(KEY_MENU)
+}
+
+/// Shows the box, unless another key was faster.
+priv fn end_pause_of_menu(mut editor: Editor, pause: u64) {
+    if is_key_menu_open(editor) && editor.pages.open_menu.pause == pause { show_key_menu(mut editor) }
+}
+
+priv fn show_key_menu(mut editor: Editor) {
+    editor.pages.open_menu.pause = 0
+    let menu = editor.pages.open_menu.menu
+    let box = FloatingBox { name: KEY_MENU, title: menu.title.clone(), lines: [], is_list: true, anchor: .Bottom, rows: 40 }
+    for line in menu.words { add_menu_words(mut box, line) }
+    for item in menu.items { add_menu_line(mut box, item.keys, item.description, "") }
+    for switch in menu.switches { add_menu_line(mut box, switch.keys, switch.description, if switch.is_on { "on" } else { "off" }) }
+    editor.show_box(move box)
+}
+
+priv fn add_menu_words(mut box: FloatingBox, words: str) {
+    box.lines.push(words.clone())
+    box.details.push("")
+}
+
+priv fn add_menu_line(mut box: FloatingBox, keys: str, description: str, detail: str) {
+    let line = box.lines.len()
+    box.highlights.push(Highlight { line, start: 0, end: keys.len(), tone: .Keyword })
+    if detail == "on" { box.highlights.push(Highlight { line, start: keys.len(), end: 200, tone: .Bold }) }
+    box.lines.push("$keys${" ".repeat(std.num.max(std.u64.saturating_sub(4, keys.len()), 1))}$description")
+    box.details.push(detail.clone())
+}
+
+/// Answers whether a menu was open. Then the key was for it, and for nobody else.
+priv fn press_in_key_menu(mut editor: Editor, key: vim.Key) -> bool {
+    if !is_key_menu_open(editor) { return false }
+    let typed = "${editor.pages.open_menu.typed}${key.written()}"
+    let menu = editor.pages.open_menu.menu
+    if key.written() is "<Esc>" | "<C-[>" | "<C-c>" {
+        close_key_menu(mut editor)
+    } else if menu.items.find_index({ item => item.keys == typed }) is .Some(i) {
+        choose_in_key_menu(mut editor, i)
+    } else if menu.switches.find_index({ switch => switch.keys == typed }) is .Some(i) {
+        choose_in_key_menu(mut editor, menu.items.len() + i)
+    } else if menu.items.any({ item => item.keys.starts_with(typed) }) || menu.switches.any({ switch => switch.keys.starts_with(typed) }) {
+        editor.pages.open_menu.typed = typed
+    } else {
+        // Doing what the key means elsewhere could be a bad surprise.
+        editor.message = "${name_of_key(key.written())} isn't in this menu."
+        close_key_menu(mut editor)
+    }
+    true
+}
+
+/// Somebody has clicked a line of the box.
+priv fn click_in_key_menu(mut editor: Editor, line: u64) {
+    let words = editor.pages.open_menu.menu.words.len()
+    if line >= words { choose_in_key_menu(mut editor, line - words) }
+}
+
+/// Runs an item, or turns a switch. `place` counts the items, and after them the switches.
+priv fn choose_in_key_menu(mut editor: Editor, place: u64) {
+    let items = editor.pages.open_menu.menu.items.len()
+    if place >= items + editor.pages.open_menu.menu.switches.len() { return }
+    editor.pages.open_menu.typed = ""
+    if place >= items {
+        let i = place - items
+        editor.pages.open_menu.menu.switches[i].is_on = !editor.pages.open_menu.menu.switches[i].is_on
+        return show_key_menu(mut editor)
+    }
+    let line = editor.pages.open_menu.menu.items[place].command.clone()
+    if line.is_empty() { return close_key_menu(mut editor) }
+    for switch in editor.pages.open_menu.menu.switches { if switch.is_on { line.push(" ${switch.argument}") } }
+    close_key_menu(mut editor)
+    editor.run(line)
+}

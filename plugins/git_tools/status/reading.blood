@@ -1,0 +1,248 @@
+/// Reads what Git answers when the status page asks.
+namespace git_tools
+
+/// What `git status` says about a whole repository.
+@derive(Eq, Show)
+priv struct Changes {
+    /// Empty without a branch, as in the middle of a rebase.
+    branch: str = ""
+    /// The last commit. Empty before the first one.
+    commit: str = ""
+    /// The branch on the server that this one follows, such as `origin/main`.
+    upstream: str = ""
+    /// How many commits are only here, and how many only there.
+    ahead: u64 = 0
+    behind: u64 = 0
+    conflicts: Vec<StatusFile> = []
+    /// Different from what is staged, or not known to Git.
+    changed: Vec<StatusFile> = []
+    /// Different from the last commit, and part of the next one.
+    staged: Vec<StatusFile> = []
+}
+
+/// A file in one of the lists. One that was staged and changed again after that is in two.
+@derive(Eq, Show)
+priv struct StatusFile {
+    /// From the top of the repository.
+    path: str
+    change: iv.FileState
+    /// Its name before, if it was renamed.
+    old_path: str = ""
+    /// Git has never heard of it. Otherwise, a new file is one that was staged.
+    is_unknown: bool = false
+    /// A repository of its own inside this one. Its files are its own business.
+    is_repository: bool = false
+}
+
+/// How many lines a file has won and lost. Nothing if it isn't a text.
+@derive(Copy, Eq, Show)
+priv struct LineCount { added: u64, removed: u64 }
+
+/// The answer of `git status --porcelain=v2 --branch -z` has parts that end with a zero byte:
+///
+///     # branch.head main
+///     # branch.ab +1 -2
+///     1 .M N... 100644 100644 100644 8baef1b4 8baef1b4 src/main.ts
+///     2 R. N... 100644 100644 100644 8baef1b4 8baef1b4 R100 new.ts     and the next part is the old name
+///     u UU N... 100644 100644 100644 100644 8baef1b4 1e2a3c4d 5f6a7b8c both.ts
+///     ? notes.txt
+///
+/// The first of the two letters is about what is staged, and the second one about the file.
+priv fn read_all_changes(answer: str) -> Changes {
+    let changes = Changes {}
+    let parts = answer.split("\0")
+    let next: u64 = 0
+    while next < parts.len() {
+        let part = parts[next]
+        next += 1
+        if part.len() < 3 { continue }
+        let rest: str = part[2..part.len()].clone()
+        match part[0..1].clone() {
+            "#" => read_header(mut changes, rest)
+            "1" => read_change(mut changes, rest, 7, "")
+            "2" => {
+                read_change(mut changes, rest, 8, parts.get_cloned(next) ?? "")
+                next += 1
+            }
+            "u" => changes.conflicts.push(StatusFile { path: after_words(rest, 9), change: .Conflict })
+            // A folder is a repository of its own, as Git tells all files of others.
+            "?" => changes.changed.push(StatusFile { path: rest.strip_suffix("/") ?? rest.clone(), change: .New, is_unknown: true, is_repository: rest.ends_with("/") })
+            _ => {}
+        }
+    }
+    // Unknown files come last in the answer. People look for a name, and not for what Git thinks of it.
+    changes.changed.sort_by_key { file => file.path.clone() }
+    changes
+}
+
+priv fn read_header(mut changes: Changes, line: str) {
+    let words = line.split(" ")
+    if words.len() < 2 { return }
+    match words[0] {
+        "branch.oid" => if words[1] != "(initial)" { changes.commit = words[1].clone() }
+        "branch.head" => if words[1] != "(detached)" { changes.branch = words[1].clone() }
+        "branch.upstream" => changes.upstream = words[1].clone()
+        "branch.ab" => {
+            changes.ahead = number_after(words[1], "+")
+            changes.behind = number_after(words.get_cloned(2) ?? "", "-")
+        }
+        _ => {}
+    }
+}
+
+priv fn number_after(word: str, sign: str) -> u64 { number_in(word.strip_prefix(sign) ?? "") }
+
+priv fn number_in(word: str) -> u64 { (try std.num.parse_u64(word)).ok() ?? 0 }
+
+/// So many words stand before the path, which can have spaces itself.
+priv fn read_change(mut changes: Changes, line: str, words_before: u64, old_path: str) {
+    let path = after_words(line, words_before)
+    if path.is_empty() || line.len() < 4 { return }
+    let is_repository = line[3..4] == "S"
+    let in_index = line[0..1].clone()
+    let on_disk = line[1..2].clone()
+    if in_index != "." {
+        let change = state_of(in_index)
+        changes.staged.push(StatusFile { path: path.clone(), change, old_path: if change == .Renamed { old_path.clone() } else { "" }, is_repository })
+    }
+    if on_disk != "." {
+        let change = state_of(on_disk)
+        changes.changed.push(StatusFile { path: path.clone(), change, old_path: if change == .Renamed { old_path.clone() } else { "" }, is_repository })
+    }
+}
+
+priv fn after_words(line: str, count: u64) -> str {
+    let parts = line.splitn(" ", count + 1)
+    if parts.len() <= count { "" } else { parts[count].clone() }
+}
+
+priv fn state_of(letter: str) -> iv.FileState {
+    match letter { "A" | "C" => .New, "D" => .Deleted, "R" => .Renamed, _ => .Changed }
+}
+
+/// The answer of `git diff --numstat -z` has parts such as `3<Tab>1<Tab>src/main.ts`. After a rename, the path is empty, and both names come in
+/// parts of their own.
+priv fn read_line_counts(answer: str) -> Map<str, LineCount> {
+    let counts: Map<str, LineCount> = Map.new()
+    let parts = answer.split("\0")
+    let next: u64 = 0
+    while next < parts.len() {
+        let words = parts[next].splitn("\t", 3)
+        next += 1
+        if words.len() < 3 { continue }
+        let path = words[2].clone()
+        if path.is_empty() {
+            path = parts.get_cloned(next + 1) ?? ""
+            next += 2
+        }
+        // An image has `-` in both places.
+        if words[0] != "-" { counts.insert(path, LineCount { added: number_in(words[0]), removed: number_in(words[1]) }) }
+    }
+    counts
+}
+
+/// A commit in the list of the last ones.
+@derive(Eq, Show)
+priv struct ListedCommit {
+    hash: str
+    short: str
+    author: str
+    /// `2 hours ago`
+    age: str
+    title: str
+}
+
+/// Fields end with this byte, which can't be in a title or in a name.
+priv const FIELD: str = "\u{1f}"
+priv const COMMIT_FORMAT: str = "--format=%H%x1f%h%x1f%aN%x1f%ar%x1f%s"
+
+priv fn read_commits(answer: str) -> Vec<ListedCommit> {
+    let commits: Vec<ListedCommit> = []
+    for line in answer.lines() {
+        let words = line.split(FIELD)
+        if words.len() < 5 { continue }
+        commits.push(ListedCommit { hash: words[0].clone(), short: words[1].clone(), author: words[2].clone(), age: words[3].clone(), title: words[4].clone() })
+    }
+    commits
+}
+
+@derive(Eq, Show)
+priv struct ListedBranch {
+    name: str
+    is_current: bool
+    /// `ahead 1, behind 2`, or `gone`. Empty if there is nothing to say.
+    compared: str
+    age: str
+    title: str
+}
+
+/// `*` is the current one, and `+` one that another worktree has.
+priv const BRANCH_FORMAT: str = "--format=%(HEAD)%1f%(refname)%1f%(upstream:track,nobracket)%1f%(committerdate:relative)%1f%(contents:subject)"
+
+/// The branches of this computer, and the names of those on servers.
+priv fn read_branches(answer: str) -> (Vec<ListedBranch>, Vec<str>) {
+    let here: Vec<ListedBranch> = []
+    let there: Vec<str> = []
+    for line in answer.lines() {
+        let words = line.split(FIELD)
+        if words.len() < 5 { continue }
+        if (try words[1].strip_prefix("refs/remotes/")).ok() is .Some(name) { there.push(name.clone()) }
+        let name = words[1].strip_prefix("refs/heads/") ?? continue
+        here.push(ListedBranch { name: name.clone(), is_current: words[0] == "*", compared: words[2].clone(), age: words[3].clone(), title: words[4].clone() })
+    }
+    (here, there)
+}
+
+@derive(Eq, Show)
+priv struct ListedStash {
+    /// `stash@{0}`
+    name: str
+    age: str
+    title: str
+    commit: str
+}
+
+priv const STASH_FORMAT: str = "--format=%gd%x1f%cr%x1f%gs%x1f%H"
+
+priv fn read_stashes(answer: str) -> Vec<ListedStash> {
+    let stashes: Vec<ListedStash> = []
+    for line in answer.lines() {
+        let words = line.split(FIELD)
+        if words.len() == 4 { stashes.push(ListedStash { name: words[0].clone(), age: words[1].clone(), title: words[2].clone(), commit: words[3].clone() }) }
+    }
+    stashes
+}
+
+@derive(Eq, Show)
+priv struct ListedWorktree {
+    path: str
+    branch: str
+    /// It has no files: it is only the repository of the others.
+    is_bare: bool = false
+    /// Somebody has deleted the folder, and Git still has it in its list.
+    is_gone: bool = false
+    /// Nobody may remove it, for this reason. It can be empty.
+    lock: Option<str> = .None
+}
+
+/// Instead of the name of a branch, as in the middle of a rebase.
+priv const NO_BRANCH: str = "no branch"
+
+/// The answer of `git worktree list --porcelain` has a few lines for each, and an empty one between them: `worktree /work/shop`, `HEAD 8baef1b4`
+/// and `branch refs/heads/main` or `detached`. `bare`, `locked an agent works here` and `prunable its folder is gone` can come after that.
+priv fn read_worktrees(answer: str) -> Vec<ListedWorktree> {
+    let worktrees: Vec<ListedWorktree> = []
+    for line in answer.lines() {
+        if (try line.strip_prefix("worktree ")).ok() is .Some(path) {
+            worktrees.push(ListedWorktree { path: path.clone(), branch: NO_BRANCH })
+            continue
+        }
+        if worktrees.is_empty() { continue }
+        let last = worktrees.len() - 1
+        if (try line.strip_prefix("branch refs/heads/")).ok() is .Some(name) { worktrees[last].branch = name.clone() }
+        if line == "bare" { worktrees[last].is_bare = true }
+        if line.starts_with("prunable") { worktrees[last].is_gone = true }
+        if line == "locked" || line.starts_with("locked ") { worktrees[last].lock = .Some(line["locked".len()..line.len()].trim()) }
+    }
+    worktrees
+}

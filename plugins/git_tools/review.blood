@@ -1,11 +1,21 @@
-/// `:gitreview`: everything that differs from the index, as one text from several files.
+/// `:gitreview` and everything else that shows changes of the project as one text from several files.
 ///
-/// Git only tells us which files these are, and their versions in the index. iv compares them and shows the text. What is staged is the same
-/// in both then, so it leaves the review. After each sign of a change we ask again, but never twice at the same time.
+/// Git only tells us which files are different, and their versions. iv compares them and shows the text:
+///
+///     find the top of the repository -> find the commits -> list the files -> list new files -> read the versions -> show
+///
+/// Not every comparison needs every step. After each sign of a change we ask again, but never twice at the same time. In `:gitreview` alone,
+/// what somebody stages is the same on both sides then, so it leaves the review.
 namespace git_tools
 
 priv struct Review {
+    of: Comparison = Comparison.Unstaged
+    /// What iv showed before, in case that there is nothing to show now.
+    before: Option<ReviewBefore> = .None
+    /// What is outside of it isn't in the review.
     folder: str = ""
+    /// Where somebody has asked for it. In another repository than the one where iv works, such as another worktree, the review has all of it.
+    asked_in: str = ""
     /// The way from the top of the repository to this folder, such as `web/shop/`.
     prefix: str = ""
     /// Where the index is. Empty until we know it.
@@ -15,48 +25,157 @@ priv struct Review {
     is_late: bool = false
     /// Somebody waits for the text, which isn't in the window yet.
     is_wanted: bool = false
-    /// Which versions iv has, by the paths of the files.
+    /// Which versions iv has of each file: the names of both.
     known: Map<str, str> = Map.new()
+    /// The files that are in the review.
+    files: Vec<ChangedFile> = []
+    /// The message of the commit that is in the review.
+    words: Option<iv.ReviewWords> = .None
+    /// The file that somebody has come from: a whole path, or for a commit the name that it had there, as Git writes it.
+    start_at: str = ""
+    /// The page where somebody has chosen this commit. `q` goes back there. Empty for all others.
+    page: str = ""
 }
+
+priv struct ReviewBefore { of: Comparison, folder: str, asked_in: str }
+
+/// What a review compares. The old side comes first.
+@derive(Eq)
+priv enum Comparison {
+    /// The index, and the files.
+    Unstaged
+    /// The last commit, and the index.
+    Staged
+    /// The commit where this branch and `point` parted, and the files. So nobody sees what others have done since then, as in a pull request.
+    Since { point: Point }
+    /// The commit where both parted, and the second one.
+    Between { from: Point, to: Point }
+    /// The commit before this one, and this one.
+    Commit { point: Point }
+}
+
+/// A branch, a tag or a commit: as Git finds it, and as people see it.
+@derive(Eq, Show)
+priv struct Point { name: str, title: str }
+
+priv fn point(name: str) -> Point { Point { name: name.clone(), title: name.clone() } }
 
 priv enum ReviewJob {
     FindTop { job: u64 }
+    FindCommits { job: u64 }
     FindChanges { job: u64 }
+    FindNewFiles { job: u64, files: Vec<ChangedFile> }
     /// `hashes` are the names of the versions that we have asked for.
     ReadVersions { job: u64, files: Vec<ChangedFile>, hashes: Vec<str> }
 }
 
-/// A file that is different from its version in the index.
-@derive(Eq, Show)
-priv struct ChangedFile { path: str, version: ChangedVersion }
+/// Reviews show so many files at most, so we don't ask Git for the versions of others.
+priv const MOST_FILES: u64 = 1000
 
-@derive(Eq, Show)
-priv enum ChangedVersion {
-    /// The name that Git has for the content.
-    Hash { hash: str }
-    /// Git doesn't have the file yet.
-    New
-    /// There is nothing to compare, and this is why.
-    Nothing { note: str }
+/// The name that iv knows a review by. Another one is another review, and so is one of another folder.
+priv fn name_of(review: Review) -> str { "${name_of_comparison(review.of)} in ${review.folder}" }
+
+priv fn name_of_comparison(of: Comparison) -> str {
+    match of {
+        .Unstaged => NAME
+        .Staged => "$NAME staged"
+        .Since { point } => "$NAME since ${point.name}"
+        .Between { from, to } => "$NAME from ${from.name} to ${to.name}"
+        .Commit { point, .. } => "$NAME commit ${point.name}"
+    }
 }
+
+/// Stands in the status line. Somebody with several worktrees has to see which one it is.
+priv fn title_of_review(review: Review, editor: iv.Editor) -> str {
+    let title = title_of_comparison(review.of)
+    if review.folder == editor.folder { title } else { "$title in ${iv.short_name(review.folder)}" }
+}
+
+priv fn title_of_comparison(of: Comparison) -> str {
+    match of {
+        .Unstaged => "Review"
+        .Staged => "Staged"
+        .Since { point } => "Since ${point.title}"
+        .Between { from, to } => "From ${from.title} to ${to.title}"
+        .Commit { point, .. } => point.title.clone()
+    }
+}
+
+/// Whether there are files behind the new side.
+priv fn has_files(of: Comparison) -> bool { of is .Unstaged | .Since { .. } }
 
 priv fn is_in_review(editor: iv.Editor) -> bool { editor.has_review() && editor.has_excerpts(editor.windows[editor.active].buffer) }
 
-/// Somebody has typed `:gitreview`.
-priv fn start_review(mut review: Review, mut editor: iv.Editor) {
-    review.is_wanted = true
-    if review.index.is_empty() || review.folder != editor.folder {
-        if !review.index.is_empty() { editor.unwatch(review.index) }
-        let job = editor.start_job(.Run { program: find_top(editor.folder) })
-        review = Review { folder: editor.folder.clone(), is_wanted: true, job: .Some(.FindTop { job }) }
-        return
+/// Whether the active window shows our review, and not that of a rename.
+priv fn is_in_own_review(review: Review, editor: iv.Editor) -> bool { is_in_review(editor) && editor.has_review_of(name_of(review)) }
+
+/// What somebody has typed after `:gitreview` or `:gitcompare`: one point, two points, or `main...feat` as on GitHub.
+priv fn comparison_of(typed: str) -> Option<Comparison> {
+    let words = typed.replace("...", " ").split(" ").filter { word => !word.is_empty() }
+    match words.len() {
+        1 => .Some(.Since { point: point(words[0]) })
+        2 => .Some(.Between { from: point(words[0]), to: point(words[1]) })
+        _ => .None
     }
+}
+
+priv const ONE_OR_TWO: str = "Type one branch or commit to compare your files with it, or two to compare those."
+
+priv fn review_command(mut review: Review, mut editor: iv.Editor, typed: str, folder: str) {
+    let of: Comparison = match typed.trim() {
+        "" => .Unstaged
+        "staged" => .Staged
+        other => comparison_of(other) ?? return editor.show_problem(ONE_OR_TWO)
+    }
+    start_review(mut review, mut editor, of, folder)
+}
+
+/// Where somebody wants to compare something: in the folder where iv works, unless the file at the cursor is from elsewhere, or a page of Git shows
+/// something else.
+priv fn folder_to_compare(state: State, editor: iv.Editor) -> str {
+    if editor.is_on_page(PAGE) || editor.is_on_page(LOG) || editor.is_on_page(PLAN) || editor.is_on_page(WORKTREES_PAGE) {
+        let folder = folder_of_commit(state, editor)
+        return if is_in_folder(editor.folder, folder) { editor.folder.clone() } else { folder }
+    }
+    let (buffer, _) = editor.file_at_cursor()
+    let path = editor.path_of(buffer) ?? return editor.folder.clone()
+    if editor.folder.is_empty() || is_in_folder(path, editor.folder) { editor.folder.clone() } else { iv.parent_folder(path) ?? editor.folder.clone() }
+}
+
+/// Also if both are the same.
+priv fn is_in_folder(path: str, folder: str) -> bool { path == folder || path.starts_with(if folder.ends_with("/") { folder.clone() } else { "$folder/" }) }
+
+/// Somebody wants to see this. `folder` is where Git runs: if iv works there, what is outside of it isn't in the review. The cursor goes to the
+/// file `start_at`, if it is there.
+priv fn start_review(mut review: Review, mut editor: iv.Editor, of: Comparison, folder: str, start_at: str = "") {
+    review.start_at = start_at.clone()
+    review.page = ""
+    let is_same = review.of == of && review.asked_in == folder
+    review.is_wanted = true
+    if !is_same {
+        if editor.has_review_of(name_of(review)) { review.before = .Some(ReviewBefore { of: review.of.clone(), folder: review.folder.clone(), asked_in: review.asked_in.clone() }) }
+        review.of = of.clone()
+        // The answer of an older question is for nobody any more.
+        review.job = .None
+        review.known = Map.new()
+    }
+    if review.index.is_empty() || review.asked_in != folder { return find_repository_of_review(mut review, mut editor, folder) }
     ask_for_changes(mut review, mut editor)
+}
+
+priv fn find_repository_of_review(mut review: Review, mut editor: iv.Editor, folder: str) {
+    if !review.index.is_empty() { editor.unwatch(review.index) }
+    review.index = ""
+    review.folder = folder.clone()
+    review.asked_in = folder.clone()
+    review.job = .Some(.FindTop { job: editor.start_job(.Run { program: find_top(folder) }) })
 }
 
 /// Something may be different now. Does nothing if nobody reviews anything.
 priv fn look_at_review(mut review: Review, mut editor: iv.Editor) {
-    if editor.has_review_of(NAME) && !review.index.is_empty() { ask_for_changes(mut review, mut editor) }
+    // Two commits are the same for ever.
+    if review.of is .Between { .. } | .Commit { .. } { return }
+    if editor.has_review_of(name_of(review)) && !review.index.is_empty() { ask_for_changes(mut review, mut editor) }
 }
 
 /// iv has read a file, maybe again. If we think that it has no changes, that can be wrong now.
@@ -71,38 +190,100 @@ priv fn ask_for_changes(mut review: Review, mut editor: iv.Editor) {
         review.is_late = true
         return
     }
-    // Without the option at the start, Git may write the index, and we would hear of that and ask again.
-    let program = git_in(review.folder, [
-        "--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all", "--", "."
-    ])
+    match review.of.clone() {
+        // Without the option at the start, Git may write the index, and we would hear of that and ask again.
+        .Unstaged => find_changes(mut review, mut editor, [
+            "--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all", "--", "."
+        ])
+        .Staged => find_differences(mut review, mut editor, ["--cached"])
+        .Since { point } => find_commits(mut review, mut editor, "${point.name}...HEAD")
+        .Between { from, to } => find_commits(mut review, mut editor, "${from.name}...${to.name}")
+        // In a merge, this is what has come to the branch. In the first commit of all, everything is new.
+        .Commit { point, .. } => find_changes(mut review, mut editor, with_list(
+            ["show", "-m", "--first-parent", "--no-show-signature", "--no-color", "--date=short", "--format=$MESSAGE_FORMAT"]
+            ["--end-of-options", "${point.name}^{commit}"]
+        ))
+    }
+}
+
+/// For a commit: its name, the short one, who and when, the message, and then a zero byte.
+priv const MESSAGE_FORMAT: str = "%H%x1f%aN, %ar (%ad)%x1f%B%x00"
+
+/// The answer has the names of both commits, the second one first, and then those where they parted, with a `^` in front. If Git doesn't know one
+/// of them, it is empty.
+priv fn find_commits(mut review: Review, mut editor: iv.Editor, both: str) {
+    let program = git_in(review.folder, ["rev-parse", "--revs-only", "--end-of-options", both.clone()])
+    review.job = .Some(.FindCommits { job: editor.start_job(.Run { program }) })
+}
+
+priv fn find_differences(mut review: Review, mut editor: iv.Editor, sides: Vec<str>) {
+    find_changes(mut review, mut editor, with_list(["--no-optional-locks", "diff"], sides))
+}
+
+/// Our options for a list of differences, with something before and after them.
+priv fn with_list(start: Vec<str>, end: Vec<str>) -> Vec<str> {
+    let all = start.clone()
+    for option in LISTS_DIFFERENCES { all.push(option.clone()) }
+    for argument in end { all.push(argument.clone()) }
+    all.push("--")
+    all
+}
+
+priv fn find_changes(mut review: Review, mut editor: iv.Editor, arguments: Vec<str>) {
+    review.job = .Some(.FindChanges { job: start_git(review, mut editor, arguments) })
+}
+
+priv fn start_git(review: Review, mut editor: iv.Editor, arguments: Vec<str>, move input: str = "") -> u64 {
+    let program = git_in(review.folder, arguments, input)
     program.time_limit_ms = 60_000
-    review.job = .Some(.FindChanges { job: editor.start_job(.Run { program }) })
+    editor.start_job(.Run { program })
 }
 
 priv fn continue_review(mut review: Review, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
     let step = review.job.clone() ?? return
-    let expected = match step { .FindTop { job } | .FindChanges { job } | .ReadVersions { job, .. } => job }
+    let expected = match step { .FindTop { job: number } | .FindCommits { job: number } | .FindChanges { job: number } | .FindNewFiles { job: number, .. } | .ReadVersions { job: number, .. } => number }
     if expected != job { return }
     review.job = .None
-    let (output, problem): (str, str) = match result {
-        .Ran { exit_code: 0, output, .. } => (output.clone(), "")
-        .Ran { error_output, .. } => ("", "Git says: ${error_output.trim()}")
-        .Failed { problem } => ("", problem.clone())
+    let output = match result {
+        .Ran { exit_code: 0, output, .. } => output.clone()
+        // A file of a library is in no repository. Then the changes are those where iv works.
+        .Ran { .. } if step is .FindTop { .. } && review.folder != editor.folder => return find_repository_of_review(mut review, mut editor, editor.folder)
+        .Ran { error_output, .. } => return stop_review(mut review, mut editor, "Git says: ${error_output.trim()}")
+        .Failed { problem } => return stop_review(mut review, mut editor, problem)
         _ => return
-    }
-    if !problem.is_empty() {
-        if std.mem.replace(mut review.is_wanted, false) { editor.show_problem(problem) }
-        return
     }
     match step {
         .FindTop { .. } => {
             let (index, prefix) = read_top(output) ?? return
             review.index = index
-            review.prefix = prefix
+            review.prefix = prefix.clone()
+            if review.folder != editor.folder && !prefix.is_empty() {
+                review.folder = top_of(review.folder, prefix, review.folder)
+                review.prefix = if review.folder == review.asked_in { prefix } else { "" }
+            }
             editor.watch(review.index)
             ask_for_changes(mut review, mut editor)
         }
-        .FindChanges { .. } => read_versions(mut review, mut editor, read_changes(output, review.folder, review.prefix))
+        .FindCommits { .. } => compare_commits(mut review, mut editor, output)
+        .FindChanges { .. } => match review.of {
+            .Unstaged => read_versions(mut review, mut editor, read_changes(output, review.folder, review.prefix))
+            .Since { .. } => {
+                let files = read_differences(output, review.folder, true)
+                review.job = .Some(.FindNewFiles { job: start_git(review, mut editor, ["ls-files", "--others", "--exclude-standard", "-z"]), files })
+            }
+            .Staged | .Between { .. } => read_versions(mut review, mut editor, read_differences(output, review.folder, false))
+            .Commit { .. } => {
+                let parts = output.splitn("\0", 2)
+                take_message(mut review, parts[0])
+                read_versions(mut review, mut editor, read_differences(parts.get_cloned(1) ?? "", review.folder, false))
+            }
+        }
+        .FindNewFiles { files, .. } => {
+            let all = files.clone()
+            all.append_move(read_new_files(output, review.folder))
+            all.sort_by_key { file => file.path.clone() }
+            read_versions(mut review, mut editor, all)
+        }
         .ReadVersions { files, hashes, .. } => {
             tell_review(mut review, mut editor, files, hashes, split_versions(output, hashes))
             if std.mem.replace(mut review.is_late, false) { look_at_review(mut review, mut editor) }
@@ -110,114 +291,146 @@ priv fn continue_review(mut review: Review, mut editor: iv.Editor, job: u64, res
     }
 }
 
+/// There is nothing to show, and `why` says it to whoever is waiting for it. What iv showed before goes on.
+priv fn stop_review(mut review: Review, mut editor: iv.Editor, why: str) {
+    if !std.mem.replace(mut review.is_wanted, false) { return }
+    editor.show_problem(why)
+    go_back(mut review, mut editor)
+}
+
+priv fn go_back(mut review: Review, mut editor: iv.Editor) {
+    let ReviewBefore { of, folder, asked_in } = std.mem.take(mut review.before) ?? return
+    review.of = of
+    review.known = Map.new()
+    if review.folder == folder { return }
+    // It is still open, so this looks at it again.
+    find_repository_of_review(mut review, mut editor, asked_in)
+    review.folder = folder
+}
+
+/// We know the two commits, and where they parted.
+priv fn compare_commits(mut review: Review, mut editor: iv.Editor, answer: str) {
+    let lines = answer.lines()
+    let unknown = match review.of { .Between { from, to } => "${from.title} or ${to.title}", _ => title_of_comparison(review.of).strip_prefix("Since ") ?? "" }
+    if lines.len() < 2 { return stop_review(mut review, mut editor, "Git knows no branch, tag or commit $unknown here.") }
+    // Without a common past, all that is left is the commit itself.
+    let parted: str = match lines.find({ line => line.starts_with("^") }) { .Some(base) => base.strip_prefix("^") ?? "", .None => lines[1].clone() }
+    find_differences(mut review, mut editor, if review.of is .Between { .. } { [parted, lines[0].clone()] } else { [parted] })
+}
+
+/// `message` is what `MESSAGE_FORMAT` says.
+priv fn take_message(mut review: Review, message: str) {
+    let parts = message.splitn("\u{1f}", 3)
+    if parts.len() != 3 { return }
+    let text = parts[2].trim()
+    // `%h` would be the whole name here, because `LISTS_DIFFERENCES` has `--no-abbrev`.
+    let short: str = parts[0][..parts[0].floor_char_boundary(7)]
+    review.words = .Some(iv.ReviewWords { title: "Commit $short by ${parts[1]}", text: "$text\n" })
+    if review.of is .Commit { .. } {
+        let title = "$short ${text.lines().get_cloned(0) ?? ""}"
+        // `HEAD` and the like can be another commit the next time.
+        review.of = .Commit { point: Point { name: parts[0].clone(), title } }
+    }
+}
+
+/// The names of both versions of a file, to compare them with those that iv has.
+priv fn names_of_versions(file: ChangedFile) -> str { "${name_of_side(file.old)} ${name_of_side(file.new)}" }
+
+priv fn name_of_side(side: Side) -> str {
+    match side { .Hash { hash } => hash.clone(), .OnDisk => "disk", .Missing => "-", .Nothing { note } => note.clone() }
+}
+
 /// Asks for all versions that iv doesn't have, at once.
 priv fn read_versions(mut review: Review, mut editor: iv.Editor, move files: Vec<ChangedFile>) {
-    if !editor.has_review_of(NAME) { review.known = Map.new() }
+    if !editor.has_review_of(name_of(review)) { review.known = Map.new() }
     let hashes: Vec<str> = []
+    let count: u64 = 0
     for file in files {
-        if file.version is .Hash { hash } && review.known.get_cloned(file.path) != .Some(hash.clone()) { hashes.push(hash.clone()) }
+        // With one side alone, there is nothing to compare.
+        if count == MOST_FILES || file.old is .Nothing { .. } || file.new is .Nothing { .. } { continue }
+        count += 1
+        if review.known.get_cloned(file.path) == .Some(names_of_versions(file)) { continue }
+        for side in [file.old.clone(), file.new.clone()] { if side is .Hash { hash } { hashes.push(hash.clone()) } }
     }
-    let program = git_in(review.folder, ["cat-file", "--batch"], "${std.text.join(hashes, "\n")}\n")
-    program.time_limit_ms = 60_000
-    review.job = .Some(.ReadVersions { job: editor.start_job(.Run { program }), files, hashes })
+    review.job = .Some(.ReadVersions { job: start_git(review, mut editor, ["cat-file", "--batch"], "${std.text.join(hashes, "\n")}\n"), files, hashes })
 }
 
 /// Tells iv which files have changes, and what those versions say that it doesn't have yet.
 priv fn tell_review(mut review: Review, mut editor: iv.Editor, files: Vec<ChangedFile>, hashes: Vec<str>, versions: Vec<Option<str>>) {
+    let texts: Map<str, str> = Map.new()
+    for i in 0..hashes.len() { if versions.get_cloned(i) is .Some(.Some(text)) { texts.insert(hashes[i].clone(), text.clone()) } }
     let all: Vec<iv.ReviewFile> = []
     let known: Map<str, str> = Map.new()
     for file in files {
-        let old: iv.OldVersion = match file.version {
-            .New => if review.known.get_cloned(file.path) == .Some("") { .Same } else { .Text { text: "" } }
-            .Nothing { note } => .Nothing { note: note.clone() }
-            .Hash { hash } => match hashes.find_index({ asked => asked == hash }) {
-                .None => .Same
-                .Some(i) => match versions.get_cloned(i) { .Some(.Some(text)) => .Text { text: text.clone() }, _ => .Nothing { note: "not a text" } }
-            }
-        }
-        match file.version {
-            .New => known.insert(file.path.clone(), "")
-            .Hash { hash } => known.insert(file.path.clone(), hash.clone())
-            .Nothing { .. } => {}
-        }
-        all.push(iv.ReviewFile { path: file.path.clone(), old })
+        let names = names_of_versions(file)
+        let is_known = review.known.get_cloned(file.path) == .Some(names.clone())
+        known.insert(file.path.clone(), names)
+        all.push(if is_known { same_as_before(file) } else { to_review(file, editor.shown_path(file.old_path), texts) })
     }
     review.known = known
-    if !std.mem.replace(mut review.is_wanted, false) { return editor.update_review(NAME, all) }
-    if all.is_empty() && !editor.has_review_of(NAME) {
-        editor.message = "There is nothing to review. All changes are staged or committed."
-        return
+    review.files = files.clone()
+    let name = name_of(review)
+    if !std.mem.replace(mut review.is_wanted, false) { return editor.update_review(name, all) }
+    if all.is_empty() && !editor.has_review_of(name) {
+        editor.message = nothing_to_show(review.of)
+        return go_back(mut review, mut editor)
     }
-    editor.message = "]c goes on, ${written_leader(editor)} g s stages a change, do takes it back"
-    editor.open_review(NAME, "Review", all)
+    review.before = .None
+    editor.message = if review.page.is_empty() { hint_for(review.of, written_leader(editor)) } else { "]c goes on, Enter goes to the file as it is now, q goes back to the list" }
+    let words: Option<iv.ReviewWords> = if review.of is .Commit { .. } { std.mem.take(mut review.words) } else { .None }
+    editor.open_review(name, title_of_review(review, editor), all, words, first_file(review))
 }
 
-/// The answer of `git status` has parts that end with a zero byte. We want those where the second letter says that the file is not as in
-/// the index, in the order of their paths:
-///
-///     1 .M N... 100644 100644 100644 8baef1b4 8baef1b4 src/main.ts
-///     u UU N... 100644 100644 100644 100644 8baef1b4 1e2a3c4d 5f6a7b8c both.ts
-///     ? new.ts
-///
-/// Paths start at the top of the repository, and `prefix` leads from there to the folder.
-priv fn read_changes(answer: str, folder: str, prefix: str) -> Vec<ChangedFile> {
-    let files: Vec<ChangedFile> = []
-    for part in answer.split("\0") {
-        let words = part.split(" ")
-        // So many words stand before the path, which can have spaces itself.
-        let before: u64 = match words[0] { "1" => 8, "u" => 10, "?" => 1, _ => continue }
-        if words.len() <= before { continue }
-        let path = std.text.join(words.slice(before, words.len()), " ")
-        // A folder that is a repository of its own.
-        if path.ends_with("/") { continue }
-        let version: ChangedVersion = match words[0] {
-            "?" => .New
-            "u" => .Nothing { note: "has a conflict" }
-            _ => version_in_index(words) ?? continue
-        }
-        files.push(ChangedFile { path: iv.normal_path(iv.join_path(folder, path.strip_prefix(prefix) ?? continue)), version })
+priv fn same_as_before(file: ChangedFile) -> iv.ReviewFile {
+    let new: iv.NewVersion = if file.new is .OnDisk { .File } else { .Same }
+    let old: iv.OldVersion = match (file.old.clone(), file.new.clone()) {
+        (.Nothing { note }, _) | (_, .Nothing { note }) => .Nothing { note }
+        _ => .Same
     }
-    files.sort_by_key { file => file.path.clone() }
-    files
+    iv.ReviewFile { path: file.path.clone(), old, new }
 }
 
-/// Nothing if the file is as in the index.
-priv fn version_in_index(words: Vec<str>) -> Option<ChangedVersion> {
-    let change = words[1][1..2]
-    if change == "." { return .None }
-    if change == "D" { return .Some(.Nothing { note: "deleted" }) }
-    // The number for the type and the permissions of a link starts with 120.
-    if !words[5].starts_with("100") || change != "A" && !words[4].starts_with("100") { return .Some(.Nothing { note: "not a normal file" }) }
-    // After `git add --intent-to-add`, Git knows the name, and nothing else.
-    .Some(if change == "A" { .New } else { .Hash { hash: words[7].clone() } })
+priv fn to_review(file: ChangedFile, old_name: str, texts: Map<str, str>) -> iv.ReviewFile {
+    let note = if file.old_path.is_empty() { "" } else { "was $old_name" }
+    let new: iv.NewVersion = match file.new {
+        .OnDisk => .File
+        .Missing => .Gone
+        .Hash { hash } => if texts.get_cloned(hash) is .Some(text) { .Text { text } } else { return nothing_in(file, "not a text") }
+        .Nothing { note: why } => return nothing_in(file, why)
+    }
+    let old: iv.OldVersion = match file.old {
+        .Missing | .OnDisk => .Text { text: "" }
+        .Hash { hash } => if texts.get_cloned(hash) is .Some(text) { .Text { text } } else { return nothing_in(file, "not a text") }
+        .Nothing { note: why } => return nothing_in(file, why)
+    }
+    // Only its name is another one.
+    if file.old == file.new { return nothing_in(file, note) }
+    iv.ReviewFile { path: file.path.clone(), old, new, note }
 }
 
-/// The answer of `git cat-file --batch` has one part for each hash, in the same order: `8baef1b4 blob 12`, a newline, 12 bytes and another
-/// newline. We get it as a text, where bytes that aren't UTF-8 have been replaced. Then the length is wrong, and the answer is nothing.
-priv fn split_versions(answer: str, hashes: Vec<str>) -> Vec<Option<str>> {
-    let all: Vec<Option<str>> = []
-    let at: u64 = 0
-    for i in 0..hashes.len() {
-        let line = answer[at..answer.len()].find("\n") ?? break
-        let header: str = answer[at..at + line].clone()
-        let words = header.split(" ")
-        let start = at + line + 1
-        if words.len() != 3 {
-            // `8baef1b4 missing`
-            all.push(.None)
-            at = start
-            continue
-        }
-        let end = start + ((try std.num.parse_u64(words[2])).ok() ?? 0)
-        let next = if i + 1 < hashes.len() { "\n${hashes[i + 1]} " } else { "\n" }
-        let fits = end < answer.len() && answer.is_char_boundary(end) && answer[end..answer.len()].starts_with(next) && (i + 1 < hashes.len() || end + 1 == answer.len())
-        if fits {
-            all.push(.Some(answer[start..end].clone()))
-            at = end + 1
-            continue
-        }
-        all.push(.None)
-        at = start + (answer[start..answer.len()].find(next) ?? break) + 1
+priv fn nothing_in(file: ChangedFile, why: str) -> iv.ReviewFile { iv.ReviewFile { path: file.path.clone(), old: .Nothing { note: why.clone() } } }
+
+/// The file that somebody has come from, as a whole path.
+priv fn first_file(review: Review) -> str {
+    if review.start_at.is_empty() || !(review.of is .Commit { .. }) { return review.start_at.clone() }
+    path_in(review.folder, review.start_at.strip_prefix(review.prefix) ?? return "")
+}
+
+priv fn nothing_to_show(of: Comparison) -> str {
+    match of {
+        .Unstaged => "There is nothing to review. All changes are staged or committed."
+        .Staged => "Nothing is staged."
+        .Since { point } => "Nothing here has changed since ${point.title}."
+        .Between { from, to } => "${to.title} has changed nothing here since ${from.title}."
+        .Commit { point, .. } => "${point.title} has changed no files here."
     }
-    all
+}
+
+priv fn hint_for(of: Comparison, leader: str) -> str {
+    match of {
+        .Unstaged => "]c goes on, $leader g s stages a change, do takes it back"
+        .Staged => "]c goes on, u takes a change out of the next commit, Enter goes to the file"
+        .Since { .. } => "]c goes on, do brings the old lines back, Enter goes to the file"
+        .Between { .. } | .Commit { .. } => "]c goes on, Enter goes to the file as it is now. This can only be read."
+    }
 }

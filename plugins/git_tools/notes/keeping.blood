@@ -1,0 +1,103 @@
+/// Notes are kept in a file next to the index of their repository, such as `.git/iv-notes.json`. A worktree has its own.
+///
+/// We learn where that is when Git answers about an open file. Until then, a note is only in iv.
+namespace git_tools
+
+/// A file with notes.
+priv struct NoteFile {
+    path: str
+    /// Until we have read it, we must not write it.
+    is_read: bool = false
+    /// What it says.
+    written: str = ""
+    job: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct JsonNotes { notes: Vec<JsonNote> }
+
+/// Lines count from 0.
+@derive(std.Json)
+priv struct JsonNote { path: str, first: u64, last: u64, code: str, text: str, is_sent: bool }
+
+/// Call this when Git has said something about files. Reads the notes of repositories that are new to us.
+priv fn find_files_of_notes(mut notes: Notes, mut editor: iv.Editor, files: Vec<File>) {
+    let is_found = false
+    for file in files {
+        let index = file.index ?? continue
+        let path = iv.join_path(iv.parent_folder(index) ?? continue, "iv-notes.json")
+        if !notes.files.any({ known => known.path == path }) {
+            notes.files.push(NoteFile { path: path.clone(), job: .Some(editor.start_job(.ReadText { path: path.clone() })) })
+        }
+        for note in mut notes.all {
+            if note.file is .Some(_) || note.path != file.path { continue }
+            note.file = .Some(path.clone())
+            is_found = true
+        }
+    }
+    if is_found { write_notes(mut notes, mut editor) }
+}
+
+/// Writes each file whose notes are others now.
+priv fn write_notes(mut notes: Notes, mut editor: iv.Editor) {
+    for file in mut notes.files {
+        if !file.is_read || file.job is .Some(_) { continue }
+        let text = written_file(notes.all, file.path)
+        if text == file.written { continue }
+        file.written = text.clone()
+        file.job = .Some(editor.start_job(.WriteText { path: file.path.clone(), text }))
+    }
+}
+
+/// Somebody who closes iv right after writing a note must not lose it, so iv waits until it is on the disk. Call this after everything that
+/// can change something.
+priv fn wait_for_notes(mut notes: Notes, mut editor: iv.Editor, files: Vec<File>) {
+    let waits = notes.files.any({ file => file.job is .Some(_) && (file.is_read || notes.all.any { note => note.file == .Some(file.path.clone()) }) })
+        || notes.all.any({ note => note.file is .None && files.any { file => file.path == note.path && file.index is .None && file.question is .Some(_) } })
+    if waits == notes.holds_open { return }
+    notes.holds_open = waits
+    if waits { editor.hold_open(NOTES) } else { editor.let_go(NOTES, true) }
+}
+
+priv fn written_file(all: Vec<Note>, file: str) -> str {
+    let own = all.filter { note => note.file == .Some(file.clone()) }
+    // There is no need for a file without notes, if there wasn't one before.
+    if own.is_empty() { return "" }
+    std.json.encode(JsonNotes { notes: own.map { note =>
+        JsonNote { path: note.path.clone(), first: note.first, last: note.last, code: note.code.clone(), text: note.text.clone(), is_sent: note.is_sent }
+    } })
+}
+
+priv fn take_note_file(mut notes: Notes, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let f = notes.files.find_index({ file => file.job == .Some(job) }) ?? return
+    notes.files[f].job = .None
+    if notes.files[f].is_read {
+        if result is .Failed { problem } { editor.show_problem("iv can't keep your notes. $problem") }
+        // Then iv stays open, so that somebody can read this.
+        if result is .Failed { .. } && std.mem.replace(mut notes.holds_open, false) { editor.let_go(NOTES, false) }
+        return write_notes(mut notes, mut editor)
+    }
+    // If we can't read it, we leave it alone.
+    if result is .Failed { .. } { return }
+    notes.files[f].is_read = true
+    if result is .Text { text } {
+        notes.files[f].written = text.clone()
+        add_kept_notes(mut notes, text, notes.files[f].path.clone())
+        for buffer in editor.buffers.map({ buffer => buffer.id }) { follow_text(mut notes, mut editor, buffer, true) }
+    }
+    write_notes(mut notes, mut editor)
+}
+
+/// A file that makes no sense has nothing to lose.
+priv fn add_kept_notes(mut notes: Notes, text: str, file: str) {
+    let JsonNotes { notes: kept } = std.json.decode<JsonNotes>(text) catch { std.json.Bad { .. } => return }
+    for note in kept {
+        // Somebody may have changed the file by hand.
+        if note.last < note.first { continue }
+        notes.all.push(Note {
+            number: notes.next_number, path: note.path.clone(), first: note.first, last: note.last, code: note.code.clone(), text: note.text.clone()
+            is_sent: note.is_sent, file: .Some(file.clone())
+        })
+        notes.next_number += 1
+    }
+}

@@ -1,0 +1,168 @@
+/// The status page: what is changed, what goes into the next commit, and where the branch stands.
+///
+/// 1. `:gitstatus` asks where the repository is, and shows the page.
+/// 2. Git says which files have changed. Now the page is useful, and everything else comes after that: how many lines, the last commits,
+///    branches, and the changes of files that somebody has unfolded.
+/// 3. While the page is open, we ask again every two seconds, because others change files too. If nothing is different, nothing happens.
+///
+/// - `asking.blood` asks Git, and `reading.blood` reads the answers. `diffs.blood` is about the changes inside one file.
+/// - `lines.blood` makes the lines of the page, and `keys.blood` has its keys.
+/// - `under_way.blood` is about a merge or a rebase that isn't finished.
+/// - `choosing.blood` says what the cursor or a selection means, and `acting.blood` does something with it.
+namespace git_tools
+
+/// The name of our page.
+priv const PAGE: str = "git"
+
+priv struct Status {
+    /// The folder at the top of the repository. Empty until we know it.
+    top: str = ""
+    index: str = ""
+    place: iv.PagePlace = iv.PagePlace.Whole
+    /// Where we still look for a repository.
+    folders: Vec<str> = []
+    /// iv works in another folder now, and the page follows. The cursor stays where somebody types.
+    is_following: bool = false
+    /// What we wait for.
+    questions: Vec<AskedQuestion> = []
+    /// Somebody has asked for a new look while the last one wasn't done.
+    is_late: bool = false
+    /// The next look asks for everything again, and not only for what changes often.
+    asks_all: bool = true
+    /// What Git said about all files the last time. If it says the same again, most other answers are the same too.
+    answer: str = ""
+    /// Nothing until Git has answered for the first time.
+    changes: Option<Changes> = .None
+    /// By path, from the top of the repository.
+    changed_lines: Map<str, LineCount> = Map.new()
+    staged_lines: Map<str, LineCount> = Map.new()
+    surroundings: Surroundings = Surroundings {}
+    /// What Git is in the middle of, and whether that can be something else now.
+    operation: Operation = Operation.Nothing
+    asks_operation: bool = false
+    /// The same for the steps of a rebase, which we ask for once we know that there is one.
+    asks_progress: bool = false
+    /// The changes of files that somebody has unfolded, by the `id` of their line.
+    diffs: Map<str, FileDiff> = Map.new()
+    /// Git changes something for somebody. Until that is done and we have looked again, keys wait.
+    has_step: bool = false
+    /// What the lines of the page are about, by their `id`.
+    items: Map<str, Item> = Map.new()
+    /// After it, we look again.
+    timer: u64 = 0
+    /// If Git is still busy after it, this is a large repository, and we ask less often.
+    patience: u64 = 0
+    /// What Git does with a server, such as `Pushing ...`. Empty most of the time.
+    doing: str = ""
+    is_slow: bool = false
+    /// The page has just opened, and the cursor goes to this file if it has changed. Nothing as soon as the cursor is somewhere.
+    first_file: Option<str> = .None
+}
+
+/// Everything around the files: where the branch stands, and what else there is.
+priv struct Surroundings {
+    commits: Vec<ListedCommit> = []
+    /// The commits that no server has, by their hash. Git answers this on its own, before or after the list of commits.
+    only_here: Vec<str> = []
+    branches: Vec<ListedBranch> = []
+    stashes: Vec<ListedStash> = []
+    worktrees: Vec<ListedWorktree> = []
+    progress: RebaseProgress = RebaseProgress {}
+    /// Whether there is a server that could have our commits.
+    has_server: bool = false
+    /// The branch that others start from, such as `main`, and how many commits we are ahead of it.
+    main_branch: str = ""
+    ahead_of_main: u64 = 0
+}
+
+/// Somebody has typed `:gitstatus`, or `:gitstatus side`. Both are the same page, in two sizes.
+priv fn open_status(mut status: Status, mut editor: iv.Editor, arguments: str, folder: str) {
+    let place: iv.PagePlace = match arguments {
+        "" => .Whole
+        "side" => .Left
+        _ => return editor.show_problem(":gitstatus shows the whole page, and :gitstatus side shows it beside your code.")
+    }
+    if editor.is_on_page(PAGE) && editor.own_page_place(PAGE) == .Some(place) { return editor.close_own_page(PAGE) }
+    status.place = place
+    if editor.own_page_place(PAGE) is .Some(_) { return show_status(mut status, mut editor) }
+    let (buffer, _) = editor.file_at_cursor()
+    let file = if editor.path_of(buffer) is .Some(path) { editor.full_path(path) } else { "" }
+    status.first_file = .Some(file.clone())
+    // The file at the cursor can be in another repository than the one where iv works. Or in none, such as a file of a library.
+    let folders: Vec<str> = [editor.folder.clone(), folder.clone()]
+    if !file.is_empty() { folders.push(iv.parent_folder(file) ?? editor.folder.clone()) }
+    status.folders = folders
+    find_repository(mut status, mut editor)
+}
+
+/// Somebody has gone to another worktree. Beside the code, the page is about the one where iv works.
+priv fn follow_folder(mut status: Status, mut editor: iv.Editor) {
+    if editor.own_page_place(PAGE) is .None { return }
+    editor.unwatch(status.index)
+    status.folders = [editor.folder.clone()]
+    status.is_following = true
+    find_repository(mut status, mut editor)
+}
+
+/// We know the repository, maybe from the last time. Then the page has what was there then, until Git has answered.
+priv fn enter_repository(mut status: Status, mut editor: iv.Editor, top: str, index: str) {
+    if status.top != top {
+        status = Status { place: status.place, first_file: status.first_file.clone(), doing: status.doing.clone(), is_following: status.is_following, ..Status {} }
+        status.top = top.clone()
+    }
+    status.index = index.clone()
+    status.asks_all = true
+    editor.watch(index)
+    if std.mem.replace(mut status.is_following, false) { draw_status(mut status, mut editor) } else { show_status(mut status, mut editor) }
+    look_at_status(mut status, mut editor)
+}
+
+priv fn show_status(mut status: Status, mut editor: iv.Editor) {
+    editor.show_own_page(page_of(mut status, editor), status.place)
+    go_to_first_file(mut status, mut editor)
+}
+
+/// Gives the page what we know now.
+priv fn draw_status(mut status: Status, mut editor: iv.Editor) {
+    editor.update_own_page(page_of(mut status, editor))
+    go_to_first_file(mut status, mut editor)
+}
+
+/// Whoever comes from a file wants to see that one first. Everybody else gets the first one.
+priv fn go_to_first_file(mut status: Status, mut editor: iv.Editor) {
+    let wanted = status.first_file.clone() ?? return
+    let changes = status.changes ?? return
+    status.first_file = .None
+    let first: Option<str> = .None
+    for area in [Area.Conflicts, .Changed, .Staged] {
+        for file in files_in(changes, area) {
+            let id = id_of_file(area, file)
+            if iv.join_path(status.top, file.path) == wanted { return editor.go_to_page_line(PAGE, id) }
+            if first is .None { first = .Some(id) }
+        }
+    }
+    if first is .Some(id) { editor.go_to_page_line(PAGE, id) }
+}
+
+/// What somebody does on the page, apart from our commands.
+priv fn use_status(mut state: State, mut editor: iv.Editor, how: iv.PageUse) {
+    match how {
+        .Pressed { keys: "<CR>", lines } => if !lines.is_empty() { open_item(mut state, mut editor, lines[0]) }
+        .Pressed { keys: "gr", .. } => {
+            state.status.asks_all = true
+            look_at_status(mut state.status, mut editor)
+        }
+        .Pressed { .. } => {}
+        .Unfolded { line } => ask_about_line(mut state.status, mut editor, line)
+        .Opened { place } => state.status.place = place
+        .Closed => leave_status(mut state.status, mut editor)
+    }
+}
+
+priv fn leave_status(mut status: Status, mut editor: iv.Editor) {
+    editor.unwatch(status.index)
+    status.questions = []
+    status.timer = 0
+    status.patience = 0
+    status.is_late = false
+}

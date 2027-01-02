@@ -1,0 +1,189 @@
+/// Parts of a review that aren't files, such as a text in an older commit, or the message of that commit.
+///
+/// Each one has a buffer of its own, as files do, so colours, line numbers and comparing work without a change. But it has no path, so nothing
+/// else in iv takes it for a file, and it is locked.
+namespace iv
+
+/// What people see in a part of the joint text.
+@derive(Copy, Eq, Show)
+priv enum PartKind {
+    /// A file that is open. People can change it.
+    File
+    /// The text that a file has somewhere else.
+    Version
+    /// The old text of a file that isn't there any more.
+    Gone
+    /// No file at all.
+    Words
+}
+
+/// What somebody reads who wants to change such a part.
+priv const ONLY_TO_READ: str = "This isn't a file, but what was in it once, so it can only be read."
+
+/// Whether this buffer is for the review alone, so that no list of files has it.
+priv fn is_version(editor: Editor, buffer: u64) -> bool { editor.excerpts.versions.contains(buffer) }
+
+/// The whole path of the file that a part is about, or the title of words. `known` is what the part itself says.
+priv fn path_of_part(editor: Editor, buffer: u64, known: str) -> str { if known.is_empty() { editor.path_of(buffer) ?? "" } else { known.clone() } }
+
+priv fn new_version(mut editor: Editor, mut versions: Set<u64>, text: str, move filetype: Option<str>) -> u64 {
+    let buffer = edit.Buffer.new(editor.next_buffer, text)
+    editor.next_buffer += 1
+    buffer.locked = true
+    buffer.unseen = true
+    buffer.filetype = filetype
+    let id = buffer.id
+    editor.buffers.push(move buffer)
+    let _ = versions.insert(id)
+    id
+}
+
+/// Closes those that are still open, when their review ends.
+priv fn close_versions(mut editor: Editor, versions: Set<u64>) {
+    for buffer in versions.items_view() { if editor.index_of(buffer) is .Some(_) { close_buffer(mut editor, buffer) } }
+}
+
+priv fn part_with_words(mut editor: Editor, mut versions: Set<u64>, words: ReviewWords) -> PlacesInFile {
+    let buffer = new_version(mut editor, mut versions, words.text, .None)
+    PlacesInFile { buffer, was_closed: true, kind: .Words, path: words.title.clone(), old: .Some(words.text.clone()) }
+}
+
+/// Adds a file whose new side isn't the file itself, unless the review has it already.
+priv fn add_version(mut editor: Editor, mut all: Excerpts, file: ReviewFile) {
+    if all.files.any({ known => known.path == file.path }) || all.waiting.any({ known => known.path == file.path }) { return }
+    let old = match file.old {
+        .Nothing { note } => return all.notes.push((file.path.clone(), note.clone()))
+        .Same => return
+        .Text { text } => text.clone()
+    }
+    if all.files.len() + all.waiting.len() >= MOST_FILES {
+        all.left_out += 1
+        return
+    }
+    let (kind, old, text) = sides_of(file, old) ?? { return }
+    if old.contains("\0") || text.contains("\0") { return all.notes.push((file.path.clone(), if kind == .Gone { "deleted, not a text" } else { "not a text" })) }
+    if old.is_empty() && text.is_empty() { return all.notes.push((file.path.clone(), if kind == .Gone { "deleted, without a text" } else { "new, without a text" })) }
+    let buffer = new_version(mut editor, mut all.versions, text, filetype_of(file.path, first_line_of(text)))
+    all.waiting.push(PlacesInFile { buffer, was_closed: true, kind, path: file.path.clone(), note: file.note.clone(), old: .Some(old) })
+}
+
+/// What to compare: the kind, the old text, and the one that shows.
+priv fn sides_of(file: ReviewFile, old: str) -> Option<(PartKind, str, str)> {
+    match file.new {
+        .File | .Same => .None
+        .Gone => .Some((.Gone, without_returns(old), without_returns(old)))
+        .Text { text } => {
+            // If both have `\r\n`, nobody has to see it. If only one has, that is a change in every line.
+            let has_returns = (old.is_empty() || old.contains("\r\n")) && (text.is_empty() || text.contains("\r\n"))
+            .Some(if has_returns { (.Version, without_returns(old), without_returns(text)) } else { (.Version, old.clone(), text.clone()) })
+        }
+    }
+}
+
+priv fn without_returns(text: str) -> str { text.replace("\r\n", "\n") }
+
+priv fn first_line_of(text: str) -> str {
+    let end = text.find("\n") ?? text.len()
+    text[0..text.floor_char_boundary(std.num.min(end, 200))].clone()
+}
+
+/// All lines of a file that is gone are one change.
+priv fn all_lines(text: edit.Text) -> Vec<ReviewedChange> {
+    if text.len() == 0 { return [] }
+    [ReviewedChange { position: 0, new_count: vim.shown_lines(text), old_line: 0, old_count: 0 }]
+}
+
+/// The new texts of `Editor.update_review` for parts that aren't files. Each one stays where it is.
+priv fn update_versions(mut editor: Editor, files: Vec<ReviewFile>) {
+    for f in 0..editor.excerpts.files.len() {
+        let ExcerptFile { buffer, kind, path, .. } = editor.excerpts.files[f].clone()
+        if kind is .File | .Words { continue }
+        match files.find({ wanted => wanted.path == path }) {
+            .Some(ReviewFile { old: .Same, new: .Same, .. }) => {}
+            .Some(file) => {
+                let (new_kind, old, text) = new_sides(editor, f, file) ?? {
+                    forget_changes(mut editor, f)
+                    continue
+                }
+                editor.excerpts.files[f].kind = new_kind
+                editor.excerpts.files[f].note = file.note.clone()
+                write_version(mut editor, buffer, text)
+                editor.excerpts.files[f].is_done = true
+                editor.excerpts.files[f].old = .Some(edit.Text.from_str(old))
+                forget_old_version(mut editor, editor.excerpts.files[f].old_code)
+                editor.excerpts.files[f].old_code = number_old_version(mut editor)
+                if new_kind == .Gone {
+                    editor.excerpts.files[f].changes = all_lines(edit.Text.from_str(text))
+                    note_compared(mut editor, f)
+                } else {
+                    editor.excerpts.files[f].compared = .None
+                    editor.compare(buffer, REVIEW, old)
+                }
+            }
+            // Somebody has taken all of it out.
+            .None => forget_changes(mut editor, f)
+        }
+    }
+}
+
+/// Nothing if there is no text to compare any more.
+priv fn new_sides(editor: Editor, f: u64, file: ReviewFile) -> Option<(PartKind, str, str)> {
+    let known = editor.excerpts.files[f]
+    let index = editor.index_of(known.buffer)?
+    let old = match file.old {
+        .Text { text } => text.clone()
+        .Same => if known.old is .Some(text) { text.to_str() } else { return .None }
+        .Nothing { .. } => return .None
+    }
+    match file.new {
+        .Same => .Some((known.kind, old, editor.buffers[index].text.to_str()))
+        .File | .Text { .. } | .Gone => sides_of(file, old)
+    }
+}
+
+priv fn forget_changes(mut editor: Editor, f: u64) {
+    editor.excerpts.files[f].changes = []
+    editor.excerpts.files[f].is_done = true
+    note_compared(mut editor, f)
+}
+
+/// What we know about the changes of a part is about the text that it has now.
+priv fn note_compared(mut editor: Editor, f: u64) {
+    let index = editor.index_of(editor.excerpts.files[f].buffer) ?? { return }
+    editor.excerpts.files[f].compared = .Some(editor.buffers[index].revision)
+}
+
+/// Gives a version another text. Nobody has to save it, and undo knows nothing of it.
+priv fn write_version(mut editor: Editor, buffer: u64, text: str) {
+    let index = editor.index_of(buffer) ?? { return }
+    let change = difference(editor.buffers[index].text.to_str(), text)
+    if change.changes.is_empty() { return }
+    editor.buffers[index].locked = false
+    let _ = editor.change(buffer, change)
+    editor.buffers[index].end_step()
+    editor.buffers[index].locked = true
+    editor.buffers[index].saved_revision = editor.buffers[index].text_revision()
+}
+
+/// The file of a review at the cursor, with everything that is different in it.
+pub struct ReviewedFile {
+    pub path: str
+    pub buffer: u64
+    pub old: edit.Text
+    pub differences: Vec<Difference>
+}
+
+/// Nothing if there is none at the cursor, or if iv is still comparing it.
+pub fn Editor.reviewed_file(editor: Editor) -> Option<ReviewedFile> {
+    if !editor.has_review() || !is_in_excerpts_window(editor) { return .None }
+    let place = place_at_cursor(editor)
+    let file = editor.excerpts.files.find({ file => file.buffer == place.buffer })?
+    let index = editor.index_of(file.buffer)?
+    if file.kind == .Words || file.compared != .Some(editor.buffers[index].revision) { return .None }
+    let text = editor.buffers[index].text
+    let old = if file.kind == .Gone { edit.Text.from_str("") } else { file.old.clone()? }
+    let differences = file.changes.map { change =>
+        Difference { old_line: change.old_line, old_count: change.old_count, new_line: text.line_at(change.position), new_count: change.new_count }
+    }
+    .Some(ReviewedFile { path: path_of_part(editor, file.buffer, file.path), buffer: file.buffer, old, differences })
+}

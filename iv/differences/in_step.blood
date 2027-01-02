@@ -1,0 +1,210 @@
+/// Windows side by side that stay in step: lines that belong together are always at the same height, whoever scrolls, types or folds.
+///
+/// One of them is the main one, such as the file itself, and the others are beside it: an older version, or both sides of a conflict.
+/// Where a window has no line for one of another window, it gets empty rows. `alignment.blood` counts them before each picture.
+namespace iv
+
+/// A window beside the main one. In `differences`, `old_line` and `old_count` are lines of its text, and the new ones are those of the
+/// main window.
+pub struct SideWindow { pub window: u64, pub differences: Vec<Difference>, pub parts: Vec<PartStart> = [] }
+
+/// If texts have several parts, such as excerpts of files: where one starts, in the text beside the main one and in the main one. Lines
+/// that only one text has never leave their part.
+@derive(Copy, Eq, Show)
+pub struct PartStart { pub line: u64, pub main_line: u64 }
+
+/// Windows that stay in step.
+priv struct WindowsInStep {
+    main: WindowInStep
+    sides: Vec<Side>
+    /// The one that the others follow: the last one that was active.
+    leader: u64
+    /// What was folded in the leader when the others followed last.
+    folds_seen: Vec<vim.Hidden> = []
+    /// Where the cursors were when somebody went from one window to another.
+    way_back: Option<WayBack> = .None
+    /// How many lines each buffer had when somebody changed it last.
+    line_counts: Map<u64, u64>
+}
+
+/// If the window shows another text one day, it goes its own way.
+@derive(Copy, Eq, Show)
+priv struct WindowInStep { window: u64, buffer: u64 }
+
+priv struct Side {
+    place: WindowInStep
+    differences: Vec<Difference>
+    /// The same, but near the visible lines, those that are alike belong together.
+    shown: Vec<Difference>
+    parts: Vec<PartStart>
+}
+
+/// Who goes to another window and back again finds the cursor where it was.
+@derive(Copy, Eq, Show)
+priv struct WayBack { from: u64, head_there: u64, to: u64, head_here: u64 }
+
+/// From now on, these windows stay in step, until one of them closes or shows another text, or until `stop_step`. Call it again with new
+/// differences. While somebody types, iv guesses them itself, so they may come a little later.
+pub fn Editor.keep_in_step(mut editor: Editor, main: u64, move sides: Vec<SideWindow>) {
+    let .Some(place) = place_in_step(editor, main) else { return }
+    let all: Vec<Side> = []
+    let line_counts: Map<u64, u64> = Map.new()
+    if editor.index_of(place.buffer) is .Some(index) { line_counts.insert(place.buffer, editor.buffers[index].text.line_count()) }
+    for side in move sides {
+        let SideWindow { window, differences, parts } = move side
+        let place = place_in_step(editor, window) ?? { continue }
+        if editor.index_of(place.buffer) is .Some(index) { line_counts.insert(place.buffer, editor.buffers[index].text.line_count()) }
+        all.push(Side { place, shown: differences.clone(), differences, parts })
+    }
+    for group in mut editor.in_step {
+        if group.main != place { continue }
+        group.sides = all
+        group.line_counts = line_counts
+        return
+    }
+    editor.in_step.push(WindowsInStep { main: place, sides: all, leader: main, line_counts })
+}
+
+/// The window goes its own way again. If it is the main one, or if only that is left, all of them do.
+pub fn Editor.stop_step(mut editor: Editor, window: u64) {
+    for group in mut editor.in_step { group.sides.retain { side => side.place.window != window } }
+    editor.in_step.retain { group => !group.sides.is_empty() && group.main.window != window }
+}
+
+/// Whether the window stays in step with others.
+pub fn Editor.is_in_step(editor: Editor, window: u64) -> bool { group_in_step(editor, window) is .Some(_) }
+
+/// The windows that stay in step with this one: the main one first. Nothing if it goes its own way.
+pub fn Editor.windows_in_step(editor: Editor, window: u64) -> Vec<u64> {
+    let .Some(g) = group_in_step(editor, window) else { return [] }
+    let all: Vec<u64> = [editor.in_step[g].main.window]
+    for side in editor.in_step[g].sides { all.push(side.place.window) }
+    all
+}
+
+/// The window that the others follow. Without others, that is the window itself.
+pub fn Editor.leader_of(editor: Editor, window: u64) -> u64 {
+    if group_in_step(editor, window) is .Some(g) { editor.in_step[g].leader } else { window }
+}
+
+priv fn place_in_step(editor: Editor, window: u64) -> Option<WindowInStep> {
+    .Some(WindowInStep { window, buffer: editor.windows[editor.window_index(window)?].buffer })
+}
+
+/// The place of its group in `editor.in_step`.
+priv fn group_in_step(editor: Editor, window: u64) -> Option<u64> {
+    if editor.in_step.is_empty() { return .None }
+    editor.in_step.find_index { group => group.main.window == window || group.sides.any({ side => side.place.window == window }) }
+}
+
+/// Forgets windows that are closed or show something else now.
+priv fn tidy_windows_in_step(mut editor: Editor) {
+    if editor.in_step.is_empty() { return }
+    let all: Vec<WindowsInStep> = []
+    for group in move std.mem.take(mut editor.in_step) {
+        if place_in_step(editor, group.main.window) != .Some(group.main) { continue }
+        group.sides.retain { side => place_in_step(editor, side.place.window) == .Some(side.place) }
+        if group.sides.is_empty() { continue }
+        if !group.sides.any({ side => side.place.window == group.leader }) { group.leader = group.main.window }
+        all.push(group)
+    }
+    editor.in_step = all
+}
+
+// ---- Lines that belong together ----
+
+/// The line of window `to` that belongs to a line of window `from`. Both are in this group.
+priv fn line_across(editor: Editor, g: u64, from: u64, to: u64, line: u64) -> u64 {
+    let group = editor.in_step[g]
+    // Without any text, there is only the place of the cursor, next to the first line.
+    if place_in_step(editor, from) is .Some(place) && is_empty_buffer(editor, place.buffer) { return 0 }
+    let in_main = line
+    for side in group.sides { if side.place.window == from { in_main = line_in_main(side.shown, line) } }
+    for side in group.sides { if side.place.window == to { return line_beside(side.shown, in_main) } }
+    in_main
+}
+
+/// Somebody goes from one window to another. If both stay in step, the cursor goes to the line that belongs to the one where it was.
+priv fn take_cursor_along(mut editor: Editor, from: u64, to: u64) {
+    let (old, new) = (editor.windows[from].id, editor.windows[to].id)
+    let .Some(g) = group_in_step(editor, old) else { return }
+    if group_in_step(editor, new) != .Some(g) { return }
+    let (from_buffer, to_buffer) = (editor.index_of(editor.windows[from].buffer) ?? { return }, editor.index_of(editor.windows[to].buffer) ?? { return })
+    let (head_there, head_here) = (editor.windows[from].selections.head(), editor.windows[to].selections.head())
+    let has_moved = if editor.in_step[g].way_back is .Some(way) { way != WayBack { from: new, head_there: head_here, to: old, head_here: head_there } } else { true }
+    if has_moved {
+        let text = editor.buffers[from_buffer].text
+        let line = text.line_at(head_there)
+        let new_text = editor.buffers[to_buffer].text
+        let new_line = editor.windows[to].folds.hidden.shown(std.num.min(line_across(editor, g, old, new, line), vim.shown_lines(new_text) - 1))
+        let start = new_text.line_start(new_line)
+        let head = new_text.boundary_before(std.num.min(start + head_there - text.line_start(line), new_text.line_end(new_line)))
+        editor.windows[to].selections = edit.Selections.one(head)
+        editor.windows[to].move_cursor(new_text, head, .Normal)
+    }
+    editor.in_step[g].way_back = .Some(WayBack { from: old, head_there, to: new, head_here: editor.windows[to].selections.head() })
+}
+
+/// Whether somebody has come to the leader from another window of the group, and hasn't moved the cursor since.
+priv fn has_just_come(editor: Editor, g: u64) -> bool {
+    let .Some(way) = editor.in_step[g].way_back else { return false }
+    let w = editor.window_index(way.to) ?? { return false }
+    way.to == editor.in_step[g].leader && editor.windows[w].selections.head() == way.head_here
+}
+
+// ---- Edits ----
+
+/// Somebody has changed a text that is in a window in step. Everything below the change has to stay at its height, before the worker has
+/// compared the texts again. `index` is the place of the buffer.
+priv fn follow_edits_in_step(mut editor: Editor, index: u64, edits: Vec<edit.Edit>) {
+    let buffer = editor.buffers[index].id
+    for g in 0..editor.in_step.len() {
+        let .Some(before) = editor.in_step[g].line_counts.lookup(buffer) else { continue }
+        let .Some(changed) = changed_lines(edits, editor.buffers[index].text, before) else { continue }
+        editor.in_step[g].line_counts.insert(buffer, editor.buffers[index].text.line_count())
+        for s in 0..editor.in_step[g].sides.len() {
+            let Side { place, differences, parts, .. } = editor.in_step[g].sides[s].clone()
+            let main = editor.in_step[g].main
+            if (place.buffer == buffer) == (main.buffer == buffer) { continue }
+            let (old, new) = (editor.index_of(place.buffer) ?? { continue }, editor.index_of(main.buffer) ?? { continue })
+            let now = if main.buffer == buffer {
+                differences_after(differences, changed, editor.buffers[old].text, editor.buffers[new].text)
+            } else {
+                seen_from_other_side(differences_after(seen_from_other_side(differences), changed, editor.buffers[new].text, editor.buffers[old].text))
+            }
+            editor.in_step[g].sides[s].shown = now.clone()
+            editor.in_step[g].sides[s].differences = now
+            for part in mut parts {
+                if main.buffer == buffer { part.main_line = line_after(part.main_line, changed) } else { part.line = line_after(part.line, changed) }
+            }
+            editor.in_step[g].sides[s].parts = parts
+        }
+    }
+}
+
+priv fn line_after(line: u64, changed: ChangedLines) -> u64 {
+    if line <= changed.line { return line }
+    let end = changed.line + changed.count_before
+    if line < end { changed.line } else { line - changed.count_before + changed.count }
+}
+
+/// The lines that these edits have changed, all of them from the first to the last. `text` is the one after them, and `lines_before` is how many it had.
+priv fn changed_lines(edits: Vec<edit.Edit>, text: edit.Text, lines_before: u64) -> Option<ChangedLines> {
+    let (start, end) = (std.u64.MAX, 0u64)
+    for edit in edits {
+        let moves = edit.moves()
+        if start < std.u64.MAX {
+            start = moves.position(start, .Before)
+            end = moves.position(end, .After)
+        }
+        for change in edit.changes {
+            start = std.num.min(start, moves.position(change.start, .Before))
+            end = std.num.max(end, moves.position(change.end, .After))
+        }
+    }
+    if start == std.u64.MAX { return .None }
+    let line = text.line_at(start)
+    let count = text.line_at(std.num.min(end, text.len())) + 1 - line
+    let count_before = std.u64.saturating_sub(lines_before + count, text.line_count())
+    .Some(ChangedLines { line, count_before, count })
+}

@@ -39,6 +39,12 @@ priv struct JsonProblem {
     severity: str, message: str, source: str = ""
 }
 
+@derive(std.Json)
+priv struct NotesResult { notes: Vec<JsonNote> }
+
+@derive(std.Json)
+priv struct JsonNote { path: str, line: u64, end_line: u64, code: str, text: str }
+
 /// A question that we can't pass on, and why.
 priv struct NotAsked { code: i64, problem: str }
 
@@ -65,6 +71,7 @@ priv fn read_program_question(method: str, params: str) -> iv.ProgramQuestion fa
                 for path in paths { check_path(path)? }
                 return .Problems { paths: paths.map { path => iv.normal_path(path) } }
             }
+            "notes" => return .Notes
             _ => fail NotAsked { code: rpc.UNKNOWN_METHOD, problem: "This iv doesn't know \"$method\". Maybe it is too old." }
         }
     } catch {
@@ -100,6 +107,9 @@ priv fn written_program_answer(id: str, answer: iv.ProgramAnswer) -> str {
         .Opened => rpc.answer(id, "{}")
         .Decided { taken, refused, is_saved } => rpc.answer(id, std.json.encode(DiffResult { taken, refused, is_saved }))
         .Problems { problems, checked_by, not_ready } => rpc.answer(id, written_problems(problems, checked_by, not_ready))
+        .Notes { notes } => rpc.answer(id, std.json.encode(NotesResult { notes: notes.map { note =>
+            JsonNote { path: note.path.clone(), line: note.line + 1, end_line: note.last_line + 1, code: note.code.clone(), text: note.text.clone() }
+        } }))
         .Refused { problem } => rpc.refusal(id, DID_NOT_WORK, problem)
     }
 }
@@ -127,6 +137,7 @@ priv fn written_question(question: iv.ProgramQuestion) -> (str, str) {
         }))
         .Propose { path, text, program } => ("diff", std.json.encode(DiffParameters { path: path.clone(), text: text.clone(), program: program.clone() }))
         .Problems { paths } => ("diagnostics", std.json.encode(DiagnosticsParameters { paths: paths.clone() }))
+        .Notes => ("notes", "{}")
     }
 }
 
@@ -145,6 +156,13 @@ priv fn read_program_answer(question: iv.ProgramQuestion, result: str) -> iv.Pro
         .Problems { .. } => {
             let DiagnosticsResult { problems, checked_by, not_ready } = std.json.decode<DiagnosticsResult>(result)?
             .Problems { problems: problems.map { problem => reported_problem(problem) }, checked_by, not_ready }
+        }
+        .Notes => {
+            let NotesResult { notes } = std.json.decode<NotesResult>(result)?
+            .Notes { notes: notes.map { note => iv.CodeNote {
+                path: note.path.clone(), line: std.u64.saturating_sub(note.line, 1), last_line: std.u64.saturating_sub(note.end_line, 1)
+                code: note.code.clone(), text: note.text.clone()
+            } } }
         }
     }
 }

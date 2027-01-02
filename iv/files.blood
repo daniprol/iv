@@ -41,6 +41,8 @@ priv fn file_commands() -> Vec<Command> {
 priv fn write_command(mut editor: Editor, arguments: Arguments) {
     if arguments.text.starts_with("!") { return write_to_program(mut editor, arguments.text[1..arguments.text.len()].trim(), arguments.lines) }
     if arguments.lines is .Some(lines) { return write_lines(mut editor, lines, arguments) }
+    // An older version has no file of its own, and somebody who saves there means the text next to it.
+    if arguments.text.is_empty() { leave_side_text(mut editor) }
     let _ = write(mut editor, editor.current(), arguments)
 }
 
@@ -67,8 +69,11 @@ priv fn write_all_command(mut editor: Editor, arguments: Arguments) {
 
 priv fn quit_command(mut editor: Editor, arguments: Arguments) {
     if editor.has_excerpts(editor.windows[editor.active].buffer) { return close_excerpts(mut editor, arguments.force) }
+    if active_page(editor) is .Some(p) { return editor.close_own_page(editor.pages.all[p].page.name.clone()) }
     // A preview without its text makes no sense.
     close_preview_with(mut editor, editor.windows[editor.active].id)
+    if close_merge_windows_with(mut editor, editor.windows[editor.active].id) { return }
+    close_side_texts_of(mut editor, editor.windows[editor.active].id)
     if editor.layout.windows().len() == 1 && !is_in_tree(editor) || is_last_text(editor) {
         quit_all_command(mut editor, arguments)
     } else {
@@ -93,10 +98,12 @@ priv fn quit_all_command(mut editor: Editor, arguments: Arguments) {
 }
 
 priv fn write_and_quit_command(mut editor: Editor, arguments: Arguments) {
+    leave_side_text(mut editor)
     if write(mut editor, editor.current(), arguments) { quit_command(mut editor, Arguments {}) }
 }
 
 priv fn exit_command(mut editor: Editor, arguments: Arguments) {
+    leave_side_text(mut editor)
     let is_changed = editor.buffers[editor.current()].is_changed() || editor.has_unsaved_excerpts(editor.windows[editor.active].buffer)
     if is_changed { write_and_quit_command(mut editor, arguments) } else { quit_command(mut editor, Arguments {}) }
 }
@@ -223,6 +230,8 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .NotificationClicked { number } => run_clicked(mut editor, number)
         .PauseEnded { pause } => {
             if pause == editor.help.pause { end_pause(mut editor) }
+            end_pause_of_menu(mut editor, pause)
+            end_timer(mut editor, pause)
             stop_showing_copied(mut editor, pause)
             end_rest(mut editor, pause)
             if pause == editor.saves_pause { stop_preparing(mut editor) }

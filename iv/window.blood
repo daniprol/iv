@@ -18,8 +18,12 @@ pub struct Window {
     pub colours: Colours = Colours {}
     pub folds: ClosedFolds = ClosedFolds {}
     pub hints: Hints = Hints {}
-    /// Lines with other rows above or below them, such as the name of a file. `Editor.prepare_excerpts` fills this in.
+    /// Lines with other rows above or below them, such as the name of a file. `Editor.prepare_rows_beside` fills this in.
     pub extra_rows: Vec<vim.ExtraRows> = []
+    /// Those of them that are empty, because the window stays in step with others. `Editor.align_windows` fills this in.
+    pub empty_rows: Vec<EmptyRows> = []
+    /// Where the cursor was when somebody scrolled it out of the window. That can only happen with many empty rows, and ends as soon as it moves.
+    pub resting: Option<u64> = .None
     /// The highest line number, if the text has those of other texts.
     pub highest_number: Option<u64> = .None
     /// The size, without the status line. The layout decides it.
@@ -27,6 +31,8 @@ pub struct Window {
     pub rows: u64 = 22
     /// It shows the tree of files. That has no numbers, and its lines never wrap.
     pub is_tree: bool = false
+    /// It shows a page of a plugin, which looks like the tree: see `pages/pages.blood`.
+    pub is_own_page: bool = false
     /// How many columns the signs take. `view` decides it before it draws.
     pub sign_columns: u64 = 0
     /// Left of a page of the help, this many columns are free or for the contents. Signs and numbers would only be in the
@@ -40,9 +46,15 @@ pub struct Window {
 
 pub fn Window.new(id: u64, buffer: u64) -> Window { Window { id, buffer, selections: edit.Selections.one(0) } }
 
+/// Whether the cursor may stay out of sight.
+pub fn Window.is_resting(window: Window) -> bool { window.resting == .Some(window.selections.head()) }
+
+/// Whether its lines are things to choose from, and not a text. Nothing stands left of them, and they are cut instead of wrapped.
+pub fn Window.is_list(window: Window) -> bool { window.is_tree || window.is_own_page }
+
 /// How many columns the line numbers take, with the space after them.
 pub fn Window.number_columns(window: Window, options: Options, text: edit.Text) -> u64 {
-    if window.is_terminal || window.page_margin is .Some(_) || window.is_tree || !options.has_numbers() { return 0 }
+    if window.is_terminal || window.page_margin is .Some(_) || window.is_list() || !options.has_numbers() { return 0 }
     // Together with the column for signs, there is room for three digits, so that short texts don't jump.
     let fewest: u64 = if options.signcolumn == .No { 3 } else { 2 }
     std.num.max("${window.highest_number ?? vim.shown_lines(text)}".len(), fewest) + 1
@@ -71,7 +83,7 @@ pub fn Window.ruler(window: Window, options: Options, text: edit.Text, column_wi
         return ruler
     }
     if window.is_terminal { return vim.Ruler.new(width, vim.Options { wrap: false, scrolloff: 0, sidescrolloff: 0 }, measure) }
-    if window.is_tree { return vim.Ruler.new(width, vim.Options { wrap: false, sidescrolloff: 0 }, measure) }
+    if window.is_list() { return vim.Ruler.new(width, vim.Options { wrap: false, sidescrolloff: 0 }, measure) }
     let ruler = vim.Ruler.new(width, options.vim, measure)
     ruler.folds = window.folds.hidden.clone()
     ruler.extra_rows = window.extra_rows.clone()

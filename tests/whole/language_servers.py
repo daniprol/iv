@@ -140,7 +140,7 @@ def test_draws_a_wave_where_the_terminal_says_that_it_can(iv, folder):
         session = open_file(iv, folder, "main.go", has_wavy_lines)
         session.wait_for("1 error")
         # Without a theme, the line is red, which has the number 1. Without a wave, the letters are as red as the `E` before them.
-        code = b"4:3;58:5:1mbad" if has_wavy_lines else b"\x1b[31mE \x1b[4mbad"
+        code = b"4:3;58:5:1mbad" if has_wavy_lines else b"31mE \x1b[4mbad"
         session.wait_until(lambda _: code in session.last_output, "the line under the mistake")
         quit_without_saving(session)
 

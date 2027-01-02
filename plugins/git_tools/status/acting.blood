@@ -1,0 +1,243 @@
+/// Stages, unstages and throws away from the status page, and opens what is at the cursor.
+namespace git_tools
+
+/// Answers whether the command was for the page. The same commands also work in texts: see `actions.blood`.
+priv fn act_on_page(mut state: State, mut editor: iv.Editor, name: str, arguments: iv.Arguments) -> bool {
+    if !editor.is_on_page(PAGE) { return false }
+    match name {
+        "gitrestore" => if !delete_chosen(mut state, mut editor, arguments) { change_chosen(mut state, mut editor, name, arguments) }
+        "gitstage" | "gitunstage" => change_chosen(mut state, mut editor, name, arguments)
+        "gitnext" => go_on_page(state.status, mut editor, .Next)
+        "gitprevious" => go_on_page(state.status, mut editor, .Previous)
+        "gitpreview" => if editor.chosen_on_page(PAGE).get_cloned(0) is .Some(id) { editor.turn_page_fold(PAGE, id) }
+        "gitcompare" if arguments.text.trim().is_empty() => open_points(mut state.points, mut editor, .Compare, state.status.top)
+        "gitlog" if arguments.text.trim().is_empty() => log_on_page(mut state, mut editor, arguments.force)
+        "gitblame" => editor.message = "This works in a file. Enter opens it."
+        _ => return false
+    }
+    true
+}
+
+/// On branches or stashes, `x` deletes them. Answers whether there was nothing else at the cursor or in the selection.
+priv fn delete_chosen(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) -> bool {
+    let (branches, stashes): (Vec<str>, Vec<str>) = ([], [])
+    for id in editor.chosen_on_page(PAGE, arguments.lines) {
+        match state.status.items.get_cloned(id) {
+            .Some(.Branch { name }) => branches.push(name)
+            .Some(.Stash { commit }) => stashes.push(commit)
+            _ => return false
+        }
+    }
+    if branches.is_empty() == stashes.is_empty() { return false }
+    editor.end_selection()
+    if stashes.is_empty() {
+        delete_branches(mut state, mut editor, state.status.top.clone(), branches, "")
+    } else {
+        drop_stashes(mut state, mut editor, stashes)
+    }
+    true
+}
+
+/// On a file, the commits that have changed it, and elsewhere all of them.
+priv fn log_on_page(mut state: State, mut editor: iv.Editor, wants_all: bool) {
+    let id = editor.chosen_on_page(PAGE).get_cloned(0) ?? ""
+    editor.end_selection()
+    match state.status.items.get_cloned(id) ?? Item.UnderWay {
+        .File { file, .. } | .Hunk { file, .. } | .Line { file, .. } if !wants_all && file.change != .Deleted => {
+            if file.change == .New {
+                editor.message = "${file.path} isn't in a commit yet."
+                return
+            }
+            let of = File { buffer: 0, path: iv.join_path(state.status.top, file.path), format: edit.FileFormat {} }
+            open_history(mut state.history, mut editor, HistoryOf { file: of, lines: .None })
+        }
+        _ => open_log(mut state.log, mut editor, state.status.top, .Own)
+    }
+}
+
+priv fn change_chosen(mut state: State, mut editor: iv.Editor, name: str, arguments: iv.Arguments) {
+    let is_selection = arguments.lines is .Some(_) || editor.vim.mode.is_visual()
+    let files = chosen_files(state.status, editor.chosen_on_page(PAGE, arguments.lines), is_selection)
+    editor.end_selection()
+    if files.any({ file => file.area == .Conflicts }) { return editor.show_problem("There is a conflict. Enter opens the file. Solve it there, and Space g s stages it.") }
+    // Somebody may select everything, and then only some of it is for this command.
+    let wanted: Area = if name == "gitunstage" { .Staged } else { .Changed }
+    let fitting = files.filter { file => file.area == wanted }
+    if fitting.is_empty() {
+        editor.message = if files.is_empty() { "There is no change in this line." } else { match name {
+            "gitstage" => "This is staged already. c commits it."
+            "gitunstage" => "This isn't staged."
+            _ => "This is staged. u takes it out again, and then x throws it away."
+        } }
+        return
+    }
+    match name {
+        "gitstage" => stage_chosen(mut state, mut editor, fitting)
+        "gitunstage" => unstage_chosen(mut state, mut editor, fitting)
+        _ => throw_chosen_away(mut state, mut editor, fitting)
+    }
+}
+
+priv fn stage_chosen(mut state: State, mut editor: iv.Editor, files: Vec<ChosenFile>) {
+    let programs: Vec<iv.Program> = []
+    let whole = whole_files(files)
+    if !whole.is_empty() { programs.push(git_in(state.status.top, ["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"], names_of(whole))) }
+    if patches(state.status, files, .Forward) is .Some(patch) { programs.push(git_in(state.status.top, ["apply", "--cached", "--whitespace=nowarn", "-"], patch)) }
+    let unsaved = files.find { file => is_unsaved(editor, iv.join_path(state.status.top, file.file.path)) }
+    let warning = if unsaved is .Some(file) { " ${iv.short_name(file.file.path)} isn't saved, so Git has taken what is on the disk." } else { "" }
+    run_on_page(mut state, mut editor, programs, "Staged ${what(files)}.$warning")
+}
+
+priv fn unstage_chosen(mut state: State, mut editor: iv.Editor, files: Vec<ChosenFile>) {
+    let programs: Vec<iv.Program> = []
+    let whole = whole_files(files)
+    if !whole.is_empty() { programs.push(git_in(state.status.top, ["reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul"], names_of(whole))) }
+    if patches(state.status, files, .Back) is .Some(patch) {
+        programs.push(git_in(state.status.top, ["apply", "--cached", "--reverse", "--whitespace=nowarn", "-"], patch))
+    }
+    run_on_page(mut state, mut editor, programs, "${capital(what(files))} won't be in the next commit.")
+}
+
+/// Everything is saved before, so that `:gitundo` can bring it back.
+priv fn throw_chosen_away(mut state: State, mut editor: iv.Editor, files: Vec<ChosenFile>) {
+    let top = state.status.top.clone()
+    for file in files {
+        let name = iv.short_name(file.file.path)
+        if is_unsaved(editor, iv.join_path(top, file.file.path)) { return editor.show_problem("$name has changes that aren't saved. Save them with :w, or forget them with :e!, and try again.") }
+        if file.file.is_repository { return editor.show_problem("$name is a repository of its own, so iv leaves it alone.") }
+        // `git add --intent-to-add` has told Git the name, and nothing else. There is nothing to go back to.
+        if file.file.change == .New && !file.file.is_unknown { return editor.show_problem("Git knows only the name of $name. Take it out with :terminal git reset, and try again.") }
+    }
+    let programs: Vec<iv.Program> = []
+    let whole = whole_files(files)
+    if !whole.is_empty() {
+        let known = names_of(whole.filter({ file => !file.is_unknown }))
+        let unknown = names_of(whole.filter({ file => file.is_unknown }))
+        programs.push(with_undo(top, ["throw_away", words_after_undo(whole), "${known.len()}"], "$known$unknown"))
+    }
+    for file in files {
+        if file.hunks is .None { continue }
+        let patch = patches(state.status, [file.clone()], .Back) ?? continue
+        programs.push(with_undo(top, ["take_back", words_after_undo([file.file.clone()]), file.file.path.clone()], patch))
+    }
+    let is_new = files.all { file => file.file.is_unknown && file.hunks is .None }
+    let words = if is_new && files.len() == 1 { "${what(files)} is deleted. U brings it back." } else if is_new { "${what(files)} are deleted. U brings them back." } else { "The changes in ${what(files)} are gone. U brings them back." }
+    run_on_page(mut state, mut editor, programs, words)
+}
+
+priv fn words_after_undo(files: Vec<StatusFile>) -> str {
+    if files.len() == 1 { "${files[0].path} is as it was before." } else { "${files.len()} files are as they were before." }
+}
+
+/// Keys wait until the page shows what has happened. So `s` and a fast `s` after it stage two files.
+priv fn run_on_page(mut state: State, mut editor: iv.Editor, programs: Vec<iv.Program>, words: str) {
+    if programs.is_empty() {
+        editor.message = "There is no change in this line."
+        return
+    }
+    if run_step(mut state.step, mut editor, state.status.top, programs, words) { wait_for_step(mut state.status, mut editor) }
+}
+
+priv fn whole_files(files: Vec<ChosenFile>) -> Vec<StatusFile> { files.filter({ file => file.hunks is .None }).map { file => file.file.clone() } }
+
+/// For Git, with a zero byte after each. A renamed file has two names, and both belong to the change.
+priv fn names_of(files: Vec<StatusFile>) -> str {
+    let names = ""
+    for file in files {
+        names.push("${file.path}\0")
+        if !file.old_path.is_empty() { names.push("${file.old_path}\0") }
+    }
+    names
+}
+
+priv fn patches(status: Status, files: Vec<ChosenFile>, way: PatchWay) -> Option<str> {
+    let all = ""
+    for file in files {
+        let hunks = file.hunks.clone() ?? continue
+        let diff = status.diffs.get_cloned(file.id) ?? continue
+        if patch_of(diff, hunks, way) is .Some(patch) { all.push(patch) }
+    }
+    if all.is_empty() { .None } else { .Some(all) }
+}
+
+/// `main.ts`, `3 files`, or `a part of main.ts`.
+priv fn what(files: Vec<ChosenFile>) -> str {
+    if files.len() > 1 { return "${files.len()} files" }
+    let name = iv.short_name(files[0].file.path)
+    if files[0].hunks is .None { name } else { "a part of $name" }
+}
+
+priv fn capital(words: str) -> str { if words.starts_with("a part ") { "A${words[1..words.len()]}" } else { words.clone() } }
+
+priv fn is_unsaved(editor: iv.Editor, path: str) -> bool {
+    editor.buffers.any { buffer => buffer.is_changed() && buffer.path is .Some(name) && editor.full_path(name) == path }
+}
+
+/// To the next file, or the next change of a file that is unfolded.
+priv fn go_on_page(status: Status, mut editor: iv.Editor, direction: Direction) {
+    let ids = editor.shown_on_page(PAGE)
+    let chosen = editor.chosen_on_page(PAGE).get_cloned(0) ?? ""
+    let here = ids.find_index({ id => id == chosen }) ?? 0
+    let places: Vec<u64> = []
+    for i in 0..ids.len() { if status.items.get_cloned(ids[i]) is .Some(.File { .. }) | .Some(.Hunk { .. }) { places.push(i) } }
+    if places.is_empty() {
+        editor.message = "There are no changes here."
+        return
+    }
+    let found = match direction {
+        .Next => places.find({ place => place > here }) ?? places[0]
+        .Previous => {
+            let before = places.filter { place => place < here }
+            if before.is_empty() { places[places.len() - 1] } else { before[before.len() - 1] }
+        }
+    }
+    editor.go_to_page_line(PAGE, ids[found])
+}
+
+/// Enter, or a click.
+priv fn open_item(mut state: State, mut editor: iv.Editor, id: str) {
+    let item = state.status.items.get_cloned(id) ?? return
+    let top = state.status.top.clone()
+    match item {
+        .Files { .. } => editor.turn_page_fold(PAGE, id)
+        .File { file, area } => {
+            if file.change == .Deleted {
+                editor.message = "${file.path} is deleted. ${if area == .Staged { "u and then x bring" } else { "x brings" }} it back."
+                return
+            }
+            if file.is_repository { return editor.show_problem("${file.path} is a repository of its own.") }
+            let path = iv.join_path(top, file.path)
+            let was_open = editor.buffers.any { buffer => buffer.path is .Some(name) && editor.full_path(name) == path }
+            editor.open(path)
+            // Whoever opens it from here wants to see what has changed.
+            if !was_open && area == .Changed && file.change == .Changed { act(mut state, mut editor, .Go { direction: .Next }) }
+        }
+        .Hunk { file, hunk, .. } => open_change(mut state, mut editor, id, file, hunk, 0)
+        .Line { file, hunk, line, .. } => open_change(mut state, mut editor, id, file, hunk, line)
+        .Commit { point } => show_commit_of_page(mut state.review, mut editor, point, top, PAGE)
+        .UnderWay => if state.status.changes is .Some(changes) && changes.conflicts.is_empty() {
+            editor.message = "All conflicts are solved. C goes on, and A stops it."
+        } else {
+            go_to_next_conflict(mut state, mut editor, .Next)
+        }
+        // What somebody wants with a branch isn't always the same, so this says what is possible.
+        .Branch { .. } => open_menu(mut state, mut editor, "branch")
+        .Stash { commit } => {
+            let title = if state.status.surroundings.stashes.find({ stash => stash.commit == commit }) is .Some(stash) { stash.title.clone() } else { commit.clone() }
+            start_review(mut state.review, mut editor, .Commit { point: Point { name: commit, title } }, top)
+        }
+        .Worktree { path } => {
+            let all = state.status.surroundings.worktrees.clone()
+            if all.find({ listed => listed.path == path }) is .Some(listed) { enter_worktree(mut state, mut editor, listed, all) }
+        }
+    }
+}
+
+/// Opens the file at a line of a change.
+priv fn open_change(mut state: State, mut editor: iv.Editor, id: str, file: StatusFile, hunk: u64, line: u64) {
+    if file.change == .Deleted { return editor.show_problem("${file.path} is deleted, so there is nothing to open.") }
+    let diff = state.status.diffs.get_cloned(id.split("\n")[0]) ?? return
+    let found = diff.hunks.get_cloned(hunk) ?? return
+    let before = found.lines.slice(0, std.num.min(line, found.lines.len())).filter { line => !line.starts_with("-") && !line.starts_with("\\") }
+    editor.open_at(iv.join_path(state.status.top, file.path), std.num.max(found.new_start + before.len(), 1), 0)
+}

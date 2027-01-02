@@ -262,7 +262,7 @@ def test_wrong_arguments_say_what_is_right(iv, folder):
     with sockets() as variables:
         assert ctl(iv, folder, variables, "--help")[0] == 0
         for arguments, words in [
-            ([], "open, diff or diagnostics"), (["run"], "doesn't know run"), (["open"], "needs the names"), (["diff", "a", "b", "c"], "new version"),
+            ([], "open, diff, diagnostics or notes"), (["run"], "doesn't know run"), (["open"], "needs the names"), (["diff", "a", "b", "c"], "new version"),
         ]:
             code, output, errors = ctl(iv, folder, variables, *arguments)
             assert code == 2 and output == "" and words in errors, errors

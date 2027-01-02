@@ -1,0 +1,281 @@
+/// Gives windows in step the same height for what belongs together, and scrolls them to the same place.
+///
+/// Each picture goes through the lines around the cursor again, because typing, folding and another width can change all heights:
+///
+///     old window        main window
+///     a                 a
+///     ▒▒▒▒▒▒▒▒▒         new line         <- the old window has nothing here, so it gets an empty row
+///     b                 a very long
+///     (empty)           line that wraps
+///     gone              ▒▒▒▒▒▒▒▒▒
+///
+/// Such rows are `vim.ExtraRows`, like the names of files in a text from several files. So everything that counts rows knows them.
+namespace iv
+
+/// Somewhere in the middle of all heights, so that there is always room above.
+priv const FIRST_HEIGHT: u64 = 1_000_000_000_000
+
+/// Counts the empty rows of all windows in step, and scrolls them. A frontend calls this after `prepare_rows_beside` and before it draws. `column_width`
+/// and `measure` are those of `Window.ruler`.
+pub fn Editor.align_windows(mut editor: Editor, column_width: f64, measure: str -> f64) {
+    for window in mut editor.windows { window.empty_rows.clear() }
+    tidy_windows_in_step(mut editor)
+    for g in 0..editor.in_step.len() {
+        let active = editor.windows[editor.active].id
+        let has_new_leader = editor.in_step[g].leader != active && group_in_step(editor, active) == .Some(g)
+        if has_new_leader { editor.in_step[g].leader = active }
+        follow_folds(mut editor, g, has_new_leader)
+        // Going from one window to the other doesn't scroll.
+        let keeps_place = has_new_leader && has_just_come(editor, g)
+        let all = align_group(mut editor, g, keeps_place, column_width, measure)
+        scroll_group(mut editor, g, keeps_place, all, column_width, measure)
+    }
+}
+
+priv fn align_group(mut editor: Editor, g: u64, keeps_place: bool, column_width: f64, measure: str -> f64) -> Vec<Column> {
+    let main = editor.in_step[g].main
+    let main_center = center_in_main(mut editor, g, keeps_place)
+    let all: Vec<Column> = []
+    all.push(column_of(editor, main, column_width, measure))
+    let first = all[0].ruler.folds.up(all[0].ruler.folds.shown(std.num.min(main_center, all[0].shown_lines - 1)), all[0].around)
+    let last = all[0].ruler.folds.down(first, 2 * all[0].around, all[0].shown_lines - 1)
+    for s in 0..editor.in_step[g].sides.len() {
+        let side = editor.in_step[g].sides[s]
+        let column = column_of(editor, side.place, column_width, measure)
+        let shown = pair_lines_near(side.differences, first, last, editor.buffers[column.b].text, editor.buffers[all[0].b].text)
+        for line in [line_beside(shown, main_center), line_beside(shown, main_center + 1), center_line(editor, side.place.window)] { column.near.push(line) }
+        editor.in_step[g].sides[s].shown = shown
+        all.push(column)
+    }
+    let height = FIRST_HEIGHT
+    start_walk(mut all, editor, editor.in_step[g].sides, first, height, measure)
+    let line = first
+    while line <= last && line < all[0].shown_lines {
+        let next = all[0].ruler.folds.below(line)
+        place_slot(mut all, editor, editor.in_step[g].sides, line, next, mut height, measure)
+        line = next
+    }
+    end_walk(mut all, editor.in_step[g].sides, line)
+    for column in all {
+        let w = column.w
+        editor.windows[w].empty_rows = column.empty.clone()
+        editor.windows[w].extra_rows = with_empty_rows(editor.windows[w].extra_rows, column.empty)
+    }
+    all
+}
+
+/// The line around which a window shows its text.
+priv fn center_line(editor: Editor, window: u64) -> u64 {
+    let .Some(w) = editor.window_index(window) else { return 0 }
+    let .Some(b) = editor.index_of(editor.windows[w].buffer) else { return 0 }
+    if editor.windows[w].is_resting() { return editor.windows[w].top_line }
+    editor.buffers[b].text.line_at(editor.windows[w].selections.head())
+}
+
+/// The line of the main window around which the leader shows its text.
+priv fn center_in_main(mut editor: Editor, g: u64, keeps_place: bool) -> u64 {
+    let leader = editor.in_step[g].leader
+    let main = editor.in_step[g].main
+    let w = editor.window_index(leader) ?? 0
+    let shows_top = keeps_place || editor.windows[w].is_resting()
+    let center = if shows_top { editor.windows[w].top_line } else { center_line(editor, leader) }
+    for s in 0..editor.in_step[g].sides.len() {
+        let side = editor.in_step[g].sides[s]
+        if side.place.window != leader { continue }
+        // Which line belongs to this one depends on the lines around it.
+        let (near, next) = (line_in_main(side.differences, center), line_in_main(side.differences, center + 1))
+        let (old, new) = (editor.index_of(side.place.buffer) ?? 0, editor.index_of(main.buffer) ?? 0)
+        editor.in_step[g].sides[s].shown = pair_lines_near(side.differences, near, next, editor.buffers[old].text, editor.buffers[new].text)
+    }
+    let in_main = line_across(editor, g, leader, main.window, center)
+    // The leader shows its empty rows: then the main window shows one of the lines that are only there.
+    if leader == main.window || !shows_top { return in_main }
+    std.num.min(in_main + editor.windows[w].top_row, std.num.max(line_across(editor, g, leader, main.window, center + 1), in_main))
+}
+
+/// Differences that touch these lines of the new text, cut into parts by `pair_lines`. The others stay as they are.
+priv fn pair_lines_near(differences: Vec<Difference>, first: u64, last: u64, old: edit.Text, new: edit.Text) -> Vec<Difference> {
+    let from = differences.view_of().partition_point { lines => lines.new_line + lines.new_count < first }
+    let end = differences.view_of().partition_point { lines => lines.new_line <= last }
+    if from >= end { return differences.clone() }
+    let all = differences.slice(0, from)
+    all.append_move(pair_lines(differences.slice(from, end), old, new))
+    all.append_move(differences.slice(end, differences.len()))
+    all
+}
+
+// ---- All windows together ----
+
+/// The lines of a side that belong to the visible line `line` of the main window, where `next` is the next one: first those that stand
+/// before it, and then, from `own` on, its own and those after it.
+@derive(Copy, Show, Eq)
+priv struct LinesBeside { before: u64, own: u64, end: u64 }
+
+priv fn lines_beside(side: Side, column: Column, main: Column, line: u64, next: u64) -> LinesBeside {
+    let side_lines = column.shown_lines
+    // An empty text still has a line, where the cursor is. It belongs to the first one of the other text.
+    if main.is_empty { return LinesBeside { before: 0, own: 0, end: side_lines } }
+    if column.is_empty { return LinesBeside { before: 0, own: 0, end: if line == 0 { 1 } else { 0 } } }
+    let end = if next >= main.shown_lines { side_lines } else { first_beside(side, next) }
+    let (before, own) = (first_beside(side, line), line_beside(side.shown, line))
+    LinesBeside { before: std.num.min(before, side_lines), own: std.num.min(own, side_lines), end: std.num.min(end, side_lines) }
+}
+
+/// Where the lines of a side start that belong to a line of the main window or stand before it. What is gone stays with the line above, except
+/// at the start of a part.
+priv fn first_beside(side: Side, line: u64) -> u64 {
+    if line == 0 { return 0 }
+    let i = side.parts.view_of().partition_point { part => part.main_line < line }
+    if i < side.parts.len() && side.parts[i].main_line == line { side.parts[i].line } else { line_beside(side.shown, line) }
+}
+
+/// Before the first line that we look at, a side can have empty rows already. They belong to a line further up, if there is one.
+priv fn start_walk(mut all: Vec<Column>, editor: Editor, sides: Vec<Side>, first: u64, height: u64, measure: str -> f64) {
+    if first == 0 { return }
+    for s in 0..sides.len() {
+        let c = s + 1
+        let missing = lines_missing_before(sides[s], first)
+        missing -= std.num.min(missing, hidden_lines(all[0].ruler.folds, first - missing, first))
+        // `place_slot` has placed the line of an empty text next to the first one.
+        let end = if all[c].is_empty { 1 } else { first_beside(sides[s], first) }
+        if end == 0 {
+            leave_empty(mut all[c], .Missing { rows: missing }, height - missing)
+            continue
+        }
+        let above = all[c].ruler.folds.shown(std.num.min(end, all[c].shown_lines) - 1)
+        let (rows_above, text) = rows_in_column(mut all[c], editor, above, measure)
+        let rows = rows_above + text + missing
+        all[c].placed.push(Placed { line: above, lines: 1, height: height - rows, rows })
+        if missing > 0 { add_empty(mut all[c].empty, above, false, .Missing { rows: missing }) }
+    }
+}
+
+/// How many lines of the main window right above this one have nothing beside them, if it is in the middle of a difference.
+priv fn lines_missing_before(side: Side, line: u64) -> u64 {
+    let .Some(lines) = difference_with(side.shown, line) else { return 0 }
+    std.u64.saturating_sub(line, lines.new_line + lines.old_count)
+}
+
+/// The same after the last one.
+priv fn end_walk(mut all: Vec<Column>, sides: Vec<Side>, end: u64) {
+    for s in 0..sides.len() {
+        let .Some(lines) = difference_with(sides[s].shown, end) else { continue }
+        if end >= all[0].shown_lines || end < lines.new_line + lines.old_count { continue }
+        let missing = std.num.min(lines.new_line + lines.new_count, all[0].shown_lines) - end
+        leave_empty(mut all[s + 1], .Missing { rows: missing - hidden_lines(all[0].ruler.folds, end, end + missing) }, 0)
+    }
+}
+
+/// Places a visible line of the main window, and what the sides have beside it. Everywhere, this takes the same number of rows.
+priv fn place_slot(mut all: Vec<Column>, editor: Editor, sides: Vec<Side>, line: u64, next: u64, mut height: u64, measure: str -> f64) {
+    let beside: Vec<LinesBeside> = []
+    for s in 0..sides.len() { beside.push(lines_beside(sides[s], all[s + 1], all[0], line, next)) }
+    let start = height
+    let (main_above, main_text) = rows_in_column(mut all[0], editor, line, measure)
+    // Names of files and the like are in all windows.
+    let titles: Vec<RowBeside> = if main_above == 0 { [] } else { titles_above(editor, editor.windows[all[0].w], line) }
+    for title in titles {
+        // Nobody needs to read that twice.
+        let beside: RowBeside = if title is .NothingLeft { .Missing { rows: 1 } } else { title.clone() }
+        for c in 1..all.len() { leave_empty(mut all[c], beside, height) }
+        height += 1
+    }
+    let before = place_beside(mut all, editor, beside.map { lines => (lines.before, lines.own) }, height, measure)
+    height += before
+    // Then the lines themselves. Their texts are at the same height, whatever is above them.
+    let own_above = main_above - titles.len()
+    let pairs: Vec<Option<u64>> = []
+    let (above, text) = (own_above, main_text)
+    for s in 0..sides.len() {
+        let own = visible_line(all[s + 1], beside[s].own)
+        let pair: Option<u64> = if own < beside[s].end { .Some(own) } else { .None }
+        pairs.push(pair)
+        if pair is .Some(line) {
+            let (rows_above, rows) = rows_in_column(mut all[s + 1], editor, line, measure)
+            above = std.num.max(above, rows_above)
+            text = std.num.max(text, rows)
+        }
+    }
+    // The main line has its titles above these empty rows, so it can't be placed earlier.
+    place_main(mut all[0], line, start, main_above + main_text, before + above - own_above)
+    leave_empty(mut all[0], .Rest { rows: text - main_text }, 0)
+    let rest: Vec<(u64, u64)> = []
+    for s in 0..sides.len() {
+        if pairs[s] is .Some(own) {
+            let (rows_above, rows) = rows_in_column(mut all[s + 1], editor, own, measure)
+            leave_empty(mut all[s + 1], .Missing { rows: above - rows_above }, height)
+            place_line(mut all[s + 1], own, 1, height + above - rows_above, rows_above + rows)
+            leave_empty(mut all[s + 1], .Rest { rows: text - rows }, 0)
+            rest.push((all[s + 1].ruler.folds.below(own), beside[s].end))
+        } else {
+            leave_empty(mut all[s + 1], .Missing { rows: above + text }, height)
+            rest.push((beside[s].end, beside[s].end))
+        }
+    }
+    height += above + text
+    let after = place_beside(mut all, editor, rest, height, measure)
+    leave_empty(mut all[0], .Missing { rows: after }, 0)
+    height += after
+}
+
+/// Places the lines of the sides that the main window doesn't have. Answers how many rows it has to leave empty.
+priv fn place_beside(mut all: Vec<Column>, editor: Editor, lines: Vec<(u64, u64)>, height: u64, measure: str -> f64) -> u64 {
+    let counts: Vec<u64> = []
+    let most: u64 = 0
+    for s in 0..lines.len() {
+        let (first, end) = lines[s]
+        let rows = place_lines(mut all[s + 1], editor, first, end, height, measure)
+        counts.push(rows)
+        most = std.num.max(most, rows)
+    }
+    for s in 0..lines.len() { leave_empty(mut all[s + 1], .Missing { rows: most - counts[s] }, height + counts[s]) }
+    most
+}
+
+/// Places a line of the main window with empty rows between its titles and its text.
+priv fn place_main(mut column: Column, line: u64, height: u64, rows: u64, empty_above: u64) {
+    column.placed.push(Placed { line, lines: 1, height, rows: rows + empty_above })
+    if empty_above > 0 { add_empty(mut column.empty, line, true, .Missing { rows: empty_above }) }
+}
+
+/// The rows above a line that say where it comes from.
+priv fn titles_above(editor: Editor, window: Window, line: u64) -> Vec<RowBeside> {
+    let (above, _) = editor.rows_beside(window, line)
+    above.truncate(count_titles(above))
+    above
+}
+
+priv fn count_titles(above: Vec<RowBeside>) -> u64 {
+    above.find_index { row => !(match row { .File { .. } | .Gap | .Note { .. } | .NothingLeft => true, .Old { .. } | .MoreOld { .. } | .Own { .. } | .Missing { .. } | .Rest { .. } => false }) } ?? above.len()
+}
+
+// ---- Scrolling ----
+
+/// Scrolls the leader so that its cursor is visible, and the others to the same height.
+priv fn scroll_group(mut editor: Editor, g: u64, keeps_place: bool, all: Vec<Column>, column_width: f64, measure: str -> f64) {
+    let leader = editor.in_step[g].leader
+    let .Some(leading) = all.find({ column => editor.windows[column.w].id == leader }) else { return }
+    let (w, b) = (leading.w, leading.b)
+    let mode = if w == editor.active { editor.vim.mode } else { vim.Mode.Normal }
+    let ruler = editor.windows[w].ruler(editor.options, editor.buffers[b].text, column_width, measure)
+    if keeps_place { editor.windows[w].pull_cursor(editor.buffers[b].text, mode, mut ruler, measure) }
+    editor.windows[w].follow_cursor(editor.buffers[b].text, mut ruler, measure)
+    let top = editor.windows[w].top()
+    let height: Option<u64> = .None
+    for placed in leading.placed {
+        if placed.line <= top.line && top.line < placed.line + placed.lines { height = .Some(placed.height + top.line - placed.line + top.row) }
+    }
+    let .Some(height) = height else { return }
+    for column in all {
+        if column.w == w || column.placed.is_empty() { continue }
+        editor.windows[column.w].left = editor.windows[w].left
+        let i = std.u64.saturating_sub(column.placed.view_of().partition_point { placed => placed.height <= height }, 1)
+        let placed = column.placed[i]
+        let below = std.u64.saturating_sub(height, placed.height)
+        editor.windows[column.w].set_top(if placed.lines > 1 {
+            TextRow { line: placed.line + std.num.min(below, placed.lines - 1), row: 0 }
+        } else {
+            TextRow { line: placed.line, row: std.num.min(below, std.u64.saturating_sub(placed.rows, 1)) }
+        })
+    }
+}

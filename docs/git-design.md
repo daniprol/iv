@@ -32,22 +32,35 @@ There are two kinds of places, and they have different keys. This is the most im
 | Letter | Does | |
 |:--|:--|:--|
 | `g` | The status page | `Space g g` |
+| `e` | The status page beside the code, and back | `:gitstatus side` |
 | `s`, `u` | Stages, and takes out of the commit again | The change, the selected lines, or the file |
-| `x` | Throws a change away | Asks if it can't be undone with `u` |
+| `x` | Throws a change away. On a page, also deletes the branch or the stash at the cursor | Asks if it can't be undone with `u` |
 | `v` | Shows what a change has replaced | |
 | `d` | Reviews all changes as one text | `:gitreview` |
-| `D` | Compares with a branch or commit that you pick | `:gitcompare` |
+| `D` | Compares with a branch or commit that you pick | `:gitcompare`, `:gitreview main` |
 | `t` | One column, or side by side | |
-| `c` | Commit menu: commit, amend, fix up an older one | |
-| `p`, `F` | Push menu; fetch and pull menu | |
-| `b`, `z` | Branches; stash | |
-| `r`, `w` | Rebase; worktrees | |
-| `l` | History of the project, the file or the selected lines | |
+| `c` | Commit menu: commit, amend, another message, fix up an older one, take one over (`p`), take one back (`v`) | `:gitmenu commit` |
+| `U` | Undoes the last step that could lose work | `:gitundo` |
+| `A` | Stops a merge or a rebase | `:gitabort` |
+| `p`, `F` | Push menu; pull and fetch menu | `:gitmenu push`, `:gitmenu pull` |
+| `b`, `z` | Branches; stashes | `:gitmenu branch`, `:gitmenu stash` |
+| `r` | Rebase menu | `:gitmenu rebase`, `:gitrebase` |
+| `w` | Worktrees, and what there is to review in each | `:gitworktrees` |
+| `T` | On the page with the worktrees: the terminal there | |
+| `l` | On a page, the history of the project. In a text, that of the file or the selected lines | `:gitlog!`, `:gitlog`, and `:gitshow` for one commit |
+| `y` | On a page with commits, copies the name of one | |
 | `B` | Who wrote this line | |
-| `n` | A note on this line, for an agent | |
+| `n`, `N` | A note on this line, for an agent; all notes | `:gitnote`, `:gitnotes` |
+| `a` | Gives the notes to an agent | `:gitnotes send` |
+| `1`, `2`, `3`, `0` | Solves a conflict with the first side, the second one, both, or none | `:gittake 1`, `2`, `both`, `none` |
+| `m` | The merge window, and closes it again | `:gitmergewindow` |
+| `C` | Goes on with a merge or rebase | `:gitcontinue` |
 | `?` | All keys that work here | |
 
 `]c` and `[c` go from change to change, `]x` and `[x` from conflict to conflict, in texts and in pages.
+
+**Some reviews can only be read,** such as `:gitreview staged` or a commit. They are still texts: `w`, `b`, `l`, `n`, `/` and `y` work as in every file, because people read, search and copy there. So
+Git's keys start with `Space g` there too. Only letters that would change a text in Vim are free, and `u` takes a change out of the next commit. If a commit was opened from a page, `q` goes back to that page.
 
 Each letter runs a command that has a name, such as `:gitstage`. So `:` completes them, the help finds them, and people can choose other keys. A keymap of the user always wins. `Space` is the
 leader key from the start, so whoever has another leader gets these keys there.
@@ -109,53 +122,97 @@ Git makes the text, and reads it. So templates, hooks that write a ticket number
 A file with conflict markers gets a row above each conflict:
 
 ```text
-  Conflict 1 of 3    1 main   2 feat/auth   3 both   0 none   m merge window
-<<<<<<< main
+Conflict 1 of 3  Space g  1 main  2 feat/auth: Add tokens  3 both  0 none  m side by side
+<<<<<<< HEAD
 ```
 
-- **The choices have the names of the branches,** taken from the markers, and never only "ours" and "theirs". Those change sides during a rebase.
-- `Space g 1` takes the first side, and so on. The row can be clicked.
+- **The choices have the names of the branches,** and never only "ours" and "theirs". Those change sides during a rebase. Git's markers often say `HEAD`, so iv asks Git which branch that is, and in a
+  rebase it adds the message of the commit that Git is at.
+- `Space g 1` takes the first side, and so on, also for all selected conflicts. The row can be clicked. If it is too narrow, the names get shorter and the keys stay.
 - Each side has a colour, the markers are pale, and language servers say nothing about the lines in between.
 - `m` opens three windows: one side, the result, the other side. Only the result can be edited.
-- After the last conflict, iv offers to stage the file, and then to go on with the merge or rebase.
+- **The row always says what comes next.** After the last conflict it offers to stage the file, then `]x` to the next file, and then `C` to go on with the merge or rebase. A rebase that stops again shows
+  its next conflict right away.
+- **If one side has deleted the file,** the row offers to keep or to delete it. An image is taken as a whole.
+- **`C` refuses** while a file has conflicts or isn't saved. If the next step asks for a message, iv opens it.
+
+`iv/conflicts/` finds conflicts and changes the text, and knows nothing of Git. `plugins/git_tools/` knows the names, the files that are left, and how to go on. The rows are `Editor.set_own_rows`, for any plugin.
 
 ### Push, pull, branches, stash
 
-Menus and lists on the status page. A push never uses `--force`, only `--force-with-lease`, and asks.
+Four menus: `p`, `F`, `b` and `z`. The most common thing in each is the same letter again, so `p p` pushes, `b b` goes to another branch, and `z z` puts changes away. With the cursor on a
+branch, a stash or a commit of the page, the menu is for that one.
 
-Git can't ask for a password in the background. If it has to, iv says so and offers to run the command in [a terminal](help/guides/terminal.md) in a window, where it can.
+- **Each no comes with a way out.** If a server or Git refuses something, the menu "What now?" says why in plain words, and has a key for everything that helps: pull and push again, put changes into a stash,
+  run it in a terminal. In a text, somebody may be typing, so there it waits behind `Space g p`. `servers/troubles.blood` has all of them.
+- **A forced push names the commit that it replaces.** `--force-with-lease` alone compares with the last fetch, and a fetch in the background makes that useless. So iv shows the commits that would be gone,
+  and gives Git the name of the last one. If another one is there by then, Git refuses.
+- **A new branch never follows the one where it began.** Otherwise a push could go to `main`. Its first push gives it a place with its own name.
+- **A pull is a fetch, and then a step of its own** with what has come. So `:gitundo` can take it back, and nothing in your files changes while Git waits for a server.
+- **Only what nobody can undo asks first:** replacing and deleting on a server. Branches and stashes here come back with `U`.
+- **Git can't ask for a password in the background.** If it has to, iv offers to run the command in [a terminal](help/guides/terminal.md) in a window.
+- **iv asks Git for English** in these jobs, with `LANGUAGE=en`, because it reads what Git says. Sentences that we don't know are shown as they are.
 
 ### Rebase
 
-`r i` on a commit shows the steps from there as a page: `p` pick, `r` other message, `s` into the one above, `f` the same without its message, `d` drop, and `Ctrl-J` and `Ctrl-K` move a step. `Enter` starts.
-The status page then says where the rebase stands, and how to go on or stop. Git does the work, and gets the list from iv.
+`r i` on a commit shows the steps from there as a page: `p` pick, `r` other message, `s` into the one above, `f` the same without its message, `e` stop there, `d` drop, and `Ctrl-J` and `Ctrl-K` move a
+step. `Enter` starts. Git does the work, and gets the list from iv.
+
+- **The oldest commit is at the top,** as in Git's own list, because `squash` means "into the one above". The history has the newest at the top, as everywhere.
+- **One commit needs no list.** `r r`, `r d` and `r e` start at once. The page comes first only if there is something to know before, such as that the commits are pushed already.
+- **The page says what will be different:** which commits others may have, that merges go away, and that what isn't committed waits and comes back.
+- **Messages open one after the other,** in the same window as for a commit. `:q` without saving stops there, and `C` opens it again.
+- **The status page says where the rebase stands:** the step, the commit at which it has stopped, and the next one. `C` goes on, `r s` leaves that commit out, `r i` changes the steps that are left, and `A`
+  stops it all.
+- **`U` undoes all of it in one step,** however often it has stopped, and also when it is done.
+- **Other branches move along** if Git is set to do so (`rebase.updateRefs`). iv keeps those lines of Git's list at their commits.
+
+`plugins/git_tools/rebase/script.blood` has what runs in the shell. Git asks for a list and for messages by starting an editor. Ours is a function in that script: it writes the list, or a message that
+somebody has saved. If there is no message yet, it says where Git wants it and fails, so Git stops, and iv opens that file. `going_on.blood` reads how it ended.
 
 ### History
 
-`l` lists the commits of the project, with lines for the branches. In a text, it lists those that changed the file, and with selected lines, those that changed these lines. `Enter` shows the commit as a review that
-can only be read.
+`l` on a page lists the commits of the project, with lines for the branches, and `l` again shows all branches. In a text, it lists those that changed the file, and with selected lines, those that changed
+these lines. `Enter` shows the commit as a review that can only be read.
+
+- **Your branch and the main one at first,** because all branches of a big project are a wall of lines.
+- **The lines are plain characters,** `●`, `│`, `╮`, so they look the same in every terminal. A new line starts in the first free column, and there are at most 16.
+- **The first 200 commits are drawn at once,** and the rest when Git has sent it. 30,000 commits need 0.2 seconds for the first screen.
 
 ### Worktrees, for several agents
 
 An agent that works in a folder of its own doesn't get in your way. `w` lists these folders, each with its branch and **how many changes wait for you to look at them**. `Enter` opens one: iv then
-works in that folder, with its own language servers. `n` makes one, with a new branch. `d` removes one, but not while it has something that isn't committed.
+works in that folder, with its own language servers, and shows the same file there. `n` makes one, with a new branch. `T` goes to its terminal. `x` removes one, but not while it has something that
+isn't committed.
+
+- **What waits** is what isn't staged, because staging means "I have seen this", and the commits that the main branch doesn't have. On the main branch itself, commits wait for a push and not for a review.
+- **`d` reviews it from where you are,** so your own work stays as it is. If everything is committed, it shows the commits: with `:gitreview` alone, there would be nothing to see. `d` doesn't remove, because
+  it reviews everywhere else.
+- **The folder is next to the first one,** `harbor-feat-refunds`. Inside the repository, searching and the tree would find every file twice.
+- **A branch is deleted only at the commit that we have seen in the main branch** (`git update-ref -d` with that commit). An agent may have made another one in the last second.
+- **Notes go to the agent whose folder has the file.** iv knows in which folder each terminal was started.
 
 ### Notes for an agent
 
-You read a review and see three things that an agent should do better. `n` on a line, or on selected lines, writes a note there. It stays at its line, as a row that isn't in the text.
-`:gitnotes send` gives all of them to the agent at once, as text with file, line and the code:
+You read a review and see three things that an agent should do better. `n` on a line, or on selected lines, writes a note there. It stays at its line, as a row below it that isn't in the text.
+`a`, or `:gitnotes send`, gives all of them to the agent at once, as text with file, line and the code:
 
-- to the terminal in iv where an agent runs, if there is one. iv types the text, and you press `Enter`.
-- or to the clipboard.
+- to the terminal in iv where an agent runs, if there is one. iv pastes the text, and you press `Enter`. If iv can't tell which program is the agent, it asks.
+- or to the clipboard, if no program in iv takes pastes.
 - `iv ctl notes` prints them, for agents that ask.
 
-Nothing of this is in the files, and Git doesn't see it.
+A note that an agent has is pale, and goes away when its lines change. What is left is what you still have to look at.
+
+Nothing of this is in the files, and Git doesn't see it. The notes are in `iv-notes.json` next to the index, such as `.git/iv-notes.json`, so that they are still there tomorrow and each worktree has its own.
 
 ### Undo
 
 - **A change that you throw away in a text** is an ordinary edit. `u` brings it back.
-- **Before anything else that can lose work,** such as throwing away a whole file, a reset, a rebase or deleting a branch, iv saves everything in a commit that no branch shows, at
-  `refs/worktree/iv/`: what is in the files, what is staged, new files, and where the branches stood. `:gitundo` goes back to it.
+- **Before anything else that can lose work,** such as throwing away a whole file, a reset, a rebase or deleting a branch, iv saves everything in a commit that no branch has: what is in
+  the files, what is staged, where the branches stood and which servers they belong to, the stashes, and how far a merge or a rebase was. `:gitundo` goes back to it. When files are thrown away, only those are saved, also new ones.
+- **No ref leads to these commits.** A list in `.git/iv/undo` has their names. With a ref, `git log --all` would show them, and `git push --mirror` would send them to everybody, and what people
+  throw away can be a password. When Git tidies up, it may delete such commits once they are two weeks old, because nothing else points to them.
+- **Everything runs in one go,** as one script in the shell that comes with Git: save, do it, and write down what is different now. `plugins/git_tools/undoing.blood` has `change_all` for any command of Git.
 - **If something has changed since then,** such as a commit by an agent, `:gitundo` doesn't overwrite it. It says what is different and stops.
 - **A push can't be taken back,** and the question before a forced one says so.
 
@@ -170,7 +227,7 @@ Nobody has to install or combine anything. But GitHub, GitLab or Jujutsu can be 
 |:--|:--|
 | `plugins/git_tools/` | Everything that knows Git: what to ask it, how to read its answers, what a key does |
 | `iv/excerpts/` | Texts from several files, with old lines in between. Knows nothing of Git |
-| `iv/pages/` (new) | A page made of lines with sections, for any plugin |
+| `iv/pages/` | A page made of lines with sections, and menus of keys, for any plugin |
 | `workers/changes/` | Compares texts, with Blood's package `diff` |
 | `view/` | Draws it |
 
@@ -185,28 +242,43 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 - **iv never waits for Git.** Each question is a job. There is only one of each kind at a time, and if something changes meanwhile, iv asks again after it.
 - **Ask without writing:** `--no-optional-locks` for everything that only reads. Agents use the same repository.
-- **If the index is locked,** another program is staging. Try again three times within a second, and then say so.
+- **If the index is locked,** another program is staging. Try again three times within a second, and then say so. `run_step` in `running.blood` does that for everything that changes a repository.
 - **Names of files end with a zero byte** (`-z`), and go to Git with `--literal-pathspecs`. Names come from others, and can look like options.
 - **Settings of a repository must not start programs** just because somebody looks at it. `core.fsmonitor=false` in `git.blood` is for that. Hooks run only for what somebody has asked for.
 - **Show what Git says** if it fails, word for word.
 
 ## The pieces
 
-**G1 is done.** Now G2 to G5 and G8b can be built at the same time. G6, G7 and G8a stand on G2, G7 also on G3, and the three windows of G5 on G4. The phases are those of the proposal.
+**All pieces are done.** The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|
 | G1 | **The daily loop.** Commit and amend, staging and restoring selected lines, unstaging a file, the keys under `Space g` | 1 | `plugins/git_tools/` | Somebody changes a file, stages two of five lines, commits with a hook that says no at first, and never leaves iv |
 | G2 | **Pages and the status.** `iv/pages/`, the status in both sizes, menus, hints, `:gitundo` | 3, 4 | `iv/pages/`, `view/pages.blood`, `plugins/git_tools/status/` | A repository with 2,000 changed files opens in 100 ms after Git has answered, and somebody who knows no Git keys makes a commit with what the screen says |
 | G3 | **Comparing and history.** The picker for branches and commits, `:gitreview main` and `staged`, commits as a review, history of a file and of lines | 3 | `plugins/git_tools/comparing/`, `iv/excerpts/` | A branch shows the same lines as its pull request on GitHub |
-| G4 | **Side by side.** `:diffsplit` and friends, and the review in two columns | 2 | `iv/differences/`, `view/` | Both sides stay in step while somebody types, scrolls and folds, also with long lines |
+| G4 | **Side by side.** `:diffsplit` and friends, and the review in two columns. | 2 | `iv/differences/`, `view/` | Both sides stay in step while somebody types, scrolls and folds, also with long lines |
 | G5 | **Conflicts.** Colours, choices, silence of language servers, the three windows | 2 | `iv/conflicts/` | A rebase with five conflicts is done without a wrong side |
-| G6 | **Push, pull, branches, stash** | 4 | `plugins/git_tools/status/` | A rejected push and a missing password say what to do next |
+| G6 | **Push, pull, branches, stash** | 4 | `plugins/git_tools/servers/`, `plugins/git_tools/branches/` | A rejected push and a missing password say what to do next |
 | G7 | **Rebase, and lines of the history** | 4 | `plugins/git_tools/rebase/`, `plugins/git_tools/history/` | Reordering, joining and renaming five commits, with a conflict in between |
 | G8a | **Worktrees,** each with the number of changes that wait for you | 4 | `plugins/git_tools/worktrees/` | Two agents work in two worktrees, and you look at both without closing iv |
 | G8b | **Notes for an agent,** to a terminal, to the clipboard and through `iv ctl notes` | 4 | `plugins/git_tools/notes/` | An agent gets three notes in one go, and each still names the right line after edits above it |
 
 Each piece has a page in the help, or a part of one, and tests in `tests/whole/` with a real repository.
+
+### How a comparison works
+
+`plugins/git_tools/review.blood` knows five of them: with the index, the index itself, since a commit, between two, and one commit. All take the same steps, and some are left out:
+
+```text
+find the top of the repository -> find the commits -> list the files -> list new files -> read the versions -> show
+```
+
+`start_review` opens one, with a `Comparison`. That is all that another piece needs to show a commit: `.Commit { point }`.
+
+- **Each file of a commit is a text in iv's memory,** that can only be read and has no path. `iv/excerpts/versions.blood` keeps them, and closes them with the review. So language servers and signs don't see them.
+- **New and deleted lines can often stand in several places.** `workers/changes/sliding.blood` chooses one as Git does. We compared 483 files from six pull requests of iv with GitHub: one showed
+  other lines. There, a part was written anew, and both ways to read it are right.
+- **Selected lines have a history only in the last commit.** Git can't look up lines of a text that isn't saved. So iv compares the text with the last commit first, and asks for the lines as they were there.
 
 ## What we changed in the proposal
 

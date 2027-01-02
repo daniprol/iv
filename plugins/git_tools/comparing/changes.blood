@@ -1,0 +1,156 @@
+/// What Git answers when we ask which files are different, and what is in their versions.
+namespace git_tools
+
+/// A file that is different on both sides of a review. `path` is that of the new side.
+@derive(Eq, Show)
+priv struct ChangedFile {
+    path: str
+    old: Side
+    new: Side
+    /// The path of the old side, if it is another one.
+    old_path: str = ""
+}
+
+/// What one side has of a file.
+@derive(Eq, Show)
+priv enum Side {
+    /// The name that Git has for the content.
+    Hash { hash: str }
+    /// The file as it is in iv, or on the disk.
+    OnDisk
+    /// There is no such file on this side.
+    Missing
+    /// Nothing that we can compare, and this is why.
+    Nothing { note: str }
+}
+
+priv const NOT_NORMAL: str = "not a normal file"
+
+/// The answer of `git status` has parts that end with a zero byte. We want those where the second letter says that the file is not as in
+/// the index, in the order of their paths:
+///
+///     1 .M N... 100644 100644 100644 8baef1b4 8baef1b4 src/main.ts
+///     u UU N... 100644 100644 100644 100644 8baef1b4 1e2a3c4d 5f6a7b8c both.ts
+///     ? new.ts
+///
+/// Paths start at the top of the repository, and `prefix` leads from there to the folder.
+priv fn read_changes(answer: str, folder: str, prefix: str) -> Vec<ChangedFile> {
+    let files: Vec<ChangedFile> = []
+    for part in answer.split("\0") {
+        let words = part.split(" ")
+        // So many words stand before the path, which can have spaces itself.
+        let before: u64 = match words[0] { "1" => 8, "u" => 10, "?" => 1, _ => continue }
+        if words.len() <= before { continue }
+        let path = std.text.join(words.slice(before, words.len()), " ")
+        // A folder that is a repository of its own.
+        if path.ends_with("/") { continue }
+        let old: Side = match words[0] {
+            "?" => .Missing
+            "u" => .Nothing { note: "has a conflict" }
+            _ => version_in_index(words) ?? continue
+        }
+        files.push(ChangedFile { path: path_in(folder, path.strip_prefix(prefix) ?? continue), old, new: .OnDisk })
+    }
+    files.sort_by_key { file => file.path.clone() }
+    files
+}
+
+/// Nothing if the file is as in the index.
+priv fn version_in_index(words: Vec<str>) -> Option<Side> {
+    let change = words[1][1..2]
+    if change == "." { return .None }
+    if change == "D" { return .Some(.Nothing { note: "deleted" }) }
+    // The number for the type and the permissions of a link starts with 120.
+    if !words[5].starts_with("100") || change != "A" && !words[4].starts_with("100") { return .Some(.Nothing { note: NOT_NORMAL }) }
+    // After `git add --intent-to-add`, Git knows the name, and nothing else.
+    .Some(if change == "A" { .Missing } else { .Hash { hash: words[7].clone() } })
+}
+
+/// How we ask for the differences between two versions of the project. Settings of people can change the answer, so this names everything. Paths
+/// start at the folder where Git runs, and what is outside of it stays away.
+priv const LISTS_DIFFERENCES: [str; 7] = ["--raw", "-z", "--find-renames", "--no-abbrev", "--relative", "--ignore-submodules=all", "--no-ext-diff"]
+
+/// The answer has these parts, which end with a zero byte. After `R` or `C`, two paths follow, the old one first:
+///
+///     :100644 100644 8baef1b4 1e2a3c4d M, src/main.ts
+///     :100644 100644 8baef1b4 1e2a3c4d R086, old.ts, new.ts
+///
+/// If one side is the files on the disk, Git hasn't always read them, and then the name of the content is all zeros.
+priv fn read_differences(answer: str, folder: str, with_disk: bool) -> Vec<ChangedFile> {
+    let files: Vec<ChangedFile> = []
+    let parts = answer.split("\0")
+    let next: u64 = 0
+    while next + 1 < parts.len() {
+        let words = parts[next].split(" ")
+        next += 1
+        // `git show` has a newline before the first one.
+        if words.len() != 5 || !words[0].trim().starts_with(":") { continue }
+        let first = path_in(folder, parts[next])
+        next += 1
+        let old_path = ""
+        if words[4].starts_with("R") || words[4].starts_with("C") {
+            if next >= parts.len() { break }
+            old_path = std.mem.replace(mut first, path_in(folder, parts[next]))
+            next += 1
+        }
+        let old = side_of(words[0].trim().strip_prefix(":") ?? "", words[2])
+        let new: Side = if words[4] == "U" {
+            .Nothing { note: "has a conflict" }
+        } else if with_disk && words[1].starts_with("100") {
+            .OnDisk
+        } else {
+            side_of(words[1], words[3])
+        }
+        files.push(ChangedFile { path: first, old, new, old_path })
+    }
+    // With a conflict, Git can name a file twice: once for that, and once for what is on the disk, which we can compare.
+    files.sort_by_key { file => (file.path.clone(), if file.new is .Nothing { .. } { 1u64 } else { 0 }) }
+    let all: Vec<ChangedFile> = []
+    for file in files { if all.is_empty() || all[all.len() - 1].path != file.path { all.push(file.clone()) } }
+    all
+}
+
+/// `mode` is the number for the type and the permissions.
+priv fn side_of(mode: str, hash: str) -> Side {
+    if mode == "000000" { return .Missing }
+    if mode.starts_with("100") { .Hash { hash: hash.clone() } } else { .Nothing { note: NOT_NORMAL } }
+}
+
+/// `git ls-files` answers with paths that start at the folder.
+priv fn read_new_files(answer: str, folder: str) -> Vec<ChangedFile> {
+    // Those with a `/` at the end are repositories of their own.
+    let names = answer.split("\0").filter { name => !name.is_empty() && !name.ends_with("/") }
+    names.map { name => ChangedFile { path: path_in(folder, name), old: .Missing, new: .OnDisk } }
+}
+
+priv fn path_in(folder: str, name: str) -> str { iv.normal_path(iv.join_path(folder, name)) }
+
+/// The answer of `git cat-file --batch` has one part for each hash, in the same order: `8baef1b4 blob 12`, a newline, 12 bytes and another
+/// newline. We get it as a text, where bytes that aren't UTF-8 have been replaced. Then the length is wrong, and the answer is nothing.
+priv fn split_versions(answer: str, hashes: Vec<str>) -> Vec<Option<str>> {
+    let all: Vec<Option<str>> = []
+    let at: u64 = 0
+    for i in 0..hashes.len() {
+        let line = answer[at..answer.len()].find("\n") ?? break
+        let header: str = answer[at..at + line].clone()
+        let words = header.split(" ")
+        let start = at + line + 1
+        if words.len() != 3 {
+            // `8baef1b4 missing`
+            all.push(.None)
+            at = start
+            continue
+        }
+        let end = start + ((try std.num.parse_u64(words[2])).ok() ?? 0)
+        let next = if i + 1 < hashes.len() { "\n${hashes[i + 1]} " } else { "\n" }
+        let fits = end < answer.len() && answer.is_char_boundary(end) && answer[end..answer.len()].starts_with(next) && (i + 1 < hashes.len() || end + 1 == answer.len())
+        if fits {
+            all.push(.Some(answer[start..end].clone()))
+            at = end + 1
+            continue
+        }
+        all.push(.None)
+        at = start + (answer[start..answer.len()].find(next) ?? break) + 1
+    }
+    all
+}

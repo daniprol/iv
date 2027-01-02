@@ -84,9 +84,14 @@ Others can add your plugin with one line, if the folder is a repository of Git.
 | Say what went wrong | `editor.show_problem("There is no such file.")` |
 | Show a box | `editor.show_box(box)`, with colours in `highlights` |
 | Show signs next to lines | `editor.set_signs(buffer, name, signs)`. They move along with the text |
+| Show rows that aren't in the text | `editor.set_own_rows(buffer, name, rows)`. Each is above or below a line, moves along with it, and can run a command when somebody clicks |
 | Compare with an older text | `editor.compare(buffer, name, old)`. `.Compared` tells the differences, after every edit |
 | Run a program, read a file | `editor.start_job(work)`. The result comes as `.JobEnded`. A program can get `variables` |
+| Type into a program in a terminal of iv | `editor.programs_that_take_pastes()` lists them, and `editor.paste_in_program(buffer, text)` goes there and pastes. `editor.running_programs()` lists all, each with the folder where it was started |
 | Let somebody choose from a list | `editor.open_own_picker(title, source)`. [Building your own picker](own-picker.md#the-same-in-blood) shows one |
+| Show a page with sections and keys | `editor.show_own_page(page, place)`. [Building your own page](own-page.md) shows one |
+| Open a menu of keys | `editor.open_key_menu(menu)` |
+| Do something a little later | `editor.start_timer(milliseconds)`. `.TimerEnded` comes with the same number |
 | Finish something before iv ends | `editor.hold_open(name)`, and `editor.let_go(name, has_worked)` when you are done |
 | Know when a file changes | `editor.watch(path)`. It comes as `.FileChanged` |
 
@@ -100,4 +105,4 @@ The [Git signs](git.md) are a plugin of this kind, in `plugins/git_tools`. They 
 
 New to Blood? Start with [Learn Blood with iv](../inside/learn-blood.md).
 
-See also: [Adding plugins](plugins.md), [Git signs](git.md), [Building your own picker](own-picker.md)
+See also: [Adding plugins](plugins.md), [Git signs](git.md), [Building your own picker](own-picker.md), [Building your own page](own-page.md)

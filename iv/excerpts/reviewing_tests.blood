@@ -75,7 +75,7 @@ priv fn press_in_review(mut editor: Editor, mut disk: Map<str, str>, keys: str) 
 /// Every change is visible, and the window knows how many rows there are.
 priv fn check_review(mut editor: Editor) {
     if !editor.has_review() { return }
-    editor.prepare_excerpts(editor.active)
+    editor.prepare_rows_beside(editor.active)
     let index = joint_index(editor) ?? { return }
     let counted = 0u64
     for line in 0..vim.shown_lines(editor.buffers[index].text) {
@@ -106,12 +106,15 @@ priv fn shown_review(editor: Editor) -> str {
 
 priv fn shown_beside(row: RowBeside) -> str {
     match row {
-        .File { path, is_new, .. } => if is_new { "$path(new)" } else { path.clone() }
+        .File { path, note, .. } => if note.is_empty() { path.clone() } else { "$path($note)" }
         .Gap => "⋯"
         .Old { text } => "-$text"
         .MoreOld { count } => "$count more"
         .Note { path, text } => "$path: $text"
         .NothingLeft => "nothing left"
+        .Missing { rows } => "$rows missing"
+        .Rest { rows } => "$rows empty"
+        .Own { parts } => std.text.join(parts.map { part => part.text.clone() }, "")
     }
 }
 
@@ -282,5 +285,22 @@ test "whatever somebody does in a review, every change stays visible" (seed: u64
                 work_on_review(mut editor, mut disk)
             }
         }
+    }
+}
+
+test "do right after typing waits until iv has compared the file again" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.txt", "1\nnew\n3\n4\n5\n")
+        let editor = editor_with_review(mut disk, [to_review("a.txt", "1\n2\n3\n4\n5\n")])
+        for key in move vim.keys("/new<CR>A, and more<Esc>do") { editor.handle(.Key { key }) }
+        // The cursor is already somewhere else when the answer comes.
+        for key in move vim.keys("gg") { editor.handle(.Key { key }) }
+        assert editor.buffers.any { buffer => buffer.text.to_str() == "1\nnew, and more\n3\n4\n5\n" }
+        work_on_review(mut editor, mut disk)
+        assert editor.message == "The old lines are back. u takes that back."
+        assert editor.buffers.any { buffer => buffer.text.to_str() == "1\n2\n3\n4\n5\n" }
+        press_in_review(mut editor, mut disk, "u")
+        assert editor.buffers.any { buffer => buffer.text.to_str() == "1\nnew, and more\n3\n4\n5\n" }
     }
 }

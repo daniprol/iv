@@ -16,25 +16,44 @@ priv struct Commit {
     message: Option<Message> = .None
     /// What somebody wrote when there was no commit in the end, because a hook said no. The next message starts with it.
     draft: Option<Draft> = .None
+    /// A finished message for a rebase, and where Git runs.
+    for_rebase: Option<(str, str)> = .None
+}
+
+/// What somebody wants to commit, as in `:gitcommit amend --no-verify`.
+@derive(Copy, Eq, Show)
+priv struct CommitWish { kind: CommitKind = CommitKind.New, skips_hooks: bool = false }
+
+@derive(Copy, Eq, Show)
+priv enum CommitKind {
+    New
+    /// Puts what is staged into the last commit.
+    Amend
+    /// Only another message for the last commit. What is staged stays there.
+    Reword
+    /// For a step of a rebase. `rebase/going_on.blood` gives it to Git.
+    ForRebase
 }
 
 priv enum CommitJob {
-    AskForMessage { job: u64, folder: str, is_amend: bool }
+    AskForMessage { job: u64, folder: str, wish: CommitWish }
     Commit { job: u64, draft: Draft }
+    /// A commit that repairs an older one. Git writes its message.
+    Fixup { job: u64 }
 }
 
 priv struct Message {
     buffer: u64
     /// Where Git runs.
     folder: str
-    is_amend: bool
+    wish: CommitWish
     /// As it was saved last. Nothing if it wasn't, and then there is no commit.
     saved: Option<str> = .None
     /// Whether the draft is in the text already.
     is_filled_in: bool = false
 }
 
-priv struct Draft { text: str, is_amend: bool }
+priv struct Draft { text: str, kind: CommitKind }
 
 /// Git calls it with the name of the file.
 priv const TELLS_PLACE: str = "GIT_EDITOR=tell() { echo \"$PLACE$$1\"; exit 1; }; tell"
@@ -44,29 +63,54 @@ priv const WRITES_MESSAGE: str = "GIT_EDITOR=write() { cat > \"$$1\"; }; write"
 /// Hooks can run all tests of a project.
 priv const COMMIT_MS: u64 = 1_800_000
 
-priv fn start_commit(mut commit: Commit, mut editor: iv.Editor, text: str) {
-    let is_amend = text == "amend"
-    if !is_amend && !text.is_empty() { return editor.show_problem(":gitcommit opens a text for the message. Or did you mean :gitcommit amend?") }
+/// `folder` is where Git runs.
+priv fn start_commit(mut commit: Commit, mut editor: iv.Editor, folder: str, text: str) {
+    let wish = CommitWish {}
+    let repaired: Option<str> = .None
+    let words = text.split(" ").filter { word => !word.is_empty() }
+    for i in 0..words.len() {
+        match words[i] {
+            "amend" => wish.kind = .Amend
+            "reword" => wish.kind = .Reword
+            "--no-verify" => wish.skips_hooks = true
+            // The commit comes after it.
+            "fixup" => repaired = .Some(words.get_cloned(i + 1) ?? "")
+            _ => if i == 0 || words[i - 1] != "fixup" {
+                return editor.show_problem(":gitcommit opens a text for the message. Or did you mean :gitcommit amend?")
+            }
+        }
+    }
     if commit.job is .Some(_) { return editor.show_problem("Git still works on the last commit.") }
+    if repaired is .Some(hash) { return commit_fixup(mut commit, mut editor, folder, hash, wish.skips_hooks) }
     if commit.message is .Some(message) && editor.windows.find({ window => window.buffer == message.buffer }) is .Some(window) {
         return editor.go_to_window(window.id)
     }
-    let folder = folder_of_commit(editor)
-    let job = editor.start_job(.Run { program: commit_with(folder, is_amend, TELLS_PLACE, ["--no-verify"]) })
-    commit.job = .Some(.AskForMessage { job, folder, is_amend })
+    let job = editor.start_job(.Run { program: commit_with(folder, CommitWish { skips_hooks: true, ..wish }, TELLS_PLACE, []) })
+    commit.job = .Some(.AskForMessage { job, folder: folder.clone(), wish })
 }
 
-/// The folder of the file at the cursor, because that can be in another repository than the one where iv works.
-priv fn folder_of_commit(editor: iv.Editor) -> str {
+/// The repository of our page, if somebody is on one. Otherwise the folder of the file at the cursor, because that can be in another
+/// repository than the one where iv works.
+priv fn folder_of_commit(state: State, editor: iv.Editor) -> str {
+    for (page, top) in [(PAGE, state.status.top.clone()), (LOG, state.log.top.clone()), (PLAN, state.plan.top.clone())] { if editor.is_on_page(page) && !top.is_empty() { return top.clone() } }
+    if editor.is_on_page(WORKTREES_PAGE) { return folder_on_page(state.worktrees, editor) }
     let (buffer, _) = editor.file_at_cursor()
     let path = editor.path_of(buffer) ?? return editor.folder.clone()
     iv.parent_folder(path) ?? editor.folder.clone()
 }
 
-priv fn commit_with(folder: str, is_amend: bool, git_editor: str, more: Vec<str>, move input: str = "") -> iv.Program {
+priv fn commit_with(folder: str, wish: CommitWish, git_editor: str, more: Vec<str>, move input: str = "") -> iv.Program {
     // With `--verbose`, the changes stand below the message. Git takes them out again.
     let arguments: Vec<str> = ["commit", "--verbose"]
-    if is_amend { arguments.push("--amend") }
+    match wish.kind {
+        .New | .ForRebase => {}
+        .Amend => arguments.push("--amend")
+        .Reword => {
+            arguments.push("--amend")
+            arguments.push("--only")
+        }
+    }
+    if wish.skips_hooks { arguments.push("--no-verify") }
     for argument in more { arguments.push(argument.clone()) }
     let program = git_in(folder, arguments, input)
     program.variables = [git_editor.clone()]
@@ -74,11 +118,30 @@ priv fn commit_with(folder: str, is_amend: bool, git_editor: str, more: Vec<str>
     program
 }
 
+/// `git rebase --autosquash` puts such a commit into the one that it repairs.
+priv fn commit_fixup(mut commit: Commit, mut editor: iv.Editor, folder: str, hash: str, skips_hooks: bool) {
+    if hash.is_empty() || hash.starts_with("-") { return editor.show_problem("Which commit does this repair? On the status page, put the cursor on it and press c f.") }
+    let program = commit_with(folder, CommitWish { skips_hooks }, "GIT_EDITOR=true", ["--fixup=$hash"])
+    commit.job = .Some(.Fixup { job: editor.start_job(.Run { program }) })
+    editor.hold_open(NAME)
+    editor.message = "Git is making the commit ..."
+}
+
 priv fn continue_commit(mut commit: Commit, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
     match commit.job.clone() {
-        .Some(.AskForMessage { job: wanted, folder, is_amend }) if wanted == job => {
+        .Some(.AskForMessage { job: wanted, folder, wish }) if wanted == job => {
             commit.job = .None
-            open_message(mut commit, mut editor, folder, is_amend, result)
+            open_message(mut commit, mut editor, folder, wish, result)
+        }
+        .Some(.Fixup { job: wanted }) if wanted == job => {
+            commit.job = .None
+            let has_worked = result is .Ran { exit_code: 0, .. }
+            if has_worked {
+                editor.message = first_line(if result is .Ran { output, .. } { output.clone() } else { "" })
+            } else {
+                show_why_no_commit(mut editor, result)
+            }
+            editor.let_go(NAME, has_worked)
         }
         .Some(.Commit { job: wanted, draft }) if wanted == job => {
             commit.job = .None
@@ -110,24 +173,28 @@ priv fn what_went_wrong(result: iv.JobResult) -> str {
     }
 }
 
-priv fn open_message(mut commit: Commit, mut editor: iv.Editor, folder: str, is_amend: bool, result: iv.JobResult) {
-    let .Some(path) = place_of_message(result) else {
-        let has_said_why = result is .Failed { .. } || result is .Ran { error_output, .. } && !error_output.trim().is_empty()
-        return if has_said_why {
-            editor.show_problem("Git says: ${what_went_wrong(result)}")
-        } else {
-            // It lists the files then, which is no help here.
-            editor.show_problem("Nothing is staged, so there is nothing to commit. :gitstage stages a change, and :gitreview shows them all.")
-        }
-    }
+priv fn show_why_no_commit(mut editor: iv.Editor, result: iv.JobResult) {
+    let has_said_why = result is .Failed { .. } || result is .Ran { error_output, .. } && !error_output.trim().is_empty()
+    if has_said_why { return editor.show_problem("Git says: ${what_went_wrong(result)}") }
+    // It lists the files then, which is no help here.
+    let advice = if editor.is_on_page(PAGE) { "s stages the file at the cursor." } else { ":gitstage stages a change, and :gitstatus shows them all." }
+    editor.show_problem("Nothing is staged, so there is nothing to commit. $advice")
+}
+
+priv fn open_message(mut commit: Commit, mut editor: iv.Editor, folder: str, wish: CommitWish, result: iv.JobResult) {
+    let .Some(path) = place_of_message(result) else { return show_why_no_commit(mut editor, result) }
+    open_message_at(mut commit, mut editor, folder, wish, path)
+    editor.message = ":wq commits. :q leaves it."
+}
+
+priv fn open_message_at(mut commit: Commit, mut editor: iv.Editor, folder: str, wish: CommitWish, path: str) {
     // One from before may still be open, without a window.
     if commit.message is .Some(old) { editor.close_file(old.buffer, true) }
     editor.split(.Down)
     editor.open(path)
     let buffer = editor.windows[editor.active].buffer
-    commit.message = .Some(Message { buffer, folder: folder.clone(), is_amend })
+    commit.message = .Some(Message { buffer, folder: folder.clone(), wish })
     editor.hold_open(NAME)
-    editor.message = ":wq commits. :q leaves it."
 }
 
 /// Git may have written something before, and so may hooks.
@@ -146,7 +213,7 @@ priv fn fill_in_message(mut commit: Commit, mut editor: iv.Editor, buffer: u64) 
     if message.buffer != buffer || message.is_filled_in { return }
     commit.message = .Some(Message { is_filled_in: true, ..message })
     let (.Some(draft), .Some(index)) = (commit.draft.clone(), editor.index_of(buffer)) else { return }
-    if draft.is_amend != message.is_amend { return }
+    if draft.kind != message.wish.kind { return }
     let text = editor.buffers[index].text
     let end = start_of_comments(text.to_str())
     let _ = editor.change(buffer, edit.Edit { changes: [edit.Change { start: 0, end, added: "${draft.text}\n" }] })
@@ -173,14 +240,23 @@ priv fn finish_message(mut commit: Commit, mut editor: iv.Editor, buffer: u64) {
         if editor.index_of(buffer) is .Some(index) && (editor.is_saving(buffer) || editor.buffers[index].is_changed()) { return }
         commit.message = .None
         editor.close_file(buffer, true)
-        editor.message = "There is no commit, because the message wasn't saved."
+        editor.message = if message.wish.kind == .ForRebase {
+            "The rebase waits. :gitcontinue shows the message again, and :gitabort stops the rebase."
+        } else {
+            "There is no commit, because the message wasn't saved."
+        }
         editor.let_go(NAME, true)
         return
     }
     commit.message = .None
+    if message.wish.kind == .ForRebase {
+        commit.for_rebase = .Some((message.folder.clone(), text))
+        editor.close_file(buffer, true)
+        return editor.let_go(NAME, true)
+    }
     editor.close_file(buffer, true)
-    let program = commit_with(message.folder, message.is_amend, WRITES_MESSAGE, [], text.clone())
-    let draft = Draft { text: without_comments(text), is_amend: message.is_amend }
+    let program = commit_with(message.folder, message.wish, WRITES_MESSAGE, [], text.clone())
+    let draft = Draft { text: without_comments(text), kind: message.wish.kind }
     commit.job = .Some(.Commit { job: editor.start_job(.Run { program }), draft })
     editor.message = "Git is making the commit ..."
 }

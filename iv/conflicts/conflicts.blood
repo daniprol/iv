@@ -1,0 +1,233 @@
+/// Conflicts: places where two people have changed the same lines, and Git leaves the choice to somebody. It writes both sides into the file:
+///
+///     <<<<<<< main
+///     let total = 0
+///     =======
+///     let sum = 0
+///     >>>>>>> feat/auth
+///
+/// With Git's setting `merge.conflictStyle`, what was there before either of them stands in the middle, after a line with `|||||||`.
+///
+/// This finds them in the text, and knows nothing of Git. A feature such as `plugins/git_tools` names the sides and offers the choices.
+namespace iv
+
+@derive(Eq, Show)
+pub struct Conflict {
+    /// From the line with `<<<<<<<` up to the end of the one with `>>>>>>>`.
+    pub start: u64
+    pub end: u64
+    pub first: ConflictPart
+    /// What was there before, if Git has written it.
+    pub base: Option<ConflictPart> = .None
+    pub second: ConflictPart
+    /// It has several lines with `=======`, because the text itself has such lines. Then nobody knows where one side ends, and somebody has
+    /// to solve it by hand.
+    pub is_unclear: bool = false
+}
+
+/// The lines between two markers.
+@derive(Eq, Show)
+pub struct ConflictPart {
+    pub start: u64
+    pub end: u64
+    /// What stands after the marker, such as the name of a branch. It can be empty.
+    pub label: str
+}
+
+@derive(Copy, Eq, Show)
+pub enum ConflictChoice { First, Second, Both, Neither }
+
+/// What we know about the texts that have, or have had, a conflict.
+priv struct Conflicts {
+    texts: Vec<TextWithConflicts> = []
+    /// Buffers in which we have looked once.
+    seen: Vec<u64> = []
+}
+
+priv struct TextWithConflicts {
+    buffer: u64
+    /// The text that `all` is about.
+    revision: u64
+    all: Vec<Conflict>
+    /// There are more markers than those of `all`, so deleting one of them can make a new conflict.
+    has_stray_markers: bool
+    /// How often iv has looked for them.
+    looks: u64 = 1
+}
+
+/// The conflicts of a text, from the top to the bottom.
+pub fn Editor.conflicts_in(editor: Editor, buffer: u64) -> Vec<Conflict> {
+    if editor.conflicts.texts.find({ text => text.buffer == buffer }) is .Some(known) { known.all.clone() } else { [] }
+}
+
+priv fn has_conflicts(editor: Editor, buffer: u64) -> bool { editor.conflicts.texts.any { text => text.buffer == buffer && !text.all.is_empty() } }
+
+/// Stays the same as long as the conflicts of a text only move along with what somebody types outside their markers.
+pub fn Editor.version_of_conflicts(editor: Editor, buffer: u64) -> u64 {
+    if editor.conflicts.texts.find({ text => text.buffer == buffer }) is .Some(known) { known.looks } else { 0 }
+}
+
+/// Looks for conflicts in texts that are new or have changed. A text that never had one costs nothing while somebody types.
+priv fn follow_conflicts(mut editor: Editor) {
+    for index in 0..editor.buffers.len() {
+        let (id, revision) = (editor.buffers[index].id, editor.buffers[index].revision)
+        if editor.buffers[index].loading || editor.buffers[index].unseen || editor.buffers[index].locked || editor.has_excerpts(id) { continue }
+        let known = editor.conflicts.texts.find_index { text => text.buffer == id }
+        let is_new = !editor.conflicts.seen.contains(id)
+        if is_new { editor.conflicts.seen.push(id) }
+        let has_changed = if known is .Some(k) { editor.conflicts.texts[k].revision != revision } else { false }
+        if !is_new && !has_changed { continue }
+        let (all, has_stray_markers) = look_for_conflicts(editor.buffers[index].text)
+        if known is .None && all.is_empty() { continue }
+        let looks = editor.version_of_conflicts(id) + 1
+        editor.conflicts.texts.retain { text => text.buffer != id }
+        editor.conflicts.texts.push(TextWithConflicts { buffer: id, revision, all, has_stray_markers, looks })
+        drop_problems_in_conflicts(mut editor, id)
+    }
+}
+
+/// An edit may have brought markers, for example because Git has written the file, or because undo brings them back.
+priv fn note_markers(mut editor: Editor, buffer: u64, edit: edit.Edit) {
+    let has_marker = edit.changes.any { change => change.added.contains(FIRST) || change.added.contains(MIDDLE) || change.added.contains(LAST) }
+    if has_marker { editor.conflicts.seen.retain { seen => seen != buffer } }
+}
+
+/// Most edits only move conflicts, and then nobody has to look for them in the whole text again. This is the last edit of a buffer, and the
+/// conflicts must be those from right before it.
+priv fn move_conflicts(mut editor: Editor, index: u64, edit: edit.Edit, moves: edit.Moves) {
+    let buffer = editor.buffers[index]
+    let k = editor.conflicts.texts.find_index({ text => text.buffer == buffer.id }) ?? { return }
+    if editor.conflicts.texts[k].revision + 1 != buffer.revision || editor.conflicts.texts[k].has_stray_markers { return }
+    if may_change_markers(buffer.text, editor.conflicts.texts[k].all, edit, moves) { return }
+    editor.conflicts.texts[k].revision = buffer.revision
+    for conflict in mut editor.conflicts.texts[k].all {
+        // Whatever somebody types at the end of a part is before the next marker.
+        conflict.start = moves.position(conflict.start, .After)
+        conflict.end = moves.position(conflict.end, .Before)
+        conflict.first = moved_part(conflict.first, moves)
+        conflict.second = moved_part(conflict.second, moves)
+        if conflict.base is .Some(base) { conflict.base = .Some(moved_part(base, moves)) }
+    }
+}
+
+priv fn moved_part(part: ConflictPart, moves: edit.Moves) -> ConflictPart {
+    ConflictPart { start: moves.position(part.start, .Before), end: moves.position(part.end, .After), label: part.label.clone() }
+}
+
+/// Whether an edit touches a marker, or may have made a new one. `text` is the one after it.
+priv fn may_change_markers(text: edit.Text, conflicts: Vec<Conflict>, edit: edit.Edit, moves: edit.Moves) -> bool {
+    for change in edit.changes {
+        for position in [moves.position(change.start, .Before), moves.position(change.end, .After)] {
+            let line_start = text.line_start(text.line_at(position))
+            if line_start < text.len() && is_sign_of_marker(text.byte(line_start)) { return true }
+        }
+        let next = conflicts.view_of().partition_point { conflict => conflict.end <= change.start }
+        for i in next..conflicts.len() {
+            let Conflict { start, end, first, base, second, .. } = conflicts[i]
+            if change.end < start { break }
+            let after_base = if base is .Some(part) { part.end } else { first.end }
+            let after_first = if base is .Some(part) { part.start } else { second.start }
+            for (from, to) in [(start, first.start), (first.end, after_first), (after_base, second.start), (second.end, end)] {
+                if change.start < to && change.end >= from { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn forget_conflicts(mut editor: Editor, buffer: u64) {
+    editor.conflicts.texts.retain { text => text.buffer != buffer }
+    editor.conflicts.seen.retain { seen => seen != buffer }
+}
+
+priv const FIRST: str = "<<<<<<<"
+priv const BASE: str = "|||||||"
+priv const MIDDLE: str = "======="
+priv const LAST: str = ">>>>>>>"
+
+/// Nobody solves a longer one by hand, and a marker without an end must not hold up iv in a large file.
+priv const MOST_LINES: u64 = 100_000
+
+/// The conflicts, and whether the text has other markers too.
+priv fn look_for_conflicts(text: edit.Text) -> (Vec<Conflict>, bool) {
+    let all: Vec<Conflict> = []
+    let done: u64 = 0
+    let places = places_of(text, FIRST)
+    for position in places {
+        // It may be inside the one before, or in the middle of a line.
+        if position < done || text.line_start(text.line_at(position)) != position { continue }
+        if read_conflict(text, text.line_at(position)) is .Some(conflict) {
+            done = conflict.end
+            all.push(conflict)
+        }
+    }
+    let has_stray_markers = places.len() > all.len() || all.any { conflict => conflict.is_unclear }
+    (all, has_stray_markers)
+}
+
+/// Where these seven characters stand in the text. This comes first because it is fast: most texts have none.
+priv fn places_of(text: edit.Text, marker: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let start: u64 = 0
+    text.for_each_part { part =>
+        // The text is in pieces, and the marker can be in two of them.
+        if start > 0 {
+            let from = text.boundary_before(std.u64.saturating_sub(start, marker.len() - 1))
+            let to = text.boundary_before(std.num.min(start + marker.len() - 1, text.len()))
+            if place_in(text.slice(from, to), marker) is .Some(at) { found.push(from + at) }
+        }
+        let at: u64 = 0
+        while place_in(part[at..part.len()], marker) is .Some(next) {
+            found.push(start + at + next)
+            at += next + marker.len()
+        }
+        start += part.len()
+    }
+    found
+}
+
+priv fn place_in(text: str, marker: str) -> Option<u64> { .Some(text.find(marker) ?? { return .None }) }
+
+/// Reads the conflict that starts in this line. Nothing if it has no end, or another one starts before that.
+priv fn read_conflict(text: edit.Text, first_line: u64) -> Option<Conflict> {
+    let start = text.line_start(first_line)
+    let first = ConflictPart { start: text.line_start(first_line + 1), end: 0, label: label_of(text.line(first_line), FIRST)? }
+    let base: Option<ConflictPart> = .None
+    let middle: Option<u64> = .None
+    let second_start: u64 = 0
+    let is_unclear = false
+    for number in first_line + 1..std.num.min(text.line_count(), first_line + MOST_LINES) {
+        let position = text.line_start(number)
+        // Most lines aren't markers, and this is cheaper than reading them.
+        if position == text.len() || !is_sign_of_marker(text.byte(position)) { continue }
+        let line = text.line(number)
+        let next = if number + 1 < text.line_count() { text.line_start(number + 1) } else { text.len() }
+        if label_of(line, FIRST) is .Some(_) { return .None }
+        if label_of(line, BASE) is .Some(label) && middle is .None && base is .None {
+            first.end = position
+            base = .Some(ConflictPart { start: next, end: 0, label })
+        } else if line == MIDDLE {
+            if middle is .Some(_) {
+                is_unclear = true
+                continue
+            }
+            middle = .Some(position)
+            second_start = next
+            match base {
+                .Some(part) => base = .Some(ConflictPart { end: position, ..part.clone() })
+                .None => first.end = position
+            }
+        } else if label_of(line, LAST) is .Some(label) && middle is .Some(_) {
+            return .Some(Conflict { start, end: next, first, base, second: ConflictPart { start: second_start, end: position, label }, is_unclear })
+        }
+    }
+    .None
+}
+
+priv fn is_sign_of_marker(byte: u8) -> bool { byte == '<' || byte == '|' || byte == '=' || byte == '>' }
+
+/// The rest of a line with this marker. Longer markers are for a conflict inside another one, and those are only text here.
+priv fn label_of(line: str, marker: str) -> Option<str> {
+    let rest = line.strip_prefix(marker) ?? { return .None }
+    if rest.is_empty() || rest.starts_with(" ") { .Some(rest.trim()) } else { .None }
+}

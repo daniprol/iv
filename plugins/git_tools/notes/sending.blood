@@ -1,0 +1,117 @@
+/// Gives the notes to a coding agent: to the terminal in iv where it runs, to the clipboard, or to `iv ctl notes`.
+///
+/// iv types the text, and somebody presses Enter. So they can read it, and add a sentence.
+namespace git_tools
+
+/// How agents are called, in the command that starts them and at the start of their title.
+priv const AGENTS: [str; 9] = ["claude", "codex", "gemini", "opencode", "copilot", "aider", "cursor-agent", "goose", "amp"]
+
+priv fn send_notes(mut notes: Notes, mut editor: iv.Editor, with_sent: bool) {
+    let all = notes_to_send(notes, with_sent)
+    if all.is_empty() {
+        editor.message = "Your agent has all notes already. :gitnotes send all sends them again."
+        return
+    }
+    let programs = editor.programs_that_take_pastes()
+    if programs.is_empty() { return copy_notes(mut notes, mut editor, all) }
+    let chosen = notes_for_one_agent(editor, all)
+    let home = home_of(editor, chosen[0])
+    if !home.is_empty() { programs = programs.filter { program => program.folder == home } }
+    let agents = programs.filter { program => is_agent(program) }
+    if programs.any({ program => notes.agent == .Some(program.buffer) }) {
+        give_notes_to(mut notes, mut editor, notes.agent ?? 0, chosen)
+    } else if agents.len() == 1 {
+        give_notes_to(mut notes, mut editor, agents[0].buffer, chosen)
+    } else {
+        ask_for_agent(mut notes, mut editor, if agents.is_empty() { programs } else { agents }, chosen)
+    }
+}
+
+/// With several worktrees, each agent works in a folder of its own, and the notes about its files are for it. Those about the file at the cursor
+/// come first, and the next `:gitnotes send` is for the next agent.
+priv fn notes_for_one_agent(editor: iv.Editor, all: Vec<Note>) -> Vec<Note> {
+    let here = editor.path_of(editor.file_at_cursor().0) ?? ""
+    let first = all.find({ note => note.path == here }) ?? all[0].clone()
+    let home = home_of(editor, first)
+    all.filter { note => home_of(editor, note) == home }
+}
+
+/// The folder where an agent works that this file belongs to. One can be inside another, and then the inner one counts. Empty if there is none.
+priv fn home_of(editor: iv.Editor, note: Note) -> str {
+    let best = ""
+    for program in editor.programs_that_take_pastes() {
+        if is_agent(program) && program.folder.len() > best.len() && is_in_folder(note.path, program.folder) { best = program.folder.clone() }
+    }
+    best
+}
+
+/// In the order of the files and their lines.
+priv fn notes_to_send(notes: Notes, with_sent: bool) -> Vec<Note> {
+    let chosen = notes.all.filter { note => with_sent || !note.is_sent }
+    chosen.sort_by { a, b => a.path.cmp(b.path).then(a.first.cmp(b.first)) }
+    chosen
+}
+
+/// `claude --resume`, `npx codex`, or a shell in which somebody has started one. Agents put a sign before their title, such as `✳ Claude Code`.
+/// The title of a shell is often a folder, such as `~/claude`, and that is no agent.
+priv fn is_agent(program: iv.TerminalProgram) -> bool {
+    if program.command.split(" ").any({ word => AGENTS.any { agent => agent == iv.short_name(word) } }) { return true }
+    let first = program.name.split(" ").find({ word => !word.is_empty() && word.byte(0) < 128 }) ?? return false
+    let name = std.text.ascii_lower_str(first)
+    AGENTS.any { agent => agent == name }
+}
+
+priv fn give_notes_to(mut notes: Notes, mut editor: iv.Editor, buffer: u64, chosen: Vec<Note>) {
+    let program = editor.programs_that_take_pastes().find { program => program.buffer == buffer }
+    if !editor.paste_in_program(buffer, text_for_agent(chosen, if program is .Some(agent) { agent.folder } else { editor.folder })) {
+        return editor.show_problem("This program doesn't take notes any more. :gitnotes send asks for another one.")
+    }
+    notes.agent = .Some(buffer)
+    mark_as_sent(mut notes, mut editor, chosen)
+    editor.message = "${counted_notes(chosen.len())} typed here. Enter sends ${if chosen.len() == 1 { "it" } else { "them" }}.${unsaved_files(editor, chosen)}${for_other_agents(unsent(notes).len())}"
+}
+
+priv fn for_other_agents(count: u64) -> str {
+    if count == 0 { "" } else { " ${counted_notes(count)} ${if count == 1 { "is" } else { "are" }} for another agent: :gitnotes send" }
+}
+
+priv fn copy_notes(mut notes: Notes, mut editor: iv.Editor, chosen: Vec<Note>) {
+    editor.vim.registers.take_copy(text_for_agent(chosen, editor.folder))
+    mark_as_sent(mut notes, mut editor, chosen)
+    editor.message = "${counted_notes(chosen.len())} copied. Paste ${if chosen.len() == 1 { "it" } else { "them" }} into your agent.${unsaved_files(editor, chosen)}"
+}
+
+priv fn mark_as_sent(mut notes: Notes, mut editor: iv.Editor, chosen: Vec<Note>) {
+    let numbers = chosen.map { note => note.number }
+    for note in mut notes.all { if numbers.contains(note.number) { note.is_sent = true } }
+    notes_changed(mut notes, mut editor)
+}
+
+/// An agent reads the files from the disk, so it would look at other lines.
+priv fn unsaved_files(editor: iv.Editor, chosen: Vec<Note>) -> str {
+    for note in chosen {
+        let place = note.place ?? continue
+        let index = editor.index_of(place.buffer) ?? continue
+        if editor.buffers[index].is_changed() { return " But ${iv.short_name(note.path)} isn't saved yet." }
+    }
+    ""
+}
+
+priv fn text_for_agent(chosen: Vec<Note>, folder: str) -> str {
+    let start = if chosen.len() == 1 { "Please look at this note from my review:" } else { "Please go through these ${chosen.len()} notes from my review:" }
+    "$start\n\n${iv.written_notes(as_code_notes(chosen), folder)}\n"
+}
+
+priv fn as_code_notes(chosen: Vec<Note>) -> Vec<iv.CodeNote> {
+    chosen.map { note => iv.CodeNote { path: note.path.clone(), line: note.first, last_line: note.last, code: note.code.clone(), text: note.text.clone() } }
+}
+
+/// `iv ctl notes` gives an agent everything that isn't done yet, also what it has asked for before.
+priv fn answer_agent(mut notes: Notes, mut editor: iv.Editor, question: u64) {
+    let chosen = notes_to_send(notes, true)
+    editor.answer_with_notes(question, as_code_notes(chosen))
+    let count = unsent(notes).len()
+    if count == 0 { return }
+    mark_as_sent(mut notes, mut editor, chosen)
+    editor.message = "An agent has read ${counted_notes(count)}.${unsaved_files(editor, chosen)}"
+}

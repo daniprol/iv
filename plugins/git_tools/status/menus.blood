@@ -1,0 +1,118 @@
+/// The menus behind `p`, `F`, `b` and `z`, and after `Space g` in a text.
+///
+/// A menu is there at once, because people type faster than Git answers. What we have to ask first, such as the place of a branch on the server, comes into the
+/// menu a few milliseconds later. Its box opens after that, so nobody sees the first version.
+namespace git_tools
+
+/// `:gitmenu push`. The letters in a menu are the same everywhere.
+priv fn open_menu(mut state: State, mut editor: iv.Editor, name: str) {
+    match name {
+        "commit" => open_commit_menu(state, mut editor)
+        "push" => open_server_menu(mut state, mut editor, push_menu(state.server, .None))
+        "pull" => open_server_menu(mut state, mut editor, pull_menu(state.server, .None))
+        "branch" => editor.open_key_menu(branch_menu(state, editor))
+        "rebase" => open_rebase_menu(state, mut editor)
+        "stash" => editor.open_key_menu(stash_menu(state.status, editor))
+        _ => editor.show_problem("The menus are :gitmenu commit, push, pull, branch, stash and rebase.")
+    }
+}
+
+// ---- Push, pull and fetch ----
+
+priv const PUSH: str = "Push"
+priv const PULL: str = "Pull and fetch"
+
+priv fn open_server_menu(mut state: State, mut editor: iv.Editor, move menu: iv.KeyMenu) {
+    // If the last one didn't work, somebody wants to know what to do about it.
+    if state.server.trouble is .Some(problem) {
+        menu.words = in_short_lines(problem.words)
+        menu.words.push("")
+        let more = menu.items.filter { item => !problem.items.any({ known => known.keys == item.keys || known.command == item.command }) }
+        menu.items = problem.items.clone()
+        menu.items.append_move(more)
+    }
+    editor.open_key_menu(move menu)
+    if state.server.talk is .Some(_) { return }
+    state.server.menu_job = editor.start_job(.Run { program: ask_for_standing(folder_of_commit(state, editor)) })
+}
+
+/// Git has said where the branch belongs.
+priv fn fill_server_menu(mut state: State, mut editor: iv.Editor, result: iv.JobResult) {
+    state.server.menu_job = 0
+    if state.server.trouble is .Some(_) { return }
+    let .Ran { exit_code: 0, output, .. } = result else { return }
+    let standing = read_standing(output)
+    editor.update_key_menu(push_menu(state.server, standing))
+    editor.update_key_menu(pull_menu(state.server, standing))
+}
+
+/// While Git is busy, there is only one thing to do.
+priv fn busy_menu(title: str, talk: Talk) -> iv.KeyMenu {
+    iv.KeyMenu { title: title.clone(), words: [words_of_talk(talk), ""], items: [offer("x", "gitpush stop", "stop it")] }
+}
+
+priv fn push_menu(server: Server, standing: Option<Standing>) -> iv.KeyMenu {
+    if server.talk is .Some(talk) { return busy_menu(PUSH, talk) }
+    let (what, there) = match standing {
+        .Some(Standing { branch, push, .. }) if push.is_empty() => ("$branch, which is new on the server", "what the server has")
+        .Some(Standing { branch, push, .. }) => ("$branch to ${short_ref(push)}", "what ${short_ref(push)} has")
+        .None => ("this branch", "what the server has")
+    }
+    iv.KeyMenu {
+        title: PUSH
+        items: [
+            offer("p", "gitpush", what), offer("f", "gitpush force", "by force: replace $there ..."), offer("o", "gitpush to", "to another server ..."), offer("t", "gitpush tags", "all tags")
+        ]
+        switches: [iv.KeyMenuSwitch { keys: "-n", argument: "--no-verify", description: "without running hooks" }]
+    }
+}
+
+priv fn pull_menu(server: Server, standing: Option<Standing>) -> iv.KeyMenu {
+    if server.talk is .Some(talk) { return busy_menu(PULL, talk) }
+    let from = if standing is .Some(Standing { upstream, .. }) && !upstream.is_empty() { "pull from ${short_ref(upstream)}" } else { "pull" }
+    iv.KeyMenu {
+        title: PULL
+        items: [
+            offer("p", "gitpull", from), offer("r", "gitpull rebase", "pull, and put your commits on top"), offer("m", "gitpull merge", "pull, and merge with your commits")
+            offer("f", "gitfetch", "only look what is new, and change no file"), offer("x", "gitfetch prune", "the same, and forget branches that are gone there")
+        ]
+    }
+}
+
+// ---- Branches and stashes ----
+
+/// With the cursor on a branch of the page, this is about that one.
+priv fn branch_menu(state: State, editor: iv.Editor) -> iv.KeyMenu {
+    if branch_here(state.status, editor) is .Some(ListedBranch { name, is_current: false, .. }) {
+        return iv.KeyMenu { title: "Branch $name", items: [
+            offer("b", "gitswitch $name", "go to it"), offer("n", "gitbranch from $name", "start a new one there ..."), offer("m", "gitmerge $name", "merge it into this one")
+            offer("c", "gitcompare $name", "compare your files with it"), offer("r", "gitbranch rename $name", "give it another name ..."), offer("d", "gitbranch delete $name", "delete it here")
+            offer("D", "gitbranch delete $name everywhere", "delete it here and on the server ...")
+        ] }
+    }
+    let items = [offer("b", "gitswitch", "go to another one ..."), offer("n", "gitbranch new", "start a new one here ...")].to_vec()
+    if commit_at_cursor(state, editor) is .Some(CommitAtCursor { hash, title, .. }) { items.push(offer("f", "gitbranch from $hash", "start a new one at: $title ...")) }
+    for more in [
+        offer("m", "gitmerge", "merge another one into this one ..."), offer("r", "gitbranch rename", "give this one another name ..."), offer("d", "gitbranch delete", "delete some ...")
+    ] { items.push(more.clone()) }
+    iv.KeyMenu { title: "Branches", items }
+}
+
+/// With the cursor on a stash, this is about that one.
+priv fn stash_menu(status: Status, editor: iv.Editor) -> iv.KeyMenu {
+    if item_here(status, editor) is .Some(.Stash { commit }) {
+        return iv.KeyMenu { title: "This stash", items: [
+            offer("p", "gitstash pop $commit", "bring it back, and delete the stash"), offer("a", "gitstash apply $commit", "bring it back, and keep the stash")
+            offer("b", "gitstash branch $commit", "make a branch from it ..."), offer("d", "gitstash drop $commit", "delete it")
+        ] }
+    }
+    let items = [offer("z", "gitstash", "put all changes away, also new files"), offer("n", "gitstash name", "the same, with a name ...")].to_vec()
+    if editor.is_on_page(PAGE) && !chosen_files(status, editor.chosen_on_page(PAGE), editor.vim.mode.is_visual()).is_empty() {
+        items.push(offer("f", "gitstash files", "only the files at the cursor"))
+    }
+    for more in [
+        offer("s", "gitstash staged", "only what is staged"), offer("u", "gitstash unstaged", "only what isn't staged"), offer("p", "gitstash pop", "bring the last one back, and delete it")
+        offer("a", "gitstash apply", "bring the last one back, and keep it"), offer("d", "gitstash drop", "delete the last one")
+    ] { items.push(more.clone()) }
+    iv.KeyMenu { title: "Stashes", items }
+}

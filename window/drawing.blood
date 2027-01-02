@@ -74,6 +74,7 @@ priv fn drawing_of(picture: view.Picture, look: Look, measure: str -> f64) -> Dr
         add_edge(mut drawing.bars, window.place, look)
     }
     if picture.file_bar is .Some(bar) { add_file_bar(mut drawing.bars, bar, look) }
+    for edge in picture.edges { add_page_edge(mut drawing.bars, edge, look, measure) }
     add_last_line(mut drawing, picture, look, measure)
     for i in 0..picture.boxes.len() { add_box(mut drawing, picture.boxes[i], frame_of(picture.boxes, i), look, measure) }
     if look.top > 0.0 {
@@ -88,12 +89,12 @@ priv fn x_of(look: Look, column: u64) -> f64 { MARGIN + column.to_f64() * look.f
 /// Where a row starts.
 priv fn y_of(look: Look, row: u64) -> f64 { look.top + row.to_f64() * look.font.line_height }
 
-/// How much of the first row of a window is hidden.
-priv fn hidden_in(look: Look, window: u64) -> f64 { if window == look.scroll.window { look.scroll.hidden } else { 0.0 } }
+/// How much of the first row of a window is hidden. Windows in step move together.
+priv fn hidden_in(look: Look, window: view.WindowPicture) -> f64 { if (window.scrolls_with ?? window.id) == look.scroll.window { look.scroll.hidden } else { 0.0 } }
 
 priv fn add_rows(mut drawing: Drawing, window: view.WindowPicture, look: Look, measure: str -> f64) {
     let x = x_of(look, window.place.column)
-    let hidden = hidden_in(look, window.id)
+    let hidden = hidden_in(look, window)
     add_examples(mut drawing.text, window, x, y_of(look, window.place.row) - hidden, look)
     for i in 0..window.rows.len() {
         let y = y_of(look, window.place.row + i) - hidden
@@ -159,10 +160,11 @@ priv fn add_row(
     mut layer: Layer, row: view.Row, place: iv.Place, x: f64, y: f64, look: Look, measure: str -> f64,
 ) {
     let height = look.font.line_height
-    if row.is_cursor_line || row.is_chosen {
+    if row.is_cursor_line || row.is_chosen || row.tint is .Some(_) {
         // It reaches the edges, as the status line does.
         let (start, end) = edges_of(place, look)
-        layer.boxes.push(Box { x: start, y, width: end - start, height, colour: if row.is_chosen { look.theme.selection } else { look.theme.cursor_line } })
+        let colour = if row.is_chosen { look.theme.selection } else if row.tint is .Some(tone) { look.theme.tint(tone, row.is_cursor_line) } else { look.theme.cursor_line }
+        layer.boxes.push(Box { x: start, y, width: end - start, height, colour })
     }
     let marked_height = height
     for span in row.spans { marked_height = std.num.max(marked_height, height + room_below(span, look.font)) }
@@ -182,6 +184,7 @@ priv fn add_row(
                 behind = .Some(found_behind)
             }
             .Copied => behind = .Some(look.theme.copied_background())
+            .Differs { tone } => behind = .Some(look.theme.strong_tint(tone))
         }
         if span.swatch is .Some(swatch) {
             let tile = iv.mixed(look.theme.background, swatch.colour, swatch.opacity)
@@ -314,6 +317,15 @@ priv fn add_file_bar(mut bars: Layer, bar: view.FileBar, look: Look) {
         let first = left + tab.column.to_f64() * look.font.column_width
         for part in tab.parts { bars.labels.push(Label { text: part.text.clone(), x: first + part.x, y, colour, face: strong_face(part, look) }) }
     }
+}
+
+/// A row with hints or tabs. It covers what a smooth scroll leaves behind it.
+priv fn add_page_edge(mut bars: Layer, edge: view.PageEdge, look: Look, measure: str -> f64) {
+    let (start, end) = edges_of(edge.place, look)
+    let y = y_of(look, edge.place.row)
+    bars.boxes.push(Box { x: start, y, width: end - start, height: look.font.line_height, colour: look.theme.background })
+    add_row(mut bars, edge.row, edge.place, x_of(look, edge.place.column), y, look, measure)
+    add_edge(mut bars, iv.Place { rows: 2, ..edge.place }, look)
 }
 
 /// Whether there is no room for another window on the right.

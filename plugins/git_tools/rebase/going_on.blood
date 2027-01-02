@@ -1,0 +1,112 @@
+/// Runs a rebase, and whatever it stops for:
+///
+///     :gitrebase ... and Enter -> Git works -> done
+///                                   |  ^
+///                                   v  |
+///             a conflict, a message, or a step where somebody wants to change something
+///
+/// - For a conflict, iv opens the first file with one. `:gitcontinue` goes on when all are staged.
+/// - A message opens as a text. `:wq` goes on, and `:q` leaves the rebase where it is.
+///
+/// `script.blood` says why Git has to stop for messages.
+namespace git_tools
+
+priv struct Rebase {
+    /// The file with the message that Git has asked for, and nobody has written yet.
+    message_path: str = ""
+    /// The step that it is for, such as `Add tokens`.
+    message_title: str = ""
+    /// The same after somebody has written it. If Git or a hook doesn't like the message, we need the file again.
+    given_path: str = ""
+}
+
+/// Hooks can run all tests of a project, for each commit.
+priv const REBASE_MS: u64 = 3_600_000
+
+/// Runs a function of our script.
+priv fn with_rebase(folder: str, arguments: Vec<str>, move input: str = "") -> iv.Program {
+    let program = with_script(folder, "$UNDO_SCRIPT$REBASE_SCRIPT", arguments, input)
+    program.time_limit_ms = REBASE_MS
+    program
+}
+
+/// Runs something that Git may stop in the middle of. `words` are what to say when it is done.
+priv fn run_rebase(mut state: State, mut editor: iv.Editor, folder: str, move program: iv.Program, words: str) -> bool {
+    if unsaved_in(editor, top_known(state, folder)) is .Some(name) {
+        // Git is about to change files, and then there would be two versions of them.
+        editor.show_problem("$name isn't saved. Save it with :w first.")
+        return false
+    }
+    if !run_step(mut state.step, mut editor, folder, [program], words) { return false }
+    state.step.can_stop = true
+    state.rebase = Rebase {}
+    state.status.asks_all = true
+    editor.message = "Git is at work ..."
+    true
+}
+
+/// The top of the repository, if we have heard of it. Otherwise this folder is the best that we know.
+priv fn top_known(state: State, folder: str) -> str {
+    for top in [state.status.top.clone(), state.unmerged.top.clone(), state.plan.top.clone()] { if !top.is_empty() && "$folder/".starts_with("$top/") { return top.clone() } }
+    folder.clone()
+}
+
+/// `how` is `continue` or `skip`. `message` is what Git has asked for.
+priv fn go_on_with_rebase(mut state: State, mut editor: iv.Editor, folder: str, how: str, message: str = "") {
+    if how == "continue" && message.is_empty() && !state.rebase.message_path.is_empty() {
+        // Without one, Git would go on and take the old message.
+        return open_rebase_message(mut state, mut editor, folder)
+    }
+    let path = state.rebase.message_path.clone()
+    if !run_rebase(mut state, mut editor, folder, with_rebase(folder, ["go_on", how.clone()], message.clone()), REBASE_IS_DONE) { return }
+    if !message.is_empty() { state.rebase.given_path = path }
+}
+
+priv const REBASE_IS_DONE: str = "The rebase is done. :gitundo brings the old commits back."
+
+/// What our script has said in its last line, in words for people. `about` is the step that Git is at, such as `edit 9252e8b Add tokens`.
+priv fn words_of_rebase(what: str, about: str) -> Option<(bool, str)> {
+    let step = if read_step(about) is .Some(step) && step.line.is_empty() { "${short_hash(step.hash)} ${step.title}" } else { about.clone() }
+    match what {
+        "conflict" => .Some((true, if step.is_empty() { "Git has stopped at a conflict." } else { "Git has stopped at a conflict in $step." }))
+        "message" => .Some((true, "A message for $step. :wq goes on, :q stops here."))
+        "stopped" => .Some((true, if step == "break" { "Stopped. :gitcontinue goes on." } else { "Stopped at $step. Change files and stage them, and :gitcontinue puts that into this commit and goes on." }))
+        "own-changes" => .Some((false, "The rebase is done, but your own changes don't fit to it any more. Solve the conflicts, or type :gitundo."))
+        "unknown" => .Some((false, "Git knows no commit $about."))
+        "elsewhere" => .Some((false, "This commit isn't in your branch, so you can't change it here. :gitrebase onto puts your branch on top of it."))
+        "no-commits" => .Some((false, "There is no commit yet."))
+        _ => .None
+    }
+}
+
+/// Git has done what it could. Now somebody has to choose a side, or to write a message.
+priv fn look_why_it_stopped(mut state: State, mut editor: iv.Editor, result: iv.JobResult) {
+    let folder = state.step.folder.clone()
+    if place_of_message(result) is .Some(path) {
+        state.rebase.message_path = path
+        let (_, about) = said_by_script(result) ?? ("", "")
+        state.rebase.message_title = if read_step(about) is .Some(step) { step.title } else { "" }
+        return open_rebase_message(mut state, mut editor, folder)
+    }
+    // Git has said no, and maybe a hook doesn't like the message. It is still in the file.
+    if result is .Ran { exit_code, .. } && exit_code != 0 && said_by_script(result) is .None { state.rebase.message_path = state.rebase.given_path.clone() }
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    if std.mem.replace(mut state.step.goes_on, false) && !has_worked { state.unmerged.wish = .Some(.ContinueOrOpenConflict) }
+    // Fast hands may have solved the conflict already, and wait for Git to stage it.
+    if state.unmerged.wish is .None { state.unmerged.wish = .Some(.OpenFirstConflict) }
+    look_at_conflicts(mut state.unmerged, mut editor, folder)
+}
+
+priv fn open_rebase_message(mut state: State, mut editor: iv.Editor, folder: str) {
+    let path = state.rebase.message_path.clone()
+    open_message_at(mut state.commit, mut editor, folder, CommitWish { kind: .ForRebase }, path)
+    let about = if state.rebase.message_title.is_empty() { "" } else { " of: ${state.rebase.message_title}" }
+    editor.message = "The message$about   :wq goes on, :q stops here."
+}
+
+/// Somebody has written the message that Git wanted.
+priv fn give_message_to_rebase(mut state: State, mut editor: iv.Editor) {
+    let (folder, text) = std.mem.take(mut state.commit.for_rebase) ?? return
+    if without_comments(text).trim().is_empty() { return editor.show_problem("A commit needs a message. :gitcontinue shows the text again.") }
+    go_on_with_rebase(mut state, mut editor, folder, "continue", text)
+}

@@ -4,6 +4,7 @@
 /// searching, selecting and copying work there as everywhere. A worker runs the program.
 ///
 /// - `output.blood` changes the text when the program writes something.
+/// - `pasting.blood` lets plugins give a text to a program.
 /// - `keys.blood` gives keys and the mouse to the program, in the mode `Terminal`.
 /// - `screen.blood` has the words in which the worker and the editor talk to each other.
 namespace iv
@@ -20,6 +21,8 @@ priv struct OpenTerminal {
     buffer: u64
     /// What runs in the shell. Empty if it is only the shell.
     command: str
+    /// Where it was started, as a whole path.
+    folder: str = ""
     /// What the program calls itself.
     title: str = ""
     is_running: bool = true
@@ -33,6 +36,7 @@ priv struct OpenTerminal {
     /// The line of the text in which the program has its cursor, also if it hides it.
     cursor_line: u64 = 0
     wants_mouse: bool = false
+    takes_pastes: bool = false
     /// How large the program believes its screen is.
     rows: u64
     columns: u64
@@ -51,15 +55,16 @@ priv fn terminal_commands() -> Vec<Command> {
 
 priv fn terminal_command(mut editor: Editor, arguments: Arguments) { editor.open_terminal(arguments.text) }
 
-/// Runs a command in the active window, or only the shell if `command` is empty.
-pub fn Editor.open_terminal(mut editor: Editor, command: str) {
+/// Runs a command in the active window, or only the shell if `command` is empty. Without a folder, it starts where iv works.
+pub fn Editor.open_terminal(mut editor: Editor, command: str, folder: str = "") {
     editor.open_empty()
     let Window { buffer, rows, columns, .. } = editor.windows[editor.active]
     let index = editor.current()
     editor.buffers[index].locked = true
-    editor.terminals.open.push(OpenTerminal { buffer, command: command.clone(), rows, columns })
+    let start = if folder.is_empty() { editor.folder.clone() } else { folder.clone() }
+    editor.terminals.open.push(OpenTerminal { buffer, command: command.clone(), folder: start.clone(), rows, columns })
     editor.windows[editor.active].is_terminal = true
-    editor.requests.push(.StartTerminal { buffer, command: command.clone(), folder: editor.folder.clone(), rows, columns, ground: ground_of(editor) })
+    editor.requests.push(.StartTerminal { buffer, command: command.clone(), folder: start, rows, columns, ground: ground_of(editor) })
     go_to_program(mut editor)
     editor.message = HOW_TO_LEAVE
 }
@@ -159,10 +164,14 @@ priv fn close_terminal(mut editor: Editor, buffer: u64) {
             editor.close_window(id, true)
             continue
         }
-        // The last window stays, and shows what was there before.
-        let others = editor.buffers.filter { other => other.id != buffer && !editor.is_page(other.id) }
-        if others.is_empty() { editor.open_empty() } else { change_buffer(mut editor, others[others.len() - 1].id) }
+        show_what_is_left(mut editor, buffer)
     }
+}
+
+/// The last window stays when its text goes away, and shows what was there before.
+priv fn show_what_is_left(mut editor: Editor, gone: u64) {
+    let others = editor.buffers.filter { other => other.id != gone && !editor.is_page(other.id) }
+    if others.is_empty() { editor.open_empty() } else { change_buffer(mut editor, others[others.len() - 1].id) }
 }
 
 /// The buffer is closed. The worker hears of that too, and ends the program.
