@@ -72,13 +72,14 @@ pub fn Editor.handle(mut editor: Editor, move input: Input) needs { Plugins } {
         editor.is_in_front = is_in_front
         return
     }
-    if editor.vim.is_playing() || works_at_places(editor) {
+    if editor.vim.is_playing() || editor.vim.is_in_global() || works_at_places(editor) {
         // What somebody types while a macro plays comes after it. Only Ctrl-C ends it, and also the Insert mode that it
         // may be in.
         if !(input is .Key { key } && key.written() == "<C-c>") {
             editor.waiting.push(move input)
             return
         }
+        if editor.vim.is_in_global() { editor.message = "Stopped. u takes back what is done so far." }
         editor.vim.stop_playing()
         if stop_work(mut editor) { return }
     }
@@ -106,6 +107,11 @@ pub fn Editor.press_again(mut editor: Editor) -> bool needs { Plugins } {
 /// nothing. It's one key and not all, because a script may have to run for it, and may want the next one.
 pub fn Editor.play_next_key(mut editor: Editor) -> bool needs { Plugins } {
     if !editor.has_keys_to_play() { return false }
+    if editor.vim.is_in_global() {
+        give_to_vim(mut editor, .MoreLines)
+        tell_plugins(mut editor)
+        return true
+    }
     if editor.vim.next_key() is .Some(key) {
         take_in(mut editor, .Key { key }, true)
         return true
@@ -121,7 +127,7 @@ pub fn Editor.play_next_key(mut editor: Editor) -> bool needs { Plugins } {
 }
 
 pub fn Editor.has_keys_to_play(editor: Editor) -> bool {
-    (editor.vim.is_playing() || works_at_places(editor) || !editor.waiting.is_empty()) && !editor.has_to_wait()
+    (editor.vim.is_playing() || editor.vim.is_in_global() || works_at_places(editor) || !editor.waiting.is_empty()) && !editor.has_to_wait()
 }
 
 /// Keys are for a text that is still loading, for what the picker or `gf` is about to open, for what `daf` will leave, or for a plugin.
@@ -302,8 +308,8 @@ priv fn press_in_vim(mut editor: Editor, key: vim.Key) {
     give_to_vim(mut editor, .Key { key: key.clone() })
 }
 
-/// What Vim can take: a key, or a line as after `:`.
-priv enum ForVim { Key { key: vim.Key }, Line { line: str } }
+/// What Vim can take: a key, a line as after `:`, or a go for the next lines of a long `:g`.
+priv enum ForVim { Key { key: vim.Key }, Line { line: str }, MoreLines }
 
 priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
     let current = editor.current()
@@ -320,6 +326,7 @@ priv fn give_to_vim(mut editor: Editor, move input: ForVim) {
     let was_in_line = editor.vim.mode == .CommandLine
     let outcome = match input {
         .Key { key } => editor.vim.press(key, mut editor.buffers[current], mut editor.windows[editor.active].selections)
+        .MoreLines => editor.vim.go_on_with_global(mut editor.buffers[current], mut editor.windows[editor.active].selections)
         .Line { line } => editor.vim.run_line(line, mut editor.buffers[current], mut editor.windows[editor.active].selections)
     }
     follow_new_edits(mut editor, edits_before)
