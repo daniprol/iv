@@ -62,8 +62,23 @@ def run_here(program, file, name):
         Path.write_text = functools.partialmethod(Path.write_text, newline="\n")
     # A test that hangs says in which line.
     faulthandler.dump_traceback_later(SECONDS_PER_TEST - 5, exit=True)
-    with tempfile.TemporaryDirectory() as folder:
-        getattr(importlib.import_module(file), name)(program, Path(folder))
+    folder = tempfile.TemporaryDirectory()
+    try:
+        getattr(importlib.import_module(file), name)(program, Path(folder.name))
+    finally:
+        remove(folder)
+
+
+def remove(folder):
+    """On Windows, nobody can remove the folder of a program that runs. A `git` that iv has started may need a moment to end."""
+    end = time.perf_counter() + 5
+    while True:
+        try:
+            return folder.cleanup()
+        except PermissionError:
+            if time.perf_counter() > end:
+                raise
+            time.sleep(0.1)
 
 
 def main():
