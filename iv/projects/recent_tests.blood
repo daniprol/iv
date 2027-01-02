@@ -26,21 +26,20 @@ priv fn answer_recent(mut editor: Editor) needs { Plugins } {
     editor.receive(.RecentFound { recent })
 }
 
-test "Enter on the start screen shows other projects, and then files" {
+test ":pick recent shows other projects, and then files" {
     provide { Plugins.Last } {
         let editor = started()
-        type_keys(mut editor, "<CR>")
+        type_keys(mut editor, ":pick recent<CR>")
         assert shown(editor) == ["two/", "three/", "main.blood", ".bashrc"]
         assert editor.picker.results.map({ item => item.detail.clone() }) == ["~", "/srv", "~/two/src", "~"]
-        let .Some(preview) = editor.picker.preview else { assert false; return }
-        assert preview.title == "~/two" && preview.lines == ["src/main.blood"]
+        assert editor.requests.any { request => request is .ReadPreview { path: "/home/ada/two", .. } }
     }
 }
 
 test "a project opens with its tree, and the cursor is on the first name in it" {
     provide { Plugins.Last } {
         let editor = started()
-        type_keys(mut editor, "<CR>t<CR>")
+        type_keys(mut editor, ":pick recent<CR>t<CR>")
         assert editor.folder == "/home/ada/two" && is_in_tree(editor) && !editor.picker.is_open
         answer_tree(mut editor)
         assert selected_number(editor, editor.active) == 1
@@ -54,7 +53,7 @@ test "with the option openfolder, a project opens with the list of its files" {
     provide { Plugins.Last } {
         let editor = started()
         editor.options.openfolder = .Files
-        type_keys(mut editor, "<CR>t<CR>")
+        type_keys(mut editor, ":pick recent<CR>t<CR>")
         assert editor.folder == "/home/ada/two" && editor.picker.title == "Files in two"
         let asked = editor.requests.find({ request => request is .Search { kind: .Files, .. } })
         let .Some(.Search { place, .. }) = asked else { assert false; return }
@@ -71,7 +70,7 @@ test "with the option openfolder, a project opens with the list of its files" {
 test "a recent file brings its project only if nothing else is open" {
     provide { Plugins.Last } {
         let first = started()
-        type_keys(mut first, "<CR>main<CR>")
+        type_keys(mut first, ":pick recent<CR>main<CR>")
         assert path_of_window(first) == "/home/ada/two/src/main.blood" && first.folder == "/home/ada/two"
         let later = started()
         later.open("a.txt")
@@ -129,7 +128,7 @@ test "a project can open on the desktop, and nothing changes here" {
     provide { Plugins.Last } {
         for key in ["<C-s>", "<C-v>"] {
             let editor = started()
-            type_keys(mut editor, ":projects<CR>t$key")
+            type_keys(mut editor, ":pick recent<CR>t$key")
             let assert .OpenDesktop { folder, path } = editor.requests.pop()?
             assert folder == "/home/ada/two" && path is .None
             assert editor.folder == "/home/ada/one" && !editor.picker.is_open && editor.windows.len() == 1
@@ -144,7 +143,7 @@ test "a project is in the list before the workers have written it down" {
         editor.run("projects ~/new")
         editor.run("projects ~/one")
         answer_tree(mut editor)
-        type_keys(mut editor, ":projects<CR>new<CR>")
+        type_keys(mut editor, ":pick recent<CR>new<CR>")
         // This was read before the other worker wrote.
         editor.receive(.RecentFound { recent: Recent {} })
         assert editor.folder == "/home/ada/new"
@@ -164,19 +163,44 @@ test "a folder that isn't there doesn't get into the list" {
     }
 }
 
-test "a project without files that were open shows its README, if it has one" {
+/// The folders that the workers have found for `:projects`.
+priv fn answer_folders(mut editor: Editor, names: [str]) needs { Plugins } {
+    let items = names.map { name => PickerItem { text: short_name(name), detail: "~", choice: .OpenProject { path: name.clone() } } }
+    editor.receive(.SearchFound { search: editor.picker.search, matching: items.len(), total: items.len(), is_done: true, items })
+}
+
+test ":projects finds a folder, and Enter works in it" {
+    provide { Plugins.Last } {
+        for keys in [":projects<CR>", "<Space>p", "<D-o>", "<C-S-o>"] {
+            let editor = started()
+            editor.add_leader_keymaps()
+            type_keys(mut editor, "${keys}new")
+            let assert .Search { kind: .Folders, place, query: "new", open, .. } = editor.requests.pop()?
+            assert place == SearchPlace { start: "/home/ada", shown_start: "~/" } && open == "/home/ada/one"
+            assert editor.picker.shown_title == "Open a folder"
+            answer_folders(mut editor, ["/home/ada/new"])
+            let asked = editor.requests.any { request => request is .ReadPreview { path: "/home/ada/new", .. } }
+            assert asked
+            editor.receive(.PreviewRead { path: "/home/ada/new", line: .None, lines: ["src/", "a.txt"], first_line: 0 })
+            let .Some(preview) = editor.picker.preview else { assert false; return }
+            assert preview.title == "~/new" && preview.lines == ["src/", "a.txt"]
+            type_keys(mut editor, "<CR>")
+            assert editor.folder == "/home/ada/new" && is_in_tree(editor)
+        }
+    }
+}
+
+test "Tab goes on in a folder, and a path leads to any other" {
     provide { Plugins.Last } {
         let editor = started()
-        type_keys(mut editor, ":projects<CR>three")
-        let path = "/srv/three/README.md"
-        let asked = editor.requests.find({ request => request is .ReadPreview { .. } })
-        let .Some(.ReadPreview { path: asked_path, .. }) = asked else { assert false; return }
-        assert asked_path == path
-        editor.receive(.PreviewRead { path: path.clone(), line: .None, lines: ["# Three"], first_line: 0, text: .Some(edit.Text.from_str("# Three")) })
-        let .Some(preview) = editor.picker.preview.clone() else { assert false; return }
-        assert preview.title == path && preview.lines == ["# Three"]
-        editor.receive(.PreviewRead { path, line: .None, lines: ["Can't read this file."], first_line: 0 })
-        let .Some(without) = editor.picker.preview.clone() else { assert false; return }
-        assert without.title == "/srv/three" && without.lines.is_empty()
+        type_keys(mut editor, ":projects<CR>two")
+        answer_folders(mut editor, ["/home/ada/two"])
+        type_keys(mut editor, "<Tab>")
+        assert editor.picker.query == "~/two/" && editor.picker.shown_title == "Folders in ~/two/"
+        let assert .Search { place, query: "", .. } = editor.requests.pop()?
+        assert place == SearchPlace { start: "/home/ada/two", shown_start: "~/two/", has_folders: true }
+        type_keys(mut editor, "<C-u>/srv/t<C-e>")
+        let assert .Search { place: elsewhere, query: "t", .. } = editor.requests.pop()?
+        assert elsewhere == SearchPlace { start: "/srv", shown_start: "/srv/", has_folders: true, has_everything: true }
     }
 }

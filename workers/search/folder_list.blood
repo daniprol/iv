@@ -1,0 +1,133 @@
+/// The folders that somebody may want to work in: projects that they had open, then others with Git in them, then all the rest.
+///
+/// What is inside of a project belongs to it, so the search doesn't go in there. That makes it fast: most folders of a home
+/// folder are in some project, or in one of the folders that `unwanted_folders` leaves out.
+namespace workers
+
+priv struct FolderList {
+    /// Nothing means that nobody searches.
+    place: Option<iv.SearchPlace>
+    /// Those that were open before come first, then other projects, then all others.
+    folders: Vec<FoundFolder> = []
+    /// What the query looks at, for each of them: the name, and then also the folder around it.
+    names: Vec<str> = []
+    lines: Vec<str> = []
+    /// How many of them are there because they are projects.
+    projects: u64 = 0
+    /// Folders in which we haven't looked yet. The next one is at `next`, so those that are close come first.
+    waiting: Vec<FoundFolder> = []
+    next: u64 = 0
+    /// Whole paths. They are in `folders` from the start, or the editor is there already.
+    known: Set<str> = Set.new()
+    rules: Vec<walk.Glob> = []
+    home: str = ""
+}
+
+priv struct FoundFolder {
+    /// The whole path.
+    path: str
+    /// From the folder of the search on.
+    inside: str
+    note: str = ""
+    /// Something else leads there, maybe in a circle, so we don't look at what is in it.
+    is_link: bool = false
+}
+
+/// `recent` has whole paths of projects, the last one first.
+priv fn folders_in(place: iv.SearchPlace, folders: Folders, recent: Vec<str>, now: str) -> FolderList needs { std.sys.Fs } {
+    let list = FolderList { place: .Some(place.clone()), home: folders.home.clone() }
+    if !place.has_everything { list.rules = unwanted_folders(place.start == folders.home).map { rule => walk.Glob.parse(rule) } }
+    let _ = list.known.insert(now.clone())
+    for path in recent {
+        // Without a path, they come from anywhere.
+        if place.has_folders && !iv.is_path_inside(path, place.start) { continue }
+        if list.known.insert(path.clone()) && leads_to(path, .Dir) { add_folder(mut list, FoundFolder { path: path.clone(), inside: "", note: "recent" }, true) }
+    }
+    if place.has_folders && leads_to(place.start, .Dir) && !list.known.contains(place.start) {
+        // Somebody has typed all of its path, so it is the first.
+        insert_folder(mut list, 0, FoundFolder { path: place.start.clone(), inside: "" })
+        list.projects += 1
+        let _ = list.known.insert(place.start.clone())
+    }
+    if !place.start.is_empty() { add_folders_inside(mut list, FoundFolder { path: place.start.clone(), inside: "" }, entries_of(place.start)) }
+    list
+}
+
+priv fn no_folders() -> FolderList { FolderList { place: .None } }
+
+priv fn has_all_folders(list: FolderList) -> bool { list.next == list.waiting.len() }
+
+/// Looks at the next folder: whether it is a project, and if not, what is in it.
+priv fn find_more_folders(mut list: FolderList) needs { std.sys.Fs } {
+    if has_all_folders(list) { return }
+    let folder = list.waiting[list.next].clone()
+    list.next += 1
+    let has_everything = list.place is .Some(place) && place.has_everything
+    // From the root of a disk, only what is right there. All of it is never what somebody looks for.
+    let is_at_root = list.place is .Some(place) && iv.parent_folder(place.start) is .None
+    let entries = if folder.is_link { [] } else { entries_of(folder.path) }
+    let is_project = entries.any { entry => SIGNS_OF_PROJECT.any { sign => sign == entry.name } }
+    if !list.known.contains(folder.path) {
+        add_folder(mut list, FoundFolder { note: if is_project { "project" } else { "" }, ..folder.clone() }, is_project)
+    }
+    if !is_at_root && (!is_project || has_everything) { add_folders_inside(mut list, folder, entries) }
+}
+
+priv fn add_folder(mut list: FolderList, move folder: FoundFolder, is_first: bool) {
+    let place = if is_first { list.projects } else { list.folders.len() }
+    insert_folder(mut list, place, move folder)
+    if is_first { list.projects += 1 }
+}
+
+priv fn insert_folder(mut list: FolderList, place: u64, move folder: FoundFolder) {
+    let _ = list.names.insert(place, iv.short_name(folder.path)) ?? ()
+    let _ = list.lines.insert(place, line_of(folder.path, list.home)) ?? ()
+    let _ = list.folders.insert(place, move folder) ?? ()
+}
+
+priv fn add_folders_inside(mut list: FolderList, folder: FoundFolder, entries: Vec<std.sys.DirEntry>) needs { std.sys.Fs } {
+    for entry in entries {
+        if entry.kind != .Dir && entry.kind != .Symlink || entry.name == ".git" { continue }
+        let inside = iv.join_path(folder.inside, entry.name)
+        if walk.excluded(list.rules, inside, .Dir) { continue }
+        let path = iv.join_path(folder.path, entry.name)
+        let is_link = entry.kind == .Symlink
+        if is_link && !leads_to(path, .Dir) { continue }
+        list.waiting.push(FoundFolder { path, inside, is_link })
+    }
+}
+
+/// None if we may not look.
+priv fn entries_of(folder: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    entries
+}
+
+priv fn line_of(path: str, home: str) -> str {
+    let around = iv.parent_folder(path) ?? ""
+    if around.is_empty() { path.clone() } else { "${iv.short_name(path)} ${iv.with_tilde(around, home)}" }
+}
+
+/// The folders whose names match, and then those that only match together with the folder around them. `code/gar` finds
+/// `garden` in `code`.
+priv fn matching_folders(search: Search, list: FolderList) -> iv.Reply {
+    let query = search.query.replace("/", " ")
+    let ranking = iv.rank(query, list.lines, .Letters, search.most, list.projects)
+    let best = iv.rank(query, list.names, .Letters, search.most, list.projects).best
+    let names: Set<u64> = Set.new()
+    for i in best { let _ = names.insert(i) }
+    for i in ranking.best { if best.len() < search.most && !names.contains(i) { best.push(i) } }
+    let items: Vec<iv.PickerItem> = []
+    for i in best {
+        let line = list.lines[i]
+        let name = list.names[i]
+        let is_root = line.len() <= name.len()
+        items.push(iv.PickerItem {
+            text: if is_root { line.clone() } else { name.clone() }, detail: if is_root { "" } else { line[name.len() + 1..line.len()].clone() }
+            note: list.folders[i].note.clone(), choice: .OpenProject { path: list.folders[i].path.clone() }
+            matched: iv.matched_parts(query, line, .Letters)
+        })
+    }
+    .SearchFound { search: search.number, items, matching: ranking.count, total: list.folders.len(), is_done: search.is_done }
+}

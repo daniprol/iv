@@ -76,8 +76,9 @@ pub enum PickerSource {
     Files { folder: str }
     /// The lines of these files that have the words of the query.
     Text { folder: str }
-    /// Projects that were open lately, and with `Recent` files too. They are in `editor.recent`.
-    Projects
+    /// The folders of the computer, for `:projects`.
+    Folders
+    /// Projects and files that were open lately. They are in `editor.recent`.
     Recent
     /// A plugin or a script brings the items when iv asks for them, maybe in several parts: `PickerUse.ItemsWanted`.
     /// iv finds those that match the query.
@@ -91,6 +92,8 @@ pub struct PickerItem {
     pub text: str
     /// Stands behind the text, less visible. The query looks here too.
     pub detail: str = ""
+    /// A word at the right end of the row, such as `project`. Neither the query nor anything else looks at it.
+    pub note: str = ""
     pub choice: Choice
     pub preview: PreviewSource = PreviewSource.OfChoice
     /// For the plugin or the script that has made the item, to know it again. iv only gives it back.
@@ -167,7 +170,7 @@ priv fn show_picker(mut editor: Editor, move picker: Picker) {
     close_parameters(mut editor)
     editor.picker = move picker
     editor.picker.is_open = true
-    if looks_at_files(editor.picker.source) && is_nowhere(editor) { editor.picker.reach = .Home }
+    if looks_at_files(editor.picker.source) && (editor.picker.source is .Folders || is_nowhere(editor)) { editor.picker.reach = .Home }
     find_results(mut editor)
 }
 
@@ -201,7 +204,7 @@ priv fn forget_picker(mut editor: Editor) {
 /// Whether the picker shows more about an item than its line in the list.
 pub fn Picker.has_preview(picker: Picker) -> bool {
     match picker.source {
-        .Files { .. } | .Text { .. } | .Help { .. } | .Projects | .Recent => true
+        .Files { .. } | .Text { .. } | .Help { .. } | .Folders | .Recent => true
         .Brought { has_preview } | .Searched { has_preview } => has_preview
         .List { items } => items.any { item => !(item.preview is .OfChoice) || item.choice is .Open { .. } | .GoTo { .. } | .ShowBuffer { .. } }
     }
@@ -227,9 +230,9 @@ priv fn find_results(mut editor: Editor) {
     editor.picker.search = search
     match editor.picker.source {
         .List { items } => show_list(mut editor, items)
-        .Projects | .Recent => {
+        .Recent => {
             if editor.recent is .Some(_) {
-                show_list(mut editor, recent_items(editor, editor.picker.source is .Recent))
+                show_list(mut editor, recent_items(editor))
             } else {
                 editor.picker.progress = .Waiting
             }
@@ -241,6 +244,7 @@ priv fn find_results(mut editor: Editor) {
         }
         .Files { folder } => ask_workers(mut editor, .Files, folder, [])
         .Text { folder } => ask_workers(mut editor, .Text, folder, unsaved)
+        .Folders => ask_workers(mut editor, .Folders, "", [])
         .Brought { .. } | .Searched { .. } => {
             editor.picker.progress = .Waiting
             tell_user(mut editor, .ItemsWanted { list: search, query })
@@ -251,9 +255,13 @@ priv fn find_results(mut editor: Editor) {
 priv fn ask_workers(mut editor: Editor, kind: SearchKind, folder: str, move unsaved: Vec<UnsavedText>) {
     editor.picker.progress = .Waiting
     let WhereToSearch { place, query } = where_to_search(editor, folder)
+    let (recent, open) = if kind == .Folders {
+        (editor.new_projects.clone(), editor.folder.clone())
+    } else {
+        (editor.recent_files.clone(), editor.buffers[editor.current()].path.clone() ?? "")
+    }
     editor.requests.push(.Search {
-        search: editor.picker.search, kind, place, query, most: editor.picker.most
-        recent: editor.recent_files.clone(), open: editor.buffers[editor.current()].path.clone() ?? "", unsaved
+        search: editor.picker.search, kind, place, query, most: editor.picker.most, recent, open, unsaved
     })
 }
 

@@ -12,6 +12,7 @@ priv const SEARCH_STEP: u64 = 10_000_000
 priv struct Searcher {
     /// The files of the folder where somebody searches. They are good for as long as the picker is open.
     files: FileList
+    folders: FolderList
     search: Search = Search {}
     /// The preview that somebody waits for.
     preview: Option<WantedPreview> = .None
@@ -35,7 +36,7 @@ priv struct WantedPreview { path: str, line: Option<u64> }
 priv fn search_when_asked(
     requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, wake: () -> (),
 ) needs { std.sys.Fs, std.sys.Clock } {
-    let searcher = Searcher { files: no_files() }
+    let searcher = no_search()
     loop {
         if searcher.search.is_done && searcher.preview is .None {
             let .Some(request) = next_request(requests) else { return }
@@ -62,7 +63,13 @@ priv fn search_when_asked(
 /// Remembers what somebody wants, and forgets what they wanted before.
 priv fn take_search_request(mut searcher: Searcher, request: iv.Request, folders: Folders) needs { std.sys.Fs } {
     if request is .Search { search, kind, place, query, most, recent, open, unsaved } {
-        if searcher.files.place != .Some(place.clone()) {
+        if kind == .Folders {
+            if searcher.folders.place != .Some(place.clone()) {
+                let before = recent.clone()
+                before.append_move(remembered_projects(folders))
+                searcher.folders = folders_in(place, folders, before, open)
+            }
+        } else if searcher.files.place != .Some(place.clone()) {
             let before = recent.clone()
             before.append_move(remembered_files(folders))
             // The file that is open now is the only one that nobody looks for.
@@ -76,9 +83,11 @@ priv fn take_search_request(mut searcher: Searcher, request: iv.Request, folders
     } else if request is .ReadPreview { path, line } {
         searcher.preview = .Some(WantedPreview { path: path.clone(), line })
     } else if request is .StopSearch {
-        searcher = Searcher { files: no_files() }
+        searcher = no_search()
     }
 }
+
+priv fn no_search() -> Searcher { Searcher { files: no_files(), folders: no_folders() } }
 
 /// Goes on with the search for a short time.
 priv fn search_one_step(mut searcher: Searcher) needs { std.sys.Fs, std.sys.Clock } {
@@ -90,6 +99,10 @@ priv fn search_one_step(mut searcher: Searcher) needs { std.sys.Fs, std.sys.Cloc
                 searcher.search.is_done = searcher.files.is_complete
             }
             .Text => look_in_next_file(mut searcher.search, mut searcher.files)
+            .Folders => {
+                find_more_folders(mut searcher.folders)
+                searcher.search.is_done = has_all_folders(searcher.folders)
+            }
         }
     }
 }
@@ -98,6 +111,7 @@ priv fn found_until_now(searcher: Searcher) -> iv.Reply {
     match searcher.search.kind {
         .Files => matching_files(searcher.search, searcher.files)
         .Text => matching_lines(searcher.search)
+        .Folders => matching_folders(searcher.search, searcher.folders)
     }
 }
 

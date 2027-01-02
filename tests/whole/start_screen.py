@@ -13,7 +13,7 @@ LOGO = (Path(__file__).parents[2] / "art/logo.txt").read_text().splitlines()
 def test_starts_with_the_logo(iv, folder):
     """The one from `art/logo.txt`, until somebody types."""
     session = Session(iv, [], folder)
-    session.wait_for("opens a file")
+    session.wait_for("Open a folder")
     lines = session.screen.lines()
     for part in LOGO:
         assert any(part in line for line in lines), session.picture()
@@ -53,13 +53,54 @@ def test_goes_back_to_a_project(iv, folder):
     assert WINDOWS or (folder / "state/iv/recent").stat().st_mode & 0o777 == 0o600
     second = Session(iv, [], folder)
     second.wait_for("Projects       garden")
-    second.type("\rg\r")
+    # It is chosen already, because it was open last.
+    second.type("\r")
     second.wait_for("Go on with")
     second.type("\x10tu\r")
     second.wait_for("yellow")
     second.wait_for("NORMAL  tulips.txt")
     second.type(":q\r")
     assert second.exit_code() == 0
+
+
+def test_goes_through_the_rows(iv, folder):
+    """Also with keys that come before iv has read what was open before."""
+    (folder / "notes.txt").write_text("milk\n")
+    first = Session(iv, ["notes.txt"], folder)
+    first.wait_for("milk")
+    first.type(":projects ~/.\r:qa\r")
+    assert first.exit_code() == 0
+    for name in ("garden", "shed"):
+        (folder / name).mkdir()
+        session = Session(iv, [name], folder)
+        session.wait_for("?")
+        session.type(":qa\r")
+        assert session.exit_code() == 0
+    session = Session(iv, [], folder)
+    session.type("j\r")
+    session.wait_for("~/garden ")
+    session.type(":q\r")
+    assert session.exit_code() == 0
+
+
+def test_finds_a_folder(iv, folder):
+    """With a few letters of its name, and without what is inside of projects."""
+    (folder / "code/garden/.git").mkdir(parents=True)
+    (folder / "code/garden/rakes").mkdir()
+    (folder / "code/garden/roses.txt").write_text("red\n")
+    session = Session(iv, [], folder, columns=110)
+    session.wait_for("Space p")
+    session.type(" pgar")
+    # In the preview.
+    session.wait_for("roses.txt")
+    assert "garden  ~/code" in session.screen.text()
+    session.type("\x15rakes")
+    session.wait_for("Nothing matches.")
+    session.type("\x15gar\r")
+    session.wait_for("Ctrl-P         finds a file here")
+    session.wait_for("roses.txt")
+    session.type(":q\r")
+    assert session.exit_code() == 0
 
 
 def test_opens_a_project_on_the_desktop(iv, folder):
@@ -72,12 +113,12 @@ def test_opens_a_project_on_the_desktop(iv, folder):
     make_program(folder / "programs/iv-window", f"import os\nopen({new!r}, 'w').write(os.getcwd())\nos.rename({new!r}, {started!r})\n")
     os.environ["PATH"] = f"{folder / 'programs'}{os.pathsep}{os.environ['PATH']}"
     session = Session(iv, [], folder)
-    session.wait_for("opens a file")
+    session.wait_for("Open a folder")
     for name in ["garden", "shed"]:
         session.type(f":projects ~/{name}\r")
         session.wait_for(f"~/{name} ")
     session.type(":projects\r")
-    session.wait_for("garden/")
+    session.wait_for("Open a folder")
     session.type("garden\x16")
     wait_until((folder / "started").exists)
     assert os.path.realpath((folder / "started").read_text()) == os.path.realpath(folder / "garden")

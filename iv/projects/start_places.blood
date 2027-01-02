@@ -1,0 +1,181 @@
+/// The rows of the start screen that somebody can choose, and the keys that go through them. The page next to the tree has such rows
+/// too: the files that were open in the project.
+///
+/// They aren't a text. As soon as somebody types, they are gone. `view/start_screen.blood` has how they look.
+namespace iv
+
+/// What a window without a file shows.
+@derive(Copy, Eq, Show)
+pub enum StartPage {
+    /// There is a text, or not enough room.
+    Nothing
+    /// iv has started without a file.
+    Start
+    /// The tree of a project is open, and this window is next to it.
+    Project
+}
+
+pub struct StartPlace {
+    /// Stands in front of the first one of a kind.
+    pub group: str = ""
+    pub name: str
+    /// The keys that do the same, or the folder that it is in.
+    pub detail: str = ""
+    pub opens: StartChoice
+}
+
+/// What Enter or a click on a row does.
+@derive(Eq, Show)
+pub enum StartChoice {
+    Folder { path: str }
+    File { path: str }
+    Command { line: str }
+    StartTyping
+}
+
+pub struct StartScreen {
+    /// The row that somebody has gone to. We know it by what it does, because the list changes when the workers have read what
+    /// was open before.
+    priv chosen: Option<StartChoice> = .None
+    /// Somebody has pressed a key, and we don't know yet what there is to open. So this key and all after it wait.
+    priv waits: bool = false
+}
+
+/// What can always be done, above the list of projects and files.
+pub const START_ACTIONS: u64 = 4
+/// The logo, the actions, and an empty row behind each of them.
+pub const ROWS_ABOVE_LIST: u64 = LOGO_ROWS + 1 + START_ACTIONS + 1
+/// Below the first row of the window, which stays free, and above the status line.
+priv const FREE_ROWS: u64 = 2
+pub const MOST_START_PLACES: u64 = 9
+/// `Space p` and a gap.
+priv const KEY_COLUMNS: u64 = 10
+/// Less is too narrow for what the page says.
+pub const START_COLUMNS: u64 = 30
+pub const PROJECT_PAGE_COLUMNS: u64 = 44
+/// What the page of a project says besides the files: see `view/project_page.blood`.
+pub const PROJECT_PAGE_ROWS: u64 = 10
+priv const MOST_FILES_OF_PROJECT: u64 = 8
+
+pub fn Editor.start_page(editor: Editor, window: Window) -> StartPage {
+    if !editor.is_untouched || editor.vim.is_typing() || window.is_tree { return .Nothing }
+    if editor.tree.window is .Some(_) {
+        let has_room = editor.windows.len() == 2 && window.columns >= PROJECT_PAGE_COLUMNS && window.rows >= PROJECT_PAGE_ROWS
+        return if has_room { .Project } else { .Nothing }
+    }
+    let has_room = editor.windows.len() == 1 && window.columns >= START_COLUMNS && window.rows + 1 >= ROWS_ABOVE_LIST + FREE_ROWS
+    if has_room { .Start } else { .Nothing }
+}
+
+/// How many projects and files have room below the actions.
+pub fn room_for_start_list(window: Window) -> u64 {
+    std.num.min(std.u64.saturating_sub(window.rows, ROWS_ABOVE_LIST + FREE_ROWS), MOST_START_PLACES)
+}
+
+/// All rows that somebody can choose in this window, from top to bottom.
+pub fn Editor.start_places(editor: Editor, window: Window) -> Vec<StartPlace> {
+    match editor.start_page(window) {
+        .Nothing => []
+        .Start => {
+            let places = start_actions(editor)
+            places.append_move(projects_and_files(editor, room_for_start_list(window)))
+            places
+        }
+        .Project => {
+            let files = editor.recent_files_here()
+            files.truncate(std.num.min(window.rows - PROJECT_PAGE_ROWS, MOST_FILES_OF_PROJECT))
+            files.map { path => StartPlace { name: short_name(path), detail: folder_inside(editor, path), opens: .File { path: path.clone() } } }
+        }
+    }
+}
+
+priv fn start_actions(editor: Editor) -> Vec<StartPlace> {
+    [
+        start_action(editor, "Open a folder", "projects"), start_action(editor, "Find a file", "pick files")
+        StartPlace { name: "Start typing", detail: "i", opens: .StartTyping }, start_action(editor, "Find help", "help")
+    ]
+}
+
+priv fn start_action(editor: Editor, name: str, line: str) -> StartPlace {
+    let keys = editor.keys_of_command(line)
+    // The second keys of all rows stand below each other.
+    for i in 1..keys.len() { keys[i - 1].push(" ".repeat(std.num.max(std.u64.saturating_sub(KEY_COLUMNS, keys[i - 1].len()), 1))) }
+    StartPlace { name: name.clone(), detail: if keys.is_empty() { ":$line" } else { std.text.join(keys, "") }, opens: .Command { line: line.clone() } }
+}
+
+/// The folder where iv was started, then projects, and then files. If there are many of both, each gets half of the room.
+priv fn projects_and_files(editor: Editor, room: u64) -> Vec<StartPlace> {
+    let places: Vec<StartPlace> = []
+    if room > 0 && !editor.folder.is_empty() && !is_nowhere(editor) {
+        let NameAndFolder { name, folder } = editor.file_name(editor.folder)
+        places.push(StartPlace { group: "This folder", name, detail: folder, opens: .Folder { path: editor.folder.clone() } })
+    }
+    let projects = editor.other_projects()
+    let files = editor.other_files()
+    let rest = room - places.len()
+    projects.truncate(std.num.max((rest + 1) / 2, std.u64.saturating_sub(rest, files.len())))
+    files.truncate(rest - projects.len())
+    for i in 0..projects.len() {
+        let NameAndFolder { name, folder } = editor.file_name(projects[i])
+        places.push(StartPlace { group: if i == 0 { "Projects" } else { "" }, name, detail: folder, opens: .Folder { path: projects[i].clone() } })
+    }
+    for i in 0..files.len() {
+        let NameAndFolder { name, folder } = editor.file_name(files[i])
+        places.push(StartPlace { group: if i == 0 { "Files" } else { "" }, name, detail: folder, opens: .File { path: files[i].clone() } })
+    }
+    places
+}
+
+/// The folder as a path inside the project, and nothing for a file that is directly in it.
+priv fn folder_inside(editor: Editor, path: str) -> str {
+    let shown = editor.shown_path(path)
+    let parts = shown.rsplit_once("/") catch { NotFound { .. } => return "" }
+    parts.before.clone()
+}
+
+/// The place in `places` of the row that Enter opens. At first, that is what somebody most likely wants: this folder, or the
+/// project that was open last. Nothing as long as we don't know that one yet.
+pub fn Editor.chosen_start_place(editor: Editor, places: Vec<StartPlace>) -> Option<u64> {
+    if places.is_empty() { return .None }
+    if editor.start_screen.chosen is .Some(chosen) && places.find_index({ place => place.opens == chosen }) is .Some(index) { return .Some(index) }
+    let first = places.find_index { place => place.opens is .Folder { .. } | .File { .. } }
+    if first is .None && editor.recent is .Some(_) { .Some(0) } else { first }
+}
+
+/// Answers whether the key was for these rows.
+priv fn press_on_start_screen(mut editor: Editor, key: vim.Key) -> bool {
+    // `is_untouched` only hears of a change after all keys that arrived together.
+    if editor.vim.mode != .Normal || !editor.vim.pending.is_empty() || editor.buffers[editor.current()].is_changed() { return false }
+    let keys = key.written()
+    // Keys that somebody presses before iv has started arrive with `Ctrl-J` for Enter.
+    let is_enter = keys is "<CR>" | "<C-j>"
+    if !is_enter && !(keys is "j" | "k" | "<Down>" | "<Up>") { return false }
+    let places = editor.start_places(editor.windows[editor.active])
+    if places.is_empty() { return false }
+    let chosen = editor.chosen_start_place(places)
+    let goes_down = keys is "j" | "<Down>"
+    if editor.recent is .None && (chosen is .None || goes_down) {
+        // The workers still read what was open before. What the key is for comes with that.
+        editor.start_screen.waits = true
+        let _ = editor.waiting.insert(0, .Key { key: key.clone() }) ?? ()
+        editor.requests.push(.FindRecent)
+        return true
+    }
+    let now = chosen ?? 0
+    if is_enter {
+        open_start_place(mut editor, places[now].opens.clone())
+    } else {
+        let next = if goes_down { std.num.min(now + 1, places.len() - 1) } else { std.u64.saturating_sub(now, 1) }
+        editor.start_screen.chosen = .Some(places[next].opens.clone())
+    }
+    true
+}
+
+priv fn open_start_place(mut editor: Editor, choice: StartChoice) {
+    match choice {
+        .Folder { path } => editor.open_project(path)
+        .File { path } => open_recent_file(mut editor, path)
+        .Command { line } => editor.run(line)
+        .StartTyping => press_in_vim(mut editor, vim.Key.new("i"))
+    }
+}

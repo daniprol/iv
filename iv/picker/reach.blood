@@ -1,7 +1,7 @@
-/// Where the pickers for files and text look, and what their keys `Ctrl-G` and `Ctrl-E` change about it.
+/// Where the pickers for files, text and folders look, and what their keys `Ctrl-G` and `Ctrl-E` change about it.
 ///
 /// They start with the folder that iv works in. Without one, which is how the window starts, they look in the whole home
-/// folder. A path that somebody types leads anywhere else: `~/code/` or `/etc/hosts`.
+/// folder, and so does the one for folders. A path that somebody types leads anywhere else: `~/code/` or `/etc/hosts`.
 namespace iv
 
 @derive(Copy, Eq, Show)
@@ -14,13 +14,17 @@ pub enum Reach {
 /// A key or something to type, and what it does. They stand below the list, so that nobody has to know them.
 pub struct PickerHint { pub keys: str, pub description: str }
 
-priv fn looks_at_files(source: PickerSource) -> bool { source is .Files { .. } | .Text { .. } }
+/// Whether the workers look for it on the disk.
+priv fn looks_at_files(source: PickerSource) -> bool { source is .Files { .. } | .Text { .. } | .Folders }
 
 /// Whether iv works in no folder that somebody has chosen, but in the one where the desktop starts every program.
 priv fn is_nowhere(editor: Editor) -> bool { !editor.home.is_empty() && (editor.folder == editor.home || parent_folder(editor.folder) is .None) }
 
+/// Whether a query can be a path. In text, `/` starts a pattern.
+priv fn has_paths(source: PickerSource) -> bool { source is .Files { .. } | .Folders }
+
 priv fn has_two_reaches(editor: Editor, source: PickerSource) -> bool {
-    looks_at_files(source) && !editor.home.is_empty() && !is_nowhere(editor)
+    !(source is .Folders) && looks_at_files(source) && !editor.home.is_empty() && !is_nowhere(editor)
 }
 
 /// `Ctrl-G`: the whole home folder, or only the folder that iv works in.
@@ -53,7 +57,7 @@ priv struct WhereToSearch { place: SearchPlace, query: str }
 priv fn where_to_search(editor: Editor, folder: str) -> WhereToSearch {
     let has_everything = editor.picker.has_everything
     let query = editor.picker.query.clone()
-    if editor.picker.source is .Files { .. } {
+    if has_paths(editor.picker.source) {
         query = file_and_line(query).file
         if typed_folder(editor, query) is .Some(shown_start) {
             let start = normal_path(editor.full_path(shown_start))
@@ -88,11 +92,13 @@ priv fn title_for(editor: Editor) -> str {
     let (what, typed) = match picker.source {
         .Files { .. } => ("Files", typed_folder(editor, picker.query))
         .Text { .. } => ("Text", Option<str>.None)
-        .List { .. } | .Help { .. } | .Projects | .Recent | .Brought { .. } | .Searched { .. } => return picker.title.clone()
+        .Folders => ("Folders", typed_folder(editor, picker.query))
+        .List { .. } | .Help { .. } | .Recent | .Brought { .. } | .Searched { .. } => return picker.title.clone()
     }
     let title = if typed is .Some(folder) { "$what in $folder" } else {
         match picker.reach {
             .Here => picker.title.clone()
+            .Home if picker.source is .Folders => picker.title.clone()
             .Home => "$what everywhere in ~"
         }
     }
@@ -102,16 +108,14 @@ priv fn title_for(editor: Editor) -> str {
 priv fn hints_for(editor: Editor) -> Vec<PickerHint> {
     let picker = editor.picker
     if !looks_at_files(picker.source) { return [] }
-    let has_paths = picker.source is .Files { .. }
-    let is_path = has_paths && typed_folder(editor, picker.query) is .Some(_)
+    let is_path = has_paths(picker.source) && typed_folder(editor, picker.query) is .Some(_)
     let hints: Vec<PickerHint> = []
     if !is_path && has_two_reaches(editor, picker.source) {
         hints.push(PickerHint { keys: "Ctrl-G", description: if picker.reach == .Home { "only here" } else { "everywhere" } })
     }
     hints.push(PickerHint { keys: "Ctrl-E", description: if picker.has_everything { "without hidden" } else { "also hidden" } })
-    if is_path {
-        hints.push(PickerHint { keys: "Tab", description: "goes into a folder" })
-    } else if has_paths {
+    if is_path || picker.source is .Folders { hints.push(PickerHint { keys: "Tab", description: "goes into a folder" }) }
+    if !is_path && has_paths(picker.source) {
         hints.push(PickerHint { keys: "~/ or /", description: "a path" })
     }
     hints

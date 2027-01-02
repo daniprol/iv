@@ -118,18 +118,23 @@ One step that loses nothing, such as another name for one file, happens without 
 ## The start screen
 
 ```
-     i              starts typing
-     F1             finds help
+     Open a folder  Space p
+     Find a file    Ctrl-P
+     Start typing   i
+     Find help      F1
 
-     Enter          opens this list
-     Projects       garden     ~
+     Projects      [garden     ~      ]
                     shop       ~/work
      Files          notes.txt  ~
 ```
 
-- **One grid for all of it:** keys and the words `Projects` and `Files` on the left, and what people read on the right. The kind stands only in front of the first of its kind.
+- **One grid for all of it:** what people can do and the words `Projects` and `Files` on the left, keys and names on the right. The kind stands only in front of the first of its kind.
+- **Every row does something,** with Enter or a click, and `j`, `k` and the arrows go through them. Opening comes first, since that is why people start an editor.
+- **The chosen row is what somebody most likely wants:** the folder where iv was started, or the last project. iv never opens it by itself, because a wrong guess costs more than one key.
+- **Only the words of the chosen row stand out.** A bar over the whole window would pull the eye away from them.
 - It has no cursor of its own, because the logo has one. The first key that changes the text makes everything go away.
-- A click on a project or a file opens it. The list stays away in a window with fewer than 17 rows.
+- The keys are the real ones of these settings. Without one, the command stands there.
+- The list stays away in a window with fewer than 17 rows.
 
 ### Next to the tree
 
@@ -144,6 +149,7 @@ One step that loses nothing, such as another name for one file, happens without 
                        │   Ctrl-P         finds a file here
 ```
 
+- The chosen file works like a row of the start screen, once the keys are for this window.
 - After `iv .` or opening a project, the keys are for the tree, and the empty window beside it says which project this is, and which of its files were open. The logo stays away, because somebody is at work already.
 - Without room for 44 columns, the window stays empty.
 - On a screen with fewer than 60 columns, the tree takes all of it, and closes when a file opens. Two halves that nobody can read help nobody.

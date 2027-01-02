@@ -3,54 +3,41 @@
 /// Like the start screen, it is only a picture, and goes away with the first change or file.
 namespace view
 
-priv const NEXT_STEPS: [(str, str); 2] = [
-    ("Ctrl-P", "finds a file here")
-    (":projects", "goes to another project")
-]
-priv const KEYS_OF_TREE: (str, str) = ("?", "shows the keys of the tree")
-
 /// Free columns on the left.
 priv const PAGE_LEFT: u64 = 3
-/// The longest step fits behind the free columns.
-priv const PAGE_COLUMNS: u64 = 44
-/// Two empty rows, the name, an empty row and the heading, and below the files an empty row, the steps and the last row.
-priv const ROWS_WITHOUT_FILES: u64 = 10
-priv const MOST_FILES: u64 = 8
 
-/// The rows below the first one, which stays free. None if the window is too small.
-priv fn project_rows(editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) -> Vec<Row> {
-    if editor.windows.len() > 2 || window.columns < PAGE_COLUMNS || window.rows < ROWS_WITHOUT_FILES { return [] }
-    let free = Row { line: 0, start: 0, spans: [] }
-    let rows: Vec<Row> = [free.clone()]
+/// The rows below the first one, which stays free. `places` are the files. What stands around them needs `iv.PROJECT_PAGE_ROWS`: two
+/// empty rows, the name, an empty row and the heading, and below the files an empty row, the steps and the last row.
+priv fn project_rows(
+    editor: iv.Editor, window: iv.Window, places: Vec<iv.StartPlace>, chosen: Option<u64>, column_width: f64, measure: str -> f64,
+) -> Vec<Row> {
+    let rows: Vec<Row> = [free_row()]
     let iv.NameAndFolder { name, folder } = editor.file_name(editor.folder)
     let room = (window.columns - PAGE_LEFT - 1).to_f64() * column_width
     let title = start_of(name, room, measure)
     let title_end = PAGE_LEFT.to_f64() * column_width + measure(title) + 2.0 * column_width
-    let title_row = Row { spans: [Span { is_strong: true, ..span_at(PAGE_LEFT, column_width, title, .Plain) }], ..free.clone() }
+    let title_row = Row { spans: [Span { is_strong: true, ..span_at(PAGE_LEFT, column_width, title, .Plain) }], ..free_row() }
     let folder_room = window.columns.to_f64() * column_width - title_end - column_width
     if folder_room > LEAST_FOLDER_COLUMNS.to_f64() * column_width {
         title_row.spans.push(Span { x: title_end, text: shortened(folder, folder_room, measure), tone: .Quiet })
     }
     rows.push(title_row)
-    rows.push(free.clone())
-    let files = editor.recent_files_here()
-    files.truncate(std.num.min(window.rows - ROWS_WITHOUT_FILES, MOST_FILES))
-    if !files.is_empty() {
-        rows.push(Row { spans: [span_at(PAGE_LEFT, column_width, "Go on with", .Heading)], ..free.clone() })
-        let places = files.map { path => RecentPlace { group: "", place: name_and_folder_here(editor, path), opens: .OpenRecent { path: path.clone() } } }
-        rows.append_move(place_rows(places, PAGE_LEFT, window.columns, column_width, measure))
-        rows.push(free.clone())
+    rows.push(free_row())
+    if !places.is_empty() {
+        rows.push(Row { spans: [span_at(PAGE_LEFT, column_width, "Go on with", .Heading)], ..free_row() })
+        rows.append_move(place_rows(places, chosen, PAGE_LEFT, window.columns, column_width, measure))
+        rows.push(free_row())
     }
-    for step in NEXT_STEPS { rows.push(Row { spans: step_spans(step, PAGE_LEFT, column_width), ..free.clone() }) }
-    if editor.is_tree(editor.windows[editor.active].buffer) { rows.push(Row { spans: step_spans(KEYS_OF_TREE, PAGE_LEFT, column_width), ..free.clone() }) }
-    for _ in rows.len()..window.rows - 1 { rows.push(free.clone()) }
+    add_step(mut rows, name_or(editor, "pick files"), "finds a file here", column_width)
+    add_step(mut rows, name_or(editor, "projects"), "opens another folder", column_width)
+    if editor.is_tree(editor.windows[editor.active].buffer) { add_step(mut rows, "?", "shows the keys of the tree", column_width) }
+    for _ in rows.len()..window.rows - 1 { rows.push(free_row()) }
     rows
 }
 
-/// The folder as a path inside the project, and nothing for a file that is directly in it.
-priv fn name_and_folder_here(editor: iv.Editor, path: str) -> iv.NameAndFolder {
-    let name = editor.file_name(path).name
-    let shown = editor.shown_path(path)
-    let folder = if shown.len() > name.len() + 1 { shown[0..shown.len() - name.len() - 1].clone() } else { "" }
-    iv.NameAndFolder { name, folder }
+/// A key for a command, or the command itself if the settings have taken its key away.
+priv fn name_or(editor: iv.Editor, line: str) -> str { editor.keys_of_command(line).get_cloned(0) ?? ":$line" }
+
+priv fn add_step(mut rows: Vec<Row>, keys: str, meaning: str, column_width: f64) {
+    rows.push(Row { spans: [span_at(PAGE_LEFT, column_width, keys, .Plain), span_at(PAGE_LEFT + GROUP_COLUMNS, column_width, meaning, .Quiet)], ..free_row() })
 }
