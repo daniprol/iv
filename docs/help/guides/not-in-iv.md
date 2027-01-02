@@ -34,7 +34,7 @@ Delete these from your settings. All [options that iv has](../reference/options/
 | list, listchars | Not yet. iv can't show blanks and tabs as signs. |
 | colorcolumn | Not yet. |
 | updatetime | Signs and problems come as soon as they are known. |
-| timeout, ttimeoutlen | iv waits for the next key as long as you like, and shows which ones there are. Only if a shorter keymap is there too, `timeoutlen` says how long. |
+| timeout, ttimeoutlen | iv waits for the next key as long as you like, and shows which ones there are. Only a keymap that another one starts with waits for [`timeoutlen`](../reference/options/editing.md#timeoutlen). |
 | showmode, showcmd, laststatus, ruler, cmdheight | The status line always shows the mode and the place. |
 | foldmethod, foldexpr, foldlevel, foldlevelstart, foldenable, foldcolumn | iv finds [the folds](folds.md) in the code, and all are open at the start. |
 | completeopt, pumheight | The list of [names to complete](completion.md) works the same for everybody. |
