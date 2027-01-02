@@ -1,0 +1,88 @@
+namespace vim
+
+/// The text, and then what Vim says to people.
+priv fn after_keys(text: str, keys: str) -> (str, str) {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, text), edit.Selections.one(0))
+    for key in vim.keys(keys) { let _ = state.press(key, mut buffer, mut cursors) }
+    (buffer.text.to_str(), state.notice.map({ move notice => notice.message.clone() }) ?? "")
+}
+
+test "what doesn't work says why" {
+    let cases: [(str, str); 12] = [
+        (":9d<CR>", "The text has only 3 lines.")
+        (":3,1d<CR>", "These lines go backwards: 3,1")
+        (":'xd<CR>", "There is no mark x in this text.")
+        (":d 0<CR>", "The count has to be 1 or more.")
+        (":d1x<CR>", "This doesn't belong here: 1x")
+        (":1,2m1<CR>", "Lines can't move into themselves.")
+        (":m<CR>", "Say below which line, such as 3 or $.")
+        (":&<CR>", "Nothing was replaced yet. Type :s/old/new/")
+        (":s/four/4/<CR>", "There is no four in these lines.")
+        (":%s/four/4/<CR>", "There is no four in this text.")
+        (":s/one/\\=1/<CR>", "`\\=` needs Vimscript, which iv doesn't have.")
+        (":g/four/d<CR>", "There is no four in this text.")
+    ]
+    for (keys, message) in cases { assert after_keys("one\ntwo\nthree", keys) == ("one\ntwo\nthree", message.clone()) }
+}
+
+test "a new line in a replacement can be written in two ways" {
+    assert after_keys("one two", ":s/ /\\r/<CR>").0 == "one\ntwo"
+    assert after_keys("one two", ":s/ /\\n/<CR>").0 == "one\ntwo"
+}
+
+test "after many changes, people hear how many" {
+    assert after_keys("a\na\na a", ":%s/a/b/g<CR>") == ("b\nb\nb b", "Replaced 4 matches in 3 lines.")
+    assert after_keys("a\na\na a", ":%s/a/b/gn<CR>").0 == "a\na\na a"
+}
+
+test "the flag c asks about each match" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "one one\none"), edit.Selections.one(0))
+    for key in vim.keys(":%s/one/two/gc<CR>") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert state.is_asking() && cursors.head() == 0
+    assert state.notice.clone().map({ move notice => notice.message.clone() }) == .Some("Replace with two? y yes, n no, a all, l this one and stop, q stop")
+    let current = state.shown_matches(buffer.text, [0], 0)[0].filter { found => found.is_current }
+    assert current.len() == 1 && current[0].start == 0
+    // Other keys are no answer.
+    for key in vim.keys("xn") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert state.is_asking() && cursors.head() == 4 && buffer.text.to_str() == "one one\none"
+    for key in vim.keys("yy") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert !state.is_asking() && buffer.text.to_str() == "one two\ntwo"
+    for key in vim.keys("u") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert buffer.text.to_str() == "one one\none"
+}
+
+test "a question ends when the text has changed in between" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "one one"), edit.Selections.one(0))
+    for key in vim.keys(":s/one/two/gc<CR>") { let _ = state.press(key, mut buffer, mut cursors) }
+    buffer.apply(edit.Edit.delete(0, 7), mut cursors)
+    let _ = state.press(Key.new("y"), mut buffer, mut cursors)
+    assert !state.is_asking() && buffer.text.to_str().trim().is_empty()
+}
+
+test "a line number is a jump" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "one\ntwo\nthree"), edit.Selections.one(0))
+    assert state.run_line("3", mut buffer, mut cursors) == .Done && cursors.head() == 8
+    let _ = state.press(Key { name: "o", ctrl: true }, mut buffer, mut cursors)
+    assert cursors.head() == 0
+}
+
+test "a command that runs itself comes to an end" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, ":norm @a"), edit.Selections.one(0))
+    for key in vim.keys("\"ayy@a") { let _ = state.press(key, mut buffer, mut cursors) }
+    while state.next_key() is .Some(key) { let _ = state.press(key, mut buffer, mut cursors) }
+    assert state.notice.clone().map({ move notice => notice.message.clone() }) == .Some("This command runs itself again and again.")
+}
+
+test "signs of several bytes stand in no wrong place" {
+    for keys in [":s漢a漢b<CR>", ":s\\漢<CR>", ":\\漢<CR>", ":g漢a漢d<CR>", ":sort 漢<CR>", ":sort n漢a<CR>", ":s/a/b/漢<CR>", ":'漢d<CR>", ":漢<CR>", ":g漢|s漢"] {
+        assert (keys.clone(), after_keys("one\ntwo", keys).0) == (keys.clone(), "one\ntwo")
+    }
+}
+
+test "a command that somebody types goes on when several cursors become one" {
+    let (state, buffer, cursors) = (State.new(), edit.Buffer.new(1, "one\ntwo"), edit.Selections { all: [edit.Selection.cursor(0), edit.Selection.cursor(4)], main: 1 })
+    let _ = state.press(Key.new(":"), mut buffer, mut cursors)
+    cursors = edit.Selections.one(0)
+    for key in vim.keys("s/n/") { let _ = state.press(key, mut buffer, mut cursors) }
+    assert state.command_line.text == "s/n/"
+}

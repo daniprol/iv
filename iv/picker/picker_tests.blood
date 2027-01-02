@@ -49,6 +49,7 @@ test "somebody can type faster than we search" {
         answer_search(mut editor, ["a.txt"], true)
         assert !editor.picker.is_open && path_of_window(editor) == "a.txt"
         editor.receive(.FileRead { buffer: editor.windows[0].buffer, text: edit.Text.from_str("text") })
+        while editor.play_next_key() {}
         assert text_of(editor) == "xtext"
     }
 }
@@ -144,4 +145,189 @@ test "the preview shows the text that isn't saved yet, and a late one is dropped
         let .Some(read) = editor.picker.preview else { assert false; return }
         assert read.title == "b" && read.lines == ["b"]
     }
+}
+
+test "the last list comes back with its query, at the same place" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.run("pick last")
+        assert !editor.picker.is_open && editor.message.contains("no last list")
+        type_keys(mut editor, "<C-p>t")
+        answer_search(mut editor, ["one.txt", "two.txt", "three.txt"], true)
+        type_keys(mut editor, "<Down><CR>")
+        editor.run("pick last")
+        assert editor.picker.title == "Files" && editor.picker.query == "t"
+        answer_search(mut editor, ["one.txt"], false)
+        answer_search(mut editor, ["new.txt", "one.txt", "two.txt"], true)
+        assert editor.picker.selected == 2
+        // Another query has another best item.
+        type_keys(mut editor, "w")
+        answer_search(mut editor, ["a.txt", "two.txt"], true)
+        assert editor.picker.selected == 0
+    }
+}
+
+test "a file can have a line behind it, as programs write it" {
+    let cases: Vec<(str, FileAndLine)> = [
+        ("main.py", FileAndLine { file: "main.py" })
+        ("src/main.py:42", FileAndLine { file: "src/main.py", line: .Some(42) })
+        ("main.py:42:7 ", FileAndLine { file: "main.py", line: .Some(42), column: 7 })
+        ("main.py:", FileAndLine { file: "main.py:" })
+        ("a:0", FileAndLine { file: "a:0" })
+        ("a:b", FileAndLine { file: "a:b" })
+    ]
+    for (query, expected) in cases { assert (query.clone(), file_and_line(query)) == (query.clone(), expected.clone()) }
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<C-p>two:3:2")
+        let asked = editor.requests.filter({ request => request is .Search { query: "two", .. } })
+        assert asked.len() > 1
+        answer_search(mut editor, ["two.txt"], true)
+        type_keys(mut editor, "<CR>")
+        editor.receive(.FileRead { buffer: editor.windows[0].buffer, text: edit.Text.from_str("a\nb\ncde") })
+        assert editor.windows[0].selections.head() == 5
+    }
+}
+
+test "the word at the cursor or the selected text can be looked for" {
+    let cases = [
+        ("one two", "", "one"), ("one two", "l", "one"), ("one two", "3l", "two"), ("one  ", "$", ""), ("", "", ""), ("a.b", "l", "."), ("é1", "", "é1")
+        ("one two\nthree", "vw", "one\\ t"), ("one two\nthree", "Vj", "one\\ two"), ("x = !one$", "wwv$", "one")
+    ]
+    provide { Plugins.Last } {
+        for (text, keys, query) in cases {
+            let editor = Editor.new(text)
+            type_keys(mut editor, keys)
+            editor.run("pick word")
+            assert (text.clone(), keys.clone(), editor.picker.query.clone()) == (text.clone(), keys.clone(), query.clone())
+            assert editor.vim.mode == .Normal
+        }
+    }
+}
+
+test "the search for text gets what isn't saved, once for each picker" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("a.txt")
+        editor.receive(.FileRead { buffer: editor.windows[0].buffer, text: edit.Text.from_str("text") })
+        type_keys(mut editor, "ix<Esc>")
+        editor.requests.clear()
+        editor.run("pick text")
+        type_keys(mut editor, "ab")
+        let sent: Vec<str> = []
+        for request in editor.requests {
+            if request is .Search { query, unsaved, .. } {
+                sent.push("$query: ${std.text.join(unsaved.map { text => "${text.path} ${text.text.to_str()}" }, ",")}")
+            }
+        }
+        assert sent == [": a.txt xtext", "a: ", "ab: "]
+    }
+}
+
+test "keys for the list wait for the results of what was typed before" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<C-p>a")
+        answer_search(mut editor, ["x", "y", "z"], true)
+        type_keys(mut editor, "b<Down><Down><CR>ix<Esc>")
+        assert editor.picker.is_open && editor.picker.query == "ab"
+        answer_search(mut editor, ["one", "two", "three"], true)
+        while editor.play_next_key() {}
+        assert !editor.picker.is_open && path_of_window(editor) == "three"
+    }
+}
+
+test "marked items open together, also those of another query" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<C-p>o")
+        answer_search(mut editor, ["one", "two", "four"], true)
+        // `two` is marked, and then it isn't any more.
+        type_keys(mut editor, "<Tab><Tab><Up><Tab>")
+        assert editor.picker.marked.map { item => item.text.clone() } == ["one"]
+        type_keys(mut editor, "i")
+        answer_search(mut editor, ["six"], true)
+        type_keys(mut editor, "<S-Tab><CR>")
+        assert path_of_window(editor) == "one" && editor.recent_files.slice(0, 2) == ["one", "six"]
+        // Two commands at once make no sense.
+        editor.run("pick commands")
+        type_keys(mut editor, "<Tab>")
+        assert editor.picker.marked.is_empty() && editor.picker.selected == 0
+    }
+}
+
+test "a click selects an item, and a second one chooses it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        type_keys(mut editor, "<C-p>")
+        answer_search(mut editor, ["one", "two", "three"], true)
+        editor.handle(.PressItem { place: 1, clicks: 1 })
+        assert editor.picker.is_open && editor.picker.selected == 1
+        // The list has changed in the meantime, so this is another item.
+        editor.handle(.PressItem { place: 2, clicks: 2 })
+        assert editor.picker.is_open && editor.picker.selected == 2
+        editor.handle(.ScrollPicker { rows: 9, direction: .Up, in_preview: false })
+        editor.handle(.ScrollPicker { rows: 1, direction: .Down, in_preview: false })
+        editor.handle(.PressItem { place: 1, clicks: 2 })
+        assert !editor.picker.is_open && path_of_window(editor) == "two"
+        // Too late.
+        editor.handle(.PressItem { place: 1, clicks: 2 })
+        editor.handle(.ScrollPicker { rows: 1, direction: .Down, in_preview: true })
+        assert !editor.picker.is_open
+    }
+}
+
+test "a click on the text behind it closes the picker" {
+    provide { Plugins.Last } {
+        for action in [MouseAction.Press { clicks: 1 }, .OpenMenu, .Paste] {
+            let editor = Editor.new()
+            type_keys(mut editor, "<C-p>")
+            editor.handle(.Mouse { action, window: 1, position: 0 })
+            assert !editor.picker.is_open && editor.boxes.is_empty()
+        }
+    }
+}
+
+test "everything that matches goes to the list of places, also what the picker doesn't show" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.run("pick text")
+        type_keys(mut editor, "x")
+        let many: Vec<PickerItem> = []
+        for i in 0..MOST_RESULTS { many.push(found_line("a.txt", i)) }
+        editor.receive(.SearchFound { search: editor.picker.search, items: many.clone(), matching: many.len(), total: 1, is_done: true })
+        editor.requests.clear()
+        type_keys(mut editor, "<C-q>")
+        // It looks for all of them, and keys wait for that.
+        assert editor.picker.is_open && editor.requests.any { request => request is .Search { query: "x", most: 100_000, .. } }
+        many.push(found_line("b.txt", 7))
+        editor.receive(.SearchFound { search: editor.picker.search, items: many.clone(), matching: many.len(), total: 2, is_done: true })
+        assert !editor.picker.is_open && paths_in_list(editor).len() == MOST_RESULTS + 1
+    }
+}
+
+test "only the marked items go to the list of places, if there are any" {
+    provide { Plugins.Last } {
+        for keys in ["<C-q>", "<C-l>"] {
+            let editor = Editor.new()
+            type_keys(mut editor, "<C-p>o")
+            answer_search(mut editor, ["one", "two", "four"], true)
+            type_keys(mut editor, "<Tab><Down><Tab>$keys")
+            assert paths_in_list(editor) == ["one", "four"]
+        }
+        // A command is no place. The picker stays open.
+        let editor = Editor.new()
+        editor.run("pick commands")
+        type_keys(mut editor, "<C-q>")
+        assert editor.picker.is_open && editor.message.starts_with("Only files")
+    }
+}
+
+priv fn paths_in_list(editor: Editor) -> Vec<str> {
+    let .Some(list) = place_list(editor) else { return [] }
+    list.places.map { place => place.path.clone() }
+}
+
+priv fn found_line(path: str, line: u64) -> PickerItem {
+    PickerItem { text: "x", detail: "$path:${line + 1}", choice: .GoTo { path: path.clone(), line, column: 0 } }
 }

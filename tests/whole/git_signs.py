@@ -131,6 +131,8 @@ def test_shows_the_commit_of_a_line(iv, folder):
 
 def test_works_with_windows_line_ends(iv, folder):
     """And without a newline at the end, and with a name that Git could take for something else."""
+    (folder / "iv").mkdir()
+    (folder / "iv/init.lua").write_text("iv.opt.fixendofline = false")
     session, _ = open_committed(iv, folder, "öne\r\ntwo\r\nthree", "ö [a].txt" if WINDOWS else "ö *.txt")
     session.type("jxGAend\x1b")
     wait_for_signs(session, " ┇┇")

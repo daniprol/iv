@@ -35,6 +35,8 @@ pub struct Registers {
     pub copied: Option<str> = .None
     /// What the clipboard of the system has, filled in by whoever runs Vim.
     pub clipboard: str = ""
+    /// The last block that went there. The clipboard only keeps its text, and not its shape.
+    priv copied_block: Option<Content> = .None
     /// Which cursor reads and writes now, and of how many.
     priv cursor: u64 = 0
     priv cursors: u64 = 1
@@ -44,7 +46,7 @@ pub struct Registers {
 
 /// The register with this name, such as `a`, `0` or `"`.
 pub fn Registers.get(registers: Registers, name: str) -> Option<Register> {
-    if name == "+" || name == "*" { return clipboard_register(registers.clipboard) }
+    if name == "+" || name == "*" { return clipboard_register(registers) }
     registers.named.get_cloned(if name == "\"" { registers.last_used.clone() } else { std.text.ascii_lower_str(name) })
 }
 
@@ -69,8 +71,35 @@ priv fn read_register(registers: Registers, name: str) -> Option<Content> {
     .Some(Content { text: std.text.join(texts, "\n"), shape: if shape == .Characters && texts.len() > 1 { .Lines } else { shape }, width })
 }
 
-priv fn clipboard_register(text: str) -> Option<Register> {
+/// The register that a command is about. Without a name, it can still be the clipboard.
+priv fn chosen_register(state: State, command: Command) -> Option<str> {
+    if command.register is .None && state.options.clipboard == .Everything { .Some("+") } else { command.register.clone() }
+}
+
+/// Whether this key reads the clipboard: the `p` of `"+p`, or the `+` of `Ctrl-R +`. Whoever runs Vim can then look what is in
+/// it now, and fill in `registers.clipboard` before the key.
+pub fn State.wants_clipboard(state: State, key: Key) -> bool {
+    if state.mode is .Insert | .Replace { return is_clipboard(key.name) && starts_with_ctrl_r(state.pending) }
+    if state.mode == .CommandLine { return is_clipboard(key.name) && starts_with_ctrl_r(state.command_line.pending) }
+    // Every key comes by here, so we only read the command if it can be one of these.
+    if !(key.name is "p" | "P") { return false }
+    let keys = state.pending.clone()
+    keys.push(key.clone())
+    let command = read_command(keys, state.mode.is_visual()) catch { Unfinished { .. } | NoCommand { .. } => return false }
+    // `"+yip` ends with a `p` too, but that is a paragraph.
+    is_clipboard(chosen_register(state, command) ?? "") && command.operator is .None
+}
+
+priv fn is_clipboard(name: str) -> bool { name is "+" | "*" }
+
+priv fn starts_with_ctrl_r(keys: Vec<Key>) -> bool { !keys.is_empty() && keys[0].written() == "<C-r>" }
+
+priv fn clipboard_register(registers: Registers) -> Option<Register> {
+    let text = registers.clipboard.clone()
     if text.is_empty() { return .None }
+    if registers.copied_block is .Some(block) && block.text == text {
+        return .Some(Register { texts: [text], shape: .Block, width: block.width })
+    }
     if text.ends_with("\n") {
         return .Some(Register { texts: [text[0..text.len() - 1].clone()], shape: .Lines })
     }
@@ -114,7 +143,7 @@ priv fn move_numbered(mut registers: Registers) {
 priv fn store(mut registers: Registers, name: str, content: Content) {
     if name == "_" { return }
     if name == "+" || name == "*" {
-        copy_to_clipboard(mut registers, content.text, content.shape)
+        copy_to_clipboard(mut registers, content)
         return
     }
     let lower = std.text.ascii_lower_str(name)
@@ -142,10 +171,11 @@ priv fn joined(old: str, old_shape: Shape, new: str, shape: Shape) -> str {
     if old_shape == .Lines || shape == .Lines { "$old\n$new" } else { "$old$new" }
 }
 
-priv fn copy_to_clipboard(mut registers: Registers, text: str, shape: Shape) {
+priv fn copy_to_clipboard(mut registers: Registers, content: Content) {
     let all = if registers.cursor > 0 { "${registers.clipboard}\n" } else { "" }
-    all.push(text)
-    if shape == .Lines { all.push("\n") }
+    all.push(content.text)
+    if content.shape == .Lines { all.push("\n") }
+    registers.copied_block = if content.shape == .Block { .Some(content.clone()) } else { .None }
     registers.clipboard = all.clone()
     registers.copied = .Some(move all)
 }

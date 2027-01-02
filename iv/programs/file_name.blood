@@ -1,0 +1,58 @@
+/// `%` in the line for a program: the name of the file.
+namespace iv
+
+/// Puts the file in the place of `%`. `%:h` is its folder, `%:t` its name without the folder, and `%:r` the file without its ending.
+/// A `%` between letters stays, as in `date +%Y`, and so does `\%`.
+priv fn with_file_name(command: str, path: str) -> str {
+    let all = ""
+    let at: u64 = 0
+    while at < command.len() {
+        let next = command.byte(at)
+        if next == '\\' && at + 1 < command.len() && command.byte(at + 1) == '%' {
+            all.push("%")
+            at += 2
+            continue
+        }
+        let is_name = next == '%' && !path.is_empty() && !is_near_word(command, at)
+        if !is_name {
+            let end = at + std.text.decode_char(command, at).len
+            all.push(command[at..end])
+            at = end
+            continue
+        }
+        at += 1
+        let name = path.clone()
+        while at + 1 < command.len() && command.byte(at) == ':' {
+            name = match command.byte(at + 1) {
+                'h' => parent_folder(name) ?? "."
+                't' => short_name(name)
+                'r' => without_ending(name)
+                'p' => name
+                _ => break
+            }
+            at += 2
+        }
+        all.push(quoted_for_shell(name))
+    }
+    all
+}
+
+/// Whether a letter, a digit or another `%` stands right before or after this place, or a `+` before it.
+priv fn is_near_word(text: str, at: u64) -> bool {
+    at > 0 && (is_word(text.byte(at - 1)) || text.byte(at - 1) == '+') || at + 1 < text.len() && is_word(text.byte(at + 1))
+}
+
+priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alpha(byte) || std.text.is_ascii_digit(byte) || byte == '%' }
+
+priv fn without_ending(path: str) -> str {
+    let name = short_name(path)
+    let dot = name.rfind(".") ?? { return path.clone() }
+    if dot == 0 { path.clone() } else { path[0..path.len() - name.len() + dot].clone() }
+}
+
+/// So that a shell takes a name with blanks or signs as it is.
+priv fn quoted_for_shell(name: str) -> str {
+    let is_plain = std.bytes.of_str(name).all { byte => std.text.is_ascii_alpha(byte) || std.text.is_ascii_digit(byte) || byte is '/' | '.' | '-' | '_' | ',' || byte >= 128 }
+    // `cmd` doesn't know single quotes, and no name on Windows has a double one.
+    if is_plain { name.clone() } else if std.os.windows() { "\"$name\"" } else { "'${name.replace("'", "'\\''")}'" }
+}

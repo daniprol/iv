@@ -19,8 +19,10 @@ irm https://github.com/daniprol/iv/releases/latest/download/install.ps1 | iex
 |:--|:--|
 | `iv update` | Gets the newest version, after asking. The line for your system does the same |
 | `iv uninstall` | Deletes the program, after asking. Your settings stay |
+| `iv new-plugin NAME` | Makes a small [plugin](lua-plugin.md) to start from, in Lua. With `--blood`, in Blood |
+| `iv build` | Makes an iv that has the [plugins in Blood](blood-plugins.md) from your settings |
 
-Both take `--yes`, for scripts that can't answer. To edit a file that is called `update` or `uninstall`, write `iv ./update`.
+Those that ask take `--yes`, for scripts that can't answer. To edit a file that is called like one of these, write `iv ./update`.
 
 ## What you need
 
@@ -42,6 +44,8 @@ You also get [iv in a window](window.md):
 | `~/.local/bin/iv-window`, `~/Applications/iv.app` | iv in a window, on a Mac | deletes them |
 | `~/.local/bin/iv-window`, `~/.local/share/applications/iv.desktop`, `~/.local/share/icons/hicolor/scalable/apps/iv.svg` | iv in a window, on Linux | deletes them |
 | `~/.local/share/iv/installed-files` | The list of files that the installer has brought | deletes it |
+| `~/.local/share/iv/build` | What `iv build` needs, about 150 MB | deletes it |
+| `~/.local/share/iv/plugins` | Your plugins | leaves it |
 | `~/.config/iv` | Your settings | leaves it |
 | `~/.local/state/iv` | Texts that you hadn't saved when iv crashed | leaves it |
 
@@ -53,6 +57,8 @@ On Windows:
 |:--|:--|:--|
 | `%LOCALAPPDATA%\Programs\iv` | The programs `iv` and `iv-window`. The installer adds this folder to your `PATH` | deletes it, also from the `PATH` |
 | "iv" in the start menu, and among the apps in the settings | Ways to start it and to uninstall it | deletes them |
+| `~/.local/share/iv/build` | What `iv build` needs | deletes it |
+| `~/.local/share/iv/plugins` | Your plugins | leaves it |
 | `~/.config/iv`, which is `C:\Users\YOU\.config\iv` | Your settings, in the same place as on other systems | leaves it |
 | `%LOCALAPPDATA%\iv` | Texts that you hadn't saved when iv crashed | leaves it |
 

@@ -1,0 +1,176 @@
+/// The lines that a command is about: `3`, `.,$`, `'<,'>` or `/start/,/end/-1` in front of its name.
+namespace vim
+
+/// Why a command can't do what somebody asks for, as a sentence.
+priv struct CommandProblem { message: str }
+
+/// Two lines and everything between them. They count from 1, as people see them. Some commands also know the line 0, which
+/// is above the first one.
+@derive(Copy, Eq, Show)
+pub struct TypedLines { pub first: u64, pub last: u64 }
+
+/// What stands in front of a name.
+@derive(Copy)
+priv struct TypedRange {
+    lines: TypedLines
+    /// How many lines somebody has named: none, one or two.
+    given: u64
+    /// Where the name starts.
+    end: u64
+}
+
+/// Reads the range at the start of `line`. Without any, it is the line of the cursor.
+priv fn read_range(mut state: State, buffer: edit.Buffer, line: str) -> TypedRange fails { CommandProblem } {
+    let start = after_blanks(line, 0)
+    let here = buffer.text.line_at(cursor(state)).to_i64() + 1
+    if line[start..line.len()].starts_with("%") {
+        return TypedRange { lines: TypedLines { first: 1, last: shown_lines(buffer.text) }, given: 2, end: start + 1 }
+    }
+    // `*` is short for `'<,'>`.
+    if line[start..line.len()].starts_with("*") {
+        let marks = TypedLines { first: line_of_mark(state, buffer, "<")?.to_u64(), last: line_of_mark(state, buffer, ">")?.to_u64() }
+        return TypedRange { lines: marks, given: 2, end: start + 1 }
+    }
+    let reader = AddressReader { line: line.clone(), at: start, here }
+    let found: Vec<i64> = []
+    loop {
+        let address = read_address(mut reader, mut state, buffer)?
+        reader.at = after_blanks(line, reader.at)
+        let separator = byte_at(line, reader.at)
+        // In `,5`, the line of the cursor comes first. Without a comma, there is no range at all.
+        if address is .Some(number) { found.push(number) } else if separator is ',' | ';' || !found.is_empty() { found.push(reader.here) }
+        if !(separator is ',' | ';') { break }
+        // After `;`, the next one counts from the line before it.
+        if separator == ';' { reader.here = found[found.len() - 1] }
+        reader.at += 1
+    }
+    if found.is_empty() { return TypedRange { lines: TypedLines { first: here.to_u64(), last: here.to_u64() }, given: 0, end: reader.at } }
+    let last = found[found.len() - 1]
+    let first = if found.len() > 1 { found[found.len() - 2] } else { last }
+    if first < 0 || last < 0 { fail CommandProblem { message: "There are no lines above the first one." } }
+    // Vim asks whether to turn it around. Most often, somebody has made a mistake.
+    if first > last { fail CommandProblem { message: "These lines go backwards: $first,$last" } }
+    TypedRange { lines: TypedLines { first: first.to_u64(), last: last.to_u64() }, given: std.num.min(found.len(), 2), end: reader.at }
+}
+
+/// Why a command can't work on `lines`, if the text has fewer. `:99` alone goes to the last line.
+pub fn problem_with_lines(lines: TypedLines, text: edit.Text) -> Option<str> {
+    let count = shown_lines(text)
+    if std.num.max(lines.first, lines.last) > count { .Some("The text has only $count lines.") } else { .None }
+}
+
+/// Reads one line after the other.
+priv struct AddressReader {
+    line: str
+    at: u64
+    /// The line that `.` and `+2` count from.
+    here: i64
+}
+
+/// One line, such as `.`, `'a+1` or `/end/`. Nothing if there is none.
+priv fn read_address(mut reader: AddressReader, mut state: State, buffer: edit.Buffer) -> Option<i64> fails { CommandProblem } {
+    let base: Option<i64> = .None
+    reader.at = after_blanks(reader.line, reader.at)
+    match byte_at(reader.line, reader.at) {
+        '.' => {
+            reader.at += 1
+            base = .Some(reader.here)
+        }
+        '$' => {
+            reader.at += 1
+            base = .Some(shown_lines(buffer.text).to_i64())
+        }
+        '\'' => {
+            let name = character_at(reader.line, reader.at + 1)
+            reader.at += 1 + name.len()
+            base = .Some(line_of_mark(state, buffer, name)?)
+        }
+        byte if std.text.is_ascii_digit(byte) => base = .Some(reader.number() ?? 0)
+        _ => {}
+    }
+    loop {
+        reader.at = after_blanks(reader.line, reader.at)
+        let sign = byte_at(reader.line, reader.at)
+        match sign {
+            '+' | '-' => {
+                reader.at += 1
+                let steps = reader.number() ?? 1
+                base = .Some((base ?? reader.here) + (if sign == '+' { steps } else { 0 - steps }))
+            }
+            // `.5` is short for `.+5`.
+            '/' | '?' | '\\' => base = .Some(reader.search(mut state, buffer, base ?? reader.here)?)
+            _ if base is .Some(_) && std.text.is_ascii_digit(sign) => base = .Some((base ?? 0) + (reader.number() ?? 0))
+            _ => return base
+        }
+    }
+}
+
+priv fn AddressReader.number(mut reader: AddressReader) -> Option<i64> {
+    let start = reader.at
+    while std.text.is_ascii_digit(byte_at(reader.line, reader.at)) { reader.at += 1 }
+    if reader.at == start { return .None }
+    // More than that are in no text.
+    let digits = reader.line[start..std.num.min(reader.at, start + 15)]
+    let number: i64 = 0
+    for byte in std.bytes.of_str(digits) { number = number * 10 + (byte - '0').to_i64() }
+    .Some(number)
+}
+
+/// `/pattern/`, `?pattern?`, or `\/`, `\?` and `\&` for the patterns from before. Looks for a line after or before line `from`.
+priv fn AddressReader.search(mut reader: AddressReader, mut state: State, buffer: edit.Buffer, from: i64) -> i64 fails { CommandProblem } {
+    let start = reader.at
+    let backward = byte_at(reader.line, start) == '?' || reader.line[start..reader.line.len()].starts_with("\\?")
+    let search = if byte_at(reader.line, start) == '\\' {
+        reader.at = std.num.min(start + 2, reader.line.len())
+        let sign = byte_at(reader.line, start + 1)
+        if !(sign is '/' | '?' | '&') { fail CommandProblem { message: "After \\ there has to be /, ? or &." } }
+        let is_of_command = sign == '&'
+        let old = if is_of_command { state.search.of_command.clone() } else { last_search(state.search) }
+        old ?? { fail CommandProblem { message: "Nothing was searched for yet." } }
+    } else {
+        let end = pattern_end(reader.line, start + 1, byte_at(reader.line, start))
+        let written = without_escapes(reader.line[start + 1..end].clone(), byte_at(reader.line, start))
+        reader.at = std.num.min(end + 1, reader.line.len())
+        let search = pattern_or_last(state, written)?
+        // While somebody types, this only shows what the command would do.
+        if state.mode != .CommandLine { remember_search(mut state, search) }
+        search
+    }
+    let compiled = compile_for_command(state, search)?
+    let look = Look { pattern: compiled, around: around(state, buffer, [search]), backward, wraps: state.options.wrapscan }
+    let line = std.num.min(std.num.max(from, 1).to_u64(), shown_lines(buffer.text)) - 1
+    // Another line, and not another match in this one.
+    let place = if backward { buffer.text.line_start(line) } else { buffer.text.line_end(line) }
+    let found = find_match(buffer.text, look, place) ?? { fail CommandProblem { message: no_match_text(state, backward) } }
+    buffer.text.line_at(found.start).to_i64() + 1
+}
+
+priv fn line_of_mark(state: State, buffer: edit.Buffer, name: str) -> i64 fails { CommandProblem } {
+    let place = place_of_mark(state, buffer, mark_name(name)) ?? { fail CommandProblem { message: "There is no mark $name in this text." } }
+    buffer.text.line_at(place).to_i64() + 1
+}
+
+/// What somebody typed, or the last pattern if that is nothing.
+priv fn pattern_or_last(state: State, written: str) -> LastSearch fails { CommandProblem } {
+    if !written.is_empty() { return LastSearch { pattern: written.clone() } }
+    last_pattern(state.search) ?? { fail CommandProblem { message: "Nothing was searched for yet." } }
+}
+
+priv fn compile_for_command(state: State, search: LastSearch) -> patterns.Pattern fails { CommandProblem } {
+    patterns.Pattern.new(search.pattern, pattern_options(state, search.is_word)) catch {
+        patterns.Problem { message } => fail CommandProblem { message: message.clone() }
+    }
+}
+
+priv fn after_blanks(line: str, start: u64) -> u64 {
+    let at = start
+    while byte_at(line, at) is ' ' | '\t' | ':' { at += 1 }
+    at
+}
+
+/// The byte there, or 0 after the end.
+priv fn byte_at(line: str, at: u64) -> u8 { if at < line.len() { line.byte(at) } else { 0 } }
+
+priv fn character_at(line: str, at: u64) -> str {
+    if at >= line.len() { "" } else { line[at..at + std.text.decode_char(line, at).len].clone() }
+}

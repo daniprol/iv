@@ -22,10 +22,19 @@ fail() { echo "Not merged. $1" >&2; exit 1; }
 head=$(gh api "$repository/pulls/$number" -q .head.sha)
 [ "$(git rev-parse HEAD)" = "$head" ] || fail "This folder isn't at the last commit of pull request $number. Push or pull first."
 
-checks=$(gh api "$repository/commits/$head/check-runs?per_page=100" -q '.check_runs[] | .name + ": " + (.conclusion // "still running")')
-echo "$checks"
-echo "$checks" | grep -q '^check ' || fail "CI hasn't looked at it yet."
-if echo "$checks" | grep -Ev ': (success|skipped|neutral)$' >/dev/null; then fail "CI has to be green first."; fi
+# Linux checks every push, but there are only a few Macs for all of us. They start with this label.
+if ! gh api "$repository/issues/$number/labels" -q '.[].name' | grep -qx ready; then
+    gh api "$repository/issues/$number/labels" -f 'labels[]=ready' >/dev/null
+    fail "The Macs check it now, because it has the label 'ready'. Run this again when CI is green."
+fi
+
+# Of each workflow, the last run counts. A label starts them again for the same commit, and cancels the ones before.
+runs=$(gh api "$repository/actions/runs?head_sha=$head&per_page=100" \
+    -q '.workflow_runs | group_by(.workflow_id)[] | max_by(.run_number) | .name + ": " + (.conclusion // "still running")')
+echo "$runs"
+if echo "$runs" | grep -Ev ': (success|skipped)$' >/dev/null; then fail "CI has to be green first."; fi
+gh api "$repository/commits/$head/check-runs?per_page=100" -q '.check_runs[] | .name + ": " + (.conclusion // "")' \
+    | grep -q '^check (macos.*: success$' || fail "CI hasn't looked at it on a Mac yet."
 
 checked=$head
 for attempt in 1 2 3 4 5; do
@@ -38,7 +47,11 @@ for attempt in 1 2 3 4 5; do
 done
 git merge-base --is-ancestor origin/main "$checked" || fail "Main changed $attempt times in between. Try again."
 
-[ "$checked" = "$head" ] || git push -q origin "HEAD:$(gh api "$repository/pulls/$number" -q .head.ref)"
+if [ "$checked" != "$head" ]; then
+    # Without the label, this push doesn't take a Mac for something that is merged a second later.
+    gh api -X DELETE "$repository/issues/$number/labels/ready" >/dev/null
+    git push -q origin "HEAD:$(gh api "$repository/pulls/$number" -q .head.ref)"
+fi
 title=$(gh api "$repository/pulls/$number" -q .title)
 if [ "$method" = merge ]; then
     # One line for each pull request in it.

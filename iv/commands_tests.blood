@@ -1,0 +1,76 @@
+namespace iv
+
+/// The name and the short name of every command.
+priv fn all_names() -> Vec<(str, str)> {
+    let all = vim.line_commands().map { command => (command.name.clone(), command.short.clone()) }
+    for command in commands() { all.push((command.name.clone(), command.short.clone())) }
+    all
+}
+
+test "no name stands for two commands" {
+    let all = all_names()
+    let wrong: Vec<str> = []
+    for (name, short) in all {
+        for end in 1..=name.len() {
+            let typed = name[0..end].clone()
+            if all.filter({ other => vim.is_short_for(typed, other.1, other.0) }).len() > 1 { wrong.push(typed) }
+        }
+        if all.filter({ other => vim.is_short_for(short, other.1, other.0) }).len() > 1 { wrong.push(short.clone()) }
+    }
+    assert wrong == []
+}
+
+test "everything between the short and the whole name of a command works" {
+    assert command_named("wri").map({ move command => command.name.clone() }) == .Some("write")
+    assert command_named("e").map({ move command => command.name.clone() }) == .Some("edit")
+    assert command_named("writ").map({ move command => command.name.clone() }) == .Some("write")
+    assert command_named("exi") is .None
+    assert has_command("write") && !has_command("writ") && has_command("delet") && has_command("undo") && !has_command("frobnicate")
+}
+
+test "a line can have commands of iv and of Vim, with a bar between them" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one\ntwo\nthree\nfour")
+        editor.run("2,3d | vsplit | 1s/one/1/")
+        assert text_in(editor) == "1\nfour" && editor.windows.len() == 2
+        editor.run("1,2vsplit")
+        assert editor.message == ":vsplit doesn't work on lines."
+    }
+}
+
+test "what comes after :e waits for the file" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one")
+        editor.run("e b.txt | 2d")
+        let buffer = editor.buffers[editor.current()].id
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("one\ntwo\nthree") })
+        while editor.play_next_key() {}
+        assert editor.buffers[editor.current()].text.to_str() == "one\nthree"
+    }
+}
+
+test "keymaps don't get the answer to a question" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one one")
+        editor.keymaps.set(Keymap { mode: .Normal, keys: vim.keys("y"), target: .Command { line: "quit!" } })
+        for key in move vim.keys(":s/one/two/gc<CR>yy") { editor.handle(.Key { key }) }
+        assert text_in(editor) == "two two" && editor.quitting == .No
+    }
+}
+
+test "commands can't change a locked text" {
+    provide { Plugins.Last } {
+        let editor = editor_with("one one")
+        editor.buffers[0].locked = true
+        editor.run("%s/one/two/g")
+        assert text_in(editor) == "one one"
+    }
+}
+
+test ":retab with a number also sets the option" {
+    provide { Plugins.Last } {
+        let editor = editor_with("\tone")
+        editor.run("retab 4")
+        assert editor.options.vim.tabstop == 4
+    }
+}

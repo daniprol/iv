@@ -10,9 +10,9 @@ from terminals import WINDOWS, Terminal
 class Session:
     """One running editor. `folder` is where it starts, its home folder, and the one with settings, `iv/init.lua`. So no
     test sees or changes the real ones. `name` is what the terminal calls itself, and `cell` is how many pixels a cell has,
-    its width and its height."""
+    its width and its height. `variables` are more of them for the program, or other values."""
 
-    def __init__(self, program, arguments, folder, rows=24, columns=80, name="", cell=(0, 0)):
+    def __init__(self, program, arguments, folder, rows=24, columns=80, name="", cell=(0, 0), variables={}):
         if not os.access(program, os.X_OK):
             raise FileNotFoundError(f"There is no program {program}.")
         self.screen = Screen(rows, columns, name)
@@ -24,7 +24,7 @@ class Session:
         environment = {
             "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TERM": "xterm-256color",
             "HOME": str(folder), "XDG_CONFIG_HOME": str(folder),
-            "XDG_STATE_HOME": os.path.join(folder, "state"),
+            "XDG_STATE_HOME": os.path.join(folder, "state"), **variables,
         }
         if WINDOWS:
             environment.update({"USERPROFILE": str(folder), "LOCALAPPDATA": environment["XDG_STATE_HOME"]})
@@ -81,6 +81,11 @@ class Session:
             time.sleep(0.001)
         self._terminal.close()
         return self._terminal.exit_code()
+
+    def close_terminal(self):
+        """Like somebody who closes the window that the program runs in."""
+        self._terminal.close()
+        self._wait_for_end()
 
     def crash(self):
         """Ends the program without a chance to do anything."""

@@ -123,17 +123,17 @@ def test_overwrites_files_that_have_to_stay(iv, folder):
     closed = folder / "closed"
     closed.mkdir()
     file = closed / "a.txt"
-    file.write_text("one, and a bit more")
+    file.write_text("one, and a bit more\n")
     other = folder / "other.txt"
     os.link(file, other)
     session = Session(iv, [str(file)], folder)
     session.wait_for("one")
     session.type("iTWO \x1b:w\r")
-    wait_until(lambda: other.read_text() == "TWO one, and a bit more")
+    wait_until(lambda: other.read_text() == "TWO one, and a bit more\n")
     other.unlink()
     closed.chmod(0o555)
     session.type("iNOW\x1b:wq\r")
     assert session.exit_code() == 0
     closed.chmod(0o755)
-    assert file.read_text() == "TWONOW one, and a bit more"
+    assert file.read_text() == "TWONOW one, and a bit more\n"
     assert list((folder / "state/iv/recovery").iterdir()) == []

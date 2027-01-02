@@ -8,6 +8,8 @@ Nobody has to remember what `c2w` does on the last word of a line: real Neovim t
   registers. `tools/install_neovim.sh` downloads the right version. Commit these files, because the tests only read them.
 - `cases_tests.blood` plays them in iv, with and without a newline at the end of the text, and compares.
 
+[saving](saving/README.md) has cases about what is in a file after `:w`.
+
 To add cases, write them into a file of `cases`, and then:
 
 ```
@@ -36,6 +38,13 @@ These have no cases here. Tests in `vim/` check them.
 - `d9gk` with fewer than nine rows above deletes nothing, and the cursor stays too. In Neovim, it moves.
 - The mark `.` is where the last change starts. In Neovim, it is somewhere else after `J` and `3rx`.
 - In the line for a search, `Ctrl-R` puts a newline in as `\n`. Neovim puts the control character there.
+- A range that goes backwards, such as `:3,1d`, is a mistake. Neovim asks whether to turn it around.
+- `\n` in the new text of `:s` is a newline. In Neovim it is a zero byte, and `\r` is the newline. Here, both are.
+- `\=` in the new text of `:s` isn't there, because it needs Vimscript.
+- `:norm` and `:g` don't use keymaps, as if `:norm!` had been typed. `:g` only runs commands that change the text.
+- `:2d \|3d` doesn't run a second command.
+
+Commands that ask, such as `:s` with the flag `c`, have no cases, because Neovim's answer can't be read while it waits.
 
 `Ctrl-G` and `Ctrl-T` have no cases, because in Neovim they depend on how fast the keys come. What it does when somebody types slowly is in
 `vim/search/search_tests.blood`.

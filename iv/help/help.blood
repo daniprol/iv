@@ -14,7 +14,7 @@ pub struct Help {
     pub contents: Vec<ContentsLine> = []
     /// Where the card that somebody sees comes from, such as `reference/options/tabs.md#tabstop`.
     priv card: str = ""
-    /// The number of the last key. See `suggest_keys`.
+    /// After it, the box with the next keys opens. 0 if somebody has pressed a key meanwhile.
     priv pause: u64 = 0
 }
 
@@ -99,11 +99,12 @@ priv fn buffer_of_page(mut editor: Editor, path: str) -> Option<u64> {
 }
 
 priv fn open_help_window(mut editor: Editor, buffer: u64) {
+    leave_tree(mut editor)
     let active = editor.windows[editor.active]
     let id = editor.next_window
     editor.next_window += 1
     if active.columns >= COLUMNS_FOR_BOTH {
-        editor.layout = editor.layout.split(active.id, id, .Right, false).with_equal_shares()
+        share_equally(mut editor, editor.layout.split(active.id, id, .Right, false))
     } else {
         editor.help.covered = .Some(editor.layout.clone())
         editor.layout = .Window { id }
@@ -117,8 +118,9 @@ priv fn open_help_window(mut editor: Editor, buffer: u64) {
     editor.go_to_window(id)
 }
 
-/// What the status line calls a page: `Help › Options › Tabs and indentation`.
+/// What the status line calls a text that iv has written: `Help › Options › Tabs and indentation`.
 pub fn Editor.page_name(editor: Editor, buffer: u64) -> Option<str> {
+    if bottom_text(editor, buffer) is .Some(text) { return .Some(if text.kind == .Places { title_of_places(editor) } else { text.title.clone() }) }
     let .Some(page) = editor.page_in(buffer) else { return .None }
     if editor.is_preview(buffer) { return .Some("Preview › ${page.title}") }
     let group = group_of(page.path)
@@ -137,7 +139,7 @@ pub fn Editor.close_help(mut editor: Editor) {
     let next_active = window_after_closing(editor, id)
     let buffers = editor.help.pages.map { open => open.buffer }
     editor.help = Help {}
-    editor.layout = layout.with_equal_shares()
+    share_equally(mut editor, layout)
     editor.windows.retain { window => window.id != id }
     // Somebody may have split the window with the help.
     let others = editor.windows.filter { window => buffers.contains(window.buffer) }.map { window => window.id }
@@ -164,7 +166,9 @@ priv fn layout_after_help(editor: Editor, id: u64) -> Option<Layout> {
 /// Files don't open in the window with the help, but in the one where you were before. If the help covers that one, it
 /// closes.
 priv fn leave_help(mut editor: Editor) {
+    leave_tree(mut editor)
     leave_preview(mut editor)
+    leave_bottom(mut editor)
     if editor.help.window != .Some(editor.windows[editor.active].id) { return }
     if editor.help.covered is .Some(_) { return editor.close_help() }
     let others: Vec<u64> = [editor.previous_window]
@@ -186,6 +190,12 @@ priv fn fit_pages(mut editor: Editor) {
         let OpenPage { columns: old, letters, .. } = editor.help.pages[open]
         if old != columns || letters != editor.letters.revision { lay_out_again(mut editor, open, columns) }
     }
+}
+
+/// Makes a page again that is open, because what it says has changed.
+priv fn refresh_page(mut editor: Editor, path: str) {
+    let .Some(open) = editor.help.pages.find_index { open => open.page.path == path } else { return }
+    lay_out_again(mut editor, open, editor.help.pages[open].columns)
 }
 
 priv fn lay_out_again(mut editor: Editor, open: u64, columns: u64) {
@@ -210,7 +220,7 @@ priv fn lay_out_again(mut editor: Editor, open: u64, columns: u64) {
 priv fn same_place(old: Page, position: u64, new: Page) -> u64 {
     if old.rows.find_index({ row => row.position == position }) is .Some(row) { return new.rows[row].position }
     let heading = old.heading_at(position)
-    let has_heading = old.headings.len() > 0
+    let has_heading = heading < old.headings.len() && heading < new.headings.len()
     let from = if has_heading { old.headings[heading].position } else { 0 }
     let to = if has_heading { new.headings[heading].position } else { 0 }
     let letters: u64 = 0

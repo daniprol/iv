@@ -26,6 +26,9 @@ priv struct World {
     wait: Option<Wait> = .None
     /// What `<leader>` stands for.
     leader: str = "<Space>"
+    /// Two functions of `modules.blood`: their places in `functions`. One loads a plugin, and one goes on after `iv.pack.add`.
+    loader: u64 = 0
+    after_add: u64 = 0
     /// The numbers that luna gave to our kinds of objects.
     buffer_kind: u32 = 0
     window_kind: u32 = 0
@@ -75,14 +78,14 @@ priv struct Machine {
     vm: luna.Vm<World>
 }
 
-/// How long one call may take before we stop it, in milliseconds. Nobody can type meanwhile.
+/// How long one call may take before we stop it, in milliseconds. Nobody can type meanwhile. Without a screen, nobody wants to.
 priv const LONGEST_CALL: u64 = 1000
 /// How much memory all scripts may use together, in bytes. One that changes a very long text again and again can have
 /// twice as much for a moment.
 priv const MEMORY: u64 = 256_000_000
 
-priv fn new_machine(folders: Folders) -> Machine {
-    let limits = luna.Limits { milliseconds: LONGEST_CALL, memory: MEMORY }
+priv fn new_machine(folders: Folders, is_headless: bool) -> Machine {
+    let limits = luna.Limits { milliseconds: if is_headless { std.u64.MAX } else { LONGEST_CALL }, memory: MEMORY }
     let world = World { editor: iv.Editor.new(), folders: folders.clone() }
     let vm = luna.Vm.with_options(move world, luna.Options { limits })
     add_functions(mut vm)
@@ -125,15 +128,19 @@ priv fn forget_listener(mut machine: Machine, job: u64) {
     machine.vm.world.listeners.retain { listener => listener.job != job }
 }
 
+/// Lets go of the functions of old pickers, and with them of all items. Only the last picker can be opened again.
+priv fn forget_pickers(mut machine: Machine, editor: iv.Editor) {
+    let last = if editor.last_picker is .Some(picker) { picker.number } else { 0 }
+    for old in move std.mem.take(mut machine.vm.world.pickers) {
+        if old.picker == last || old.picker == editor.picker.number { machine.vm.world.pickers.push(old) } else { machine.vm.unpin(old.function) }
+    }
+}
+
 /// Tells a script what somebody does with its picker.
 priv fn start_picker_function(mut machine: Machine, mut editor: iv.Editor, used: iv.UsedPicker) -> Option<Progress> {
     let .Some(picker) = machine.vm.world.pickers.find { picker => picker.picker == used.picker } else { return .None }
     let function = machine.vm.pinned(picker.function)
-    if used.how is .Chosen { .. } | .Closed {
-        // This is the last that we hear of it. All items go with the function.
-        machine.vm.unpin(picker.function)
-        machine.vm.world.pickers.retain { other => other.picker != used.picker }
-    }
+    if used.how is .Chosen { .. } | .Closed { forget_pickers(mut machine, editor) }
     if used.how is .Closed { return .None }
     .Some(start(mut machine, mut editor, function, .PickerUsed { how: used.how.clone() }))
 }
@@ -177,15 +184,21 @@ priv fn explain(mut vm: luna.Vm<World>, error: luna.Error) -> str {
 
 /// The functions that want to hear of an event.
 priv fn handlers_of(machine: Machine, event: iv.ScriptEvent) -> Vec<u64> {
-    machine.vm.world.handlers.filter { handler => handler.event == event.name }.map { handler => handler.function }
+    let all = machine.vm.world.handlers
+    let first = std.num.min(event.first_handler, all.len())
+    all.slice(first, all.len()).filter { handler => handler.event == event.name }.map { handler => handler.function }
 }
 
 /// Exchanges the editor with the one in the machine. Scripts change what the machine owns, so the editor
 /// moves in before a script runs, and out again after it. The texts themselves stay where they are.
 priv fn lend(mut machine: Machine, mut editor: iv.Editor) { std.mem.swap(mut machine.vm.world.editor, mut editor) }
 
-/// What a script prints is shown in the last line.
+/// What a script prints is shown in the last line, if there is a screen.
 priv fn show_output(mut machine: Machine, mut editor: iv.Editor) {
     let output = machine.vm.take_output()
-    if !output.is_empty() { editor.message = output.trim() }
+    if editor.is_headless {
+        editor.printed.push(output)
+    } else if !output.is_empty() {
+        editor.message = output.trim()
+    }
 }

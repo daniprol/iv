@@ -23,7 +23,7 @@ feature that is missing in the terminal. What belongs to the system, such as men
 - **A table view for CSV, and a colour picker.** Plugins can add them.
 - **One program for all windows.** Each window is a program of its own. So a crash takes one window with it, and nothing has to be shared. The price is a little memory, and on a Mac an icon in the Dock for
   each window. If that turns out to be annoying, we think again.
-- **A browser version, and QR codes to pair with it.** It comes with step 4, after SSH. Blood's `ui.web` draws with JavaScript of its own, so it will be a third frontend, and not this window compiled again.
+- **A browser version, and QR codes to pair with it.** It comes with step 4, after SSH. Blood's `ui.web` draws with JavaScript of its own, so it is a third frontend, and not this window compiled again. Its first part exists, for the website: [web](../web/README.md).
 
 ## How fast
 
@@ -128,7 +128,9 @@ O1, O3, O5 and the images of O4 can go on at the same time. All of them add line
 - **Blood only starts `.exe` files.** Many language servers are `.cmd` files, so `workers/programs.blood` starts those with `cmd.exe`.
 - **Writing to a program waits** in Blood until the program reads. A language server that hangs holds up the other servers for ten seconds, and never the editor.
 - **Programs need `vcruntime140.dll`,** which a new Windows doesn't have. It is in our download.
-- **Windows can't pause a program,** so `:suspend` only says that.
+- **Windows can't pause a program,** so `:suspend` only says that. `:terminal` works, with PowerShell. Nothing there wakes iv when a program in a window writes, so iv looks again and again: every 4 ms while something happens, and otherwise every 40 ms.
+- **There is no `sh`,** unless somebody has Git for Windows in the `PATH`. So `cmd` runs the lines of `:!`.
+- **Only PowerShell reads the clipboard** for iv in a terminal, which takes a few tenths of a second. The window asks Windows itself.
 
 Missing: a signature for the programs, which costs money each year, Narrator, which nobody has tried, and a program for ARM.
 

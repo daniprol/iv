@@ -1,0 +1,50 @@
+/// A window with a program in it.
+namespace view
+
+/// Programs count in cells, so each character stands in its cell, also if the letters of the desktop have other widths.
+priv fn terminal_window(
+    mut editor: iv.Editor, w: u64, b: u64, place: iv.Place, column_width: f64, extra_rows: u64, measure: str -> f64,
+) -> WindowPicture {
+    editor.stop_at_program_screen(w)
+    let ruler = editor.windows[w].ruler(editor.options, editor.buffers[b].text, column_width) { text => vim.cells(text) * column_width }
+    editor.windows[w].follow_cursor(editor.buffers[b].text, mut ruler) { text => vim.cells(text) * column_width }
+    let rows = rows_with(mut ruler, editor, editor.windows[w], column_width, extra_rows) { text => vim.cells(text) * column_width }
+    if w == editor.active && editor.vim.mode == .Terminal {
+        for row in mut rows { row.cursors.clear() }
+        if editor.program_cursor() is .Some(cursor) && cursor.row < rows.len() {
+            rows[cursor.row].cursors.push(Cursor { x: cursor.column.to_f64() * column_width, width: column_width, is_main: true })
+        }
+    }
+    for row in mut rows { keep_in_cells(mut row, column_width, measure) }
+    WindowPicture {
+        id: place.window, place, rows, status: status_line(editor, editor.windows[w], column_width, measure), has_tildes: false
+        is_active: w == editor.active
+    }
+}
+
+/// Letters from another font, such as Chinese ones, can be wider or narrower than their cells. A text with them would end in the wrong
+/// place, so each of its characters becomes a span of its own.
+priv fn keep_in_cells(mut row: Row, column_width: f64, measure: str -> f64) {
+    let old = std.mem.take(mut row.spans)
+    let spans: Vec<Span> = []
+    for span in move old {
+        if (measure(span.text) - vim.cells(span.text) * column_width).abs() < column_width / 100.0 {
+            spans.push(move span)
+            continue
+        }
+        let at: u64 = 0
+        let x = span.x
+        while at < span.text.len() {
+            let next = std.text.next_grapheme(span.text, at)
+            let text = span.text[at..next].clone()
+            let width = vim.cells(text) * column_width
+            let places: Vec<f64> = []
+            for _ in 0..text.len() { places.push(0.0) }
+            places.push(width)
+            spans.push(Span { x, text, places, ..span.clone() })
+            x += width
+            at = next
+        }
+    }
+    row.spans = move spans
+}

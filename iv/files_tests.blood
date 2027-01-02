@@ -1,12 +1,19 @@
 namespace iv
 
-/// An editor that shows the file `a.txt` with the text `abc`.
+/// An editor that shows the file `a.txt` with the line `abc`.
 priv fn editor_with_file() -> Editor needs { Plugins } {
     let editor = Editor.new()
     editor.open("a.txt")
-    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("abc") })
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("abc\n") })
     editor.requests.clear()
     editor
+}
+
+/// Runs a command that saves, when no script wants to hear of it.
+priv fn run_and_save(mut editor: Editor, line: str) needs { Plugins } {
+    editor.run(line)
+    editor.announce()
+    editor.save_prepared([])
 }
 
 priv fn saved(revision: u64) -> Reply { .FileWritten { buffer: 2, revision, path: "a.txt" } }
@@ -15,9 +22,9 @@ test ":w asks to save, and the text counts as saved when the reply is there" {
     provide { Plugins.Last } {
         let editor = editor_with_file()
         editor.insert("x")
-        editor.run("w")
+        run_and_save(mut editor, "w")
         let assert .WriteFile { path, text, replace, .. } = editor.requests.pop()?
-        assert path == "a.txt" && text.to_str() == "xabc" && replace == .OwnFile
+        assert path == "a.txt" && text.to_str() == "xabc\n" && replace == .OwnFile
         assert editor.buffers[0].is_changed()
         editor.receive(saved(1))
         assert !editor.buffers[0].is_changed()
@@ -39,7 +46,7 @@ test ":w and then :q quits when the file is saved, and not before" {
     provide { Plugins.Last } {
         let editor = editor_with_file()
         editor.insert("x")
-        editor.run("w")
+        run_and_save(mut editor, "w")
         editor.run("q")
         assert editor.quitting == .WhenSaved
         editor.receive(saved(1))
@@ -51,10 +58,10 @@ test "iv stays when saving fails, or when somebody has typed since" {
     provide { Plugins.Last } {
         let editor = editor_with_file()
         editor.insert("x")
-        editor.run("wq")
+        run_and_save(mut editor, "wq")
         editor.receive(.WriteFailed { buffer: 2, problem: "Can't save a.txt: the disk is full." })
         assert editor.quitting == .No && editor.message.ends_with("full.")
-        editor.run("wq")
+        run_and_save(mut editor, "wq")
         editor.insert("y")
         editor.receive(saved(1))
         assert editor.quitting == .No
@@ -68,9 +75,9 @@ test "a file that could not be read can't be replaced by mistake" {
         editor.open("secret.txt")
         editor.receive(.ReadFailed { buffer: 2, problem: "Can't open secret.txt: no permission." })
         editor.requests.clear()
-        editor.run("w")
+        run_and_save(mut editor, "w")
         assert editor.requests.is_empty()
-        editor.run("w secret.txt")
+        run_and_save(mut editor, "w secret.txt")
         let assert .WriteFile { replace, .. } = editor.requests.pop()?
         assert replace == .Nothing
     }
@@ -80,7 +87,7 @@ test "saving under another name leaves the own file unsaved" {
     provide { Plugins.Last } {
         let editor = editor_with_file()
         editor.insert("x")
-        editor.run("w copy.txt")
+        run_and_save(mut editor, "w copy.txt")
         editor.receive(.FileWritten { buffer: 2, revision: 1, path: "copy.txt" })
         assert editor.buffers[0].path == .Some("a.txt")
         assert editor.buffers[0].is_changed()
@@ -123,7 +130,7 @@ test ":wa saves everything that has changed" {
         let _ = editor.change(2, edit.Edit.insert(0, "x"))
         let _ = editor.change(4, edit.Edit.insert(0, "x"))
         editor.requests.clear()
-        editor.run("wa")
+        run_and_save(mut editor, "wa")
         let saved = editor.requests.filter { request => request is .WriteFile { .. } }
         assert saved.len() == 2
     }

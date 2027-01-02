@@ -11,6 +11,7 @@ pub linear struct Screen {
     priv clicks: Clicks
     /// The column and the row where the mouse was last.
     priv hand: (u32, u32)
+    priv held: Held
     /// Whether the terminal tells us what the mouse does.
     priv has_mouse: bool
     /// The colour that we have given to the cursor of the terminal.
@@ -18,6 +19,7 @@ pub linear struct Screen {
     priv images: Images
     /// The variable TERM.
     priv terminal_name: str
+    priv is_backspace_ctrl_h: bool
 }
 
 /// `tui` sends a message when somebody presses a button. We have no buttons yet.
@@ -37,8 +39,8 @@ pub fn open() -> Screen needs {
     runtime.set_ground_follow(true)
     Screen {
         host: move host, wake: terminal.WakeChannel.open(), runtime: move runtime
-        picture: .None, clicks: Clicks {}, hand: (0, 0), has_mouse: true, cursor_colour: .None, images: Images {}
-        terminal_name: std.sys.Env.var("TERM") ?? ""
+        picture: .None, clicks: Clicks {}, hand: (0, 0), held: Held {}, has_mouse: true, cursor_colour: .None, images: Images {}
+        terminal_name: std.sys.Env.var("TERM") ?? "", is_backspace_ctrl_h: is_backspace_ctrl_h()
     }
 }
 
@@ -54,8 +56,9 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
     terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup
 } {
     // After the byte of Escape we wait a little: it can also be the start of an arrow key.
-    let deadline = screen.runtime.keys.wait_deadline(0)
+    let deadline = screen.runtime.keys.wait_deadline(screen.held.repeat_at)
     screen.runtime.compact_rx()
+    let old_length = screen.runtime.rx.len()
     let received: [u8; 4096] = [0; 4096]
     // If this fails, the terminal is gone, and `is_open` says so.
     let ready = screen.runtime.poll_host(mut screen.host, screen.wake, deadline, mut received)
@@ -64,11 +67,33 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
         screen.has_mouse = true
         screen.images = Images {}
     }
-    let events: Vec<terminal.Event> = []
-    screen.runtime.step_bytes([], screen.host.now(), mut events)
-    notice_size(mut screen)
     let inputs: Vec<iv.Input> = []
-    for event in events {
+    let typed = screen.runtime.rx.view_of()[old_length..screen.runtime.rx.len()].to_vec()
+    if typed.contains(CTRL_H) && !screen.is_backspace_ctrl_h {
+        // Takes it back out of `tui`, and gives it in parts.
+        screen.runtime.rx.resize(old_length, 0)
+        for part in parts_until_ctrl_h(typed) { take_in(mut screen, part, editor, mut inputs) }
+    } else {
+        take_in(mut screen, [], editor, mut inputs)
+    }
+    if inputs.is_empty() && screen.held.repeat_at > 0 && screen.host.now() >= screen.held.repeat_at {
+        if drag_held(mut screen, editor) is .Some(found) { inputs.push(found.clone()) }
+    }
+    notice_size(mut screen)
+    // What `tui` wants to switch on after that. If this fails, the terminal is gone, and `is_open` says so.
+    let _ = screen.host.apply(mut screen.runtime.modes)
+    inputs
+}
+
+/// Adds what `tui` makes of the bytes that it has and of `more`.
+priv fn take_in(mut screen: Screen, more: [u8], editor: iv.Editor, mut inputs: Vec<iv.Input>) needs {
+    terminal.HostSys, std.os.Libc, std.os.ExitCleanup
+} {
+    let events: Vec<terminal.Event> = []
+    screen.runtime.step_bytes(more, screen.host.now(), mut events)
+    for i in 0..events.len() {
+        let is_ctrl_h = i + 1 == events.len() && more.len() > 0 && more[more.len() - 1] == CTRL_H
+        let event = if is_ctrl_h { as_ctrl_h(events[i]) } else { events[i] }
         if is_about_terminal(event) { let _ = screen.runtime.route_event(event) }
         let input = if event is .Mouse { .. } {
             mouse_input(mut screen, event, editor)
@@ -77,9 +102,6 @@ pub fn Screen.wait(mut screen: Screen, editor: iv.Editor) -> Vec<iv.Input> needs
         }
         if move input is .Some(found) { inputs.push(move found) }
     }
-    // What `tui` wants to switch on after that. If this fails, the terminal is gone, and `is_open` says so.
-    let _ = screen.host.apply(mut screen.runtime.modes)
-    inputs
 }
 
 /// At the start, `tui` asks the terminal for its background, how many colours it has, and whether it can show a picture

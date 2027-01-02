@@ -8,6 +8,7 @@ For example, `Q`, `j`, `Q`, `j` and then `A;` puts a `;` at the end of three lin
 | Keys | What they do |
 |:--|:--|
 | `Q` | Leaves a cursor here, or takes it away again |
+| `Alt` and a click | The same, where you click |
 | `zqw` | A cursor at every word from here on. After `zq`, every motion works: `zqj` is at every line, `zqf,` at every comma in the line. |
 | `vipzqw` | The same, but only in what is selected |
 | `VjjQ` | A cursor in each selected line |

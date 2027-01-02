@@ -1,4 +1,4 @@
-<!-- search: vim.api, vim.notify, notify, notification, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark, addon, api, nvim, write, own -->
+<!-- search: format on save, formatter, prettier, black, BufWritePre, vim.api, vim.notify, notify, notification, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark, addon, api, nvim, write, own -->
 # Writing a Lua plugin
 
 Teach iv something new, in a file of Lua.
@@ -59,6 +59,24 @@ When something goes wrong, `iv.run` and `iv.fs` answer `nil` and the reason.
 
 The text may have changed while you waited. Ask for positions after that, and not before.
 
+## Changing a text before it is saved
+
+`:w` waits for functions of the event `before_save`, also if they wait themselves. So a program can format the text:
+
+```lua
+iv.on("before_save", function(event)
+  if not event.path:match("%.py$") then return end
+  local buffer, window = event.buffer, iv.api.window()
+  local result = iv.run({ "black", "--quiet", "-" }, { input = buffer:text() })
+  if not result or result.code ~= 0 then return end
+  local line = buffer:line_at(window:cursor())
+  buffer:replace(0, buffer:length(), result.output)
+  window:set_cursor(buffer:line_start(math.min(line, buffer:line_count())))
+end)
+```
+
+The last lines bring the cursor back, because all of the text is new. After five seconds, iv saves the text as it is then. So a program that hangs can't keep you from saving.
+
 ## Telling that something has ended
 
 `iv.notify` shows a text in the last line. If you look at another program at that moment, your system shows it too:
@@ -90,6 +108,27 @@ iv.keymap.set({ "n", "v" }, "<leader>u", shout, { desc = "Upper case" })
 
 After Escape it answers `nil`.
 
+## Giving it to others
+
+`iv new-plugin shout` in a terminal makes a folder with a small plugin that works. Put the folder in a repository of Git, and everybody can [add it](plugins.md) with one line. It has this shape:
+
+```text
+shout/
+  init.lua              runs when iv loads the plugin
+  lua/shout/words.lua   a module, for require("shout.words")
+```
+
+`init.lua` gets the options of the user, which are always a table:
+
+```lua
+local options = ...
+iv.command("shout", function() print(options.text or "HEY") end, { desc = "Shouts." })
+```
+
+While you write it, add your own folder: `iv.pack.add("~/code/shout")`. After a change, type `:reload`.
+
+Name your modules after the plugin, because all plugins share one list of names. If your plugin needs another one, it can call `iv.pack.add` itself.
+
 ## What you can count on
 
 - **One function is one step of undo.**
@@ -97,4 +136,4 @@ After Escape it answers `nil`.
 - **A mistake** stops only the function where it is. iv shows the file and the line, and `:messages` shows it again.
 - It is Lua 5.1. `iv.run` and `iv.fs` take the place of `os` and `io`, because those would make you wait.
 
-See also: [Your settings](settings.md)
+See also: [Adding plugins](plugins.md), [Your settings](settings.md)

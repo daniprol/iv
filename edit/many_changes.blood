@@ -1,0 +1,49 @@
+/// Edits with many changes, such as a `:%s` in a long file.
+namespace edit
+
+/// Changes the text in one walk from its start to its end, and answers the edit that undoes it. `replace` would go over
+/// the list of pieces once for each change.
+priv fn apply_many(mut text: Text, edit: Edit) -> Edit {
+    let undo: Vec<Change> = []
+    // What the next change has deleted so far. It can begin in one piece and end in another.
+    let deleted = ""
+    // Where we are in the new text, and the part of it that isn't in a piece yet.
+    let position: u64 = 0
+    let content = ""
+    let old = std.mem.take(mut text.pieces)
+    let left = old.len()
+    for piece in move old {
+        left -= 1
+        let end = piece.start + piece.text.len()
+        let next = undo.len()
+        let has_change = next < edit.changes.len() && (edit.changes[next].start < end || left == 0)
+        if !has_change && content.is_empty() {
+            position += piece.text.len()
+            text.pieces.push(piece)
+            continue
+        }
+        let at = piece.start
+        for change in edit.changes[next..edit.changes.len()] {
+            if change.start >= end && left > 0 { break }
+            if change.start > at {
+                content.push(piece.text[at - piece.start..change.start - piece.start])
+                position += change.start - at
+                at = change.start
+            }
+            let stop = std.num.min(change.end, end)
+            deleted.push(piece.text[at - piece.start..stop - piece.start])
+            at = stop
+            if change.end > end { break }
+            content.push(change.added)
+            undo.push(Change { start: position, end: position + change.added.len(), added: std.mem.take(mut deleted) })
+            position += change.added.len()
+        }
+        content.push(piece.text[at - piece.start..piece.text.len()])
+        position += end - at
+        // A small rest goes into the next piece, or the text would fall into more and more of them.
+        if content.len() >= MAX_PIECE / 2 { text.pieces.append_move(cut(std.mem.take(mut content), MAX_PIECE)) }
+    }
+    if !content.is_empty() || text.pieces.is_empty() { text.pieces.append_move(cut(content, MAX_PIECE)) }
+    count_from(mut text, 0)
+    Edit { changes: move undo }
+}

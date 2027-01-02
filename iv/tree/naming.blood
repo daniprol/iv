@@ -1,0 +1,112 @@
+/// Typing a name in the tree itself: the one of a new file, or another one for a file that is there.
+///
+/// The keys are those of the line at the bottom of the screen, so `Ctrl-W`, `Ctrl-U` and the arrow keys work. Only the place is another one.
+namespace iv
+
+pub enum Naming {
+    /// `from` is where the cursor was.
+    New { folder: str, from: str }
+    Rename { path: str }
+}
+
+/// What people can do while they type, or why this name doesn't work.
+@derive(Eq, Show)
+pub struct NameHint { pub text: str, pub is_problem: bool = false }
+
+pub fn Editor.is_naming(editor: Editor) -> bool { editor.tree.naming is .Some(_) }
+
+/// Nothing if nobody types a name.
+pub fn Editor.name_hint(editor: Editor) -> Option<NameHint> {
+    let naming = editor.tree.naming.clone()?
+    let .Some(path) = typed_path(editor, naming) else { return .Some(NameHint { text: keys_for(naming) }) }
+    let is_old_name = naming is .Rename { path: old } && old == path
+    if !is_old_name && is_in_entries(editor, path) { return .Some(NameHint { text: "${short_name(path)} exists already.", is_problem: true }) }
+    .Some(NameHint { text: keys_for(naming) })
+}
+
+priv fn keys_for(naming: Naming) -> str {
+    match naming {
+        .New { folder, .. } => "New file in ${short_name(folder)}. With a / at the end, it is a folder. Escape goes back."
+        .Rename { path } => "Enter renames ${short_name(path)}, Escape goes back."
+    }
+}
+
+/// Keys that don't come from the command line: Enter. Answers whether it was for the name.
+priv fn press_in_name(mut editor: Editor, key: vim.Key) -> bool {
+    if !editor.is_naming() || key.written() != "<CR>" || !editor.vim.command_line.pending.is_empty() { return false }
+    let hint = editor.name_hint()
+    // Somebody can change the name, and doesn't have to type it again.
+    if hint is .Some(problem) && problem.is_problem { return true }
+    finish_name(mut editor)
+    true
+}
+
+priv fn start_new(mut editor: Editor, line: TreeLine) {
+    let folder = folder_for(line)
+    unfold_folder(mut editor, folder)
+    editor.tree.naming = .Some(.New { folder, from: line.path.clone() })
+    write_tree(mut editor)
+    if line_of(editor, "") is .Some(number) { select_line(mut editor, number) }
+    editor.vim.open_name("", 0)
+}
+
+priv fn start_rename(mut editor: Editor, line: TreeLine) {
+    if line.depth == 0 {
+        editor.message = "The folder at the top can't get another name here. - shows the folder around it."
+        return
+    }
+    let name = short_name(line.path)
+    editor.tree.naming = .Some(.Rename { path: line.path.clone() })
+    // Most people want to change what is before the `.ts`. So Ctrl-U takes only that away.
+    editor.vim.open_name(name, if line.is_folder { name.len() } else { name.len() - extension_length(name) })
+}
+
+/// The bytes of `.ts` in `main.ts`. A name such as `.gitignore` has no extension.
+priv fn extension_length(name: str) -> u64 {
+    let dot = name.rfind(".") ?? 0
+    if dot == 0 { 0 } else { name.len() - dot }
+}
+
+priv fn finish_name(mut editor: Editor) {
+    let .Some(naming) = editor.tree.naming.clone() else { return }
+    let path = typed_path(editor, naming)
+    let typed = editor.vim.take_name()
+    stop_naming(mut editor)
+    let .Some(target) = path else { return }
+    match naming {
+        .New { .. } => {
+            let is_folder = typed.trim().ends_with("/")
+            change_from_tree(mut editor, [WantedStep { step: .Create { path: target, is_folder }, is_folder }])
+        }
+        .Rename { path: old } => {
+            if old == target { return }
+            let is_folder = selected_line(editor) is .Some(line) && line.is_folder
+            change_from_tree(mut editor, [WantedStep { step: .Move { from: old, to: target }, is_folder }])
+        }
+    }
+}
+
+/// Where the file would be. Nothing while there is no name. `../lib/money.ts` is fine too: then it also moves.
+priv fn typed_path(editor: Editor, naming: Naming) -> Option<str> {
+    let folder = match naming {
+        .New { folder, .. } => folder.clone()
+        .Rename { path } => parent_folder(path) ?? "/"
+    }
+    // `/notes` is in this folder too. Nobody means the top of the disk here.
+    let name = "${editor.vim.command_line.text.trim().trim_matches("/")}"
+    if name.is_empty() { return .None }
+    .Some(normal_path(join_path(folder, name)))
+}
+
+/// Whether the tree has read a file with this path. If not, the workers still look before anything happens.
+priv fn is_in_entries(editor: Editor, path: str) -> bool {
+    let entries = editor.tree.entries.lookup(parent_folder(path) ?? "/") ?? []
+    entries.any { entry => entry.name == short_name(path) }
+}
+
+priv fn stop_naming(mut editor: Editor) {
+    let before = std.mem.take(mut editor.tree.naming)
+    let .Some(.New { from, .. }) = before else { return }
+    write_tree(mut editor)
+    if line_of(editor, from) is .Some(number) { select_line(mut editor, number) }
+}

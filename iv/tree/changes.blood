@@ -1,0 +1,129 @@
+/// Moving, copying and deleting files in the tree, and what the tree shows after files have changed.
+///
+/// All of it goes through `change_files`, so nothing gets lost: no step replaces a file, and what is deleted goes to the trash.
+namespace iv
+
+/// What somebody has cut or copied.
+priv struct Held { paths: Vec<str>, folders: Set<str>, is_copy: bool }
+
+/// A line of a folder stands for what is in it, and one of a file for the folder around it.
+priv fn folder_for(line: TreeLine) -> str { if line.is_folder { line.path.clone() } else { parent_folder(line.path) ?? "/" } }
+
+/// What a key is for: one line, or several in the Visual modes. The folder at the top is never one of them, and what is in a folder
+/// goes with it.
+priv fn chosen_lines(editor: Editor) -> Vec<TreeLine> {
+    let (first, last) = editor.chosen_in_tree()
+    let chosen: Vec<TreeLine> = []
+    for number in first..last + 1 {
+        let .Some(line) = editor.tree_line(number) else { continue }
+        if line.depth == 0 || chosen.any({ other => is_path_inside(line.path, other.path) }) { continue }
+        chosen.push(line)
+    }
+    chosen
+}
+
+priv fn change_from_tree(mut editor: Editor, steps: Vec<WantedStep>) { editor.change_files(editor.tree.root.clone(), steps) }
+
+priv fn delete_chosen(mut editor: Editor) {
+    change_from_tree(mut editor, chosen_lines(editor).map { line => WantedStep { step: .Delete { path: line.path.clone() }, is_folder: line.is_folder } })
+}
+
+priv fn hold_chosen(mut editor: Editor, is_copy: bool) {
+    let lines = chosen_lines(editor)
+    if lines.is_empty() { return }
+    let folders: Set<str> = Set.new()
+    for line in lines { if line.is_folder { let _ = folders.insert(line.path.clone()) } }
+    editor.tree.held = .Some(Held { paths: lines.map { line => line.path.clone() }, folders: move folders, is_copy })
+    let what = if lines.len() == 1 { short_name(lines[0].path) } else { "${lines.len()} files and folders" }
+    editor.message = "Go to a folder, and p ${if is_copy { "copies" } else { "moves" }} $what there."
+}
+
+priv fn put_held(mut editor: Editor, line: TreeLine) {
+    let .Some(held) = editor.tree.held.clone() else {
+        editor.message = "Nothing to put here yet. x cuts a file, and y copies one."
+        return
+    }
+    let folder = folder_for(line)
+    let steps: Vec<WantedStep> = []
+    for path in held.paths {
+        let to = join_path(folder, short_name(path))
+        let is_folder = held.folders.contains(path)
+        if held.is_copy {
+            steps.push(WantedStep { step: .Copy { from: path.clone(), to: if to == path { free_path(editor, path) } else { to } }, is_folder })
+        } else if to != path {
+            steps.push(WantedStep { step: .Move { from: path.clone(), to }, is_folder })
+        }
+    }
+    if steps.is_empty() {
+        editor.message = "That is where it is already."
+        return
+    }
+    change_from_tree(mut editor, steps)
+}
+
+/// A name for a copy next to the original: `money-copy.ts`, or `money-copy-2.ts` if that is there.
+priv fn free_path(editor: Editor, path: str) -> str {
+    let name = short_name(path)
+    let end = name.len() - extension_length(name)
+    let folder = parent_folder(path) ?? "/"
+    let number: u64 = 1
+    while true {
+        let copy = if number == 1 { "-copy" } else { "-copy-$number" }
+        let free = join_path(folder, "${name[0..end]}$copy${name[end..name.len()]}")
+        if !is_in_entries(editor, free) { return free }
+        number += 1
+    }
+    path.clone()
+}
+
+/// Files that somebody has cut are pale until they are somewhere else.
+priv fn will_move(editor: Editor, path: str) -> bool {
+    let .Some(held) = editor.tree.held.clone() else { return false }
+    !held.is_copy && held.paths.any { cut => cut == path || is_path_inside(path, cut) }
+}
+
+priv fn copy_path(mut editor: Editor, line: TreeLine) {
+    let path = if line.path == editor.folder { line.path.clone() } else { line.path.strip_prefix(with_slash(editor.folder)) ?? line.path.clone() }
+    editor.vim.registers.take_copy(path)
+    editor.message = "Copied $path"
+}
+
+/// The workers have changed files. Open folders are read again, and the cursor goes to what is new.
+priv fn follow_changes(mut editor: Editor, steps: Vec<WantedStep>, moves: Vec<Moved>, is_undo: bool) {
+    if editor.tree.window is .None { return }
+    let paths = new_paths(moves)
+    for folder in editor.tree.unfolded.clone() {
+        if paths.of(folder) is .Some(now) {
+            fold_folder(mut editor, folder)
+            unfold_folder(mut editor, now)
+        }
+    }
+    let target: Option<str> = .None
+    for wanted in steps {
+        for path in paths_of(wanted.step) { if read_folder_above(editor, path) is .Some(folder) { read_tree_folder(mut editor, folder) } }
+        if wanted.step is .Delete { path } { fold_folder(mut editor, path) }
+        if target_of(wanted.step) is .Some(path) { target = .Some(path) }
+    }
+    if editor.tree.held is .Some(held) && !held.is_copy && held.paths.any({ path => paths.of(path) is .Some(_) }) { editor.tree.held = .None }
+    write_tree(mut editor)
+    if !is_in_tree(editor) { return }
+    if target is .Some(path) && is_path_inside(path, editor.tree.root) { reveal(mut editor, path) }
+    if is_undo { return }
+    // Who makes a file wants to write in it.
+    if steps.len() == 1 && steps[0].step is .Create { path, is_folder: false } { return editor.open(path) }
+    editor.message = "${editor.message} u takes it back."
+}
+
+/// The closest folder around a path that the tree has read. The ones below it are new.
+priv fn read_folder_above(editor: Editor, path: str) -> Option<str> {
+    let folder = parent_folder(path) ?? "/"
+    while folder != "/" && !editor.tree.entries.contains(folder) { folder = parent_folder(folder) ?? "/" }
+    if editor.tree.entries.contains(folder) { .Some(folder) } else { .None }
+}
+
+priv fn paths_of(step: FileStep) -> Vec<str> {
+    match step {
+        .Create { path, .. } | .Delete { path } => [path.clone()]
+        .Copy { from, to } | .Move { from, to } => [from.clone(), to.clone()]
+    }
+}

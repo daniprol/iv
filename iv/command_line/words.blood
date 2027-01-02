@@ -1,0 +1,186 @@
+/// What could stand at the cursor of the `:` line: commands, files, themes and so on.
+namespace iv
+
+/// What comes after the name of a command.
+@derive(Eq, Show)
+pub enum Completes {
+    Nothing
+    Files
+    Themes
+    /// Everything that has a page in the help.
+    HelpNames
+    Languages
+    Options
+    /// One of a few words, with a blank between them.
+    Words { words: str }
+}
+
+/// Something that could stand in the line, and one sentence about it.
+@derive(Eq, Show)
+priv struct LineWord {
+    text: str
+    about: str = ""
+    /// The short name of Vim, if somebody types that.
+    short: str = ""
+}
+
+/// The part of the line that a list is for.
+@derive(Eq, Show)
+priv struct WordToComplete {
+    /// Where it starts, and what somebody has typed of it.
+    start: u64
+    typed: str
+    kind: WordKind
+}
+
+@derive(Eq, Show)
+priv enum WordKind {
+    Command
+    /// What a command can take.
+    Argument { completes: Completes }
+    /// The name of a file in a line for a shell, where blanks and other signs need a `\`.
+    ShellWord
+}
+
+/// The word before the cursor. Nothing if the command there takes nothing that iv knows.
+priv fn word_to_complete(editor: Editor) -> Option<WordToComplete> {
+    let line = editor.vim.command_line.text[0..editor.vim.command_line.cursor].clone()
+    let start = vim.start_of_last_command(line)
+    let (name, arguments) = split_command(line[start..line.len()])
+    let is_program = name == "!"
+    if !is_program && start + name.len() == line.len() { return .Some(WordToComplete { start, typed: name, kind: .Command }) }
+    let command = command_named(name) ?? { return .None }
+    if is_program || command.takes_program && program_in(arguments) is .Some(_) {
+        let word = start_of_shell_word(line)
+        return .Some(WordToComplete { start: word, typed: without_backslashes(line[word..line.len()]), kind: .ShellWord })
+    }
+    if command.completes == .Nothing { return .None }
+    let after_name = start + name.len() + if arguments.force { 1 } else { 0 }
+    let text = std.text.skip_bytes(line, after_name) { byte => byte == ' ' }
+    if text == after_name && !arguments.force { return .None }
+    // After `:set nu ts`, only `ts` counts.
+    if command.completes == .Options { text = std.num.max(text, start_of_last_word(line)) }
+    .Some(WordToComplete { start: text, typed: line[text..line.len()].clone().replace("\\|", "|"), kind: .Argument { completes: command.completes } })
+}
+
+/// All that fits, except for files: those come from a worker.
+priv fn words_that_fit(editor: Editor, word: WordToComplete) -> Vec<LineWord> {
+    let all = match word.kind {
+        .Command => command_words(editor)
+        .Argument { completes } => match completes {
+            .Themes => theme_items(editor).map { item => LineWord { text: item.text.clone(), about: item.detail.clone() } }
+            .HelpNames => help_entries(editor).filter({ entry => entry.kind != .Guide }).map { entry => LineWord { text: entry.name.clone(), about: entry.about.clone() } }
+            .Languages => filetypes().map { filetype => LineWord { text: filetype.name.clone() } }
+            .Options => option_words(editor)
+            .Words { words } => words.split(" ").map { one => LineWord { text: one.clone() } }
+            .Nothing | .Files => []
+        }
+        .ShellWord => []
+    }
+    fitting(all, word.typed)
+}
+
+/// Words that start like `typed` come first, and then those that have it elsewhere.
+priv fn fitting(move all: Vec<LineWord>, typed: str) -> Vec<LineWord> {
+    let wanted = std.text.lower(typed)
+    let starting: Vec<LineWord> = []
+    let others: Vec<LineWord> = []
+    for word in move all {
+        let text = std.text.lower(word.text)
+        // Most people leave out the `:` of `:write` in the help.
+        if text.starts_with(wanted) || !word.short.is_empty() && word.short == wanted || text.starts_with(":$wanted") { starting.push(word) } else if text.contains(wanted) { others.push(word) }
+    }
+    starting.append_move(others)
+    starting
+}
+
+/// A switch also has `no` in front of it, but only if it is on now.
+priv fn option_words(editor: Editor) -> Vec<LineWord> {
+    let options = options_here(editor)
+    option_list().map { info =>
+        let name = match options.get(info.name) {
+            .Some(.Switch { on }) => if on { "no${info.name}" } else { info.name.clone() }
+            .Some(value) => "${info.name}=${written_value(value).replace(" ", "\\ ")}"
+            .None => info.name.clone()
+        }
+        LineWord { text: name, about: info.description.clone(), short: short_option_name(info.name) }
+    }
+}
+
+priv fn command_words(editor: Editor) -> Vec<LineWord> {
+    let all: Vec<LineWord> = []
+    for command in commands() { all.push(LineWord { text: command.name.clone(), about: command.description.clone() }) }
+    for command in vim.line_commands() { all.push(LineWord { text: command.name.clone(), about: command.description.clone() }) }
+    for command in editor.plugin_commands { all.push(LineWord { text: command.name.clone(), about: command.description.clone() }) }
+    for command in editor.script_commands { all.push(LineWord { text: command.name.clone(), about: command.description.clone() }) }
+    // Signs such as `&` are quicker to type than to find.
+    all.retain { word => std.text.is_ascii_alpha(word.text.byte(0)) && word.text.len() > 1 }
+    all.sort_by_key { word => word.text.clone() }
+    all
+}
+
+/// The folder that somebody has typed already: `src/` in `src/ma`.
+priv fn folder_part(typed: str) -> str {
+    let parts = typed.split("/")
+    typed[0..typed.len() - parts[parts.len() - 1].len()].clone()
+}
+
+/// The names in a folder that fit to what somebody has typed. Hidden ones need a dot.
+priv fn file_words(typed: str, entries: Vec<FolderEntry>) -> Vec<LineWord> {
+    let folder = folder_part(typed)
+    let name = typed[folder.len()..typed.len()].clone()
+    let all: Vec<LineWord> = []
+    for entry in entries {
+        if entry.name.starts_with(".") && !name.starts_with(".") { continue }
+        all.push(LineWord { text: if entry.is_folder { "${entry.name}/" } else { entry.name.clone() } })
+    }
+    fitting(all, name).map { word => LineWord { text: "$folder${word.text}" } }
+}
+
+priv fn start_of_last_word(line: str) -> u64 {
+    let words = line.split(" ")
+    line.len() - words[words.len() - 1].len()
+}
+
+/// Where the last word of a line for a shell starts.
+priv fn start_of_shell_word(line: str) -> u64 {
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < line.len() {
+        match line.byte(at) {
+            '\\' => at += 1
+            ' ' | '!' | '|' | '>' | '<' | ';' | '&' | '=' | '(' | '"' | '\'' => start = at + 1
+            _ => {}
+        }
+        at += 1
+    }
+    std.num.min(start, line.len())
+}
+
+priv fn without_backslashes(word: str) -> str {
+    let all = ""
+    let is_escaped = false
+    for character in word.chars() {
+        let code: u32 = character
+        if code == 92 && !is_escaped {
+            is_escaped = true
+            continue
+        }
+        all.push(std.text.from_scalar(code))
+        is_escaped = false
+    }
+    all
+}
+
+/// The word as it has to stand in the line.
+priv fn written_in_line(word: str, kind: WordKind) -> str {
+    if kind != .ShellWord { return word.replace("|", "\\|") }
+    let all = ""
+    for character in word.chars() {
+        let code: u32 = character
+        let sign = std.text.from_scalar(code)
+        if " \\'\"$$&|;<>()*?[]#!`%".contains(sign) { all.push("\\") }
+        all.push(sign)
+    }
+    all
+}

@@ -1,0 +1,38 @@
+namespace app
+
+priv fn two_plugins() -> Vec<PluginToBuild> {
+    [
+        PluginToBuild { name: "words.iv", commit: "3f2a", folder: "/plugins/words.iv", package: "words", caps: "" }
+        PluginToBuild { name: "notes", commit: "", folder: "/home/ada/notes", package: "notes", caps: ".Fs" }
+    ]
+}
+
+test "plugins get into the source of this iv" {
+    // The files themselves, so that this fails when somebody changes them in a way that `iv build` doesn't understand.
+    provide { std.sys.Host } {
+        let workspace = with_plugins("workspace.blood", std.sys.Fs.read_text("workspace.blood")?, two_plugins())?
+        assert workspace.contains("\"plugins/words\", \"plugins/notes\", \"plugins/git_signs\"")
+        let package = with_plugins("main_loop/package.blood", std.sys.Fs.read_text("main_loop/package.blood")?, two_plugins())?
+        assert package.contains("Dep { name: \"words\", caps: [] }, Dep { name: \"notes\", caps: [.Fs] }, Dep { name: \"git_signs\" }")
+        let list = with_plugins("main_loop/plugins.blood", std.sys.Fs.read_text("main_loop/plugins.blood")?, two_plugins())?
+        assert list.contains("{ words.Plugin, notes.Plugin, git_signs.Plugin, iv.Plugins.Last }")
+    }
+    let result = try with_plugins("main_loop/plugins.blood", "something else", two_plugins())
+    assert result is .Err(_)
+}
+
+test "the new iv knows which plugins it has" {
+    let file = built_file(two_plugins())
+    assert file.contains("[iv.BloodPlugin { name: \"words.iv\", commit: \"3f2a\" }, iv.BloodPlugin { name: \"notes\", commit: \"\" }]")
+}
+
+test "a mistake in a plugin leads to the file of its author" {
+    assert with_own_folders("error at plugins/notes/plugin.blood:3:1", two_plugins()) == "error at /home/ada/notes/plugin.blood:3:1"
+}
+
+test "the manifest says what the plugin is and what it may touch" {
+    let manifest = "Package { name: \"words\", caps: [.Fs, .Process], deps: [Dep { name: \"iv\" }] }"
+    assert text_between(manifest, "name: \"", "\"") == .Some("words")
+    assert text_between(manifest, "caps: [", "]") == .Some(".Fs, .Process")
+    assert text_between("Package {}", "caps: [", "]") is .None
+}

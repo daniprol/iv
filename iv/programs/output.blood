@@ -1,0 +1,104 @@
+/// What happens when a program of the `:` line has ended.
+namespace iv
+
+/// More lines than this get a window of their own, where people can scroll and search.
+priv const LINES_IN_A_MESSAGE: u64 = 15
+
+/// Takes the result of a job. Answers it back if nobody here has started that one.
+priv fn take_program_result(mut editor: Editor, job: u64, move result: JobResult) -> Option<JobResult> needs { Plugins } {
+    if editor.question is .Some(question) && question.waiting is .Program { program } && program.job == job {
+        let number = question.number
+        let .Some(ended) = end_question(mut editor, number) else { return .None }
+        let .Program { program } = ended.waiting else { return .None }
+        change_by_result(mut editor, program, result)
+        // The change is a step of its own, and the keys that have waited make the next one.
+        end_steps(mut editor)
+        go_on(mut editor, ended.next_keys)
+        return .None
+    }
+    let program = editor.programs.running.find({ program => program.job == job }) ?? { return .Some(result) }
+    let RunningProgram { command, lists_places, .. } = program
+    editor.programs.running.retain { other => other.job != job }
+    if lists_places { list_result(mut editor, command, result) } else { show_result(mut editor, command, result) }
+    .None
+}
+
+priv fn show_result(mut editor: Editor, command: str, result: JobResult) {
+    match result {
+        .Ran { exit_code, output, error_output } => {
+            let all = "$output$error_output".trim_end()
+            if exit_code != 0 {
+                let end = "$command has failed with code $exit_code."
+                show_output(mut editor, command, if all.is_empty() { end } else { "$all\n$end" }, true)
+            } else {
+                show_output(mut editor, command, if all.is_empty() { "$command is done." } else { all.clone() }, false)
+            }
+        }
+        .Failed { problem } | .Missing { problem } => editor.show_problem(problem)
+        .Text { .. } | .FirstText { .. } | .Written => {}
+    }
+}
+
+priv fn show_output(mut editor: Editor, command: str, text: str, is_problem: bool) {
+    let shown = without_colours(text)
+    if editor.is_headless || shown.lines().len() <= LINES_IN_A_MESSAGE {
+        if is_problem { editor.show_problem(shown) } else { editor.message = shown }
+        return
+    }
+    editor.split(.Down)
+    editor.open_empty()
+    let current = editor.current()
+    editor.buffers[current].text = edit.Text.from_str("$shown\n")
+    editor.buffers[current].locked = true
+    editor.message = if is_problem { "$command has failed. :q closes its output." } else { "This is the output of $command. :q closes it." }
+}
+
+/// Puts the output of a program or a file in the text.
+priv fn change_by_result(mut editor: Editor, program: ProgramForText, result: JobResult) {
+    let output = match result {
+        .Ran { exit_code, output, error_output } => {
+            // A program such as `grep` ends with 1 if it has found nothing, and says nothing then.
+            if exit_code != 0 && !error_output.trim().is_empty() {
+                return show_output(mut editor, program.command, "${error_output.trim_end()}\n${program.command} has failed, so the text stays as it was.", true)
+            }
+            output.clone()
+        }
+        .Text { text } | .FirstText { text, .. } => text.clone()
+        .Failed { problem } | .Missing { problem } => return editor.show_problem(problem)
+        .Written => return
+    }
+    let index = editor.index_of(program.buffer) ?? { return }
+    if editor.buffers[index].revision != program.revision {
+        return editor.show_problem("The text has changed while ${program.command} was running, so its output isn't there.")
+    }
+    editor.message = ""
+    let text = editor.buffers[index].text.clone()
+    let content = output.replace("\r\n", "\n")
+    if content.ends_with("\n") { content = content[0..content.len() - 1].clone() }
+    let change = match program.place {
+        .InsteadOf { lines } => vim.lines_replaced(text, lines, content, output.is_empty())
+        .Below { line } => if output.is_empty() { return } else { vim.lines_added(text, line, content) }
+    }
+    let place = match program.place {
+        .InsteadOf { .. } => change.start
+        // As in Vim, the cursor goes to the end of an output, and to the start of a file.
+        .Below { .. } => if result is .Text { .. } && change.start > 0 { change.start + 1 } else { change.start + std.u64.saturating_sub(change.added.trim_end().len(), 1) }
+    }
+    if !editor.change(program.buffer, edit.Edit { changes: [change] }) { return }
+    for window in mut editor.windows {
+        if window.buffer != program.buffer { continue }
+        window.selections = edit.Selections.one(vim.first_character(editor.buffers[index].text, place))
+    }
+}
+
+/// Without the codes that colour a text in a terminal. Few programs write them if nobody has asked for them.
+priv fn without_colours(text: str) -> str {
+    if !text.contains("\x1b[") { return text.clone() }
+    let parts = text.split("\x1b[")
+    let all = parts[0].clone()
+    for part in parts[1..parts.len()] {
+        let end = std.text.skip_bytes(part, 0) { byte => byte is ';' | ':' || std.text.is_ascii_digit(byte) }
+        all.push(part[std.num.min(end + 1, part.len())..part.len()])
+    }
+    all
+}

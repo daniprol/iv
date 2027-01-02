@@ -3,6 +3,7 @@
 # To release a version, such as 0.0.2, merge a pull request that puts this number in
 #   app/package.blood, app/main.blood, app_window/package.blood, app_window/main.blood and app_window/Info.plist: what iv says about itself
 #   .github/published-version.txt: what everybody gets with `iv update`. Without this one, nothing is published.
+#   docs/releases/0.0.2.md: what is new and what is still missing, for people who use iv
 # The rest happens here. A release can't be taken back, so Dani decides when there is one.
 name: release
 
@@ -12,21 +13,30 @@ on:
     # This file too, so that a release that failed starts again when somebody repairs it.
     paths: [.github/published-version.txt, .github/workflows/release.yml]
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths: [install.sh, install.ps1, tools/package.sh, tools/package.ps1, tools/install_blood.ps1, tools/make_app.sh, tools/build_linux_window.sh, tools/install_blood.sh, workspace.blood, .github/workflows/release.yml, .github/published-version.txt, "app/*install*", app/update.blood, app/package.blood, tests/whole/install.py, tests/whole/install_on_windows.ps1, "tests/desktop/**", "app_window/**", "window/**", "desktop/**"]
 
 permissions:
   contents: read
+
+concurrency:
+  # A new push to a pull request replaces the old one. A release always runs to its end.
+  group: release-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        system: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        # There are only a few Macs for all of us, so a pull request gets one when it has the label `ready`. tools/merge.sh sets it.
+        system: ${{ fromJSON((github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ready')) && '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"]' || '["ubuntu-24.04", "ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.system }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - name: Look for the notes of this version
+        run: test -s "docs/releases/$(cat .github/published-version.txt).md"
       - name: Install Blood
         run: |
           tools/install_blood.sh
@@ -172,6 +182,6 @@ jobs:
           done
           ls downloads/*/"iv-$version-windows-x86_64.zip"
           # A draft first, so that nobody gets a release that is only half uploaded.
-          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "iv $version" --generate-notes \
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "iv $version" --notes-file "docs/releases/$version.md" \
             downloads/*/*.tar.gz downloads/*/*.zip checksums.txt install.sh install.ps1
           gh release edit "v$version" --draft=false --latest

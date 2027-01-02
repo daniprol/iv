@@ -1,0 +1,73 @@
+/// `iv new-plugin`: makes a small plugin that works, to start from. `templates.blood` has its files.
+namespace app
+
+/// Answers the exit code.
+priv fn new_plugin(arguments: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let in_blood = arguments.any { argument => argument == "--blood" }
+    let names = arguments.to_vec().filter { argument => argument != "--blood" }
+    if names.len() != 1 || names[0].starts_with("-") {
+        return explain("What should it be called? For example: iv new-plugin words\nWith --blood, it is a plugin in Blood, for what has to be fast.")
+    }
+    let name = names[0]
+    if !is_good_name(name) { return explain("A plugin can't be called $name. Use small letters, digits and -, with a letter first.") }
+    try {
+        if std.sys.Fs.exists(name)? { return explain("There is something with the name $name here already.") }
+        for (file, text) in if in_blood { blood_template(name) } else { lua_template(name) } {
+            let path = "$name/$file"
+            std.sys.Fs.make_dir_all(iv.parent_folder(path) ?? name)?
+            std.sys.Fs.write_atomic(path, text)?
+        }
+        let folder = short_path(iv.with_slashes(std.sys.Fs.resolve(name)?))
+        print(if in_blood { next_steps_in_blood(name, folder) } else { next_steps_in_lua(name, folder) })
+    } catch { std.sys.IoError { path, kind, .. } => explain("Can't make the plugin: $path: ${kind.message()}.") }
+}
+
+/// Names of folders, modules of Lua and packages of Blood allow different things. This is fine for all of them.
+priv fn is_good_name(name: str) -> bool {
+    let others = std.bytes.of_str(name).any { byte => !(byte >= 'a' && byte <= 'z') && !std.text.is_ascii_digit(byte) && byte != '-' }
+    !others && !name.is_empty() && std.text.is_ascii_alpha(name.byte(0)) && !name.ends_with("-")
+}
+
+/// `~/code/words` for a path in the home folder.
+priv fn short_path(path: str) -> str needs { std.sys.Env } {
+    let home = iv.with_slashes(std.sys.home_dir() ?? "")
+    if !home.is_empty() && path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
+priv fn next_steps_in_lua(name: str, folder: str) -> str {
+    "Your plugin is in $folder.
+
+1. Start iv, type :settings, and add this line:
+
+       iv.pack.add(\"$folder\")
+
+2. Save with :w, and type :reload.
+3. Type :${command_name(name)} to see it work.
+
+Then change init.lua, and type :reload to try it. All functions are in the help: press F1, and type `write a plugin`.
+"
+}
+
+priv fn next_steps_in_blood(name: str, folder: str) -> str {
+    "Your plugin is in $folder.
+
+1. Start iv, type :settings, and add this line:
+
+       iv.pack.add(\"$folder\")
+
+2. Save and leave iv with :wq, and type this in the terminal. It makes an iv that has your plugin:
+
+       iv build
+
+3. Start iv, and type :${command_name(name)} to see it work.
+
+Then change plugin.blood, and type `iv build` again. What plugins can do is in the help: press F1, and type `plugin in blood`.
+"
+}
+
+/// Names of commands only have letters.
+priv fn command_name(name: str) -> str {
+    let letters = ""
+    for i in 0..name.len() { if std.text.is_ascii_alpha(name.byte(i)) { letters.push(name[i..i + 1]) } }
+    letters
+}

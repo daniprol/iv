@@ -13,16 +13,25 @@
 ## Files and text
 
 - [Opening and saving files](guides/files.md)
+- [Files in a tree](guides/file-tree.md)
+- [Typing commands](guides/command-line.md)
 - [Searching](guides/search.md)
+- [Replacing text](guides/replace.md)
+- [Changing many lines at once](guides/many-lines.md)
+- [Running other programs](guides/programs.md)
 - [Images](guides/images.md)
 - [Previewing Markdown](guides/markdown.md)
 - [Finding files and text](guides/picker.md)
+- [Going through a list of places](guides/places.md)
 - [Projects and recent files](guides/projects.md)
 - [Going back to a place](guides/going-back.md)
 - [Recording keys](guides/macros.md)
 - [Typing in many places at once](guides/many-cursors.md)
 - [Counting up, and breaking long lines](guides/small-changes.md)
-- [Mouse, pasting and the shell](guides/mouse.md)
+- [Copying and pasting](guides/clipboard.md)
+- [Mouse and the shell](guides/mouse.md)
+- [Programs in a window](guides/terminal.md)
+- [Editing files from a script](guides/headless.md)
 
 ## Code
 
@@ -43,6 +52,7 @@
 
 ## Plugins
 
+- [Adding plugins](guides/plugins.md)
 - [Writing a Lua plugin](guides/lua-plugin.md)
 - [Writing a plugin in Blood](guides/blood-plugins.md)
 - [Building your own picker](guides/own-picker.md)

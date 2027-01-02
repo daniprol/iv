@@ -6,6 +6,8 @@ priv fn uninstall(options: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys
     if !are_known(options) { return explain("`iv uninstall` only knows `--yes`, which deletes without a question.") }
     let files = installed_files()
     if files.is_empty() { return explain("This iv didn't come from the installer. $ANOTHER_WAY") }
+    // What `iv build` keeps to be faster the next time. It is large, and nobody has anything of their own in there.
+    if build_folder() is .Some(folder) && (std.sys.Fs.exists(folder) ?? false) { files.push(folder) }
     print("This deletes:\n${as_list(files)}\n")
     let kept = folders_of_the_user()
     if !kept.is_empty() { print("These stay, with your settings and texts that you haven't saved:\n${as_list(kept)}\n") }
@@ -14,17 +16,19 @@ priv fn uninstall(options: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys
         return 1
     }
     try {
-        // There, more than files has to go: an entry in the settings, and one in the PATH.
-        if own_folder() is .Some(folder) {
-            let code = run_powershell("$folder/uninstall.ps1", [])?
-            if code == 0 { print("iv is gone.\n") }
-            return code
-        }
+        let own = own_folder()
         for file in files {
+            if own == .Some(file.clone()) { continue }
             // One that is gone already is fine.
             if !std.sys.Fs.exists(file)? { continue }
             // On a Mac, an app is a folder.
             if std.sys.Fs.stat(file)?.kind == .Dir { std.sys.Fs.remove_tree(file)? } else { std.sys.Fs.remove(file)? }
+        }
+        // On Windows, more than files has to go: an entry in the settings, and one in the PATH.
+        if own is .Some(folder) {
+            let code = run_powershell("$folder/uninstall.ps1", [])?
+            if code == 0 { print("iv is gone.\n") }
+            return code
         }
         // Last, so that you can try again if something went wrong before.
         if list_of_installed_files() is .Some(list) { std.sys.Fs.remove(list)? }
@@ -41,6 +45,7 @@ priv fn folders_of_the_user() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     for parent in [settings, std.sys.state_dir() ?? ""] {
         if !parent.is_empty() && (std.sys.Fs.exists("$parent/iv") ?? false) { folders.push(iv.with_slashes("$parent/iv")) }
     }
+    if data_folder() is .Some(folder) && (std.sys.Fs.exists("$folder/plugins") ?? false) { folders.push("$folder/plugins") }
     folders
 }
 

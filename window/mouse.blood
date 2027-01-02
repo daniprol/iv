@@ -2,17 +2,28 @@
 namespace window
 
 /// Where the mouse is, and what its left button does.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 priv struct Mouse {
     x: f64 = 0.0
     y: f64 = 0.0
-    is_pressed: bool = false
+    /// What the button went down on, as long as it is down.
+    held: view.Target = view.Target.Nothing
+    /// When the text scrolls again because the mouse is held above or below it, in nanoseconds. 0 if it isn't.
+    scrolls_at: u64 = 0
+    /// How far somebody has turned the wheel to the side for the next column, in points.
+    sideways: f64 = 0.0
+    /// The same for the next row of the picker.
+    picker_wheel: f64 = 0.0
     /// How many times somebody has clicked in the same place, each time soon after the last one.
     clicks: u64 = 0
     /// When and where the last click was.
     clicked_at: u64 = 0
     clicked_x: f64 = 0.0
     clicked_y: f64 = 0.0
+    /// The program in a terminal that has the mouse now.
+    program: Option<Held> = .None
+    /// How far somebody has turned the wheel there, in points, since the last whole line.
+    turned: f64 = 0.0
 }
 
 /// The longest time between two clicks that belong together, in nanoseconds.
@@ -27,14 +38,17 @@ priv fn press(mut mouse: Mouse, x: f64, y: f64, time: u64) {
     mouse.clicked_at = time
     mouse.clicked_x = x
     mouse.clicked_y = y
-    mouse.is_pressed = true
 }
 
-/// The `id` of the window of the editor under the mouse. Nothing on a status line, and nothing on a floating box.
+/// The part of the editor under the mouse.
+priv fn target_under(mouse: Mouse, picture: view.Picture, look: Look) -> view.Target {
+    let .Some((column, row)) = cell_under(mouse, look) else { return .Nothing }
+    picture.target_at(column, row)
+}
+
+/// The `id` of the window whose text is under the mouse.
 priv fn window_under(mouse: Mouse, picture: view.Picture, look: Look) -> Option<u64> {
-    let .Some((column, row)) = cell_under(mouse, look) else { return .None }
-    let .Some(index) = picture.window_at(column, row) else { return .None }
-    .Some(picture.windows[index].id)
+    if target_under(mouse, picture, look) is .Text { window } { .Some(window) } else { .None }
 }
 
 /// What a click opens, if the mouse is on the contents of the help.
@@ -46,7 +60,14 @@ priv fn contents_under(mouse: Mouse, picture: view.Picture, look: Look) -> Optio
 /// The column and the row of the screen under the mouse.
 priv fn cell_under(mouse: Mouse, look: Look) -> Option<(u64, u64)> {
     if mouse.x < MARGIN || mouse.y < look.top { return .None }
-    .Some((((mouse.x - MARGIN) / look.font.column_width).to_u64(), ((mouse.y - look.top) / look.font.line_height).to_u64()))
+    .Some(nearest_cell(mouse, look))
+}
+
+/// The same for a mouse that may be left of the text or above it.
+priv fn nearest_cell(mouse: Mouse, look: Look) -> (u64, u64) {
+    let x = std.num.max(mouse.x - MARGIN, 0.0)
+    let y = std.num.max(mouse.y - look.top, 0.0)
+    ((x / look.font.column_width).to_u64(), (y / look.font.line_height).to_u64())
 }
 
 /// The position in the window `id` that is nearest to the mouse.

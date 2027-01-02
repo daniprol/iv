@@ -27,8 +27,15 @@ pub fn MatchedPart.moved(part: MatchedPart, length: u64) -> MatchedPart {
     MatchedPart { start: part.start + length, end: part.end + length }
 }
 
+/// What the first of the favourite lines gets on top of its score. In `fuzzy`, each letter that matches is worth 16. This is
+/// less, so that a file whose name somebody types in full is always the first.
+priv const BEST_FAVOURITE: i64 = 12
+
 /// The lines that match a query, and the best `most` of them. An empty query matches all, in their own order.
-pub fn rank(query: str, lines: [str], precision: Precision, most: u64) -> Ranking {
+///
+/// The first `favourites` lines are those that people like most, such as files that they had open. They come before others
+/// that match about as well.
+pub fn rank(query: str, lines: [str], precision: Precision, most: u64, favourites: u64 = 0) -> Ranking {
     if query.trim().is_empty() {
         let shown = std.num.min(lines.len(), most)
         return Ranking { best: Vec.from_fn(shown, { i => i }), count: lines.len() }
@@ -36,9 +43,26 @@ pub fn rank(query: str, lines: [str], precision: Precision, most: u64) -> Rankin
     // 0 asks for all matches. We need to know how many there are.
     let matcher = fuzzy.Matcher.new(.Smart)
     let ranked = matcher.rank_lines(query, lines, 0, mode_of(precision))
-    let best: Vec<u64> = []
-    for i in 0..std.num.min(ranked.len(), most) { best.push(ranked[i].index) }
-    Ranking { best, count: ranked.len() }
+    Ranking { best: with_favourites_first(ranked, favourites, most), count: ranked.len() }
+}
+
+/// The best lines, after favourites have got more points. `ranked` has the best first.
+priv fn with_favourites_first(ranked: Vec<fuzzy.Ranked>, favourites: u64, most: u64) -> Vec<u64> {
+    let liked: Vec<fuzzy.Ranked> = []
+    let others: Vec<fuzzy.Ranked> = []
+    for line in ranked {
+        if line.index < favourites {
+            let bonus = BEST_FAVOURITE * std.u64.to_i64(favourites - line.index) / std.u64.to_i64(favourites)
+            liked.push(fuzzy.Ranked { score: line.score + bonus, ..line })
+        } else if others.len() < most {
+            others.push(line)
+        }
+    }
+    // With as many points, favourites stay in front.
+    liked.append_move(move others)
+    liked.sort_by_key { line => -line.score }
+    liked.truncate(most)
+    liked.map { line => line.index }
 }
 
 /// The parts of a text that a query has found, from left to right, to highlight them.

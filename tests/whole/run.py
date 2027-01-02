@@ -20,8 +20,9 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parents[1] / "tools"))
 
 SECONDS_PER_TEST = 60
-# The installer for Windows is another one: install.ps1. tests/whole/install_on_windows.ps1 tests it.
-NOT_ON_WINDOWS = ["install"]
+# The installer for Windows is another one: install.ps1. tests/whole/install_on_windows.ps1 tests it. And a script can't stand for
+# Blood there, so only tests/build tries own plugins.
+NOT_ON_WINDOWS = ["install", "own_plugins"]
 # iv uses more than one thread, and so does the test next to it.
 AT_THE_SAME_TIME = max(os.cpu_count() // 2, 1)
 

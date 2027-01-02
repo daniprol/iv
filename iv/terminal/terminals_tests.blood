@@ -1,0 +1,256 @@
+namespace iv
+
+/// An editor with a file, `one`, and a terminal in its window. Nothing runs, because there are no workers.
+priv fn with_terminal(command: str) -> Editor {
+    let editor = Editor.new("one")
+    editor.buffers[0].path = .Some("/work/a.txt")
+    editor.resize(40, 7)
+    editor.open_terminal(command)
+    editor.requests.clear()
+    editor
+}
+
+/// What a program shows: all rows of its screen, the lines that have left it since the last time, and where its cursor is.
+priv struct Shown {
+    screen: Vec<str>
+    scrolled: Vec<str> = []
+    history: u64 = 0
+    row: u64 = 0
+    column: u64 = 0
+    wants_mouse: bool = false
+}
+
+priv fn plain_line(text: str) -> TerminalLine { TerminalLine { text: text.clone() } }
+
+priv fn shows(mut editor: Editor, shown: Shown) needs { Plugins } {
+    let output = TerminalOutput {
+        scrolled: shown.scrolled.map(plain_line), screen: shown.screen.map(plain_line), history: shown.history, wants_mouse: shown.wants_mouse
+        cursor: .Some(ProgramCursor { row: shown.row, column: shown.column })
+    }
+    editor.receive(.TerminalChanged { buffer: editor.terminals.open[0].buffer, output })
+}
+
+/// What iv has sent to the program.
+priv fn typed(mut editor: Editor) -> str {
+    let all = ""
+    for request in std.mem.take(mut editor.requests) {
+        if request is .TypeInTerminal { input: .Key { key }, .. } { all.push(key.written()) }
+        if request is .TypeInTerminal { input: .Paste { text }, .. } { all.push("[$text]") }
+    }
+    all
+}
+
+test "a terminal runs in the folder of the editor, as large as its window" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        editor.resize(40, 7)
+        editor.folder = "/work"
+        editor.run("terminal make test")
+        let assert .Some(.StartTerminal { buffer: 2, command, folder, rows: 5, columns: 40, .. }) = editor.requests.find { request => request is .StartTerminal { .. } }
+        assert command == "make test" && folder == "/work"
+        assert editor.vim.mode == .Terminal
+        editor.requests.clear()
+        editor.resize(30, 9)
+        assert editor.requests.any { request => request is .ResizeTerminal { buffer: 2, rows: 7, columns: 30 } }
+        editor.requests.clear()
+        editor.announce()
+        assert editor.requests.is_empty()
+    }
+}
+
+test "the text says what the screen shows, with the lines above it" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        shows(mut editor, Shown { screen: ["a", "b", "", "", ""], row: 1, column: 1 })
+        assert text_of(editor) == "a\nb\n"
+        shows(mut editor, Shown { screen: ["c", "d"], scrolled: ["a", "b"], history: 2, row: 1 })
+        assert text_of(editor) == "a\nb\nc\nd\n"
+        assert editor.windows[0].top_line == 2 && editor.windows[0].selections.head() == 6
+        // The program has cleared everything from `d` on.
+        shows(mut editor, Shown { screen: ["c"], history: 2 })
+        assert text_of(editor) == "a\nb\nc\n"
+        // The worker keeps no more than two lines above the screen, so the first one goes.
+        shows(mut editor, Shown { screen: ["d"], scrolled: ["c"], history: 2 })
+        assert text_of(editor) == "b\nc\nd\n"
+        // After a new size, all lines come again.
+        shows(mut editor, Shown { screen: ["y"], scrolled: ["bc", "d"], history: 2 })
+        assert text_of(editor) == "bc\nd\ny\n"
+        assert !editor.buffers[editor.current()].is_changed()
+    }
+}
+
+test "many new lines at once are the same as one after the other" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        let first: Vec<str> = []
+        let second: Vec<str> = []
+        for i in 0..300 {
+            first.push("old $i")
+            second.push(if i % 7 == 0 { "old $i" } else { "new $i é" })
+        }
+        shows(mut editor, Shown { screen: move first })
+        shows(mut editor, Shown { screen: second.clone() })
+        assert text_of(editor) == "${std.text.join(second, "\n")}\n"
+    }
+}
+
+test "keys are for the program, until Ctrl-\\ Ctrl-N" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        shows(mut editor, Shown { screen: ["$$ ls", "a b"], row: 1 })
+        type_keys(mut editor, "ix:<Esc><C-w><C-c><C-\\><C-\\>")
+        editor.handle(.Paste { text: "two\nlines" })
+        assert typed(mut editor) == "ix:<Esc><C-w><C-c><C-\\>[two\nlines]"
+        type_keys(mut editor, "<C-\\><C-n>")
+        assert editor.vim.mode == .Normal && typed(mut editor) == ""
+        // Vim's keys work as in every text, but nobody can change it.
+        type_keys(mut editor, "kx")
+        assert typed(mut editor) == "" && editor.message == "This text can't be changed."
+        type_keys(mut editor, "yyp")
+        assert typed(mut editor) == "[$$ ls\n]"
+        type_keys(mut editor, "a")
+        assert editor.vim.mode == .Terminal
+        // One command in iv, and then the program again.
+        type_keys(mut editor, "<C-\\><C-o>:echo 1<CR>z")
+        assert editor.vim.mode == .Terminal && typed(mut editor) == "z"
+    }
+}
+
+test "somebody who reads further up stays there" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        shows(mut editor, Shown { screen: ["3", "4"], scrolled: ["1", "2"], history: 2, row: 1, column: 1 })
+        type_keys(mut editor, "<C-\\><C-n>gg")
+        shows(mut editor, Shown { screen: ["4", "5"], scrolled: ["3"], history: 3, row: 1, column: 1 })
+        assert editor.windows[0].selections.head() == 0
+        // In the line of the program, the window goes along.
+        type_keys(mut editor, "G")
+        shows(mut editor, Shown { screen: ["5", "6"], scrolled: ["4"], history: 4, row: 1, column: 1 })
+        assert editor.buffers[editor.current()].text.line_at(editor.windows[0].selections.head()) == 5
+    }
+}
+
+test "the wheel shows what was there before, and a key goes back" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        shows(mut editor, Shown { screen: ["4", "5"], scrolled: ["1", "2", "3"], history: 3, row: 1, column: 1 })
+        assert editor.program_cursor() == .Some(ProgramCursor { row: 1, column: 1 })
+        editor.handle(.Scroll { window: 1, rows: 2, direction: .Up })
+        assert editor.windows[0].top_line == 1 && editor.program_cursor() == .Some(ProgramCursor { row: 3, column: 1 })
+        type_keys(mut editor, "x")
+        assert editor.windows[0].top_line == 3 && typed(mut editor) == "x"
+        editor.handle(.Scroll { window: 1, rows: 2, direction: .Down })
+        editor.stop_at_program_screen(0)
+        assert editor.windows[0].top_line == 3
+    }
+}
+
+test "a shell that ends gives its window back, and a command leaves what it has written" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        editor.receive(.TerminalEnded { buffer: 2, end: .WithCode { code: 0 } })
+        assert text_of(editor) == "one" && editor.buffers.len() == 1 && editor.vim.mode == .Normal
+        for (end, expected) in [
+            (ProgramEnd.WithCode { code: 0 }, "[ended]"), (.WithCode { code: 2 }, "[ended with code 2]")
+            (.BySignal { signal: 9 }, "[stopped by signal 9]")
+        ] {
+            let editor = with_terminal("make")
+            shows(mut editor, Shown { screen: ["done"], row: 1 })
+            editor.receive(.TerminalEnded { buffer: 2, end: end.clone() })
+            assert text_of(editor) == "done\n$expected\n" && editor.vim.mode == .Normal
+            type_keys(mut editor, "i")
+            assert editor.vim.mode == .Normal && editor.message == "This program has ended."
+        }
+    }
+}
+
+test "the end of a program that has cleared its screen shows what was there before" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("make")
+        shows(mut editor, Shown { screen: [""], scrolled: ["1", "2", "3", "4", "5", "6"], history: 6 })
+        assert editor.windows[0].top_line == 6
+        editor.receive(.TerminalEnded { buffer: 2, end: .WithCode { code: 0 } })
+        // Eight lines, and the window has room for five.
+        assert text_of(editor) == "1\n2\n3\n4\n5\n6\n\n[ended]\n" && editor.windows[0].top_line == 3
+    }
+}
+
+test "a shell that doesn't start says why" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        editor.receive(.TerminalEnded { buffer: 2, end: .NotStarted { problem: "Can't run /none." } })
+        assert text_of(editor) == "one" && editor.message == "Can't run /none."
+        assert !editor.is_terminal(2)
+    }
+}
+
+test "a split window of a shell closes with it" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("one")
+        editor.resize(40, 20)
+        editor.run("split")
+        editor.run("terminal")
+        assert editor.windows.len() == 2
+        editor.receive(.TerminalEnded { buffer: 2, end: .WithCode { code: 1 } })
+        assert editor.windows.len() == 1 && text_of(editor) == "one" && editor.message == "The shell has ended with code 1."
+    }
+}
+
+test "iv doesn't end while a program runs, unless somebody insists" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("top")
+        type_keys(mut editor, "<C-\\><C-n>:qa<CR>")
+        assert editor.quitting == .No && editor.message == "top still runs in a terminal. End it first, or quit anyway with :qa!"
+        // It goes on without a window, as in Neovim.
+        editor.run("e /work/a.txt")
+        assert editor.is_terminal(2) && !editor.requests.any { request => request is .Closed { buffer: 2 } }
+        editor.run("qa!")
+        assert editor.quitting == .Now
+    }
+}
+
+test "what a long build has written waits until somebody has read it" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("make")
+        shows(mut editor, Shown { screen: ["done"], row: 1 })
+        editor.run("e /work/a.txt")
+        editor.receive(.TerminalEnded { buffer: 2, end: .WithCode { code: 2 } })
+        assert editor.message == "make has ended with code 2. :pick buffers shows what it has written."
+        editor.announce()
+        assert editor.is_terminal(2)
+        show_buffer(mut editor, 2)
+        editor.announce()
+        assert text_of(editor) == "done\n[ended with code 2]\n"
+        editor.run("e /work/a.txt")
+        assert !editor.is_terminal(2)
+    }
+}
+
+test "the mouse is for a program that wants it, and only on its screen" {
+    provide { Plugins.Last } {
+        let editor = with_terminal("")
+        let click = TerminalClick { button: .Left, action: .Press, row: 1, column: 3 }
+        shows(mut editor, Shown { screen: ["a"], scrolled: ["z"], history: 1 })
+        assert !editor.has_mouse_for_program(1)
+        shows(mut editor, Shown { screen: ["a"], history: 1, wants_mouse: true })
+        assert editor.has_mouse_for_program(1)
+        type_keys(mut editor, "<C-\\><C-n>")
+        editor.requests.clear()
+        editor.handle(.ProgramMouse { window: 1, click })
+        assert editor.vim.mode == .Terminal
+        assert editor.requests.any { request => request is .TypeInTerminal { buffer: 2, input: .Mouse { .. } } }
+        editor.windows[0].top_line = 0
+        assert !editor.has_mouse_for_program(1)
+    }
+}
+
+test "the 16 colours can be read in every theme" {
+    for theme in built_in_themes() {
+        for number in 1u8..7 {
+            let (letters, behind) = theme.program_colours(Look { letters: .Named { number: number } })
+            assert behind is .None && letters != theme.background
+        }
+        let (letters, behind) = theme.program_colours(Look { is_reversed: true })
+        assert letters == theme.background && behind == .Some(theme.foreground)
+    }
+}

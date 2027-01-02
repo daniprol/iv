@@ -1,6 +1,10 @@
 /// How the editor talks to the package `workers`, which does everything slow.
 namespace iv
 
+/// Linux also has a clipboard for what is selected, without copying it. Elsewhere, both are the same.
+@derive(Copy, Eq, Show)
+pub enum InClipboard { Copied, Selected }
+
 /// What the editor asks for. It goes on without waiting for the reply.
 pub enum Request {
     /// The reply is `FileRead`, `FileMissing`, `ImageFound`, `ImageFailed` or `ReadFailed`. If the file is large,
@@ -36,7 +40,7 @@ pub enum Request {
     /// counts.
     DrawImage { order: ImageOrder }
     /// The preview of a Markdown text. Answers `PageMade`.
-    MakePage { version: PageVersion, text: edit.Text }
+    MakePage { version: PageVersion, text: edit.Text, letters: Letters }
     /// The functions, classes and so on around these positions, for `daf` and the like. Needs `FollowCode` before it.
     /// Always answers `ObjectsFound`, because the keys wait for it.
     FindObjects { question: u64, buffer: u64, positions: Vec<u64> }
@@ -68,17 +72,19 @@ pub enum Request {
     StartJob { job: u64, work: Job }
     /// Looks for files or for text in files. The reply is `SearchFound`, maybe several times. A newer search ends this
     /// one. `query` is explained in `picker/matching.blood`. `start` is the folder that iv works in, and `folder` one in there,
-    /// or "". The results show paths without `start`.
-    Search { search: u64, kind: SearchKind, start: str, folder: str, query: str }
+    /// or "". The results show paths without `start`. Files that somebody had open come first: those in `recent`, and then those
+    /// that the workers remember. But not the one that is `open` now.
+    /// A search for text looks in `unsaved` instead of the files there.
+    /// There is only one reply, at the end, if somebody wants more than the `MOST_RESULTS` of a list.
+    Search { search: u64, kind: SearchKind, start: str, folder: str, query: str, most: u64 = MOST_RESULTS, recent: Vec<str> = [], open: str = "", unsaved: Vec<UnsavedText> = [] }
     /// Ends the search, and lets go of the list of files. No reply.
     StopSearch
     /// The part of a file around a line, or its start. The reply is `PreviewRead`, unless a newer request of this
     /// kind comes first.
     ReadPreview { path: str, line: Option<u64> }
-    /// The reply is `PauseEnded` after this time, unless a newer request of this kind comes first. For what should only
-    /// happen when somebody stops typing.
+    /// The reply is `PauseEnded` after this time. See `start_pause`.
     Pause { pause: u64, milliseconds: u64 }
-    /// The workers tell themselves that the time of the newest `Pause` is over.
+    /// The workers tell themselves that the time of a `Pause` is over.
     EndPause { pause: u64 }
     /// Makes a folder, and those around it, unless it's there. No reply: saving a file in it will say what is wrong.
     MakeFolder { path: str }
@@ -90,6 +96,14 @@ pub enum Request {
     /// Somebody has opened this folder as a project. No reply, unless there is no such folder: then `FolderMissing` comes.
     /// The workers find out themselves which files are open, and which projects those belong to.
     RememberProject { path: str }
+    /// Runs the shell in a terminal, or `command` in the shell. The replies are `TerminalChanged`, each time when the program has written
+    /// something, and in the end `TerminalEnded`. `Closed` ends the program.
+    StartTerminal { buffer: u64, command: str, folder: str, rows: u64, columns: u64, ground: Ground }
+    ResizeTerminal { buffer: u64, rows: u64, columns: u64 }
+    TypeInTerminal { buffer: u64, input: TerminalInput }
+    /// Somebody has gone back to a file that is open already, so it is the last one again. No reply. Files that are read or
+    /// saved are remembered anyway.
+    RememberFile { path: str }
     /// Lists a folder. The reply is `FolderRead` or `ReadFailed`.
     ReadFolder { buffer: u64, path: str }
     /// Looks whether these steps can work, and changes nothing. The reply is `StepsChecked`. `to_trash` says where deleted files
@@ -101,6 +115,21 @@ pub enum Request {
     FileMoved { buffer: u64, path: str }
     /// Asks the system whether windows are dark or light. The reply is `LookFound`, unless the system doesn't know.
     FindLook
+    /// Gives a text that somebody has copied to the programs that the system has for its clipboard. Only for a terminal: on the
+    /// desktop, the window does it. The reply is `CopyFailed`, and only if we know that the text is nowhere.
+    Copy { text: str }
+    /// What is in the clipboard now. Always answers `ClipboardRead`, because a key waits for it.
+    ReadClipboard { question: u64, what: InClipboard }
+    /// Looks whether all plugins are there, in the version of the lock file, and gets those that aren't. If there is something to
+    /// do, `PluginsMissing` comes first. At the end, `PluginsChecked` comes in any case. `folder` is where plugins from Git are.
+    /// Plugins with an update get that one, whatever the lock file says.
+    CheckPlugins { wanted: Vec<WantedPlugin>, updates: Vec<PluginUpdate>, folder: str, lock_file: str }
+    /// Looks for newer versions, and changes nothing. The reply is `PluginUpdatesFound`.
+    FindPluginUpdates { wanted: Vec<WantedPlugin>, folder: str }
+    /// Looks for plugins from Git that aren't `used`. The reply is `UnusedPluginsFound`.
+    FindUnusedPlugins { used: Vec<str>, folder: str }
+    /// The reply is `PluginsDeleted`.
+    DeletePlugins { names: Vec<str>, folder: str, lock_file: str }
     /// Looks which of these paths is a file, for `gf`. The reply is `FileFound`, with the first one.
     FindFile { paths: Vec<str> }
     /// Looks which files and folders there are. `ways` are several ways to read the same text, and the first one counts of which
@@ -115,6 +144,9 @@ pub enum Request {
 /// What a search looks for. `Files` matches their paths, and `Text` their lines.
 @derive(Copy, Eq, Show)
 pub enum SearchKind { Files, Text }
+
+/// A text that is open and that nobody has saved yet.
+pub struct UnsavedText { pub path: str, pub text: edit.Text }
 
 /// What saving may replace.
 @derive(Copy, Eq, Show)
@@ -171,6 +203,12 @@ pub enum Reply {
     ServerSays { server: str, text: str }
     /// A server wants to change texts, after a command or an action.
     EditsWanted { files: Vec<FileChange> }
+    CopyFailed { problem: str }
+    /// Nothing if there is no way to read it, such as over SSH.
+    ClipboardRead { question: u64, text: Option<str> }
+    TerminalChanged { buffer: u64, output: TerminalOutput }
+    /// Nothing comes from this terminal any more.
+    TerminalEnded { buffer: u64, end: ProgramEnd }
     /// Folders come first. `unreadable` counts names that nobody can show in one line.
     FolderRead { buffer: u64, path: str, entries: Vec<FolderEntry>, unreadable: u64 = 0 }
     /// If there is no problem, `details` has a text for each step, such as `12 files, to the trash`.
@@ -186,7 +224,16 @@ pub enum Reply {
     LookFound { is_light: bool, files: Vec<str> }
     /// What a search has found until now, the best first. This takes the place of earlier replies. `matching` counts
     /// those that aren't in `items` too, and `total` everything that we have looked at.
-    SearchFound { search: u64, items: Vec<PickerItem>, matching: u64, total: u64, is_done: bool }
+    /// `problem` is for the user, if the query can't work.
+    SearchFound { search: u64, items: Vec<PickerItem>, matching: u64, total: u64, is_done: bool, problem: str = "" }
+    /// The workers are getting these plugins, which takes a while.
+    PluginsMissing { names: Vec<str> }
+    /// `changed` are the plugins that are there now, or have another version. `failed` are those that aren't as the settings want them, and
+    /// `problem` is about all.
+    PluginsChecked { changed: Vec<str>, failed: Vec<FailedPlugin>, in_blood: Vec<BloodPlugin>, problem: Option<str> }
+    PluginUpdatesFound { updates: Vec<PluginUpdate>, problems: Vec<str> }
+    UnusedPluginsFound { names: Vec<str> }
+    PluginsDeleted { names: Vec<str>, problems: Vec<str> }
     /// Only those that exist.
     RecentFound { recent: Recent }
     FolderMissing { path: str }

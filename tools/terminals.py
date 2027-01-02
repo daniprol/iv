@@ -134,6 +134,19 @@ class WindowsTerminal:
 Terminal = WindowsTerminal if WINDOWS else UnixTerminal
 
 
+def is_running(process):
+    """`process` is the number that the system knows a program by."""
+    if WINDOWS:
+        # There, `os.kill` with 0 would stop it.
+        listed = subprocess.run(["tasklist", "/nh", "/fo", "csv", "/fi", f"pid eq {process}"], capture_output=True, text=True)
+        return f'"{process}"' in listed.stdout
+    try:
+        os.kill(process, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
 def make_program(path, code):
     """A program in Python that others start by its name alone, without `.py`, when its folder is in the PATH."""
     path.parent.mkdir(exist_ok=True)

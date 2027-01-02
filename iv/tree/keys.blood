@@ -1,0 +1,176 @@
+/// What keys and clicks do in the tree. All other keys do what they do in any text, so `j`, `gg`, `/` and `Ctrl-D` work.
+namespace iv
+
+pub struct TreeKey {
+    /// As people write them in settings.
+    pub keys: str
+    pub description: str
+    pub run: fn(mut Editor, TreeLine) -> ()
+    /// In the Visual modes, it is for all lines that are selected.
+    pub takes_several: bool = false
+}
+
+/// Keys with the same function follow each other, and only the first one is in the list for people.
+pub fn tree_keys() -> Vec<TreeKey> {
+    [
+        TreeKey { keys: "<CR>", description: "opens the file, or unfolds the folder", run: open_from_tree }
+        TreeKey { keys: "o", description: "", run: open_from_tree }
+        TreeKey { keys: "l", description: "the same, and into an open folder", run: go_into }
+        TreeKey { keys: "<Right>", description: "", run: go_into }
+        TreeKey { keys: "h", description: "closes the folder, or goes to the one around it", run: go_out }
+        TreeKey { keys: "<Left>", description: "", run: go_out }
+        TreeKey { keys: "<Tab>", description: "shows the file, and stays here", run: show_from_tree }
+        TreeKey { keys: "<C-v>", description: "opens the file in a window next to the others", run: { mut editor, line => open_in_new_window(mut editor, line, .Right) } }
+        TreeKey { keys: "<C-s>", description: "opens the file in a window below", run: { mut editor, line => open_in_new_window(mut editor, line, .Down) } }
+        TreeKey { keys: "a", description: "makes a file here, or a folder if the name ends with /", run: start_new }
+        TreeKey { keys: "r", description: "gives it another name", run: start_rename }
+        TreeKey { keys: "d", description: "deletes it, after a question", run: { mut editor, _ => delete_chosen(mut editor) }, takes_several: true }
+        TreeKey { keys: "x", description: "cuts it, to move it", run: { mut editor, _ => hold_chosen(mut editor, false) }, takes_several: true }
+        TreeKey { keys: "y", description: "copies it", run: { mut editor, _ => hold_chosen(mut editor, true) }, takes_several: true }
+        TreeKey { keys: "c", description: "", run: { mut editor, _ => hold_chosen(mut editor, true) }, takes_several: true }
+        TreeKey { keys: "p", description: "puts it into this folder", run: put_held }
+        TreeKey { keys: "u", description: "takes the last change of files back", run: { mut editor, _ => editor.take_back_files() } }
+        TreeKey { keys: "Y", description: "copies the path as text", run: copy_path }
+        TreeKey { keys: "W", description: "closes all folders", run: { mut editor, _ => fold_all(mut editor) } }
+        TreeKey { keys: "H", description: "hides what Git ignores, and names with a dot", run: { mut editor, _ => hide_some(mut editor) } }
+        TreeKey { keys: "-", description: "shows the folder around this project", run: { mut editor, _ => show_folder_above(mut editor) } }
+        TreeKey { keys: "q", description: "closes the tree", run: { mut editor, _ => close_tree(mut editor) } }
+        TreeKey { keys: "?", description: "shows these keys", run: { mut editor, _ => show_tree_keys(mut editor) } }
+    ]
+}
+
+/// Answers whether the key was for the tree.
+priv fn press_in_tree(mut editor: Editor, key: vim.Key) -> bool {
+    if !is_in_tree(editor) { return false }
+    if editor.is_naming() && key.alt { return press_after_escape(mut editor, key) }
+    if press_in_name(mut editor, key) { return true }
+    let has_several = is_visual(editor.vim.mode)
+    if editor.vim.mode != .Normal && !has_several || !editor.vim.pending.is_empty() || !editor.keymaps.pending.is_empty() { return false }
+    let written = key.written()
+    let .Some(found) = tree_keys().find { tree_key => tree_key.keys == written && (tree_key.takes_several || !has_several) } else { return false }
+    let .Some(line) = selected_line(editor) else { return false }
+    let run = found.run
+    run(mut editor, line)
+    if has_several { editor.vim.leave_mode() }
+    true
+}
+
+/// A terminal can't tell Alt and a key from Escape and a fast key after it. Here, only the second one makes sense.
+priv fn press_after_escape(mut editor: Editor, key: vim.Key) -> bool {
+    press_in_vim(mut editor, vim.Key.new("Escape"))
+    settle_in_tree(mut editor)
+    let second = vim.Key { alt: false, ..key.clone() }
+    if !press_in_tree(mut editor, second) { press_in_vim(mut editor, second) }
+    true
+}
+
+/// After any key, the cursor goes back to the start of its name.
+priv fn settle_in_tree(mut editor: Editor) {
+    // Escape, or a command that has gone somewhere else.
+    if editor.is_naming() && (editor.vim.mode != .CommandLine || editor.vim.command_line.kind != .Name) { stop_naming(mut editor) }
+    if !is_in_tree(editor) || editor.vim.mode != .Normal { return }
+    select_line(mut editor, selected_number(editor, editor.active))
+}
+
+priv fn open_from_tree(mut editor: Editor, line: TreeLine) {
+    // The folder at the top is always open.
+    if line.depth == 0 { return }
+    if line.is_folder { return turn(mut editor, line) }
+    // `open` leaves the tree by itself.
+    editor.open(line.path)
+}
+
+/// Unfolds a folder, or closes it.
+priv fn turn(mut editor: Editor, line: TreeLine) {
+    if line.is_unfolded { fold_folder(mut editor, line.path) } else { unfold_folder(mut editor, line.path) }
+    write_tree(mut editor)
+}
+
+priv fn go_into(mut editor: Editor, line: TreeLine) {
+    if !line.is_unfolded { return open_from_tree(mut editor, line) }
+    let .Some(number) = line_of(editor, line.path) else { return }
+    if editor.tree_line(number + 1) is .Some(next) && next.depth > line.depth { select_line(mut editor, number + 1) }
+}
+
+priv fn go_out(mut editor: Editor, line: TreeLine) {
+    if line.depth == 0 { return }
+    if line.is_unfolded { return turn(mut editor, line) }
+    if line_of(editor, parent_folder(line.path) ?? "/") is .Some(number) { select_line(mut editor, number) }
+}
+
+priv fn show_from_tree(mut editor: Editor, line: TreeLine) {
+    if line.is_folder { return open_from_tree(mut editor, line) }
+    let tree = editor.windows[editor.active].id
+    editor.open(line.path)
+    // The cursor is on it already.
+    editor.tree.followed = line.path.clone()
+    editor.go_to_window(tree)
+}
+
+priv fn open_in_new_window(mut editor: Editor, line: TreeLine, direction: Direction) {
+    if line.is_folder { return open_from_tree(mut editor, line) }
+    leave_tree(mut editor)
+    editor.split(direction)
+    editor.open(line.path)
+}
+
+priv fn fold_all(mut editor: Editor) {
+    for folder in editor.tree.unfolded.clone() { fold_folder(mut editor, folder) }
+    write_tree(mut editor)
+}
+
+priv fn hide_some(mut editor: Editor) {
+    editor.tree.hides_some = !editor.tree.hides_some
+    write_tree(mut editor)
+    editor.message = if editor.tree.hides_some { "Some files are hidden. H shows them again." } else { "All files are visible." }
+}
+
+priv fn show_folder_above(mut editor: Editor) {
+    let old = editor.tree.root.clone()
+    let above = parent_folder(old) ?? { return }
+    if above == old { return }
+    // So that everything looks as before, only deeper.
+    if !editor.tree.unfolded.contains(old) { editor.tree.unfolded.push(old.clone()) }
+    show_root(mut editor, above)
+    editor.tree.wanted = .Some(old)
+}
+
+priv fn show_tree_keys(mut editor: Editor) {
+    let box = FloatingBox { name: "tree keys", title: "Files", lines: [], anchor: .Cursor, closes_on_key: true }
+    for key in tree_keys() {
+        if key.description.is_empty() { continue }
+        let shown = match key.keys { "<CR>" => "Enter", "<Tab>" => "Tab", "<C-v>" => "Ctrl-V", "<C-s>" => "Ctrl-S", other => other.clone() }
+        box.highlights.push(Highlight { line: box.lines.len(), start: 0, end: shown.len(), tone: .Matched })
+        box.lines.push("$shown${" ".repeat(8 - shown.len())}${key.description}")
+    }
+    editor.show_box(move box)
+}
+
+/// A click opens a file or unfolds a folder, and the right button opens the menu.
+priv fn click_in_tree(mut editor: Editor, action: MouseAction, position: u64) {
+    stop_command(mut editor)
+    if editor.tree.window is .Some(window) { editor.go_to_window(window) }
+    let text = editor.buffers[editor.current()].text
+    let number = text.line_at(std.num.min(position, text.len()))
+    match action {
+        // The second click of two would close the folder again.
+        .Press { clicks: 1 } | .GoToDefinition | .AddCursor => {
+            select_line(mut editor, number)
+            if selected_line(editor) is .Some(line) { open_from_tree(mut editor, line) }
+        }
+        .OpenMenu => {
+            let (first, last) = editor.chosen_in_tree()
+            if number < first || number > last { select_line(mut editor, number) }
+            open_menu(mut editor, position)
+        }
+        .Press { .. } | .Drag | .DragPast { .. } | .Paste => {}
+    }
+}
+
+/// What the menu of the right button has in the tree.
+priv fn tree_menu() -> Vec<MenuItem> {
+    [
+        menu_keys("Open", "<CR>"), menu_keys("New file…", "a"), menu_keys("Rename…", "r"), menu_keys("Delete…", "d")
+        menu_keys("Cut", "x"), menu_keys("Copy", "y"), menu_keys("Paste", "p"), menu_keys("Copy path", "Y")
+    ]
+}
