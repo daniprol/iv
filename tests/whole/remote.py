@@ -277,7 +277,8 @@ def test_edits_many_files_as_one_text(iv, folder):
     session.type(":grep hello\r")
     session.wait_for("other.py")
     session.type(":cedit\r")
-    session.wait_for("hello again")
+    # Keys only wait for the first place, and `:%s` changes what is there.
+    session.wait_for("2 places in 2 files")
     session.type(":%s/hello/good morning/\r:w\r")
     for name in ["main.py", "other.py"]:
         wait_until(lambda: "good morning" in (computer.home / "app/src" / name).read_text())
