@@ -1,0 +1,203 @@
+/// Which lines of two texts belong together.
+///
+/// A list of `Difference` says it for the whole text: between two differences, both texts have the same lines. Inside one, the first
+/// old line belongs to the first new one, and so on, until one side has no more:
+///
+///     old   new
+///     a     a
+///     b     B
+///     c            <- old_line 1, old_count 2, new_line 1, new_count 1
+///     d     d
+///
+/// Here, "new" is the text in the main window, and "old" the one beside it.
+namespace iv
+
+/// How many lines of the text beside the main one come before line `line` of the main one. So it is also the line that belongs to it, if
+/// there is one.
+priv fn line_beside(differences: Vec<Difference>, line: u64) -> u64 {
+    let count = differences.view_of().partition_point { lines => lines.new_line <= line }
+    if count == 0 { return line }
+    let Difference { old_line, old_count, new_line, new_count } = differences[count - 1]
+    let inside = line - new_line
+    if inside < new_count { old_line + std.num.min(inside, old_count) } else { old_line + old_count + inside - new_count }
+}
+
+/// The opposite: how many lines of the main text come before line `line` of the one beside it.
+priv fn line_in_main(differences: Vec<Difference>, line: u64) -> u64 {
+    let count = differences.view_of().partition_point { lines => lines.old_line <= line }
+    if count == 0 { return line }
+    let Difference { old_line, old_count, new_line, new_count } = differences[count - 1]
+    let inside = line - old_line
+    if inside < old_count { new_line + std.num.min(inside, new_count) } else { new_line + new_count + inside - old_count }
+}
+
+/// The same differences for somebody who looks from the other side.
+priv fn seen_from_other_side(differences: Vec<Difference>) -> Vec<Difference> {
+    differences.map { lines => Difference { old_line: lines.new_line, old_count: lines.new_count, new_line: lines.old_line, new_count: lines.old_count } }
+}
+
+/// The difference that has this line of the new text in it.
+priv fn difference_with(differences: Vec<Difference>, line: u64) -> Option<Difference> {
+    let count = differences.view_of().partition_point { lines => lines.new_line <= line }
+    // Those without a new line can start at the same one, and come before or after.
+    for back in 0..count {
+        let lines = differences[count - 1 - back]
+        if line < lines.new_line + lines.new_count { return .Some(lines) }
+        if lines.new_count > 0 { return .None }
+    }
+    .None
+}
+
+/// Where each place starts and ends at which the texts are different. `pair_lines` has cut some of them into parts.
+priv fn whole_differences(differences: Vec<Difference>) -> Vec<Difference> {
+    let all: Vec<Difference> = []
+    for lines in differences {
+        let last = all.len()
+        let goes_on = last > 0 && all[last - 1].old_line + all[last - 1].old_count == lines.old_line && all[last - 1].new_line + all[last - 1].new_count == lines.new_line
+        if goes_on {
+            all[last - 1].old_count += lines.old_count
+            all[last - 1].new_count += lines.new_count
+        } else {
+            all.push(lines)
+        }
+    }
+    all
+}
+
+// ---- Lines that are alike ----
+
+/// Comparing each line with each other one takes time. In a larger difference than this, lines belong together in their order.
+priv const MOST_PAIRS: u64 = 1600
+/// In percent. Lines with less in common are two different lines.
+priv const ALIKE: u64 = 50
+
+/// Cuts differences into parts, so that lines which are alike belong together, and not only those at the same height:
+///
+///     let a = 1          // A new comment
+///     let b = 2          let a = 10
+///                        let b = 2
+///
+priv fn pair_lines(differences: Vec<Difference>, old: edit.Text, new: edit.Text) -> Vec<Difference> {
+    let all: Vec<Difference> = []
+    for lines in differences {
+        let is_simple = lines.old_count == 0 || lines.new_count == 0 || lines.old_count == 1 && lines.new_count == 1
+        if is_simple || lines.old_count * lines.new_count > MOST_PAIRS {
+            all.push(lines)
+            continue
+        }
+        let old_lines = old.lines(lines.old_line, lines.old_line + lines.old_count)
+        let new_lines = new.lines(lines.new_line, lines.new_line + lines.new_count)
+        let (o, n) = (0u64, 0u64)
+        for (at_old, at_new) in alike_lines(old_lines, new_lines) {
+            // Lines at the same height need no cut.
+            if at_old - o == at_new - n { continue }
+            all.push(Difference { old_line: lines.old_line + o, old_count: at_old - o, new_line: lines.new_line + n, new_count: at_new - n })
+            o = at_old
+            n = at_new
+        }
+        all.push(Difference { old_line: lines.old_line + o, old_count: lines.old_count - o, new_line: lines.new_line + n, new_count: lines.new_count - n })
+    }
+    all
+}
+
+/// Pairs of lines, both in their order, that have as much in common as possible.
+priv fn alike_lines(old: Vec<str>, new: Vec<str>) -> Vec<(u64, u64)> {
+    let columns = new.len() + 1
+    let likeness: Vec<u64> = []
+    for o in 0..old.len() { for n in 0..new.len() { likeness.push(how_alike(old[o], new[n])) } }
+    // `best[o * columns + n]` is how much the lines from `o` and from `n` on can have in common.
+    let best = Vec.filled((old.len() + 1) * columns, 0u64)
+    for o_back in 0..old.len() {
+        let o = old.len() - 1 - o_back
+        for n_back in 0..new.len() {
+            let n = new.len() - 1 - n_back
+            let without = std.num.max(best[(o + 1) * columns + n], best[o * columns + n + 1])
+            best[o * columns + n] = std.num.max(without, likeness[o * new.len() + n] + best[(o + 1) * columns + n + 1])
+        }
+    }
+    let pairs: Vec<(u64, u64)> = []
+    let (o, n) = (0u64, 0u64)
+    while o < old.len() && n < new.len() {
+        let here = likeness[o * new.len() + n]
+        if here > 0 && best[o * columns + n] == here + best[(o + 1) * columns + n + 1] {
+            pairs.push((o, n))
+            o += 1
+            n += 1
+        } else if best[(o + 1) * columns + n] >= best[o * columns + n + 1] {
+            o += 1
+        } else {
+            n += 1
+        }
+    }
+    pairs
+}
+
+/// How much two lines have in common at their start and their end, in percent of both. 0 if that is less than `ALIKE`.
+priv fn how_alike(old: str, new: str) -> u64 {
+    let (a, b) = (old.trim(), new.trim())
+    if a.is_empty() || b.is_empty() { return 0 }
+    let shorter = std.num.min(a.len(), b.len())
+    // Most lines are too different in length, and then nobody has to read them.
+    if 200 * shorter < ALIKE * (a.len() + b.len()) { return 0 }
+    let same: u64 = 0
+    while same < shorter && a.byte(same) == b.byte(same) { same += 1 }
+    let same_end: u64 = 0
+    while same_end < shorter - same && a.byte(a.len() - 1 - same_end) == b.byte(b.len() - 1 - same_end) { same_end += 1 }
+    let percent = 200 * (same + same_end) / (a.len() + b.len())
+    if percent < ALIKE { 0 } else { percent }
+}
+
+// ---- While somebody types ----
+
+/// Lines of a text that have changed: now, they are `count` lines from `line` on, and before that they were `count_before`.
+@derive(Copy, Eq, Show)
+priv struct ChangedLines { line: u64, count_before: u64, count: u64 }
+
+/// The differences after somebody has changed these lines of the new text. A worker soon knows better, but until then, everything below
+/// has to stay where it is. What is the same now leaves the list.
+priv fn differences_after(differences: Vec<Difference>, changed: ChangedLines, old: edit.Text, new: edit.Text) -> Vec<Difference> {
+    let ChangedLines { line, count_before, count } = changed
+    let end_before = line + count_before
+    // All that touches the changed lines becomes one. `first` and `end` are lines of the new text before the change.
+    let (first, end) = (line, end_before)
+    for lines in differences {
+        if lines.new_line > end_before || lines.new_line + lines.new_count < line { continue }
+        first = std.num.min(first, lines.new_line)
+        end = std.num.max(end, lines.new_line + lines.new_count)
+    }
+    let all: Vec<Difference> = []
+    for lines in differences { if lines.new_line + lines.new_count < first { all.push(lines) } }
+    // What is the same above it has the same distance in both texts, and so has what is below.
+    let old_first = if all.is_empty() { first } else { first - all[all.len() - 1].new_line - all[all.len() - 1].new_count + all[all.len() - 1].old_line + all[all.len() - 1].old_count }
+    let old_end = old_first + end - first
+    for lines in differences {
+        if lines.new_line + lines.new_count < first || lines.new_line > end { continue }
+        old_end = old_end + lines.old_count - lines.new_count
+    }
+    let touched = Difference { old_line: old_first, old_count: old_end - old_first, new_line: first, new_count: end + count - count_before - first }
+    if without_same_lines(touched, old, new) is .Some(rest) { all.push(rest) }
+    for lines in differences {
+        if lines.new_line > end { all.push(Difference { new_line: lines.new_line + count - count_before, ..lines }) }
+    }
+    all
+}
+
+/// Looking for the same lines at the start and at the end takes time too.
+priv const MOST_SAME_LINES: u64 = 1000
+
+/// Cuts off the lines at the start and the end that are the same in both texts. Nothing if all are.
+priv fn without_same_lines(lines: Difference, old: edit.Text, new: edit.Text) -> Option<Difference> {
+    let rest = lines
+    let looked: u64 = 0
+    while rest.old_count > 0 && rest.new_count > 0 && looked < MOST_SAME_LINES && old.line(rest.old_line) == new.line(rest.new_line) {
+        rest = Difference { old_line: rest.old_line + 1, old_count: rest.old_count - 1, new_line: rest.new_line + 1, new_count: rest.new_count - 1 }
+        looked += 1
+    }
+    while rest.old_count > 0 && rest.new_count > 0 && looked < MOST_SAME_LINES
+        && old.line(rest.old_line + rest.old_count - 1) == new.line(rest.new_line + rest.new_count - 1) {
+        rest.old_count -= 1
+        rest.new_count -= 1
+        looked += 1
+    }
+    if rest.old_count == 0 && rest.new_count == 0 { .None } else { .Some(rest) }
+}
