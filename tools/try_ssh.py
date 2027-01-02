@@ -13,4 +13,4 @@ for ci in ["", "true"]:
     other_computer.server_command = original
     result = subprocess.run([computer.line.parent / "bin/ssh", "web", "echo hi $HOME; pwd; id"], capture_output=True, text=True, timeout=30)
     print(result.returncode, result.stdout)
-    print("\n".join(result.stderr.splitlines()[-45:]), flush=True)
+    print("\n".join(result.stderr.splitlines()[-25:]), flush=True)
