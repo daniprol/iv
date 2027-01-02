@@ -213,7 +213,8 @@ def test_an_iv_that_is_stopped_or_has_crashed_holds_nobody_up(iv, folder):
         assert len(addresses(variables)) == 1, "The socket of a crashed iv stays."
         stopped.signal(signal.SIGSTOP)
         began = time.monotonic()
-        assert ctl(iv, folder, variables, "open", "b.txt")[0] == 1
+        code, _, errors = ctl(iv, folder, variables, "open", "b.txt")
+        assert code == 1 and errors.endswith("fg brings it back.\n")
         assert time.monotonic() - began < 5
         works = start(iv, folder, [], variables)
         assert ctl(iv, folder, variables, "open", "b.txt")[0] == 0
