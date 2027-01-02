@@ -51,7 +51,11 @@ def test_tells_the_program_its_size(iv, folder):
     session.resize(30, 100)
     session.type("stty size\r")
     session.wait_for("28 100")
-    session.type(LEAVE + ":vsplit\ristty size\r")
+    session.type(LEAVE + ":vsplit\r")
+    if WINDOWS:
+        # While the size changes, the shell of Git loses keys, in every terminal.
+        time.sleep(0.5)
+    session.type("istty size\r")
     session.wait_until(lambda screen: "28 50" in screen.text() or "28 49" in screen.text(), "half of the width")
     session.type(LEAVE + ":qa!\r")
     assert session.exit_code() == 0
