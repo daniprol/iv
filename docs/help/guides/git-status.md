@@ -34,12 +34,15 @@ The line at the bottom has the most important keys, and you can click them. `?` 
 | `u` | Takes it out of the next commit again |
 | `x` | Throws its changes away, or deletes a branch or a stash. `U` brings them back |
 | `Tab` | Shows what has changed in the file |
-| `Enter` | Opens the file, shows the commit or the stash, or says what to do with a branch |
+| `Enter` | Opens the file, shows [the commit](history.md) or the stash as one text, or says what to do with a branch |
 | `c` | Opens a menu for [committing](commit.md): `c c` commits what is staged |
 | `p` and `F` | Menus for [pushing and pulling](push.md): `p p` pushes, and `F p` pulls |
 | `b` and `z` | Menus for [branches and stashes](branches.md): `b b` goes to another branch, and `z z` puts your changes away |
 | `]c` and `[c` | To the next file or change, and back |
 | `d` | [Reviews](review.md) all changes as one text |
+| `D` | [Compares](history.md) your files with a branch or a commit |
+| `l` | Lists the commits that have changed this file. On any other line, all commits |
+| `N` and `a` | Lists your [notes for a coding agent](notes.md), and sends them |
 | `e` | Shows the same page beside your code |
 | `q` | Closes the page |
 
@@ -76,7 +79,13 @@ To take back changes in a text, `u` is enough, as always. To undo a commit, ther
 
 ## In the middle of a merge or a rebase
 
-Files with conflicts are at the top, and `Enter` opens one. `A`, or `:gitabort`, stops the merge or the rebase, and everything is as it was before it.
+The first line says what is under way, and how much is left:
+
+```text
+ Rebase of feat/refunds onto main   2 files with conflicts left
+```
+
+`Enter` on it goes to the next [conflict](conflicts.md). When all of them are solved, `C` goes on with the merge or the rebase. `A` stops it, and everything is as it was before it. If that was a mistake, `U` brings you back to where you were.
 
 ## Commands
 
@@ -86,6 +95,7 @@ Files with conflicts are at the top, and `Enter` opens one. `A`, or `:gitabort`,
 | `:gitstatus side` | Shows it beside your code |
 | `:gitmenu commit` | Opens the menu for committing. The others are `push`, `pull`, `branch` and `stash` |
 | `:gitundo` | Undoes the last step |
-| `:gitabort` | Stops a merge, a rebase, a cherry-pick or a revert |
+| `:gitcontinue` | Goes on with a merge, a rebase, a cherry-pick or a revert |
+| `:gitabort` | Stops it |
 
 See also: [Git signs](git.md), [Committing](commit.md), [Pushing and pulling](push.md), [Branches and stashes](branches.md), [Reviewing changes before a commit](review.md), [Building your own page](own-page.md)
