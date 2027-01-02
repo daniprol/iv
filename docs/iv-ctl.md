@@ -89,7 +89,7 @@ JSON-RPC 2.0, in UTF-8, with one message per line. The Agent Client Protocol doe
 | `hello` | none | `protocol`, `folder`, `idle_seconds` since the last key |
 | `open` | `files`: each with `path`, and maybe `line` and `column` | nothing |
 | `diff` | `path`, `text`, and maybe `program`: who asks | `taken` and `refused`: how many changes. `is_saved` |
-| `diagnostics` | `paths`, empty for all | `problems`, and `not_ready`: sentences that say what is missing, such as a server that wasn't ready in time |
+| `diagnostics` | `paths`, empty for all | `problems`, `checked_by`: the names of servers that have looked, and `not_ready`: sentences that say what is missing, such as a server that wasn't ready in time |
 
 Paths start at the root. Lines and columns count from 1, as in the messages of compilers, and a column counts bytes. An iv that doesn't know a method answers with the error -32601, so an older one can say what it lacks. New
 fields may come at any time, and who doesn't know them leaves them out.
