@@ -10,6 +10,7 @@
 
 ## Files and text
 
+- [Starting iv](guides/starting.md)
 - [Opening and saving files](guides/files.md)
 - [Files in a tree](guides/file-tree.md)
 - [Typing commands](guides/command-line.md)

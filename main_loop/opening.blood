@@ -1,0 +1,104 @@
+/// What iv opens when it starts: `iv +10 notes.txt`, `iv main.py:12`, `iv .`, or several files.
+namespace main_loop
+
+/// What somebody has typed after `iv`.
+pub struct Opening {
+    pub files: Vec<str> = []
+    /// Commands for the first file, as after the colon. `+10` is the command `10`, which goes to the tenth line.
+    pub commands: Vec<str> = []
+    /// Without them, iv is as somebody gets it who has none.
+    pub has_settings: bool = true
+}
+
+/// `problem` is for the user.
+@derive(Eq, Show)
+pub struct WrongArguments { pub problem: str }
+
+/// Options can stand before and after the files. Behind a `--`, everything is a file.
+pub fn read_arguments(arguments: [str]) -> Opening fails { WrongArguments } {
+    let opening = Opening {}
+    let i: u64 = 0
+    let only_files = false
+    while i < arguments.len() {
+        let argument = arguments[i]
+        i += 1
+        if only_files || argument == "-" {
+            opening.files.push(argument.clone())
+        } else if argument == "--" {
+            only_files = true
+        } else if argument == "--clean" {
+            opening.has_settings = false
+        } else if argument == "-c" {
+            if i == arguments.len() { fail WrongArguments { problem: "A command has to stand behind -c." } }
+            opening.commands.push(arguments[i].clone())
+            i += 1
+        } else if argument == "+" {
+            opening.commands.push("$")
+        } else if argument.starts_with("+") {
+            opening.commands.push(argument[1..argument.len()].clone())
+        } else if argument.starts_with("-") {
+            fail WrongArguments { problem: "iv doesn't know $argument." }
+        } else {
+            opening.files.push(argument.clone())
+        }
+    }
+    if opening.files.len() > 1 && opening.files.contains("-") {
+        fail WrongArguments { problem: "iv can't open other files together with a text from a pipe." }
+    }
+    opening
+}
+
+/// The first file is on the screen. The others are open too, so `]b` goes to the next one.
+priv fn open_first(mut editor: iv.Editor, opening: Opening) needs { std.sys.Fs } {
+    if opening.files.is_empty() {
+        editor.requests.push(.FindRecent)
+        editor.requests.push(.FindLostText { buffer: editor.buffers[0].id })
+    } else if is_folder(opening.files[0]) {
+        editor.open_project(opening.files[0])
+    } else {
+        let place = place_in(opening.files[0])
+        if place.line is .Some(line) { editor.open_at(place.path, line, place.column) } else { editor.open(place.path) }
+        for name in opening.files.slice(1, opening.files.len()) {
+            if !is_folder(name) { editor.open_behind(place_in(name).path) }
+        }
+    }
+    // These wait until the text of the file is there.
+    for command in opening.commands { editor.run(command) }
+}
+
+priv fn exists(name: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(name) ?? false }
+
+priv fn is_folder(name: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(name)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// A file, and maybe a place in it. Lines and columns count from 0.
+@derive(Eq, Show)
+priv struct Place { path: str, line: Option<u64> = .None, column: u64 = 0 }
+
+/// Compilers and `grep` write places as `main.py:12` or `main.py:12:5`. If there is a file with the whole name, that one is meant.
+priv fn place_in(name: str) -> Place needs { std.sys.Fs } {
+    if exists(name) { return Place { path: name.clone() } }
+    let place = split_place(name)
+    if exists(place.path) { place } else { Place { path: name.clone() } }
+}
+
+priv fn split_place(name: str) -> Place {
+    // `grep -n` has a colon behind the number too, and people copy it along.
+    let parts = (if name.ends_with(":") { name[0..name.len() - 1].clone() } else { name.clone() }).split(":")
+    let numbers: Vec<u64> = []
+    while parts.len() > 1 && numbers.len() < 2 && number_in(parts[parts.len() - 1]) is .Some(number) {
+        let _ = numbers.insert(0, number) ?? ()
+        parts.truncate(parts.len() - 1)
+    }
+    if numbers.is_empty() { return Place { path: name.clone() } }
+    Place {
+        path: std.text.join(parts, ":"), line: .Some(std.u64.saturating_sub(numbers[0], 1))
+        column: if numbers.len() > 1 { std.u64.saturating_sub(numbers[1], 1) } else { 0 }
+    }
+}
+
+priv fn number_in(text: str) -> Option<u64> {
+    let number: Option<u64> = try std.num.parse_u64(text)
+    number
+}

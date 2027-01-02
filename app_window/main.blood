@@ -13,14 +13,15 @@ pub fn main() -> u8 {
         let arguments = std.os.args()
         // For bench/window.py: iv-window --measure-start NANOSECONDS FILE
         if arguments.len() == 3 && arguments[0] == "--measure-start" {
-            return run(.Some(arguments[2].clone()), .Some(std.num.parse_u64(arguments[1]) ?? 0))
+            return run(main_loop.Opening { files: [arguments[2].clone()] }, .Some(std.num.parse_u64(arguments[1]) ?? 0))
         }
-        if arguments.len() > 1 { return explain("iv opens one file at a time for now.") }
-        if arguments.is_empty() { return run(.None) }
         // The installer starts this to find out whether all libraries are there.
-        if arguments[0] == "--version" { return print_version() }
-        if arguments[0].starts_with("-") { return explain("iv-window takes a file, and nothing else. `iv --help` says more.") }
-        run(.Some(arguments[0].clone()))
+        if arguments.contains("--version") { return print_version() }
+        let opening = main_loop.read_arguments(arguments) catch {
+            main_loop.WrongArguments { problem } => return explain("$problem `iv --help` says what it knows.")
+        }
+        if opening.files.contains("-") { return explain("Only iv in the terminal can take a text from a pipe.") }
+        run(opening)
     }
 }
 
@@ -40,7 +41,7 @@ priv fn tell_time(started: Option<u64>, step: str) needs { std.sys.Clock, std.sy
 
 /// Runs the editor until somebody quits. With `started`, only until the first picture, and says how long that took. Answers the
 /// exit code.
-priv fn run(path: Option<str>, started: Option<u64> = .None) -> u8 needs {
+priv fn run(opening: main_loop.Opening, started: Option<u64> = .None) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.tasks.Tasks, std.os.Libc
     ui.WindowHost, window.Wake, parser.TreeSitter, pty.PtySys, desktop.System, ui.desktop.Host, iv.Plugins
 } {
@@ -59,7 +60,7 @@ priv fn run(path: Option<str>, started: Option<u64> = .None) -> u8 needs {
     // The scope ends when the worker has done everything, so what we asked it to save is saved.
     scope {
         let working = fork { workers.work(to_workers, from_workers, folders, { => waker.wake() }) }
-        edit_until_quit(path, started, was_light, mut screen, to_workers, from_workers)
+        edit_until_quit(opening, started, was_light, mut screen, to_workers, from_workers)
         std.sync.Channel.close(to_workers)
         std.tasks.Task.join_ok(move working)
     }
@@ -67,7 +68,7 @@ priv fn run(path: Option<str>, started: Option<u64> = .None) -> u8 needs {
 }
 
 priv fn edit_until_quit(
-    path: Option<str>, started: Option<u64>, was_light: bool, mut screen: window.Screen,
+    opening: main_loop.Opening, started: Option<u64>, was_light: bool, mut screen: window.Screen,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
 ) needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, ui.WindowHost, window.Wake
@@ -77,7 +78,7 @@ priv fn edit_until_quit(
     editor.is_desktop = true
     editor.is_light_around = was_light
     screen.measure(mut editor)
-    let session = main_loop.start(move editor, path, to_workers, from_workers)
+    let session = main_loop.start(move editor, opening, to_workers, from_workers)
     while screen.is_open() {
         session.catch_up(to_workers, from_workers)
         if session.is_over() { break }
