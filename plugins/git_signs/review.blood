@@ -1,0 +1,223 @@
+/// `:gitreview`: everything that differs from the index, as one text from several files.
+///
+/// Git only tells us which files these are, and their versions in the index. iv compares them and shows the text. What is staged is the same
+/// in both then, so it leaves the review. After each sign of a change we ask again, but never twice at the same time.
+namespace git_signs
+
+priv struct Review {
+    folder: str = ""
+    /// The way from the top of the repository to this folder, such as `web/shop/`.
+    prefix: str = ""
+    /// Where the index is. Empty until we know it.
+    index: str = ""
+    job: Option<ReviewJob> = .None
+    /// Something has changed since Git has started to answer.
+    is_late: bool = false
+    /// Somebody waits for the text, which isn't in the window yet.
+    is_wanted: bool = false
+    /// Which versions iv has, by the paths of the files.
+    known: Map<str, str> = Map.new()
+}
+
+priv enum ReviewJob {
+    FindTop { job: u64 }
+    FindChanges { job: u64 }
+    /// `hashes` are the names of the versions that we have asked for.
+    ReadVersions { job: u64, files: Vec<ChangedFile>, hashes: Vec<str> }
+}
+
+/// A file that is different from its version in the index.
+@derive(Eq, Show)
+priv struct ChangedFile { path: str, version: ChangedVersion }
+
+@derive(Eq, Show)
+priv enum ChangedVersion {
+    /// The name that Git has for the content.
+    Hash { hash: str }
+    /// Git doesn't have the file yet.
+    New
+    /// There is nothing to compare, and this is why.
+    Nothing { note: str }
+}
+
+priv fn is_in_review(editor: iv.Editor) -> bool { editor.has_review() && editor.has_excerpts(editor.windows[editor.active].buffer) }
+
+/// Somebody has typed `:gitreview`.
+priv fn start_review(mut review: Review, mut editor: iv.Editor) {
+    review.is_wanted = true
+    if review.index.is_empty() || review.folder != editor.folder {
+        if !review.index.is_empty() { editor.unwatch(review.index) }
+        let job = editor.start_job(.Run { program: find_top(editor.folder) })
+        review = Review { folder: editor.folder.clone(), is_wanted: true, job: .Some(.FindTop { job }) }
+        return
+    }
+    ask_for_changes(mut review, mut editor)
+}
+
+/// Something may be different now. Does nothing if nobody reviews anything.
+priv fn look_at_review(mut review: Review, mut editor: iv.Editor) {
+    if editor.has_review() && !review.index.is_empty() { ask_for_changes(mut review, mut editor) }
+}
+
+/// iv has read a file, maybe again. If we think that it has no changes, that can be wrong now.
+priv fn check_file_in_review(mut review: Review, mut editor: iv.Editor, buffer: u64) {
+    let index = editor.index_of(buffer) ?? return
+    let path = editor.buffers[index].path.clone() ?? return
+    if !review.known.contains(path) { look_at_review(mut review, mut editor) }
+}
+
+priv fn ask_for_changes(mut review: Review, mut editor: iv.Editor) {
+    if review.job is .Some(_) {
+        review.is_late = true
+        return
+    }
+    // Without the option at the start, Git may write the index, and we would hear of that and ask again.
+    let program = git_in(review.folder, [
+        "--no-optional-locks", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=all", "--", "."
+    ])
+    program.time_limit_ms = 60_000
+    review.job = .Some(.FindChanges { job: editor.start_job(.Run { program }) })
+}
+
+priv fn continue_review(mut review: Review, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let step = review.job.clone() ?? return
+    let expected = match step { .FindTop { job } | .FindChanges { job } | .ReadVersions { job, .. } => job }
+    if expected != job { return }
+    review.job = .None
+    let (output, problem): (str, str) = match result {
+        .Ran { exit_code: 0, output, .. } => (output.clone(), "")
+        .Ran { error_output, .. } => ("", "Git says: ${error_output.trim()}")
+        .Failed { problem } => ("", problem.clone())
+        _ => return
+    }
+    if !problem.is_empty() {
+        if std.mem.replace(mut review.is_wanted, false) { editor.show_problem(problem) }
+        return
+    }
+    match step {
+        .FindTop { .. } => {
+            let (index, prefix) = read_top(output) ?? return
+            review.index = index
+            review.prefix = prefix
+            editor.watch(review.index)
+            ask_for_changes(mut review, mut editor)
+        }
+        .FindChanges { .. } => read_versions(mut review, mut editor, read_changes(output, review.folder, review.prefix))
+        .ReadVersions { files, hashes, .. } => {
+            tell_review(mut review, mut editor, files, hashes, split_versions(output, hashes))
+            if std.mem.replace(mut review.is_late, false) { look_at_review(mut review, mut editor) }
+        }
+    }
+}
+
+/// Asks for all versions that iv doesn't have, at once.
+priv fn read_versions(mut review: Review, mut editor: iv.Editor, move files: Vec<ChangedFile>) {
+    if !editor.has_review() { review.known = Map.new() }
+    let hashes: Vec<str> = []
+    for file in files {
+        if file.version is .Hash { hash } && review.known.get_cloned(file.path) != .Some(hash.clone()) { hashes.push(hash.clone()) }
+    }
+    let program = git_in(review.folder, ["cat-file", "--batch"], "${std.text.join(hashes, "\n")}\n")
+    program.time_limit_ms = 60_000
+    review.job = .Some(.ReadVersions { job: editor.start_job(.Run { program }), files, hashes })
+}
+
+/// Tells iv which files have changes, and what those versions say that it doesn't have yet.
+priv fn tell_review(mut review: Review, mut editor: iv.Editor, files: Vec<ChangedFile>, hashes: Vec<str>, versions: Vec<Option<str>>) {
+    let all: Vec<iv.ReviewFile> = []
+    let known: Map<str, str> = Map.new()
+    for file in files {
+        let old: iv.OldVersion = match file.version {
+            .New => if review.known.get_cloned(file.path) == .Some("") { .Same } else { .Text { text: "" } }
+            .Nothing { note } => .Nothing { note: note.clone() }
+            .Hash { hash } => match hashes.find_index({ asked => asked == hash }) {
+                .None => .Same
+                .Some(i) => match versions.get_cloned(i) { .Some(.Some(text)) => .Text { text: text.clone() }, _ => .Nothing { note: "not a text" } }
+            }
+        }
+        match file.version {
+            .New => known.insert(file.path.clone(), "")
+            .Hash { hash } => known.insert(file.path.clone(), hash.clone())
+            .Nothing { .. } => {}
+        }
+        all.push(iv.ReviewFile { path: file.path.clone(), old })
+    }
+    review.known = known
+    if !std.mem.replace(mut review.is_wanted, false) { return editor.update_review(all) }
+    if all.is_empty() && !editor.has_review() {
+        editor.message = "There is nothing to review. All changes are staged or committed."
+        return
+    }
+    editor.message = "]c goes on, :gitstage keeps a change, :gitrestore takes it back"
+    editor.open_review("Review", all)
+}
+
+/// The answer of `git status` has parts that end with a zero byte. We want those where the second letter says that the file is not as in
+/// the index, in the order of their paths:
+///
+///     1 .M N... 100644 100644 100644 8baef1b4 8baef1b4 src/main.ts
+///     u UU N... 100644 100644 100644 100644 8baef1b4 1e2a3c4d 5f6a7b8c both.ts
+///     ? new.ts
+///
+/// Paths start at the top of the repository, and `prefix` leads from there to the folder.
+priv fn read_changes(answer: str, folder: str, prefix: str) -> Vec<ChangedFile> {
+    let files: Vec<ChangedFile> = []
+    for part in answer.split("\0") {
+        let words = part.split(" ")
+        // So many words stand before the path, which can have spaces itself.
+        let before: u64 = match words[0] { "1" => 8, "u" => 10, "?" => 1, _ => continue }
+        if words.len() <= before { continue }
+        let path = std.text.join(words.slice(before, words.len()), " ")
+        // A folder that is a repository of its own.
+        if path.ends_with("/") { continue }
+        let version: ChangedVersion = match words[0] {
+            "?" => .New
+            "u" => .Nothing { note: "has a conflict" }
+            _ => version_in_index(words) ?? continue
+        }
+        files.push(ChangedFile { path: iv.normal_path(iv.join_path(folder, path.strip_prefix(prefix) ?? continue)), version })
+    }
+    files.sort_by_key { file => file.path.clone() }
+    files
+}
+
+/// Nothing if the file is as in the index.
+priv fn version_in_index(words: Vec<str>) -> Option<ChangedVersion> {
+    let change = words[1][1..2]
+    if change == "." { return .None }
+    if change == "D" { return .Some(.Nothing { note: "deleted" }) }
+    // The number for the type and the permissions of a link starts with 120.
+    if !words[5].starts_with("100") || change != "A" && !words[4].starts_with("100") { return .Some(.Nothing { note: "not a normal file" }) }
+    // After `git add --intent-to-add`, Git knows the name, and nothing else.
+    .Some(if change == "A" { .New } else { .Hash { hash: words[7].clone() } })
+}
+
+/// The answer of `git cat-file --batch` has one part for each hash, in the same order: `8baef1b4 blob 12`, a newline, 12 bytes and another
+/// newline. We get it as a text, where bytes that aren't UTF-8 have been replaced. Then the length is wrong, and the answer is nothing.
+priv fn split_versions(answer: str, hashes: Vec<str>) -> Vec<Option<str>> {
+    let all: Vec<Option<str>> = []
+    let at: u64 = 0
+    for i in 0..hashes.len() {
+        let line = answer[at..answer.len()].find("\n") ?? break
+        let header: str = answer[at..at + line].clone()
+        let words = header.split(" ")
+        let start = at + line + 1
+        if words.len() != 3 {
+            // `8baef1b4 missing`
+            all.push(.None)
+            at = start
+            continue
+        }
+        let end = start + ((try std.num.parse_u64(words[2])).ok() ?? 0)
+        let next = if i + 1 < hashes.len() { "\n${hashes[i + 1]} " } else { "\n" }
+        let fits = end < answer.len() && answer.is_char_boundary(end) && answer[end..answer.len()].starts_with(next) && (i + 1 < hashes.len() || end + 1 == answer.len())
+        if fits {
+            all.push(.Some(answer[start..end].clone()))
+            at = end + 1
+            continue
+        }
+        all.push(.None)
+        at = start + (answer[start..answer.len()].find(next) ?? break) + 1
+    }
+    all
+}

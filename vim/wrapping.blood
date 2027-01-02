@@ -5,25 +5,37 @@ namespace vim
 @derive(Copy, Eq, Show)
 pub struct RowStart { pub at: u64, pub line_x: f64 }
 
+/// Rows next to a line that aren't a part of the text, such as the name of a file above it. No cursor can go there.
+@derive(Copy, Eq, Show)
+pub struct ExtraRows { pub line: u64, pub above: u64 = 0, pub below: u64 = 0 }
+
+/// All rows of a line: first those above its text, then its text, and then those below.
+pub struct LineRows { pub above: u64, pub starts: Vec<RowStart>, pub below: u64 }
+
+pub fn LineRows.count(rows: LineRows) -> u64 { rows.above + rows.starts.len() + rows.below }
+
+/// The row of the text at row `row` of the line, or the next one: its place in `starts`.
+pub fn LineRows.text_row(rows: LineRows, row: u64) -> u64 { std.num.min(std.u64.saturating_sub(row, rows.above), rows.starts.len() - 1) }
+
 /// The rows of line `number` of a text. See `row_starts`.
 pub fn Ruler.rows_of_line(
     mut ruler: Ruler, text: edit.Text, number: u64, room_at_end: bool, measure: str -> f64,
-) -> Vec<RowStart> {
-    let header: Vec<RowStart> = if ruler.has_header(number) { [RowStart { at: 0, line_x: 0.0 }] } else { [] }
+) -> LineRows {
+    let ExtraRows { above, below, .. } = ruler.extra_rows_of(number)
     // Without wrapping, we don't have to read the line.
-    if !ruler.options.wrap {
-        header.push(RowStart { at: 0, line_x: 0.0 })
-        return header
+    if !ruler.options.wrap { return LineRows { above, starts: [RowStart { at: 0, line_x: 0.0 }], below } }
+    if ruler.known is .Some(known) && known.line == number && known.room_at_end == room_at_end {
+        return LineRows { above, starts: known.starts.clone(), below }
     }
-    if ruler.known is .Some(known) && known.line == number && known.room_at_end == room_at_end { return known.starts.clone() }
-    let starts = move header
-    starts.append_move(ruler.row_starts(ruler.line(text, number), room_at_end, measure))
+    let starts = ruler.row_starts(ruler.line(text, number), room_at_end, measure)
     ruler.known = .Some(KnownLine { line: number, room_at_end, starts: starts.clone() })
-    starts
+    LineRows { above, starts, below }
 }
 
-/// Whether the first row of a line is the one above it.
-pub fn Ruler.has_header(ruler: Ruler, line: u64) -> bool { !ruler.headers.is_empty() && ruler.headers.view_of().partition_point({ header => header < line }) < ruler.headers.view_of().partition_point { header => header <= line } }
+priv fn Ruler.extra_rows_of(ruler: Ruler, line: u64) -> ExtraRows {
+    let i = ruler.extra_rows.view_of().partition_point { extra => extra.line < line }
+    if i < ruler.extra_rows.len() && ruler.extra_rows[i].line == line { ruler.extra_rows[i] } else { ExtraRows { line } }
+}
 
 /// The rows of a line. Without the option `wrap`, that is always one.
 ///

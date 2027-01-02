@@ -10,23 +10,42 @@ priv const UNKNOWN_FILE: str = "Git doesn't know this file."
 @derive(Copy)
 priv enum RunningAction {
     Stage { buffer: u64, count: u64 }
+    StageFile { buffer: u64 }
     FindCommit { buffer: u64 }
     ReadCommit
 }
 
-/// Does something in the active window, or as soon as we know enough for it.
+/// Does something with the file in the active window, or as soon as we know enough for it.
 priv fn act(mut state: State, mut editor: iv.Editor, action: Action) {
-    let current = editor.current()
-    let .Some(i) = file_of(state, editor.buffers[current].id) else {
+    let (buffer, _) = editor.file_at_cursor()
+    if action is .Go { direction } && is_in_review(editor) { return go_to(mut editor, editor.changes_in_review(), direction) }
+    // In a text from several files, we hear of each one when it is on the screen, and keys can be faster.
+    if file_of(state, buffer) is .None { look_up(mut state, mut editor, buffer) }
+    let (.Some(i), .Some(index)) = (file_of(state, buffer), editor.index_of(buffer)) else {
         editor.message = UNKNOWN_FILE
         return
     }
     if state.files[i].staged is .None && state.files[i].question is .None {
-        editor.message = UNKNOWN_FILE
-    } else if is_ready(state.files[i], action, editor.buffers[current].revision) {
+        act_on_unknown_file(mut state, mut editor, i, action)
+    } else if is_ready(state.files[i], action, editor.buffers[index].revision) {
         do_action(mut state, mut editor, i, action)
     } else {
         state.files[i].waiting = .Some(action)
+    }
+}
+
+/// Git has no version of this file that we can compare.
+priv fn act_on_unknown_file(mut state: State, mut editor: iv.Editor, i: u64, action: Action) {
+    let file = state.files[i]
+    let index = editor.index_of(file.buffer) ?? return
+    match action {
+        .Stage { .. } if file.is_new => {
+            if editor.buffers[index].is_changed() { return editor.show_problem("Save this file first. Git takes new files from the disk.") }
+            let job = editor.start_job(.Run { program: stage_new_file(file) })
+            state.actions.insert(job, .StageFile { buffer: file.buffer })
+        }
+        .Restore { .. } if file.is_new => editor.message = "This file is new, so Git has no older version of it."
+        _ => editor.message = UNKNOWN_FILE
     }
 }
 
@@ -40,7 +59,7 @@ priv fn is_ready(file: File, action: Action, revision: u64) -> bool {
 
 priv fn do_action(mut state: State, mut editor: iv.Editor, i: u64, action: Action) {
     // While this action was waiting, somebody may have gone to another window.
-    if state.files[i].buffer != editor.buffers[editor.current()].id { return }
+    if state.files[i].buffer != editor.file_at_cursor().0 { return }
     match action {
         .Go { direction } => go_to_change(state.files[i], mut editor, direction)
         .Blame => blame(mut state, mut editor, i)
@@ -49,16 +68,23 @@ priv fn do_action(mut state: State, mut editor: iv.Editor, i: u64, action: Actio
 }
 
 priv fn go_to_change(file: File, mut editor: iv.Editor, direction: Direction) {
-    let current = editor.current()
-    let .Some(revision) = file.revision else { return }
+    let index = editor.index_of(file.buffer) ?? return
+    let revision = file.revision ?? return
     let starts: Vec<u64> = []
     for hunk in file.hunks {
-        let now = editor.buffers[current].position_now(hunk.start, revision, .Before)
-        if now is .Some(start) { starts.push(start) }
+        let position = editor.buffers[index].position_now(hunk.start, revision, .Before) ?? continue
+        // A text from several files doesn't have all of them.
+        if editor.place_in_window(iv.FilePlace { buffer: file.buffer, position }) is .Some(start) { starts.push(start) }
     }
+    go_to(mut editor, starts, direction)
+}
+
+/// Goes to the next or previous one of these positions of the active window.
+priv fn go_to(mut editor: iv.Editor, starts: Vec<u64>, direction: Direction) {
+    let current = editor.current()
     let head = editor.windows[editor.active].selections.head()
     let .Some((position, number)) = neighbour(starts, editor.buffers[current].text, head, direction) else {
-        editor.message = "There are no changes in this file."
+        editor.message = "There are no changes here."
         return
     }
     editor.windows[editor.active].move_cursor(editor.buffers[current].text, position, editor.vim.mode)
@@ -67,20 +93,20 @@ priv fn go_to_change(file: File, mut editor: iv.Editor, direction: Direction) {
 
 /// Previews, stages or restores the hunks at the cursor in file number `i`.
 priv fn change_hunks(mut state: State, mut editor: iv.Editor, i: u64, action: Action) {
-    let current = editor.current()
-    let buffer = editor.buffers[current].id
+    let (buffer, selections) = editor.file_at_cursor()
+    let current = editor.index_of(buffer) ?? return
     let .Some(Staged { text: staged, .. }) = state.files[i].staged else { return }
     let format = state.files[i].format
     let all = state.files[i].hunks
     let wants_all = action is .Stage { all: true } | .Restore { all: true }
-    let at_cursor = touched(all, editor.buffers[current].text, editor.windows[editor.active].selections)
+    let at_cursor = touched(all, editor.buffers[current].text, selections)
     let hunks = if wants_all { all.clone() } else { at_cursor }
     if hunks.is_empty() {
         let next = if all.is_empty() { "in this file." } else { "in this line. :gitnext goes to the next one." }
         editor.message = "There are no changes $next"
         return
     }
-    let old = edit.Text.from_str(as_in_buffer(staged, format))
+    let old = edit.Text.from_str(iv.as_in_buffer(staged, format))
     match action {
         .Preview => {
             let number = all.find_index({ hunk => hunk.start == hunks[0].start }) ?? 0
@@ -93,21 +119,25 @@ priv fn change_hunks(mut state: State, mut editor: iv.Editor, i: u64, action: Ac
             let job = editor.start_job(.Run { program })
             state.actions.insert(job, .Stage { buffer, count: hunks.len() })
         }
-        .Restore { .. } => restore(mut editor, hunks, old)
+        .Restore { .. } => {
+            restore(mut editor, buffer, selections, hunks, old)
+            editor.finish_in_review(buffer)
+        }
         .Go { .. } | .Blame => {}
     }
 }
 
 /// Puts the old lines back, and the cursor at the start of those where it was.
-priv fn restore(mut editor: iv.Editor, hunks: Vec<Hunk>, old: edit.Text) {
-    let current = editor.current()
+priv fn restore(mut editor: iv.Editor, buffer: u64, selections: edit.Selections, hunks: Vec<Hunk>, old: edit.Text) {
+    let current = editor.index_of(buffer) ?? return
     let revision = editor.buffers[current].revision
-    let at_cursor = touched(hunks, editor.buffers[current].text, editor.windows[editor.active].selections)
+    let at_cursor = touched(hunks, editor.buffers[current].text, selections)
     let start: Option<u64> = .None
     if !at_cursor.is_empty() { start = .Some(editor.buffers[current].text.line_start(at_cursor[0].lines.new_line)) }
-    if !editor.change(editor.buffers[current].id, restoring(hunks, old, editor.buffers[current].text)) { return }
-    if start is .Some(before) && editor.buffers[current].position_now(before, revision, .Before) is .Some(now) {
-        editor.windows[editor.active].move_cursor(editor.buffers[current].text, now, editor.vim.mode)
+    if !editor.change(buffer, restoring(hunks, old, editor.buffers[current].text)) { return }
+    let now = editor.buffers[current].position_now(start ?? 0, revision, .Before) ?? 0
+    if start is .Some(_) && editor.place_in_window(iv.FilePlace { buffer, position: now }) is .Some(position) {
+        editor.windows[editor.active].move_cursor(editor.buffers[editor.current()].text, position, editor.vim.mode)
     }
     editor.message = "Restored ${changes(hunks.len())}. Undo brings ${if hunks.len() == 1 { "it" } else { "them" }} back."
 }
@@ -115,11 +145,12 @@ priv fn restore(mut editor: iv.Editor, hunks: Vec<Hunk>, old: edit.Text) {
 priv fn changes(count: u64) -> str { if count == 1 { "1 change" } else { "$count changes" } }
 
 priv fn blame(mut state: State, mut editor: iv.Editor, i: u64) {
-    let current = editor.current()
-    let line = editor.buffers[current].text.line_at(editor.windows[editor.active].selections.head())
+    let (buffer, selections) = editor.file_at_cursor()
+    let current = editor.index_of(buffer) ?? return
+    let line = editor.buffers[current].text.line_at(selections.head())
     let text = as_in_file(editor.buffers[current].text, state.files[i].format)
     let job = editor.start_job(.Run { program: find_commit(state.files[i], line, text) })
-    state.actions.insert(job, .FindCommit { buffer: editor.buffers[current].id })
+    state.actions.insert(job, .FindCommit { buffer })
 }
 
 /// Git is done with something that somebody has asked for.
@@ -142,6 +173,12 @@ priv fn finish_action(mut state: State, mut editor: iv.Editor, job: u64, result:
         .Stage { buffer, count } => {
             editor.message = "Staged ${changes(count)}."
             if file_of(state, buffer) is .Some(i) { ask(mut state.files[i], mut editor, .Version) }
+            look_at_review(mut state.review, mut editor)
+        }
+        .StageFile { buffer } => {
+            editor.message = "Staged this new file."
+            if file_of(state, buffer) is .Some(i) { ask(mut state.files[i], mut editor, .Version) }
+            look_at_review(mut state.review, mut editor)
         }
         .FindCommit { buffer } => {
             let .Some(i) = file_of(state, buffer) else { return }

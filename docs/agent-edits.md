@@ -1,7 +1,7 @@
 # Reviewing what an agent writes
 
-An agent changes nine files. You want to read all of it in one go, take most, repair two lines, and throw one change away. This page says how that could work in iv. **Nothing of
-it is built.** It stands on [several files in one text](many-files.md) and on [iv ctl](iv-ctl.md).
+An agent changes nine files. You want to read all of it in one go, take most, repair two lines, and throw one change away. This page says how that works in iv. **The review with
+Git is built:** `:gitreview`, with [a page for users](help/guides/review.md). The rest is a plan. It stands on [several files in one text](many-files.md) and on [iv ctl](iv-ctl.md).
 
 ## The short version
 
@@ -12,25 +12,42 @@ it is built.** It stands on [several files in one text](many-files.md) and on [i
 
 ## What people see
 
-`:review` opens all changes since a certain point as one text:
+`:gitreview` opens everything that isn't staged as one text:
 
 ```text
-─ src/cart.ts ──────────────────────────── 2 changes ──
+─ src/cart.ts ─────────────────────────────────────────
   11  const items = load()
-    - let total = 0
-  12+ let total = tax(items)
+   -  let total = 0
+  12  let total = tax(items)
   13  print(total)
-─ src/mail.ts ──────────────────────────── 1 change ───
-   7+ const text = `You owe ${total}`
+─ src/mail.ts  new ────────────────────────────────────
+   1  const text = `You owe ${total}`
 ```
 
 - Lines with a number are the text of the file, and everything in them works as in any text. Repair a name with `ciw`, and the file has it.
 - Lines with a `-` are only shown, like the names of the files. The cursor doesn't go there, and `yy` doesn't copy them.
 - `]c` and `[c` go from change to change, as they do with Git signs.
-- `:keep` is done with a change, and it leaves the text. `:takeback` brings the old lines back into the file. Both take a selection or `%`, and `u` undoes both.
+- **Staged means seen.** `:gitstage` keeps a change, and it leaves the text. `:gitrestore` brings the old lines back into the file. Both are the commands of the Git signs.
 - `:w` saves all files, `Enter` goes to the file, and `Ctrl-O` comes back.
 
-`y` and `n`, as in the list of `iv ctl diff`, can't do this here. In a text that one can edit, `y` copies. So these are commands, and the guide suggests keys, as the one about Git does.
+We first wanted commands of our own, `:keep` and `:takeback`, and a memory of what somebody has seen. The index of Git is that memory. It is there tomorrow, other programs know it, and
+the next step after a review is a commit anyway. So the review is as useful for your own changes, without any agent.
+
+`y` and `n`, as in the list of `iv ctl diff`, can't do this here. In a text that one can edit, `y` copies.
+
+## How it works
+
+| Where | What |
+|:--|:--|
+| `plugins/git_signs/review.blood` | Asks Git which files have changes, and for their versions in the index: two programs for the whole project, and not some for each file |
+| `iv/excerpts/reviewing.blood` | Compares these versions with the files, and decides which lines are in the joint text. It knows nothing of Git, so other kinds of "before" can use it |
+| `iv/excerpts/looks.blood` | Says which rows stand beside a line: names, old lines, files without a text |
+| `vim.ExtraRows` | Tells the ruler how many rows that are, so that scrolling counts them |
+
+- **Lines come at once and go only when somebody is done.** If you change a line back by hand, its change is gone, but the line stays, because you may go on there. Staging,
+  restoring and a new version in the index take away the lines that have no change near them. Then the cursor goes to the next change.
+- **Undo needs nothing new.** It changes the file, the comparison finds the change again, and its lines come back.
+- Old lines take a third of a window at most. `:gitpreview` shows the rest.
 
 ## Since when?
 
@@ -38,22 +55,21 @@ A review needs a "before". There are three, and the same code can show all of th
 
 | Before | Who needs it |
 |:--|:--|
-| The last commit, or the index of Git | `:review` in any project. Works for every agent, and for your own work |
-| When you last said "I have seen this" | You let an agent work for an hour, and look every ten minutes. `:keep` moves this point, for one change or for all |
+| The index of Git | `:gitreview` in any project. Works for every agent, and for your own work |
+| When you last said "I have seen this", without Git | A project without Git, or somebody who keeps the index for something else |
 | When this question to the agent began | The Agent Client Protocol, where iv knows when a turn begins and ends |
 
-**Git is the first one to build.** iv has the differences already (`git_signs`), and a project without Git is rare. The second needs a copy of each file in the folder for state, as
-recovery has. The third is the second one, with a point that iv sets by itself.
+**Git is built.** A project without it is rare. The second needs a copy of each file in the folder for state, as recovery has. The third is the second one, with a point that iv sets by itself.
 
 ## Who changed what?
 
 While an agent works, you type too. Then "before" and "now" differ in lines of both.
 
 - A change that you make in iv, outside the changes of the agent, goes into both texts. So it is no change that waits for a review.
-- One that you make inside a change of the agent belongs to that change. `:takeback` then takes back both, and `u` is there if that was wrong.
+- One that you make inside a change of the agent belongs to that change. `:gitrestore` then takes back both, and `u` is there if that was wrong.
 - Everything that comes from the disk counts as the agent's, while an agent works. iv can't know better: a formatter and `git pull` look the same.
 
-With Git as "before" there is no such question. Everything since the commit is shown.
+With Git as "before" there is no such question. Everything that isn't staged is shown.
 
 ## The Agent Client Protocol
 
@@ -95,24 +111,17 @@ An agent runs as you, and can do what you can. iv isn't a cage for it. But what 
 
 ## In which order
 
-1. **`:review` with Git.** Rows that are only shown, for the old lines, and excerpts that are changes instead of places. No protocol. This already is useful with any agent in
-   `:terminal`.
-2. **"I have seen this",** with copies of iv's own. `iv ctl review` can open it, so that an agent ends its work with "please look".
+1. **`:gitreview`.** Done. `iv ctl review` could open it, so that an agent ends its work with "please look".
+2. **"I have seen this",** with copies of iv's own, if people miss it.
 3. **The Agent Client Protocol:** start an agent, a conversation in a window, reading and writing buffers, permissions.
 4. Maybe the list of `iv ctl diff` becomes such a text too. A list is fine for one file, and a program that waits needs an end, which a review doesn't have.
 
 After step 1 we should use it for some weeks. If everybody is happy with agents in `:terminal`, step 3 is worth less than it looks now.
 
-## What the code needs
+## Limits
 
-- `iv/excerpts/` opens **places** and some lines around each. A review needs **changes**: a range of lines, and the old lines that were there. This is the main work, together with what happens when a
-  change grows or goes away while somebody types.
-- `view/excerpts.blood` draws rows that aren't in the text, for the names of files. Old lines are more of those.
-- `plugins/git_signs` knows how to get the last commit's text of a file. It would have to give that to the core, or the review becomes a plugin, if the plugin API is enough.
-- `workers/agents/` would start agents, as `workers/servers/` starts language servers. Nothing in the editor waits for them.
-
-## Open questions
-
-- Files that are new, deleted or renamed: a new file is one large change. A deleted one needs a row that says so, and `:takeback` has to make it again.
-- A change of 5,000 lines, such as a lock file. Folded at first, with the number of its lines?
-- Images and other files that aren't text: only their names.
+- A deleted file, one with a conflict and one that isn't text have only a name. Nobody can stage or restore them there.
+- There is no command that takes something out of the index again, and no review of what is staged.
+- New files of other programs aren't noticed by themselves. Typing `:gitreview` again finds them.
+- At most 1,000 files, as in every joint text. A new file of 10,000 lines is there as a whole.
+- A screen reader doesn't say the old lines.

@@ -33,14 +33,51 @@ test "the name of the file stands above its first part, and a sign where lines a
     }
 }
 
+/// The worker would find that line 2 of `a.txt` is another one, that a line after the last one is gone, and that `b.txt` is new.
+priv fn editor_with_review(columns: u64, rows: u64) -> iv.Editor needs { iv.Plugins } {
+    let editor = iv.Editor.new("")
+    editor.resize(columns, rows)
+    editor.open_review("Review", [
+        iv.ReviewFile { path: "a.txt", old: .Text { text: "1\n\told\u{7}\n3\n4\n5\n6\n7\n" } }, iv.ReviewFile { path: "b.txt", old: .Text { text: "" } }
+        iv.ReviewFile { path: "c.txt", old: .Nothing { note: "deleted" } }
+    ])
+    for request in move std.mem.take(mut editor.requests) {
+        let .ReadFile { buffer, path } = request else { continue }
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str(if path.ends_with("a.txt") { "1\n2\n3\n4\n5\n6\n" } else { "one\n" }) })
+    }
+    for request in move std.mem.take(mut editor.requests) {
+        let .Compare { buffer, name, revision, old, .. } = request else { continue }
+        let differences: Vec<iv.Difference> = if old.is_empty() { [iv.Difference { old_line: 0, old_count: 0, new_line: 0, new_count: 1 }] } else {
+            [iv.Difference { old_line: 1, old_count: 1, new_line: 1, new_count: 1 }, iv.Difference { old_line: 6, old_count: 1, new_line: 6, new_count: 0 }]
+        }
+        editor.receive(.Compared { buffer, name, revision, differences })
+    }
+    editor
+}
+
+test "old lines stand above the new ones, and below the last line of a file" {
+    provide { iv.Plugins.Last } {
+        let editor = editor_with_review(30, 20)
+        editor.run("set number")
+        let rows = drawn_rows(mut editor)
+        assert std.text.join(rows.map { row => row.replace("─", "") }, "|")
+            == "c.txt  deleted|a.txt| 1 1|-        old^G| 2 2| 3 3| 4 4| 5 5| 6 6|-7|b.txt  new| 1 one"
+    }
+}
+
 test "a window of any size can show the parts" {
     provide { iv.Plugins.Last } {
         for columns in 1..14u64 {
             for rows in 1..8u64 {
-                let editor = editor_with_parts(columns, rows)
-                for key in move vim.keys("Ggg:set nowrap<CR>G:set nu<CR>gg") {
-                    editor.handle(.Key { key })
-                    assert drawn_rows(mut editor).len() <= rows
+                for is_review in [false, true] {
+                    let editor = if is_review { editor_with_review(columns, rows) } else { editor_with_parts(columns, rows) }
+                    for key in move vim.keys("Ggg:set nowrap<CR>G:set nu<CR>ggjGkk") {
+                        editor.handle(.Key { key })
+                        let all = picture(mut editor, 1.0, 0, vim.cells).windows[0].rows
+                        assert all.len() <= rows
+                        // With room for some text, somebody always sees the cursor.
+                        assert columns < 8 || rows < 3 || all.any { row => !row.cursors.is_empty() }
+                    }
                 }
             }
         }

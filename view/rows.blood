@@ -80,8 +80,8 @@ priv fn rows_with(
         shown.has_short_colours = has_short_colours
         shown.looks = looks.get_cloned(i) ?? []
         // The window may have become wider since somebody scrolled.
-        first_row = std.num.min(first_row, shown.starts.len() - 1)
-        for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
+        first_row = std.num.min(first_row, shown.row_count() - 1)
+        for i in first_row..std.num.min(shown.row_count(), first_row + most - rows.len()) {
             rows.push(shown.row(editor, window, i, side_width, ruler, measure))
         }
         first_row = 0
@@ -98,6 +98,9 @@ priv struct Line {
     length: u64 = 0
     shown: vim.ShownLine
     starts: Vec<vim.RowStart>
+    /// The rows above and below it that aren't a part of the text.
+    above: Vec<iv.RowBeside> = []
+    below: Vec<iv.RowBeside> = []
     selected: Vec<Selected> = []
     /// What its parts mean, for the colours.
     highlights: Vec<iv.Highlight> = []
@@ -119,22 +122,22 @@ priv struct Line {
     of_file: Option<iv.LineOfFile> = .None
 }
 
-/// How many rows stand above the text of the line: the name of a file, or a sign that lines are left out.
-priv fn Line.header_rows(line: Line) -> u64 { if line.of_file is .Some(place) && place.header is .Some(_) { 1 } else { 0 } }
+priv fn Line.row_count(line: Line) -> u64 { line.above.len() + line.starts.len() + line.below.len() }
 
 priv fn Line.read(
     editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, move highlights: Vec<iv.Highlight>,
     move problems: Vec<iv.ProblemPart>, move matches: Vec<vim.ShownMatch>, mut ruler: vim.Ruler, measure: str -> f64,
 ) -> Line {
     let shown = ruler.line(text, number)
-    let starts = window.row_starts(text, number, mut ruler, measure)
+    let starts = window.rows_of_line(text, number, mut ruler, measure).starts
+    let (above, below) = editor.rows_beside(window, number)
     let selected = if is_active(editor, window) {
         selected_parts(window, text, editor.vim, number, shown.content, ruler, measure)
     } else {
         []
     }
     let of_file = editor.line_of_file(window.buffer, number)
-    Line { number, position: text.line_start(number), length: shown.content.len(), shown, starts, selected, highlights, problems, matches, of_file }
+    Line { number, position: text.line_start(number), length: shown.content.len(), shown, starts, above, below, selected, highlights, problems, matches, of_file }
 }
 
 /// Shows what the command that somebody is typing will do with the line.
@@ -143,8 +146,7 @@ priv fn Line.change_to(mut line: Line, previewed: vim.PreviewedLine, ruler: vim.
         vim.ShownMatch { start: line.position + found.start, end: line.position + found.end, is_current: found.is_current }
     }
     let content = previewed.content ?? { return }
-    line.starts = line.starts.slice(0, line.header_rows())
-    line.starts.append_move(rows_of_preview(content, ruler, measure))
+    line.starts = rows_of_preview(content, ruler, measure)
     line.shown = vim.ShownLine { content: content.clone() }
     line.highlights = moved_highlights(line.highlights, previewed.moves)
     line.moves = .Some(previewed.moves.clone())
@@ -157,16 +159,25 @@ priv fn Line.change_to(mut line: Line, previewed: vim.PreviewedLine, ruler: vim.
 /// Only the active window shows cursors and selections.
 priv fn is_active(editor: iv.Editor, window: iv.Window) -> bool { editor.windows[editor.active].id == window.id }
 
-/// Row number `i` of the line, with its sign, its line number and its cursors. `side_width` is how much room there is
-/// left of the text.
+/// Row number `i` of the line, also if it is above or below its text. `side_width` is how much room there is left of the text.
 priv fn Line.row(
     line: Line, editor: iv.Editor, window: iv.Window, i: u64, side_width: f64, ruler: vim.Ruler, measure: str -> f64,
 ) -> Row {
+    let room = RoomBeside { line: line.number, start: line.position, side_width, width: side_width + ruler.width, column: ruler.column() }
+    if i < line.above.len() { return row_beside(line.above[i], room, ruler, measure) }
+    let in_text = i - line.above.len()
+    if in_text < line.starts.len() { return line.text_row(editor, window, in_text, side_width, ruler, measure) }
+    // No position of the line is there.
+    room.start = line.position + line.length + 1
+    row_beside(line.below[in_text - line.starts.len()], room, ruler, measure)
+}
+
+/// Row number `i` of the text of the line, with its sign, its line number and its cursors.
+priv fn Line.text_row(
+    line: Line, editor: iv.Editor, window: iv.Window, i: u64, side_width: f64, ruler: vim.Ruler, measure: str -> f64,
+) -> Row {
     let start = line.starts[i]
-    if i == 0 && line.of_file is .Some(place) && place.header is .Some(header) {
-        return header_row(header, line.number, line.position, side_width, side_width + ruler.width, ruler.column(), measure)
-    }
-    let is_first = i == line.header_rows()
+    let is_first = i == 0
     let is_last = i + 1 == line.starts.len()
     let end = if is_last { line.shown.content.len() } else { line.starts[i + 1].at }
     if is_after_newline(line.shown.content, end) { end -= 1 }

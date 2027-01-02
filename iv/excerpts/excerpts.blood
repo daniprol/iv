@@ -36,6 +36,10 @@ pub struct Excerpts {
     /// Places that were too many.
     priv left_out: u64 = 0
     priv next_number: u64 = 1
+    /// The text shows changes, and not the places of a list. See `reviewing.blood`.
+    priv is_review: bool = false
+    /// Files of the review that have no lines here: their paths, and why.
+    priv notes: Vec<(str, str)> = []
     /// `:w` in the joint text, until all files are saved.
     priv saving: Option<JointSave> = .None
     title: str = ""
@@ -51,6 +55,13 @@ priv struct ExcerptFile {
     position: u64 = 0
     /// Where the places of the list are in the file. Their line numbers stand out.
     places: Vec<u64> = []
+    /// In a review: the older version, and what is different from it now.
+    old: Option<edit.Text> = .None
+    changes: Vec<ReviewedChange> = []
+    /// The revision of the file that `changes` are about. Nothing while we wait for an answer about another older version.
+    compared: Option<u64> = .None
+    /// Lines that aren't near a change can leave the text.
+    is_done: bool = false
     /// The revision of the file that the joint text has.
     revision: u64
     /// The step of undo that the file is at, and the newest one that we have seen.
@@ -129,6 +140,37 @@ priv fn place_in_joint_text(editor: Editor, place: FilePlace) -> Option<u64> {
         }
     }
     .None
+}
+
+/// The same for plugins: a position of a file in the text that somebody sees in the active window.
+pub fn Editor.place_in_window(editor: Editor, place: FilePlace) -> Option<u64> {
+    let shown = editor.windows[editor.active].buffer
+    if shown == place.buffer { return .Some(place.position) }
+    if editor.has_excerpts(shown) { place_in_joint_text(editor, place) } else { .None }
+}
+
+/// The file that somebody works on in the active window, and what is selected there. In a text from several files, it is the file at the
+/// cursor, with the parts of the selections that are in it.
+pub fn Editor.file_at_cursor(editor: Editor) -> (u64, edit.Selections) {
+    let window = editor.windows[editor.active]
+    let all = window.selections.clone()
+    let here = editor.place_in_file(window.buffer, all.head()) ?? { return (window.buffer, all) }
+    let parts: Vec<edit.Selection> = []
+    for file in editor.excerpts.files {
+        if file.buffer != here.buffer { continue }
+        for excerpt in file.excerpts {
+            let last = excerpt.position + length_of_excerpt(excerpt) - 1
+            for selection in all.all {
+                let start = std.num.max(selection.start(), excerpt.position)
+                let end = std.num.min(selection.end(), last)
+                if start > end { continue }
+                let moved = edit.Selection { anchor: excerpt.start + start - excerpt.position, head: excerpt.start + end - excerpt.position }
+                // The last newline can be missing in the file.
+                parts.push(edit.Selection { anchor: std.num.min(moved.anchor, excerpt.end), head: std.num.min(moved.head, excerpt.end) })
+            }
+        }
+    }
+    (here.buffer, edit.Selections { all: parts })
 }
 
 /// Counts again where each excerpt stands in the joint text.

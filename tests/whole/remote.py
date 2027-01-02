@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 import ctl
+from git_signs import git
 from other_computer import OtherComputer
 from session import Session
 
@@ -391,3 +392,27 @@ def test_says_why_it_cannot_connect(iv, folder):
         session = Session(iv, arguments, computer.here, variables=computer.variables)
         session.wait_for(problem)
         assert session.exit_code() == 2
+
+
+def test_reviews_changes_there(iv, folder):
+    computer = computer_with_project(folder, iv)
+    app = computer.home / "app"
+    shutil.rmtree(app / ".git")
+    git(app, "init", "-q")
+    git(app, "add", ".")
+    git(app, "commit", "-qm", "Start")
+    (app / "notes.txt").write_text("remember the tea\n")
+    (app / "new.txt").write_text("a new file\n")
+    session = open_there(iv, computer, "~/app/src/main.py")
+    session.wait_for("def start")
+    session.type(":gitreview\r")
+    session.wait_for("2 changes in 2 files")
+    session.wait_for("- remember the milk")
+    session.type(":gitstage\r")
+    session.wait_for("1 change in 1 file")
+    session.type(":gitrestore\r")
+    session.wait_for("Nothing is left to review")
+    session.type(":w\r")
+    session.wait_for("Saved 1 file")
+    quit_without_saving(session)
+    assert git(app, "status", "--short") == "A  new.txt\n"

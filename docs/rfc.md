@@ -357,8 +357,8 @@ We keep these in mind, but don't build for them yet.
 
 - **An agent's proposal as one text.** Editing the results of a search in ten files at once is done, see [many-files.md](many-files.md). It's a buffer with
   copies of lines that follow their files. Windows still show one buffer each.
-- **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. That is [built](iv-ctl.md). Next, you
-  [review what an agent has written](agent-edits.md) in such a buffer, and after that iv speaks the Agent Client Protocol.
+- **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. That is [built](iv-ctl.md). `:gitreview`
+  shows [what an agent has written](agent-edits.md) in such a buffer. After that, iv can speak the Agent Client Protocol.
 - **Remote.** `iv ssh://host/path` is there: the editor stays on this computer, and only the workers run on the other one, through the program `ssh` that somebody
   has set up already. So no key waits for the line, and a broken connection takes no text with it. [remote.md](remote.md) says why this is better than what
   we had planned here, to run all of iv there. A browser can talk to the same workers later.
