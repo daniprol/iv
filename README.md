@@ -120,17 +120,17 @@ end, { desc = "Run a recipe from the justfile" })
 **Blood** is for the few that have to be as fast as iv itself. [Blood](https://github.com/anomalyco/blood) is the language that iv is written in, and a plugin gets what iv's own parts get: all of Git above is such a plugin. `caps: []` in its package means that it can't touch files, programs or the network, and the compiler checks that.
 
 ```blood
-namespace lines
+namespace words
 
 pub layer Plugin: iv.Plugins needs { iv.Plugins } {
     fn on_key(mut editor: iv.Editor, key: vim.Key) -> bool { iv.Plugins.on_key(mut editor, key) }
 
     fn on_event(mut editor: iv.Editor, event: iv.Event) -> () {
         match event {
-            .Started => editor.add_command("lines", "Says how many lines the text has.")
-            .Command { name: "lines", .. } => {
-                let text = editor.buffers[editor.current()].text
-                editor.message = "${text.line_count()} lines"
+            .Started => editor.add_command("words", "Says how many words the text has.")
+            .Command { name: "words", .. } => {
+                let text = editor.buffers[editor.current()].text.to_str()
+                editor.message = "${text.split_whitespace().len()} words"
             }
             _ => {}
         }
