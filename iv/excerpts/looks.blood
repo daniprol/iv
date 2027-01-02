@@ -1,13 +1,21 @@
 /// What a window needs to know to draw the joint text: names of files, real line numbers, and the colours of each file.
 namespace iv
 
-/// What stands above a line of the joint text.
+/// A row next to a line of the joint text. It isn't a part of the text.
 @derive(Eq, Show)
-pub enum ExcerptHeader {
-    /// The excerpts of this file start here. `is_changed` says that it isn't saved.
-    File { path: str, is_changed: bool }
+pub enum RowBeside {
+    /// The excerpts of this file start here. `is_changed` says that it isn't saved, and `is_new` that a review has no older version of it.
+    File { path: str, is_changed: bool, is_new: bool }
     /// Lines of the same file are left out here.
     Gap
+    /// In a review: a line of the older version that is gone, or another one now.
+    Old { text: str }
+    /// There are more old lines than there is room for.
+    MoreOld { count: u64 }
+    /// A file of which a review has no lines, and why: it is `deleted`.
+    Note { path: str, text: str }
+    /// A review has nothing to show.
+    NothingLeft
 }
 
 /// A line of the joint text, as one of its file.
@@ -19,22 +27,97 @@ pub struct LineOfFile {
     pub position: u64
     /// A place of the list is in it.
     pub has_place: bool
-    pub header: Option<ExcerptHeader>
 }
 
-/// Tells a window where files begin, and how high line numbers go. Call this before you draw. Other windows have nothing of this.
+/// Tells a window which lines have other rows beside them, and how high line numbers go. Call this before you draw. Other windows have
+/// nothing of this.
 pub fn Editor.prepare_excerpts(mut editor: Editor, window: u64) {
     if !editor.has_excerpts(editor.windows[window].buffer) { return }
-    let headers: Vec<u64> = []
+    let most = most_old_rows(editor.windows[window])
+    let all: Vec<vim.ExtraRows> = []
     let highest: u64 = 0
+    let notes = files_without_lines(editor).len() + if has_nothing_left(editor) { 1 } else { 0 }
+    if notes > 0 { all.push(vim.ExtraRows { line: 0, above: notes }) }
     for file in editor.excerpts.files {
+        let index = editor.index_of(file.buffer) ?? { continue }
+        let text = editor.buffers[index].text
+        let c: u64 = 0
         for excerpt in file.excerpts {
-            headers.push(excerpt.line)
             highest = std.num.max(highest, excerpt.first_line + excerpt.lines)
+            add_extra_rows(mut all, vim.ExtraRows { line: excerpt.line, above: 1 })
+            while c < file.changes.len() && file.changes[c].position <= excerpt.end {
+                let change = file.changes[c]
+                c += 1
+                if change.position < excerpt.start || change.old_count == 0 { continue }
+                let (shown, more) = old_rows(change, most)
+                let count = shown + if more > 0 { 1 } else { 0 }
+                let line = excerpt.line + text.line_at(change.position) - excerpt.first_line
+                // Behind the last line.
+                let is_below = line >= excerpt.line + excerpt.lines
+                add_extra_rows(mut all, if is_below { vim.ExtraRows { line: excerpt.line + excerpt.lines - 1, below: count } } else { vim.ExtraRows { line, above: count } })
+            }
         }
     }
-    editor.windows[window].headers = headers
+    editor.windows[window].extra_rows = all
     editor.windows[window].highest_number = .Some(highest)
+}
+
+priv fn add_extra_rows(mut all: Vec<vim.ExtraRows>, rows: vim.ExtraRows) {
+    let last = all.len()
+    if last == 0 || all[last - 1].line != rows.line { return all.push(rows) }
+    all[last - 1].above += rows.above
+    all[last - 1].below += rows.below
+}
+
+/// Everything in a review is done.
+priv fn has_nothing_left(editor: Editor) -> bool {
+    editor.has_review() && editor.excerpts.waiting.is_empty() && editor.excerpts.files.all { file => file.excerpts.is_empty() && file.changes.is_empty() }
+}
+
+/// Old lines take a third of a window at most, so that the new ones are next to them. `:gitpreview` and the like can show all.
+priv fn most_old_rows(window: Window) -> u64 { std.num.max(window.rows / 3, 2) }
+
+/// How many old lines of a change have a row, and how many more there are.
+priv fn old_rows(change: ReviewedChange, most: u64) -> (u64, u64) {
+    if change.old_count <= most { (change.old_count, 0) } else { (most - 1, change.old_count - most + 1) }
+}
+
+/// The rows above and below a line of the joint text, in a window for which `prepare_excerpts` has counted them.
+pub fn Editor.rows_beside(editor: Editor, window: Window, line: u64) -> (Vec<RowBeside>, Vec<RowBeside>) {
+    if !editor.has_excerpts(window.buffer) { return ([], []) }
+    let (above, below): (Vec<RowBeside>, Vec<RowBeside>) = ([], [])
+    // Whatever file the first line is from.
+    if line == 0 {
+        for (path, text) in move files_without_lines(editor) { above.push(.Note { path: editor.shown_path(path), text }) }
+        if has_nothing_left(editor) { above.push(.NothingLeft) }
+    }
+    let (f, e) = excerpt_at_line(editor.excerpts, line) ?? { return (above, below) }
+    let file = editor.excerpts.files[f]
+    let excerpt = file.excerpts[e]
+    let index = editor.index_of(file.buffer) ?? { return (above, below) }
+    let open = editor.buffers[index]
+    if line == excerpt.line {
+        let is_new = if file.old is .Some(old) { old.len() == 0 } else { false }
+        above.push(if e > 0 { .Gap } else { .File { path: editor.shown_path(open.path.clone() ?? ""), is_changed: open.is_changed(), is_new } })
+    }
+    if file.old is .Some(old) {
+        let in_file = excerpt.first_line + line - excerpt.line
+        let is_last = line + 1 == excerpt.line + excerpt.lines
+        for change in file.changes {
+            if change.position < excerpt.start { continue }
+            if change.position > excerpt.end { break }
+            let at = open.text.line_at(change.position)
+            if at == in_file { add_old_rows(mut above, change, old, most_old_rows(window)) }
+            if at > in_file && is_last { add_old_rows(mut below, change, old, most_old_rows(window)) }
+        }
+    }
+    (above, below)
+}
+
+priv fn add_old_rows(mut rows: Vec<RowBeside>, change: ReviewedChange, old: edit.Text, most: u64) {
+    let (shown, more) = old_rows(change, most)
+    for text in move old.lines(change.old_line, change.old_line + shown) { rows.push(.Old { text }) }
+    if more > 0 { rows.push(.MoreOld { count: more }) }
 }
 
 /// Which line of which file a line of the joint text is. Nothing for all other texts.
@@ -50,14 +133,7 @@ pub fn Editor.line_of_file(editor: Editor, buffer: u64, line: u64) -> Option<Lin
     let end = open.text.line_end(in_file)
     let i = file.places.view_of().partition_point { place => place < position }
     let has_place = i < file.places.len() && file.places[i] <= end
-    let header: Option<ExcerptHeader> = if line != excerpt.line {
-        .None
-    } else if e > 0 {
-        .Some(.Gap)
-    } else {
-        .Some(.File { path: editor.shown_path(open.path.clone() ?? ""), is_changed: open.is_changed() })
-    }
-    .Some(LineOfFile { buffer: file.buffer, line: in_file, position, has_place, header })
+    .Some(LineOfFile { buffer: file.buffer, line: in_file, position, has_place })
 }
 
 /// The excerpt with this line: its file, and its place there.
@@ -145,9 +221,18 @@ priv fn see_file(mut editor: Editor, buffer: u64) {
 pub fn Editor.excerpts_title(editor: Editor, buffer: u64) -> Option<str> {
     if !editor.has_excerpts(buffer) { return .None }
     let places: u64 = 0
+    let files = editor.excerpts.files.len()
     for file in editor.excerpts.files { places += file.places.len() }
-    let counted = if places == 1 { "1 place" } else { "$places places" }
-    .Some("${editor.excerpts.title}  $counted in ${counted_files(editor.excerpts.files.len())}")
+    let word: str = "place"
+    if editor.has_review() {
+        // Files without changes stay open, because undo can bring their changes back.
+        for file in editor.excerpts.files { places += file.changes.len() }
+        files = editor.excerpts.files.filter({ file => !file.changes.is_empty() }).len()
+        word = "change"
+    }
+    if editor.has_review() && places == 0 { return .Some(editor.excerpts.title.clone()) }
+    let counted = if places == 1 { "1 $word" } else { "$places ${word}s" }
+    .Some("${editor.excerpts.title}  $counted in ${counted_files(files)}")
 }
 
 /// Whether a file of the joint text isn't saved.

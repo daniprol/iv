@@ -1,0 +1,286 @@
+namespace iv
+
+/// What is different, as the worker for comparisons would say it. Slow, but easy to trust.
+priv fn differences_between(old: str, new: str) -> Vec<Difference> {
+    let (a, b) = (old.lines(), new.lines())
+    // `same[i][j]` is how many lines the rest of both texts can share, from line `i` and line `j` on.
+    let same: Vec<Vec<u64>> = []
+    for _ in 0..a.len() + 1 {
+        same.push([])
+        for _ in 0..b.len() + 1 { same[same.len() - 1].push(0) }
+    }
+    for back in 0..a.len() {
+        let i = a.len() - 1 - back
+        for left in 0..b.len() {
+            let j = b.len() - 1 - left
+            same[i][j] = if a[i] == b[j] { same[i + 1][j + 1] + 1 } else { std.num.max(same[i + 1][j], same[i][j + 1]) }
+        }
+    }
+    let all: Vec<Difference> = []
+    let (i, j) = (0u64, 0u64)
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            i += 1
+            j += 1
+            continue
+        }
+        let is_old = j == b.len() || i < a.len() && same[i + 1][j] >= same[i][j + 1]
+        let last = all.len()
+        if last == 0 || all[last - 1].old_line + all[last - 1].old_count != i || all[last - 1].new_line + all[last - 1].new_count != j {
+            all.push(Difference { old_line: i, old_count: 0, new_line: j, new_count: 0 })
+            last += 1
+        }
+        if is_old {
+            all[last - 1].old_count += 1
+            i += 1
+        } else {
+            all[last - 1].new_count += 1
+            j += 1
+        }
+    }
+    all
+}
+
+/// Answers what the review has asked for, as the workers would, also after edits.
+priv fn answer_comparisons(mut editor: Editor) needs { Plugins } {
+    loop {
+        let asked: Option<(u64, str)> = .None
+        for file in editor.excerpts.waiting { if file.comparing is .Asked { asked = .Some((file.buffer, file.old.clone() ?? "")) } }
+        for file in editor.excerpts.files {
+            let index = editor.index_of(file.buffer) ?? { continue }
+            if file.old is .Some(old) && file.compared != .Some(editor.buffers[index].revision) { asked = .Some((file.buffer, old.to_str())) }
+        }
+        let (buffer, old) = asked ?? { return }
+        let index = editor.index_of(buffer) ?? { return }
+        let differences = differences_between(old, editor.buffers[index].text.to_str())
+        editor.receive(.Compared { buffer, name: REVIEW, revision: editor.buffers[index].revision, differences })
+    }
+}
+
+priv fn work_on_review(mut editor: Editor, mut disk: Map<str, str>) needs { Plugins } {
+    work_on(mut editor, mut disk)
+    answer_comparisons(mut editor)
+    work_on(mut editor, mut disk)
+    check_excerpts(editor)
+    check_review(mut editor)
+}
+
+priv fn press_in_review(mut editor: Editor, mut disk: Map<str, str>, keys: str) needs { Plugins } {
+    for key in move vim.keys(keys) {
+        editor.handle(.Key { key })
+        work_on_review(mut editor, mut disk)
+    }
+}
+
+/// Every change is visible, and the window knows how many rows there are.
+priv fn check_review(mut editor: Editor) {
+    if !editor.has_review() { return }
+    editor.prepare_excerpts(editor.active)
+    let index = joint_index(editor) ?? { return }
+    let counted = 0u64
+    for line in 0..vim.shown_lines(editor.buffers[index].text) {
+        let (above, below) = editor.rows_beside(editor.windows[editor.active], line)
+        let extra = editor.windows[editor.active].extra_rows.find({ rows => rows.line == line }) ?? vim.ExtraRows { line }
+        if editor.has_excerpts(editor.windows[editor.active].buffer) { assert (above.len(), below.len()) == (extra.above, extra.below) }
+        counted += 1
+    }
+    let total: u64 = 0
+    for file in editor.excerpts.files { if !file.excerpts.is_empty() { total += file.changes.len() } }
+    assert editor.changes_in_review().len() == total
+}
+
+/// What somebody sees: `a.txt a1 -a2 new a3`. Lines that are left out are `⋯`, and `_` comes after a line with old ones below it.
+priv fn shown_review(editor: Editor) -> str {
+    let index = joint_index(editor) ?? { return "closed" }
+    let text = editor.buffers[index].text
+    let words: Vec<str> = []
+    for line in 0..vim.shown_lines(text) {
+        let (above, below) = editor.rows_beside(editor.windows[editor.active], line)
+        for row in above { words.push(shown_beside(row)) }
+        if text.len() > 0 { words.push(text.line(line)) }
+        if !below.is_empty() { words.push("_") }
+        for row in below { words.push(shown_beside(row)) }
+    }
+    std.text.join(words, " ")
+}
+
+priv fn shown_beside(row: RowBeside) -> str {
+    match row {
+        .File { path, is_new, .. } => if is_new { "$path(new)" } else { path.clone() }
+        .Gap => "⋯"
+        .Old { text } => "-$text"
+        .MoreOld { count } => "$count more"
+        .Note { path, text } => "$path: $text"
+        .NothingLeft => "nothing left"
+    }
+}
+
+priv fn to_review(path: str, old: str) -> ReviewFile { ReviewFile { path: "/p/$path", old: .Text { text: old.clone() } } }
+
+priv fn editor_with_review(mut disk: Map<str, str>, files: Vec<ReviewFile>) -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.folder = "/p"
+    editor.resize(80, 24)
+    editor.open_review("Changes", files)
+    work_on_review(mut editor, mut disk)
+    editor
+}
+
+test "each change is there with the lines around it and its old lines" {
+    provide { Plugins.Last } {
+        for (old, new, expected) in [
+            ("1 2 3 4 5 6 7 8 9", "1 2 3 4 X 6 7 8 9", "a.txt 2 3 4 -5 X 6 7 8"),
+            ("1 2 3 4 5 6 7 8 9", "1 2 3 4 6 7 8 9", "a.txt 2 3 4 -5 6 7 8"),
+            ("1 2 3 4 5 6 7 8 9", "1 2 3 4 5 X 6 7 8 9", "a.txt 3 4 5 X 6 7 8"),
+            // At the start and at the end.
+            ("1 2 3 4 5", "2 3 4 5", "a.txt -1 2 3 4 5"),
+            ("1 2 3 4 5", "1 2 3 4", "a.txt 2 3 4 _ -5"),
+            ("1 2 3 4 5", "1 2 3 4 5 6", "a.txt 3 4 5 6"),
+            // Far from each other, and near.
+            ("1 2 3 4 5 6 7 8 9 10", "X 2 3 4 5 6 7 8 9 Y", "a.txt -1 X 2 3 4 ⋯ 7 8 9 -10 Y"),
+            ("1 2 3 4 5 6 7 8 9", "X 2 3 4 5 6 7 8 Y", "a.txt -1 X 2 3 4 5 6 7 8 -9 Y"),
+            // A new file.
+            ("", "1 2 3 4 5", "a.txt(new) 1 2 3 4 5"),
+            ("1 2", "1 2", "nothing left"),
+            ("1", "", "a.txt: has no text any more")
+        ] {
+            let disk: Map<str, str> = Map.new()
+            let text = new.replace(" ", "\n")
+            disk.insert("/p/a.txt", if new.is_empty() { "" } else { "$text\n" })
+            let editor = editor_with_review(mut disk, [to_review("a.txt", if old.is_empty() { "" } else { "${old.replace(" ", "\n")}\n" })])
+            assert "$old: ${shown_review(editor)}" == "$old: $expected"
+        }
+    }
+}
+
+test "many old lines don't push the new ones out of the window" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let old = ""
+        for i in 0..100u64 { old.push("old$i\n") }
+        let editor = editor_with_review(mut disk, [to_review("b.txt", "${old}b1\nb2\nb3\n")])
+        assert shown_review(editor) == "b.txt -old0 -old1 -old2 -old3 -old4 -old5 94 more b1 b2 b3"
+    }
+}
+
+test "what somebody changes in a review stays visible, and undo brings everything back" {
+    provide { Plugins.Last } {
+        for (keys, expected) in [
+            ("7jx", "a.txt a2 a3 a4 -A5 a5 a6 a7 a8 b.txt -b0 -b1 1 b2 b3"),
+            ("3jdd", "a.txt a2 a3 a4 -A5 a6 a7 a8 b.txt -b0 b1 b2 b3"),
+            // The change is taken back by hand. The line stays, because somebody may go on here.
+            ("3jrA", "a.txt a2 a3 a4 A5 a6 a7 a8 b.txt -b0 b1 b2 b3"),
+            ("dd", "a.txt -a2 a3 a4 -A5 a5 a6 a7 a8 b.txt -b0 b1 b2 b3"),
+            ("jVGkd", "a.txt a2 _ -a3 -a4 -A5 -a6 -a7 -a8 b.txt -b0 -b1 -b2 b3"),
+            ("Gonew<Esc>", "a.txt a2 a3 a4 -A5 a5 a6 a7 a8 b.txt -b0 b1 b2 b3 new")
+        ] {
+            let disk = files_to_edit()
+            let editor = editor_with_review(mut disk, [to_review("a.txt", "a1\na2\na3\na4\nA5\na6\na7\na8\na9\n"), to_review("b.txt", "b0\nb1\nb2\nb3\n")])
+            let start = "a.txt a2 a3 a4 -A5 a5 a6 a7 a8 b.txt -b0 b1 b2 b3"
+            assert shown_review(editor) == start
+            press_in_review(mut editor, mut disk, keys)
+            assert "$keys: ${shown_review(editor)}" == "$keys: $expected"
+            press_in_review(mut editor, mut disk, "9u")
+            assert shown_review(editor) == start
+        }
+    }
+}
+
+test "a file without any line left is still named" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_with_review(mut disk, [to_review("a.txt", "a2\na3\na4\na5\na6\na7\na8\na9\n"), to_review("b.txt", "b0\nb2\n")])
+        press_in_review(mut editor, mut disk, "dG")
+        assert shown_review(editor) == "b.txt: has no text any more a.txt -a2 -a3 -a4 a5 a6 a7 a8"
+        press_in_review(mut editor, mut disk, "u")
+        assert shown_review(editor) == "a.txt a1 a2 a3 a4 a5 a6 a7 a8 b.txt -b0 b1 b2 b3"
+    }
+}
+
+test "what is done leaves the review, and the cursor goes to the next change" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.txt", "X\na2\na3\na4\na5\na6\na7\na8\nY\n")
+        disk.insert("/p/b.txt", "b1\nZ\nb3\n")
+        disk.insert("/p/new.txt", "n1\n")
+        let old_a = "a1\na2\na3\na4\na5\na6\na7\na8\na9\n"
+        let old_b = "b1\nb2\nb3\n"
+        let editor = editor_with_review(mut disk, [to_review("a.txt", old_a), to_review("b.txt", old_b)])
+        assert shown_review(editor) == "a.txt -a1 X a2 a3 a4 a5 a6 a7 a8 -a9 Y b.txt b1 -b2 Z b3"
+        assert editor.excerpts_title(editor.windows[0].buffer) == .Some("Changes  3 changes in 2 files")
+        assert editor.changes_in_review().map({ position => editor.buffers[editor.current()].text.line_at(position) }) == [0, 8, 10]
+        // The first change is staged, and there is a new file.
+        editor.update_review([to_review("a.txt", old_a.replace("a1", "X")), ReviewFile { path: "/p/b.txt", old: .Same }, to_review("new.txt", "")])
+        work_on_review(mut editor, mut disk)
+        assert shown_review(editor) == "a.txt a6 a7 a8 -a9 Y b.txt b1 -b2 Z b3 new.txt(new) n1"
+        assert line_at_cursor(editor) == "Y"
+        // All of `a.txt` is staged, and another program deletes `b.txt`.
+        editor.update_review([ReviewFile { path: "/p/b.txt", old: .Nothing { note: "deleted" } }, ReviewFile { path: "/p/new.txt", old: .Same }])
+        work_on_review(mut editor, mut disk)
+        assert shown_review(editor) == "b.txt: deleted new.txt(new) n1"
+        // Somebody has put the old line back.
+        press_in_review(mut editor, mut disk, "dd")
+        editor.update_review([])
+        work_on_review(mut editor, mut disk)
+        assert shown_review(editor) == "nothing left"
+        press_in_review(mut editor, mut disk, ":q!<CR>")
+        assert !editor.has_review()
+    }
+}
+
+priv fn line_at_cursor(editor: Editor) -> str {
+    let text = editor.buffers[editor.current()].text
+    text.line(text.line_at(editor.windows[editor.active].selections.head()))
+}
+
+test "whatever somebody does in a review, every change stays visible" (seed: u64) {
+    provide { Plugins.Last } {
+        let random = std.rand.seeded(seed)
+        let disk: Map<str, str> = Map.new()
+        let names = ["a", "b", "c"]
+        let files: Vec<ReviewFile> = []
+        for name in names {
+            let old: Vec<str> = []
+            for i in 1..3 + random.below(30) { old.push("$name$i") }
+            let new: Vec<str> = []
+            for line in old {
+                match random.below(12) {
+                    0 => {}
+                    1 => new.push("other")
+                    2 => {
+                        new.push(line.clone())
+                        new.push("more")
+                    }
+                    _ => new.push(line.clone())
+                }
+            }
+            let end = if random.below(4) == 0 { "" } else { "\n" }
+            disk.insert("/p/$name.txt", if new.is_empty() { "" } else { "${std.text.join(new, "\n")}$end" })
+            files.push(to_review("$name.txt", "${std.text.join(old, "\n")}\n"))
+        }
+        let editor = editor_with_review(mut disk, files)
+        let keys = [
+            "j", "j", "k", "G", "gg", "x", "dd", "2dd", "yyp", "P", "D", "ofoo<Esc>", "Obar<Esc>", "ccall<Esc>", "Vjd", "V3jp", ">>", "."
+            "u", "u", "3u", "<C-r>", "9<C-r>", ":%s/1/22/<CR>", ":g/1/d<CR>", "dG", "<C-w>w", "<C-w>o", ":split a.txt<CR>", ":w<CR>"
+        ]
+        for _ in 0..25u64 {
+            press_in_review(mut editor, mut disk, keys[random.below(keys.len())])
+            if random.below(6) == 0 {
+                // Somebody stages everything that one of the files has now.
+                let chosen = "/p/${names[random.below(3)]}.txt"
+                let now = editor.buffers.find({ buffer => buffer.path == .Some(chosen.clone()) })
+                let staged: str = if now is .Some(open) { open.text.to_str() } else { "" }
+                let files: Vec<ReviewFile> = names.map { name =>
+                    let path = "/p/$name.txt"
+                    if path == chosen { ReviewFile { path, old: .Text { text: staged.clone() } } } else { ReviewFile { path, old: .Same } }
+                }
+                editor.update_review(files)
+                work_on_review(mut editor, mut disk)
+            }
+            if random.below(10) == 0 {
+                write_from_outside(mut editor, mut disk, "/p/b.txt", "b1 new b3 b4 b5 b6 b7 other b9 b10")
+                work_on_review(mut editor, mut disk)
+            }
+        }
+    }
+}

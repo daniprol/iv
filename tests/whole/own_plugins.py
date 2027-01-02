@@ -1,6 +1,7 @@
 """`iv new-plugin` and `iv build`. tests/build tries them with the real Blood, which takes minutes. Here a script stands for it."""
 
 import shutil
+import sys
 
 from git_signs import git
 from install import PROJECT, Computer
@@ -10,8 +11,9 @@ from session import Session
 FAKE_BLOOD = """#!/bin/sh
 if [ "$1" = --version ]; then echo blood 0.0.0; exit; fi
 if grep -q mistake plugins/words/plugin.blood; then echo "a mistake in plugins/words/plugin.blood:1:1" >&2; exit 1; fi
-{ echo "#!/bin/sh"; echo "echo iv 0 with"; echo "cat <<'END'"; cat workspace.blood main_loop/built.blood; echo END; } > target/iv
-chmod +x target/iv
+# It gets: build PROGRAM --release -o PLACE
+{ echo "#!/bin/sh"; echo "echo $2 with ${BLOOD_CC:-the usual Clang}"; echo "cat <<'END'"; cat workspace.blood main_loop/built.blood; echo END; } > "$5"
+chmod +x "$5"
 """
 
 
@@ -88,3 +90,30 @@ def test_does_not_build_without_all_plugins(iv, folder):
         (computer.home / ".config/iv/init.lua").write_text(line)
         code, output = computer.run(str(computer.program), "build", "--yes")
         assert code == 2 and problem in output, output
+
+
+def test_builds_iv_in_a_window_too(iv, folder):
+    """If this computer lacks what the window needs, the terminal gets the plugins all the same. On a Mac, the window is an app."""
+    computer = prepare(iv, folder)
+    program, window = str(computer.program), computer.program.with_name("iv-window")
+    window.write_text("the old one")
+    computer.run(program, "new-plugin", "words", "--blood")
+    (computer.home / ".config/iv/init.lua").write_text('iv.pack.add("~/words")\n')
+    source = folder / "source"
+    (source / "tools").mkdir()
+    (source / "tools/prepare_linux_window.sh").write_text('echo "sudo get everything" >&2; exit 1\n')
+    (source / "tools/make_app.sh").write_text('mkdir -p "$2/iv.app"; cp "$1" "$2/iv.app/"\n')
+    git(source, "add", ".")
+    git(source, "commit", "-qm", "Lack something")
+    if sys.platform == "linux":
+        shutil.copy(computer.program, folder / "iv")
+        code, output = computer.run(program, "build", "--yes")
+        assert code == 0 and "sudo get everything" in output and window.read_text() == "the old one", output
+        shutil.copy(folder / "iv", computer.program)
+    (source / "tools/prepare_linux_window.sh").write_text("")
+    git(source, "commit", "-qam", "Have everything")
+    code, output = computer.run(program, "build", "--yes")
+    assert code == 0 and "stays as it is" not in output, output
+    new = window if sys.platform == "linux" else computer.home / "Applications/iv.app/iv-window"
+    compiler = "wgpu-clang" if sys.platform == "linux" else "the usual Clang"
+    assert "app_window.main with" in new.read_text() and compiler in new.read_text() and '"plugins/words"' in new.read_text()

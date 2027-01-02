@@ -28,7 +28,7 @@ This page says how iv does that, and why. The code is in `iv/excerpts/`, and the
   delete them, `yG` doesn't copy them, and `:%s` doesn't change them.
 
 It is a way to look at the list, and not a second list. Whatever fills the list can be edited like this: `:grep`, `:make`, and `Ctrl-Q` in the picker, so also the
-references of a name.
+references of a name. `:gitreview` shows changes in the same way, and [that page](agent-edits.md) says what is different there.
 
 ## What others do
 
@@ -103,5 +103,5 @@ new and some old, each of them complete. `:q` refuses while there is something t
 
 ## Later
 
-- A rename that shows its places in such a text before it is done, and the edits of an agent.
+- A rename that shows its places in such a text before it is done.
 - More lines above and below one excerpt, and not only for all of them with `:cedit 5`.

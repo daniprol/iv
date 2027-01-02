@@ -1,25 +1,68 @@
-/// The rows between the parts of a text from several files: the name of a file, or `⋯` where lines are left out.
+/// The rows between the lines of a text from several files: the name of a file, `⋯` where lines are left out, or what was there before.
 namespace view
 
-/// The row above a line. `side_width` is how much room there is left of the text, and `width` how much the window has.
+/// Where a row stands, and how much room it has. `side_width` is what is left of the text, and `width` what the window has.
+@derive(Copy)
+priv struct RoomBeside { line: u64, start: u64, side_width: f64, width: f64, column: f64 }
+
+/// A row above or below a line:
 ///
 ///     ─── src/cart.ts [+] ─────────────
 ///       ⋯
-priv fn header_row(header: iv.ExcerptHeader, line: u64, start: u64, side_width: f64, width: f64, column: f64, measure: str -> f64) -> Row {
-    let row = Row { line, start, spans: [] }
-    match header {
-        .Gap => row.spans.push(Span { x: std.num.max(side_width - 2.0 * column, 0.0), text: "⋯", tone: .LineNumber })
-        .File { path, is_changed } => {
-            let mark = if is_changed { " [+]" } else { "" }
-            if side_width >= 2.0 * column { row.spans.push(Span { x: 0.0, text: dashes(side_width - column, column), tone: .LineNumber }) }
-            let name = shortened(path, width - side_width - measure(mark), measure)
-            let end = side_width + measure(name)
-            row.spans.push(Span { x: side_width, text: name, tone: .Function })
-            if is_changed { row.spans.push(Span { x: end, text: mark.clone(), tone: .Plain }) }
-            let rest = end + measure(mark) + column
-            if rest < width { row.spans.push(Span { x: rest, text: dashes(width - rest, column), tone: .LineNumber }) }
+///       - let total = 0
+///     ─── src/new.ts  new ─────────────
+///     ─── src/old.ts  deleted ─────────
+priv fn row_beside(beside: iv.RowBeside, room: RoomBeside, ruler: vim.Ruler, measure: str -> f64) -> Row {
+    let row = Row { line: room.line, start: room.start, spans: [] }
+    match beside {
+        .Gap => row.spans.push(Span { x: std.num.max(room.side_width - 2.0 * room.column, 0.0), text: "⋯", tone: .LineNumber })
+        .File { path, is_changed, is_new } => {
+            add_file_name(mut row, path, "${if is_changed { " [+]" } else { "" }}${if is_new { "  new" } else { "" }}", if is_changed { .Plain } else { .LineNumber }, room, measure)
         }
+        .Note { path, text } => add_file_name(mut row, path, "  $text", .LineNumber, room, measure)
+        .Old { text } => return old_line_row(text, room, ruler, measure)
+        .MoreOld { count } => add_note(mut row, if count == 1 { "⋯ 1 more line" } else { "⋯ $count more lines" }, room, measure)
+        .NothingLeft => add_note(mut row, "Nothing is left to review. :q closes this.", room, measure)
     }
+    row
+}
+
+/// `note` follows the name.
+priv fn add_file_name(mut row: Row, path: str, note: str, tone: iv.Tone, room: RoomBeside, measure: str -> f64) {
+    let RoomBeside { side_width, width, column, .. } = room
+    if side_width >= 2.0 * column { row.spans.push(Span { x: 0.0, text: dashes(side_width - column, column), tone: .LineNumber }) }
+    let name = shortened(path, width - side_width - measure(note), measure)
+    let end = side_width + measure(name)
+    row.spans.push(Span { x: side_width, text: name, tone: .Function })
+    if !note.is_empty() { row.spans.push(Span { x: end, text: note.clone(), tone }) }
+    let rest = end + measure(note) + column
+    if rest < width { row.spans.push(Span { x: rest, text: dashes(width - rest, column), tone: .LineNumber }) }
+}
+
+priv fn add_note(mut row: Row, text: str, room: RoomBeside, measure: str -> f64) {
+    row.spans.push(Span { x: room.side_width, text: shortened(text, room.width - room.side_width, measure), tone: .Comment })
+}
+
+/// A line that is gone, with a `-` left of it. It never wraps, because nobody can go there.
+priv fn old_line_row(text: str, room: RoomBeside, ruler: vim.Ruler, measure: str -> f64) -> Row {
+    let row = Row { line: room.line, start: room.start, spans: [] }
+    if room.side_width >= 2.0 * room.column { row.spans.push(Span { x: room.side_width - 2.0 * room.column, text: "-", tone: .Removed }) }
+    let line = vim.ShownLine { content: text.clone() }
+    let shown = ""
+    let at: u64 = 0
+    let x: f64 = 0.0
+    while at < text.len() && x < ruler.width {
+        let character = ruler.character(line, at, x, measure)
+        let original = text[at..character.end]
+        shown.push(match character.kind {
+            .Plain => original.clone()
+            .Tab => " ".repeat((character.width / room.column).round().to_u64())
+            .Hidden => vim.hidden_text(original)
+        })
+        at = character.end
+        x += character.full_width()
+    }
+    row.spans.push(Span { x: room.side_width, text: shortened(shown, ruler.width, measure), tone: .Removed })
     row
 }
 

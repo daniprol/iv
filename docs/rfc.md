@@ -271,7 +271,7 @@ pub layer Plugin(settings: Settings): iv.Plugins needs { iv.Plugins } {
   Blood has no list of values of different types, which the trait in version 0.3 needed.
 - **`caps` in the manifest says what it may touch,** and the compiler holds it to that. `caps: []` can change texts and nothing else.
 - **`iv build`** runs your settings without a screen to find the plugins in Blood, adds them to a copy of iv's source, and builds your own
-  iv. That needs Blood and Clang on your computer, and takes a minute or two. So there is one list of plugins, one lock file and one way to
+  iv. That needs Blood and Clang on your computer, and takes a few minutes. iv in a window gets them too. So there is one list of plugins, one lock file and one way to
   update for both languages.
 - **We build Git signs on this API.** If they need something that plugins don't have, the API is not good enough.
 - **Two functions, `on_key` and `on_event`.** `Event` is an enum, and a plugin looks at the cases that it cares about. So a new event
@@ -357,8 +357,8 @@ We keep these in mind, but don't build for them yet.
 
 - **An agent's proposal as one text.** Editing the results of a search in ten files at once is done, see [many-files.md](many-files.md). It's a buffer with
   copies of lines that follow their files. Windows still show one buffer each.
-- **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. That is [built](iv-ctl.md). Next, you
-  [review what an agent has written](agent-edits.md) in such a buffer, and after that iv speaks the Agent Client Protocol.
+- **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. That is [built](iv-ctl.md). `:gitreview`
+  shows [what an agent has written](agent-edits.md) in such a buffer. After that, iv can speak the Agent Client Protocol.
 - **Remote.** `iv ssh://host/path` is there: the editor stays on this computer, and only the workers run on the other one, through the program `ssh` that somebody
   has set up already. So no key waits for the line, and a broken connection takes no text with it. [remote.md](remote.md) says why this is better than what
   we had planned here, to run all of iv there. A browser can talk to the same workers later.

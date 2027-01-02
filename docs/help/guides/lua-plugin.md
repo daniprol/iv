@@ -1,4 +1,4 @@
-<!-- search: format on save, formatter, prettier, black, BufWritePre, vim.api, vim.notify, notify, notification, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark, addon, api, nvim, write, own -->
+<!-- search: formatter, prettier, black, BufWritePre, vim.api, vim.notify, notify, notification, nvim_buf_get_lines, nvim_buf_set_text, nvim_create_user_command, nvim_create_autocmd, plugin, script, extend, extension, coroutine, async, job, system, operator, operatorfunc, getchar, extmark, addon, api, nvim, write, own -->
 # Writing a Lua plugin
 
 Teach iv something new, in a file of Lua.

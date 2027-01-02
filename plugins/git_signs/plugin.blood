@@ -21,15 +21,20 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
     if editor.is_headless { return }
     match event {
         .Started => introduce(mut editor)
-        .Opened { buffer } => look_up(mut state, mut editor, buffer)
+        .Opened { buffer } => {
+            look_up(mut state, mut editor, buffer)
+            check_file_in_review(mut state.review, mut editor, buffer)
+        }
         .Saved { buffer } => {
             if is_new_to_us(state, editor, buffer) { look_up(mut state, mut editor, buffer) }
             ask_about_project(mut state.project, mut editor)
+            look_at_review(mut state.review, mut editor)
         }
         .Closed { buffer } => forget(mut state, mut editor, buffer)
         .FileChanged { path } => {
             look_again(mut state, mut editor, path)
             if state.project.index == path { ask_about_project(mut state.project, mut editor) }
+            if state.review.index == path { look_at_review(mut state.review, mut editor) }
         }
         .TreeRead { folder } => look_at_project(mut state.project, mut editor, folder)
         .Compared { buffer, name, differences } if name == NAME => show(mut state, mut editor, buffer, differences)
@@ -37,6 +42,7 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             continue_looking_up(mut state, mut editor, job, result)
             finish_action(mut state, mut editor, job, result)
             take_project(mut state.project, mut editor, job, result)
+            continue_review(mut state.review, mut editor, job, result)
         }
         .Command { name, arguments } => run_command(mut state, mut editor, name, arguments.force)
         _ => {}
@@ -45,10 +51,11 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
 
 /// Adds our commands and suggests keys.
 priv fn introduce(mut editor: iv.Editor) {
+    editor.add_command("gitreview", "Shows all changes of the project that aren't staged as one text that you can change, with the old lines in between. There, `:gitstage` keeps the change at the cursor, and `:gitrestore` takes it back. Both leave the text, until nothing is left.")
     editor.add_command("gitnext", "Goes to the next change in this file. After the last one comes the first.")
     editor.add_command("gitprevious", "Goes to the change before the cursor. Before the first one comes the last.")
     editor.add_command("gitpreview", "Shows what the change at the cursor has replaced, in a box.")
-    editor.add_command("gitstage", "Stages the change at the cursor, for the next commit. With !, all changes of the file.")
+    editor.add_command("gitstage", "Stages the change at the cursor, for the next commit. With !, all changes of the file. A new file is staged as a whole.")
     editor.add_command("gitrestore", "Takes the change at the cursor back. With !, all changes of the file. Undo brings them back.")
     editor.add_command("gitblame", "Shows the commit that the line of the cursor comes from.")
     for mode in [vim.Mode.Normal, vim.Mode.Visual, vim.Mode.VisualLine, vim.Mode.VisualBlock] {
@@ -65,6 +72,7 @@ priv fn suggest_key(mut editor: iv.Editor, mode: vim.Mode, keys: str, command: s
 
 priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, force: bool) {
     match name {
+        "gitreview" => start_review(mut state.review, mut editor)
         "gitnext" => act(mut state, mut editor, .Go { direction: .Next })
         "gitprevious" => act(mut state, mut editor, .Go { direction: .Previous })
         "gitpreview" => act(mut state, mut editor, .Preview)

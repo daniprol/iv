@@ -12,10 +12,10 @@ pub fn Window.set_top(mut window: Window, top: TextRow) {
     window.top_row = top.row
 }
 
-/// Where the rows of a line start, in this window.
-pub fn Window.row_starts(
+/// The rows of a line in this window.
+pub fn Window.rows_of_line(
     window: Window, text: edit.Text, line: u64, mut ruler: vim.Ruler, measure: str -> f64,
-) -> Vec<vim.RowStart> {
+) -> vim.LineRows {
     let end = text.line_end(line)
     let room_at_end = window.selections.all.find_index { selection => selection.head == end } is .Some(_)
     ruler.rows_of_line(text, line, room_at_end, measure)
@@ -27,10 +27,10 @@ pub fn Window.row_at(window: Window, text: edit.Text, position: u64, mut ruler: 
     let shown = ruler.folds.shown(line)
     if shown != line { return TextRow { line: shown, row: 0 } }
     let at = position - text.line_start(line)
-    let starts = window.row_starts(text, line, mut ruler, measure)
+    let vim.LineRows { above, starts, .. } = window.rows_of_line(text, line, mut ruler, measure)
     let row = starts.len() - 1
     while row > 0 && starts[row].at > at { row -= 1 }
-    TextRow { line, row }
+    TextRow { line, row: above + row }
 }
 
 /// The row that is `count` rows above `from`, or the first one.
@@ -43,7 +43,7 @@ pub fn Window.rows_up(
         if line == 0 { return TextRow { line: 0, row: 0 } }
         left -= row + 1
         line = ruler.folds.above(line)
-        row = window.row_starts(text, line, mut ruler, measure).len() - 1
+        row = window.rows_of_line(text, line, mut ruler, measure).count() - 1
     }
     TextRow { line, row: row - left }
 }
@@ -56,7 +56,7 @@ pub fn Window.rows_down(
     let TextRow { line, row } = from
     let left = count
     while true {
-        let rows = window.row_starts(text, line, mut ruler, measure).len()
+        let rows = window.rows_of_line(text, line, mut ruler, measure).count()
         if row + left < rows { return TextRow { line, row: row + left } }
         if line >= last_line { return TextRow { line, row: rows - 1 } }
         left -= rows - row
@@ -75,10 +75,12 @@ pub fn Window.follow_cursor(mut window: Window, text: edit.Text, mut ruler: vim.
     let margin = window.margin(ruler.options)
     // At the end of the text there are fewer rows below the cursor than `margin`.
     let last_visible = window.rows_down(text, cursor, margin, mut ruler, measure)
-    let first_top = window.rows_up(text, last_visible, window.rows - 1, mut ruler, measure)
     let last_top = window.rows_up(text, cursor, margin, mut ruler, measure)
-    // The name of a file above the first line of it is worth a row.
-    if window.rows > 1 && cursor.row == 1 && ruler.has_header(cursor.line) { last_top = std.num.min(last_top, TextRow { line: cursor.line, row: 0 }) }
+    // What stands above and below a line, such as the name of a file, is worth some rows.
+    let vim.LineRows { above, below, .. } = window.rows_of_line(text, cursor.line, mut ruler, measure)
+    if above > 0 && cursor.row == above { last_top = std.num.min(last_top, TextRow { line: cursor.line, row: std.u64.saturating_sub(above + 1, window.rows) }) }
+    if below > 0 { last_visible = std.num.max(last_visible, window.rows_down(text, cursor, below, mut ruler, measure)) }
+    let first_top = std.num.min(window.rows_up(text, last_visible, window.rows - 1, mut ruler, measure), last_top)
     let top = window.top()
     // The limits for "far" are those of Neovim.
     if top < first_top {
@@ -140,9 +142,11 @@ pub fn Window.move_cursor_to(
     let head = window.selections.head()
     let from = window.row_at(text, head, mut ruler, measure)
     let (line_x, _) = cursor_x(text, head, ruler, measure)
-    let x = line_x - window.row_starts(text, from.line, mut ruler, measure)[from.row].line_x
-    let starts = window.row_starts(text, to.line, mut ruler, measure)
-    let row = std.num.min(to.row, starts.len() - 1)
+    let old_rows = window.rows_of_line(text, from.line, mut ruler, measure)
+    let x = line_x - old_rows.starts[old_rows.text_row(from.row)].line_x
+    let rows = window.rows_of_line(text, to.line, mut ruler, measure)
+    let row = rows.text_row(to.row)
+    let starts = rows.starts
     let end = if row + 1 < starts.len() { starts[row + 1].at } else { text.line_end(to.line) - text.line_start(to.line) }
     let at = ruler.byte_at(ruler.line(text, to.line), starts[row], end, x, measure)
     let position = text.line_start(to.line) + at
@@ -173,7 +177,7 @@ priv fn stay_in_text(mut window: Window, text: edit.Text, mut ruler: vim.Ruler, 
     if window.top_line > last_line { window.set_top(TextRow { line: last_line, row: 0 }) }
     let shown = ruler.folds.shown(window.top_line)
     if shown != window.top_line { window.set_top(TextRow { line: shown, row: 0 }) }
-    let rows = window.row_starts(text, window.top_line, mut ruler, measure).len()
+    let rows = window.rows_of_line(text, window.top_line, mut ruler, measure).count()
     window.top_row = std.num.min(window.top_row, rows - 1)
 }
 
