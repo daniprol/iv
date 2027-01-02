@@ -1,6 +1,7 @@
 """Conflicts in a real repository, solved without leaving iv."""
 
 from git_signs import git, quit_without_saving
+from mouse import mouse
 from session import Session
 
 
@@ -113,4 +114,76 @@ def test_a_merge_where_one_side_has_deleted_a_file(iv, folder):
     assert git(folder, "ls-files") == "a.txt\nb.txt\n"
     assert git(folder, "show", "HEAD:a.txt") == numbered({2: "clean"})
     assert git(folder, "log", "-1", "--format=%p").count(" ") == 1
+    quit_without_saving(session)
+
+
+def start_two_branches(folder, name="a.txt", places=(3, 20), ending="\n"):
+    """`main` is checked out, and `feat/auth` has changed the same lines."""
+    git(folder, "init", "-q", "-b", "main")
+    texts = [numbered({n: f"{word} {n}" for n in places}).replace("\n", ending) for word in ["line", "token", "other"]]
+    (folder / name).parent.mkdir(exist_ok=True)
+    commit(folder, "Start", {name: texts[0]})
+    git(folder, "checkout", "-qb", "feat/auth")
+    commit(folder, "Add tokens", {name: texts[1]})
+    git(folder, "checkout", "-q", "main")
+    commit(folder, "Work of others", {name: texts[2]})
+
+
+def test_a_cherry_pick_in_a_folder_with_a_space(iv, folder):
+    """The file has the line ends of Windows, and a click takes a side."""
+    start_two_branches(folder, "a folder/é.txt", ending="\r\n")
+    git_stops(folder, "cherry-pick", "feat/auth")
+    session = start(iv, folder, ["a folder/é.txt"], [])
+    session.wait_for("1 main  2 Add tokens  3 both")
+    row, line = next((i, line) for i, line in enumerate(session.screen.lines()) if "Conflict 1 of 2" in line)
+    session.type(mouse(line.index("Add tokens") + 3, row + 1) + mouse(line.index("Add tokens") + 3, row + 1, is_down=False))
+    session.wait_for("1 conflict is left: ]x")
+    session.type("u")
+    session.wait_for("Conflict 1 of 2")
+    session.type("VG g2")
+    session.wait_for("No conflict is left in this file.")
+    session.type(" gs")
+    session.wait_for("Space g C go on with the cherry-pick")
+    # Undo brings the conflicts back, and they don't get staged by mistake.
+    session.type("u gs")
+    session.wait_for("2 conflicts are left in this file.")
+    session.type(" gC")
+    session.wait_for("é.txt isn't saved.")
+    session.type("\x12:w\r")
+    session.wait_for("Saved a folder")
+    session.type(" gC")
+    session.wait_for("The cherry-pick is done.")
+    assert git(folder, "log", "-1", "--format=%s") == "Add tokens\n"
+    assert git(folder, "show", "HEAD:a folder/é.txt") == git(folder, "show", "feat/auth:a folder/é.txt")
+    quit_without_saving(session)
+
+
+def test_a_stash_that_has_a_conflict(iv, folder):
+    """Then nothing is under way, and the conflict itself is all there is."""
+    start_two_branches(folder)
+    (folder / "a.txt").write_bytes(numbered({3: "mine"}).encode())
+    git(folder, "stash", "-q")
+    commit(folder, "More", {"a.txt": numbered({3: "more"})})
+    git_stops(folder, "stash", "pop")
+    session = start(iv, folder, ["a.txt"], [])
+    session.wait_for("Conflict 1 of 1")
+    session.type("]x g3 gs")
+    session.wait_for("Staged a.txt.")
+    session.wait_until(lambda screen: "Space g" not in screen.text(), "no row, because nothing is left to do")
+    session.type(" gC")
+    session.wait_for("There is no merge or rebase to go on with.")
+    assert git(folder, "show", ":a.txt") == numbered({3: "more\nmine"})
+    quit_without_saving(session)
+
+
+def test_git_solves_a_conflict_outside(iv, folder):
+    """Somebody gives up in a shell. Then iv has the new text, and no rows."""
+    start_two_branches(folder)
+    git_stops(folder, "merge", "feat/auth")
+    session = start(iv, folder, ["a.txt"], [])
+    session.wait_for("Conflict 1 of 2  Space g  1 main  2 feat/auth")
+    git(folder, "merge", "--abort")
+    session.wait_until(lambda screen: "other 3" in screen.text() and "Space g" not in screen.text(), "the text of main")
+    session.type("]x")
+    session.wait_for("There are no conflicts.")
     quit_without_saving(session)
