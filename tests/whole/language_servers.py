@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+from scripts import write_settings
 from session import Session
 from terminals import make_program
 
@@ -15,20 +16,23 @@ TEXT = "one two\nbad\none\n"
 
 def serve(way):
     """Knows one name, `one`, and doesn't like `bad`. `way` is how it behaves after the start."""
+    texts = {}
     while line := sys.stdin.buffer.readline():
         sys.stdin.buffer.readline()
         message = json.loads(sys.stdin.buffer.read(int(line.split(b":")[1])))
         method, params = message["method"], message.get("params")
         if method == "initialize":
-            can = {"textDocumentSync": 1, "hoverProvider": True, "renameProvider": True, "definitionProvider": True}
+            can = {"textDocumentSync": 1, "hoverProvider": True, "renameProvider": True, "definitionProvider": True, "documentFormattingProvider": True}
             moves = {"willRename": {"filters": [{"pattern": {"glob": "**/*.go"}}]}}
             can["workspace"] = {"fileOperations": moves}
             send({"id": message["id"], "result": {"capabilities": can}})
             if way == "hangs":
                 time.sleep(60)
         elif method == "textDocument/didOpen":
+            texts[params["textDocument"]["uri"]] = params["textDocument"]["text"]
             tell_problems(params["textDocument"])
         elif method == "textDocument/didChange":
+            texts[params["textDocument"]["uri"]] = params["contentChanges"][0]["text"]
             tell_problems({"uri": params["textDocument"]["uri"], "text": params["contentChanges"][0]["text"]})
         elif method == "textDocument/hover":
             if way == "crashes":
@@ -42,6 +46,13 @@ def serve(way):
             other = [{"range": part(1, 0, 3), "newText": params["newName"]}]
             changes = {params["textDocument"]["uri"]: edits, Path("other.go").absolute().as_uri(): other}
             send({"id": message["id"], "result": {"changes": changes}})
+        elif method == "textDocument/formatting":
+            # As many servers do it: slowly, and with a whole new text, although only blanks are different.
+            time.sleep(0.3)
+            lines = texts[params["textDocument"]["uri"]].split("\n")
+            whole = {"start": {"line": 0, "character": 0}, "end": {"line": len(lines), "character": 0}}
+            tidy = "\n".join(" ".join(line.split()) for line in lines)
+            send({"id": message["id"], "result": [{"range": whole, "newText": tidy}]})
         elif method == "workspace/willRenameFiles":
             new_name = Path(params["files"][0]["newUri"]).stem
             edits = [{"range": part(0, 0, 3), "newText": new_name}]
@@ -152,6 +163,31 @@ def test_renames_in_two_files(iv, folder):
     session.wait_until(lambda screen: (folder / "other.go").read_text() == "first\nones\n", "the saved file")
     assert (folder / "main.go").read_text() == "ones two\nbad\nones\n"
     quit_without_saving(session)
+
+
+def test_makes_every_text_tidy_before_it_is_saved(iv, folder):
+    """Also one that nobody sees, and the cursor stays in its word."""
+    write_settings(folder, """
+        iv.on("before_save", function(event)
+          if event.path:match("%.go$") then iv.cmd("format") end
+        end)
+    """)
+    session = start(iv, folder)
+    session.wait_for("1 error")
+    session.type("A   three\x1b:e other.go\r")
+    session.wait_for("first")
+    session.type("A   second   third\x1bbix\x1b:wa\r")
+    session.wait_until(lambda screen: (folder / "main.go").read_text() == "one two three\nbad\none\n", "the tidy file that nobody sees")
+    session.wait_until(lambda screen: (folder / "other.go").read_text() == "first second xthird\none\n", "the tidy file")
+    session.wait_for("1:14")
+    # One step takes back what the server has done, and the next one what somebody has typed.
+    session.type("u")
+    session.wait_for("first   second   xthird")
+    session.type("u")
+    session.wait_for("first   second   third")
+    session.type(":wqa\r")
+    assert session.exit_code() == 0
+    assert (folder / "other.go").read_text() == "first second third\none\n"
 
 
 def test_changes_what_mentions_a_renamed_file(iv, folder):

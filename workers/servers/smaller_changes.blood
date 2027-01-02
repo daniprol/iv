@@ -1,0 +1,81 @@
+/// Takes apart what servers change, so that only what is different changes.
+///
+/// Many servers answer `:format` with a single change: the whole new text in the place of the old one. Then iv wouldn't know where
+/// the cursor belongs, nor marks and folds, because everything around them is new.
+namespace workers
+
+/// Longer texts change as the server says. Comparing them takes longer than somebody wants to wait for a tidy text.
+priv const LONGEST_TAKEN_APART: u64 = 2_000_000
+
+/// Part of a text: a word such as `total`, or a single sign such as `(`.
+@derive(Copy, Eq)
+priv struct Word { start: u64, end: u64 }
+
+priv fn with_smaller_changes(text: edit.Text, edit: edit.Edit) -> edit.Edit {
+    let changes: Vec<edit.Change> = []
+    for change in edit.changes {
+        let old = text.slice(change.start, change.end)
+        if old.len() + change.added.len() > LONGEST_TAKEN_APART {
+            changes.push(change.clone())
+            continue
+        }
+        for smaller in move smaller_changes(old, change.added) {
+            changes.push(edit.Change { start: change.start + smaller.start, end: change.start + smaller.end, ..smaller })
+        }
+    }
+    edit.Edit { changes }
+}
+
+/// The changes that make `new` of `old`. Positions count from the start of `old`.
+///
+/// First looks which words are still there, and then what has changed between each two of them. Mostly these are blanks and ends of
+/// lines.
+priv fn smaller_changes(old: str, new: str) -> Vec<edit.Change> {
+    let old_words = words_in(old)
+    let new_words = words_in(new)
+    let edits = diff.diff_lines(std.bytes.of_str(one_word_per_line(old, old_words)), std.bytes.of_str(one_word_per_line(new, new_words)))
+    let changes: Vec<edit.Change> = []
+    // The ends of the last word that is in both.
+    let old_end: u64 = 0
+    let new_end: u64 = 0
+    for same in edits {
+        if same.op != .Equal { continue }
+        for i in 0..same.a_len {
+            let old_word = old_words[same.a_start + i]
+            let new_word = new_words[same.b_start + i]
+            add_difference(mut changes, old_end, old[old_end..old_word.start], new[new_end..new_word.start])
+            old_end = old_word.end
+            new_end = new_word.end
+        }
+    }
+    add_difference(mut changes, old_end, old[old_end..old.len()], new[new_end..new.len()])
+    changes
+}
+
+priv fn add_difference(mut changes: Vec<edit.Change>, start: u64, old: str, new: str) {
+    let found = iv.difference(old, new)
+    for change in move found.changes {
+        changes.push(edit.Change { start: start + change.start, end: start + change.end, ..change })
+    }
+}
+
+priv fn words_in(text: str) -> Vec<Word> {
+    let words: Vec<Word> = []
+    let position: u64 = 0
+    while position < text.len() {
+        let start = position
+        while position < text.len() && is_letter(text.byte(position)) { position += 1 }
+        if position == start { position += 1 }
+        if text.byte(start) > ' ' { words.push(Word { start, end: position }) }
+    }
+    words
+}
+
+/// All bytes of a character that isn't ASCII count as letters, so that nothing cuts it in two.
+priv fn is_letter(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' || byte >= 128 }
+
+/// The package `diff` compares lines, so each word gets a line of its own.
+priv fn one_word_per_line(text: str, words: Vec<Word>) -> str {
+    let lines: Vec<str> = words.map { word => text[word.start..word.end].clone() }
+    std.text.join(lines, "\n")
+}
