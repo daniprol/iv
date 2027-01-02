@@ -40,6 +40,11 @@ TYPED_BEFORE = ["q:", "q/", "q:k\r", ":s/e/x\x06", "/le\x06\r", ":\t", ":\t\t\x1
 PLACES = [
     ":grep -F let\r", ":cope\r", ":cope\rj\r", "]q", "[q", "]Q", ":cdo s/l/é/\r", ":cfdo 2d\r", ":cdo norm Ax\r", ":colder\r", ":cnewer\r", ":ccl\r",
 ]
+EVERYDAY = [
+    ":marks\r", ":marks\r\r", ":jumps\r\r", ":changes\r", ":reg\r", ":reg\r\r", ":his\r", ":his /\r", ":res 3\r", ":res -2\r", ":vert res +4\r", ":vert sp\r",
+    ":winc l\r", ":winc =\r", ":windo set nu\r", ":bufdo 1d\r", ":bufdo norm Ax\r", ":enew\r", ":up\r", ":sav c.txt\r", ":sav! b.txt\r", ":earlier 9s\r", ":later 9s\r",
+    ":earlier f\r", ":earlier 30\r", ":later 30\r", ":%ce 40\r", ":%ri 30\r", ":%le 3\r", ":as\r", ":cd iv\r", ":cd -\r", ":pwd\r", ":ls\r", ":lua =iv\r", ":sil! s/q/x/\r",
+]
 # What goes from a program back to iv.
 LEAVE_TERMINAL = "\x1c\x0e"
 # Scripts that change the text while somebody types, and keymaps that start like others.
@@ -88,6 +93,8 @@ def random_key(choose):
         return ESCAPE + choose.choice(PLACES)
     if kind < 0.985:
         return ESCAPE + choose.choice(LINE_COMMANDS)
+    if kind < 0.99:
+        return ESCAPE + choose.choice(EVERYDAY)
     return ESCAPE + choose.choice(COMMANDS)
 
 

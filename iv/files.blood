@@ -5,7 +5,7 @@ priv fn file_commands() -> Vec<Command> {
     [
         Command {
             name: "write", short: "w", completes: .Files, run: write_command, takes_lines: true, takes_program: true
-            description: "Saves the file. With a name, saves the text under that name, and with lines in front only those. `:w !wc` gives the text to a program."
+            description: "Saves the file. With a name, saves the text under that name, and with lines in front only those. `:w ++p` also makes the folders for it. `:w !wc` gives the text to a program."
         }
         Command {
             name: "writeall", short: "wa", run: write_all_command
@@ -133,18 +133,21 @@ priv fn write(mut editor: Editor, current: u64, arguments: Arguments) -> bool {
         return arguments.text.is_empty()
     }
     let own_path = editor.buffers[current].path.clone()
-    if arguments.text.is_empty() && own_path is .None {
+    let (name, makes_folder) = without_folder_flag(arguments.text)
+    if name.is_empty() && own_path is .None {
         editor.show_problem("This text has no file yet. Give it a name: :w notes.txt")
         return false
     }
-    let path = if arguments.text.is_empty() { own_path.clone() ?? "" } else { editor.full_path(arguments.text) }
+    let path = if name.is_empty() { own_path.clone() ?? "" } else { editor.full_path(name) }
     let is_own = own_path == .Some(path.clone())
+    let is_new_name = editor.new_names.any { name => name.buffer == editor.buffers[current].id }
     if is_own && editor.buffers[current].read_only && !arguments.force {
         editor.show_problem("${short_name(path)} has bytes that are no characters, and saving would lose them. Save it anyway with :w!")
         return false
     }
     // Another file that exists may have a text that somebody still needs.
-    let replace: Replace = if arguments.force { .Anything } else if is_own { .OwnFile } else { .Nothing }
+    let replace: Replace = if arguments.force { .Anything } else if is_own && !is_new_name { .OwnFile } else { .Nothing }
+    if makes_folder { editor.requests.push(.MakeFolder { path: std.path.parent(path) ?? "" }) }
     ask_to_save(mut editor, Save { buffer: editor.buffers[current].id, path, replace, is_own: is_own || own_path is .None })
     true
 }
@@ -187,6 +190,7 @@ pub fn Editor.receive(mut editor: Editor, move reply: Reply) needs { Plugins } {
         .WriteFailed { buffer, problem } => {
             if editor.index_of(buffer) is .Some(index) { editor.buffers[index].saving_revision = .None }
             stay_open(mut editor)
+            leave_new_name(mut editor, buffer)
             editor.show_problem(problem)
         }
         .SearchFound { search, items, matching, total, is_done, problem } => {
@@ -253,6 +257,7 @@ priv fn finish_writing(
     let saved = "Saved ${editor.shown_path(path)}."
     // Maybe a script had a problem just before, and nobody has read that yet.
     if editor.has_problem() { editor.show_problem("$saved ${editor.message}") } else { editor.message = saved }
+    keep_new_name(mut editor, buffer)
     let .Some(index) = editor.index_of(buffer) else { return }
     if editor.buffers[index].path is .None { editor.buffers[index].path = .Some(path.clone()) }
     if editor.buffers[index].path != .Some(path.clone()) { return }

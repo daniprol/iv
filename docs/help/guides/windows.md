@@ -43,6 +43,8 @@ iv.opt.splitright = true
 | `Ctrl-W p` | The window where you were before |
 | `Ctrl-W t`, `Ctrl-W b` | The first one, the last one |
 
+`:windo set nu` runs a command in each window. `:wincmd h` does what `Ctrl-W h` does, for your own commands.
+
 ## Size and place
 
 | Keys | Does |
@@ -51,6 +53,8 @@ iv.opt.splitright = true
 | `Ctrl-W >`, `Ctrl-W <` | Wider, narrower |
 | `Ctrl-W _`, `Ctrl-W \|` | As high as possible, as wide as possible |
 | `Ctrl-W =` | All windows equally large |
+| `:resize 20`, `:resize +3`, `:resize -3` | 20 rows high, three higher, three less high |
+| `:vertical resize 80` | 80 columns wide |
 | Drag the line between two windows, or a status line | Gives one more room, and the other less |
 | `Ctrl-W H` `J` `K` `L` | Moves the window to that edge of the screen |
 | `Ctrl-W x` | Exchanges this window and the next one |
