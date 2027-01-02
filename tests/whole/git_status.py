@@ -325,6 +325,8 @@ def test_works_before_the_first_commit(iv, folder):
 
 def test_opens_with_two_thousand_files(iv, folder):
     project = make_repository(folder)
+    # Git on Windows waits for the disk after each file it stages, which took up to half a minute on GitHub's machines.
+    git(project, "config", "core.fsync", "none")
     for number in range(2000):
         write(project, f"many/folder {number % 40}/file {number}.ts", f"{number}\n")
     session = open_status(iv, folder, project)
@@ -334,6 +336,6 @@ def test_opens_with_two_thousand_files(iv, folder):
     session.wait_for("nothing yet")
     assert time.perf_counter() - start < (2 if os.environ.get("CI") else 0.5)
     session.type("ggs")
-    session.wait_for("Staged  2000 files", 30)
+    session.wait_for("Staged  2000 files", 45)
     assert len(git(project, "diff", "--cached", "--name-only", "-z").split("\0")) == 2001
     quit(session)
