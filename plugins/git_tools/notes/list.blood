@@ -1,0 +1,65 @@
+/// Pickers about notes: a list of all, and the question which agent gets them.
+namespace git_tools
+
+@derive(Copy)
+priv enum NotePicker {
+    List { picker: u64 }
+    /// Somebody chooses a program for the notes. With `with_sent`, also for those that an agent has had.
+    Agents { picker: u64, with_sent: bool }
+}
+
+priv const DELETE_KEY: str = "<C-x>"
+priv const SEND_KEY: str = "<C-a>"
+
+priv fn open_list_of_notes(mut notes: Notes, mut editor: iv.Editor) {
+    let items = notes_to_send(notes, true).map { note =>
+        let place = "${editor.shown_path(note.path)}:${note.first + 1}"
+        iv.PickerItem {
+            text: note.text.clone(), detail: if note.is_sent { "$place  sent" } else { place }, number: note.number
+            choice: .GoTo { path: note.path.clone(), line: note.first, column: 0 }
+        }
+    }
+    let keys: Vec<iv.PickerKey> = [iv.PickerKey { keys: SEND_KEY, description: "send all" }, iv.PickerKey { keys: DELETE_KEY, description: "delete" }]
+    notes.picker = .Some(.List { picker: editor.open_own_picker("Notes", .List { items }, keys) })
+}
+
+/// The number of an item is the buffer of its program, and no buffer has the number 0.
+priv fn ask_for_agent(mut notes: Notes, mut editor: iv.Editor, programs: Vec<iv.TerminalProgram>, chosen: Vec<Note>) {
+    let items = programs.map { program =>
+        // Two shells have the same name, so people need to see what is in them.
+        let shown = if editor.index_of(program.buffer) is .Some(index) { end_of_text(editor.buffers[index].text) } else { "" }
+        iv.PickerItem { text: program.name.clone(), detail: "in a terminal", choice: .Tell, preview: .Text { text: shown }, number: program.buffer }
+    }
+    let notes_text = text_for_agent(chosen, editor.folder)
+    items.push(iv.PickerItem { text: "The clipboard", detail: "to paste them somewhere else", choice: .Tell, preview: .Text { text: notes_text } })
+    let with_sent = chosen.any { note => note.is_sent }
+    notes.picker = .Some(.Agents { picker: editor.open_own_picker("Who gets the notes?", .List { items }), with_sent })
+}
+
+priv fn end_of_text(text: edit.Text) -> str {
+    let count = text.line_count()
+    std.text.join(text.lines(std.u64.saturating_sub(count, LINES_OF_TERMINAL), count), "\n")
+}
+
+/// About as many as the preview has room for.
+priv const LINES_OF_TERMINAL: u64 = 20
+
+priv fn use_picker(mut notes: Notes, mut editor: iv.Editor, used: u64, how: iv.PickerUse) {
+    let open = notes.picker ?? return
+    let number = match open { .List { picker } | .Agents { picker, .. } => picker }
+    let .Chosen { items, keys, .. } = how else { return }
+    if number != used || items.is_empty() { return }
+    match open {
+        .Agents { with_sent, .. } => {
+            let chosen = notes_to_send(notes, with_sent)
+            if items[0].number == 0 { copy_notes(mut notes, mut editor, chosen) } else { give_notes_to(mut notes, mut editor, items[0].number, chosen) }
+        }
+        .List { .. } if keys == SEND_KEY => send_notes(mut notes, mut editor, false)
+        .List { .. } if keys == DELETE_KEY => {
+            remove_notes(mut notes, mut editor, items.map { item => item.number })
+            if !notes.all.is_empty() { open_list_of_notes(mut notes, mut editor) }
+        }
+        // iv has gone to the note.
+        .List { .. } => {}
+    }
+}

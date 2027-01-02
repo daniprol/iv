@@ -44,7 +44,8 @@ There are two kinds of places, and they have different keys. This is the most im
 | `r`, `w` | Rebase; worktrees | |
 | `l` | History of the project, the file or the selected lines | |
 | `B` | Who wrote this line | |
-| `n` | A note on this line, for an agent | |
+| `n`, `N` | A note on this line, for an agent; all notes | `:gitnote`, `:gitnotes` |
+| `a` | Gives the notes to an agent | `:gitnotes send` |
 | `1`, `2`, `3`, `0` | Solves a conflict with the first side, the second one, both, or none | `:gittake 1`, `2`, `both`, `none` |
 | `m` | The merge window, and closes it again | `:gitmergewindow` |
 | `C` | Goes on with a merge or rebase | `:gitcontinue` |
@@ -151,14 +152,16 @@ works in that folder, with its own language servers. `n` makes one, with a new b
 
 ### Notes for an agent
 
-You read a review and see three things that an agent should do better. `n` on a line, or on selected lines, writes a note there. It stays at its line, as a row that isn't in the text.
-`:gitnotes send` gives all of them to the agent at once, as text with file, line and the code:
+You read a review and see three things that an agent should do better. `n` on a line, or on selected lines, writes a note there. It stays at its line, as a row below it that isn't in the text.
+`a`, or `:gitnotes send`, gives all of them to the agent at once, as text with file, line and the code:
 
-- to the terminal in iv where an agent runs, if there is one. iv types the text, and you press `Enter`.
-- or to the clipboard.
+- to the terminal in iv where an agent runs, if there is one. iv pastes the text, and you press `Enter`. If iv can't tell which program is the agent, it asks.
+- or to the clipboard, if no program in iv takes pastes.
 - `iv ctl notes` prints them, for agents that ask.
 
-Nothing of this is in the files, and Git doesn't see it.
+A note that an agent has is pale, and goes away when its lines change. What is left is what you still have to look at.
+
+Nothing of this is in the files, and Git doesn't see it. The notes are in `iv-notes.json` next to the index, such as `.git/iv-notes.json`, so that they are still there tomorrow and each worktree has its own.
 
 ### Undo
 
@@ -201,7 +204,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 and G5 are done.** G2 to G4 and G8b can be built at the same time. G6, G7 and G8a stand on G2, and G7 also on G3. The phases are those of the proposal.
+**G1, G5 and G8b are done.** G2 to G4 can be built at the same time. G6, G7 and G8a stand on G2, and G7 also on G3. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|

@@ -12,6 +12,7 @@ iv ctl open src/main.py:12
 | `iv ctl open FILE:LINE ..` | Shows files. `:LINE` can be left out, and a `:COLUMN` can follow |
 | `iv ctl diff FILE NEW` | Asks you whether `FILE` may become as `NEW`, and waits for your answer |
 | `iv ctl diagnostics FILE ..` | Prints the errors and warnings of [language servers](language-servers.md) |
+| `iv ctl notes` | Prints the [notes](notes.md) that you have written on lines |
 
 Programs can't press keys or run commands in your iv, and they never move your cursor while you type. For work without you, there is [`iv --headless`](headless.md).
 
@@ -46,6 +47,7 @@ I use the editor iv, and it is open while you work.
   `iv ctl diff --from YOUR_NAME FILE`. It waits for me, saves what I have taken, and prints how much that was.
   That can take long. If you stop it before that, the question goes away, so run it with the longest time limit that you have.
   If I have taken only a part, read the file again.
+- If I say that I have written notes, run `iv ctl notes`. It prints them, with file, line and code.
 ```
 
 Some agents run programs in a sandbox, and that may not let them reach iv. Then `iv ctl` says that no iv is running or answers, and you have to allow it there.
@@ -75,7 +77,9 @@ sort names.txt | iv ctl diff --from sort names.txt
 }
 ```
 
-Lines and columns count from 1, and columns count bytes. It waits up to 10 seconds for servers that are still starting. `not_ready` says what is missing after that, and `checked_by` who has looked. Without `--json`, both go to the error output.
+Lines and columns count from 1, and columns count bytes. `iv ctl notes --json` is `{"notes": [..]}`, each with `path`, `line`, `end_line`, `code` and `text`.
+
+`iv ctl diagnostics` waits up to 10 seconds for servers that are still starting. `not_ready` says what is missing after that, and `checked_by` who has looked. Without `--json`, both go to the error output.
 
 | Exit code | What it means |
 |:--|:--|

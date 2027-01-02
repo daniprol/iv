@@ -1,0 +1,143 @@
+/// Notes on lines, for whoever has written them: `:gitnote` writes one, and `:gitnotes` gives all of them to a coding agent at once.
+///
+/// - `following.blood` keeps each note at its lines while the text changes.
+/// - `sending.blood` gives them to an agent.
+/// - `list.blood` shows them in a picker.
+/// - `keeping.blood` writes them to the disk, next to the index. So they are still there tomorrow, and Git doesn't see them.
+namespace git_tools
+
+/// The name of our rows, and why iv waits before it ends.
+priv const NOTES: str = "git_notes"
+
+priv struct Notes {
+    all: Vec<Note> = []
+    next_number: u64 = 1
+    files: Vec<NoteFile> = []
+    /// The terminal that got the last notes.
+    agent: Option<u64> = .None
+    picker: Option<NotePicker> = .None
+    /// iv can't end yet, because some notes aren't on the disk.
+    holds_open: bool = false
+}
+
+priv struct Note {
+    /// Stays the same.
+    number: u64
+    path: str
+    /// Both belong to the note, and count from 0.
+    first: u64
+    last: u64
+    /// What these lines say. If the whole file has another text, this is how we find them.
+    code: str
+    text: str
+    /// An agent has it. Such a note goes away when its lines change, because then the agent has done something about it.
+    is_sent: bool = false
+    /// Only while the file is open.
+    place: Option<NotePlace> = .None
+    /// Where it is kept. Nothing until we know, or if its file isn't in a repository.
+    file: Option<str> = .None
+}
+
+/// From the start of the first line to the end of the last one, when the buffer was at `revision`.
+@derive(Copy)
+priv struct NotePlace { buffer: u64, start: u64, end: u64, revision: u64 }
+
+priv fn note_command(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
+    let is_visual = editor.vim.mode.is_visual()
+    let (buffer, selections) = editor.file_at_cursor()
+    if arguments.lines is .Some(typed) { selections = lines_of_file(mut editor, typed) }
+    let (.Some(path), .Some(index)) = (editor.path_of(buffer), editor.index_of(buffer)) else {
+        return editor.show_problem("Only files can have notes. Save this text first, with :w and a name.")
+    }
+    if selections.all.is_empty() { return }
+    let text = editor.buffers[index].text
+    let first = text.line_at(selections.all[0].start())
+    let last = text.line_at(selections.all[selections.all.len() - 1].end())
+    let old = note_at(state.notes, buffer, text.line_at(selections.head()))
+    if arguments.force {
+        let .Some(known) = old else {
+            editor.message = "There is no note in this line."
+            return
+        }
+        editor.message = "This note is gone: ${state.notes.all[known].text}"
+        remove_notes(mut state.notes, mut editor, [state.notes.all[known].number])
+        return
+    }
+    if arguments.text.is_empty() {
+        // Now somebody types it, and this command comes again.
+        editor.end_selection()
+        let range = if arguments.lines is .Some(typed) { "${typed.first},${typed.last}" } else if is_visual { "'<,'>" } else { "" }
+        let start = if range.is_empty() && old is .Some(known) { state.notes.all[known].text.clone() } else { "" }
+        return editor.vim.open_command_line("${range}gitnote $start")
+    }
+    if arguments.lines is .None && old is .Some(known) {
+        state.notes.all[known].text = arguments.text.clone()
+        state.notes.all[known].is_sent = false
+    } else {
+        let note = Note { number: state.notes.next_number, path, first, last, code: lines_between(text, first, last), text: arguments.text.clone() }
+        state.notes.next_number += 1
+        put_at_lines(mut note, editor.buffers[index])
+        state.notes.all.push(move note)
+    }
+    notes_changed(mut state.notes, mut editor)
+    find_files_of_notes(mut state.notes, mut editor, state.files)
+    editor.message = "${counted_notes(unsent(state.notes).len())}. ${written_leader(editor)} g a gives ${if unsent(state.notes).len() == 1 { "it" } else { "them" }} to your agent"
+}
+
+priv fn note_at(notes: Notes, buffer: u64, line: u64) -> Option<u64> {
+    notes.all.find_index { note => is_in(note, buffer) && note.first <= line && line <= note.last }
+}
+
+priv fn is_in(note: Note, buffer: u64) -> bool { if note.place is .Some(place) { place.buffer == buffer } else { false } }
+
+priv fn unsent(notes: Notes) -> Vec<Note> { notes.all.filter { note => !note.is_sent } }
+
+priv fn counted_notes(count: u64) -> str { if count == 1 { "1 note" } else { "$count notes" } }
+
+priv fn remove_notes(mut notes: Notes, mut editor: iv.Editor, numbers: Vec<u64>) {
+    notes.all.retain { note => !numbers.contains(note.number) }
+    notes_changed(mut notes, mut editor)
+}
+
+/// Call this whenever a note is new, another one, somewhere else, or gone.
+priv fn notes_changed(mut notes: Notes, mut editor: iv.Editor) {
+    show_notes(notes, mut editor)
+    write_notes(mut notes, mut editor)
+}
+
+priv fn show_notes(notes: Notes, mut editor: iv.Editor) {
+    for buffer in editor.buffers.map({ buffer => buffer.id }) {
+        let index = editor.index_of(buffer) ?? continue
+        let own = notes.all.filter { note => is_in(note, buffer) }
+        let rows = own.map { note => iv.OwnRow { position: editor.buffers[index].text.line_start(note.last), side: .Below, parts: parts_of_note(note), wraps: true } }
+        editor.set_own_rows(buffer, NOTES, rows)
+    }
+}
+
+/// A bar, so that nobody takes it for code, and the text. A click on it changes the note.
+priv fn parts_of_note(note: Note) -> Vec<iv.RowPart> {
+    let tone: iv.Tone = if note.is_sent { .Comment } else { .Function }
+    let bar = iv.RowPart { text: "┃ ", tone, run: "gitnote" }
+    let text = if note.is_sent { "${note.text}  (sent)" } else { note.text.clone() }
+    [bar, iv.RowPart { text, tone: if note.is_sent { .Comment } else { .Plain }, run: "gitnote" }]
+}
+
+/// `:gitnotes`, with a word that says what to do with them.
+priv fn notes_command(mut notes: Notes, mut editor: iv.Editor, what: str) {
+    if notes.all.is_empty() {
+        editor.message = "There are no notes. ${written_leader(editor)} g n writes one about this line."
+        return
+    }
+    match what {
+        "" => open_list_of_notes(mut notes, mut editor)
+        "send" => send_notes(mut notes, mut editor, false)
+        "send all" => send_notes(mut notes, mut editor, true)
+        "copy" => copy_notes(mut notes, mut editor, notes_to_send(notes, true))
+        "clear" => {
+            editor.message = "${counted_notes(notes.all.len())} deleted."
+            notes.all.clear()
+            notes_changed(mut notes, mut editor)
+        }
+        _ => editor.show_problem(":gitnotes lists the notes. With send, send all, copy or clear, it does that with all of them.")
+    }
+}

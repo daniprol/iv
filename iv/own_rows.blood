@@ -10,6 +10,8 @@ pub struct OwnRow {
     pub position: u64
     pub side: RowSide
     pub parts: Vec<RowPart>
+    /// If the last part is too long, it goes on in more rows, each with the other parts in front of it. For sentences.
+    pub wraps: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -67,7 +69,8 @@ pub fn Editor.prepare_rows_beside(mut editor: Editor, window: u64) {
     for list in editor.own_rows {
         for row in list.rows {
             let line = line_in_window(editor, editor.windows[window].buffer, list, row) ?? { continue }
-            own.push(match row.side { .Above => vim.ExtraRows { line, above: 1 }, .Below => vim.ExtraRows { line, below: 1 } })
+            let count = if row.wraps { wrapped_row(editor, editor.windows[window], row).len() } else { 1 }
+            own.push(match row.side { .Above => vim.ExtraRows { line, above: count }, .Below => vim.ExtraRows { line, below: count } })
         }
     }
     if own.is_empty() { return }
@@ -87,8 +90,10 @@ pub fn Editor.rows_beside(editor: Editor, window: Window, line: u64) -> (Vec<Row
             // There can be thousands, and this is asked for each line that is visible.
             let is_here = if list.buffer == window.buffer { start <= row.position && row.position <= end } else { line_in_window(editor, window.buffer, list, row) == .Some(line) }
             if !is_here { continue }
-            let shown = RowBeside.Own { parts: row.parts.clone() }
-            match row.side { .Above => above.push(shown), .Below => below.push(shown) }
+            for parts in wrapped_row(editor, window, row) {
+                let shown = RowBeside.Own { parts: parts.clone() }
+                match row.side { .Above => above.push(shown), .Below => below.push(shown) }
+            }
         }
     }
     // Ours are next to their line, and names of files and old lines around them.
@@ -125,6 +130,30 @@ priv fn line_in_window(editor: Editor, buffer: u64, list: OwnRowList, row: OwnRo
     let file = editor.excerpts.files.find({ file => file.buffer == list.buffer })?
     let excerpt = file.excerpts.find({ excerpt => excerpt.first_line <= line && line < excerpt.first_line + excerpt.lines })?
     .Some(excerpt.line + line - excerpt.first_line)
+}
+
+/// Longer rows of a sentence are hard to read.
+priv const MOST_ROW_COLUMNS: u64 = 80
+
+/// What a row looks like in a window: one row, or more if it wraps. It counts in cells, so that the window on the desktop has as many.
+priv fn wrapped_row(editor: Editor, window: Window, row: OwnRow) -> Vec<Vec<RowPart>> {
+    let index = editor.index_of(window.buffer)
+    if !row.wraps || row.parts.is_empty() || index is .None { return [row.parts.clone()] }
+    let start = row.parts.slice(0, row.parts.len() - 1)
+    let last = row.parts[row.parts.len() - 1]
+    let room = std.u64.saturating_sub(window.columns, window.side_columns(editor.options, editor.buffers[index ?? 0].text))
+    let width = std.num.min(room, MOST_ROW_COLUMNS).to_f64()
+    for part in start { width -= vim.cells(part.text) }
+    let ruler = vim.Ruler.new(std.num.max(width, 1.0), vim.Options { wrap: true, linebreak: true }, { text => vim.cells(text) })
+    let rows = ruler.row_starts(vim.ShownLine { content: last.text.clone() }, false, { text => vim.cells(text) })
+    let all: Vec<Vec<RowPart>> = []
+    for i in 0..rows.len() {
+        let end = if i + 1 < rows.len() { rows[i + 1].at } else { last.text.len() }
+        let parts = start.clone()
+        parts.push(RowPart { text: last.text[rows[i].at..end].trim_end(), ..last.clone() })
+        all.push(parts)
+    }
+    all
 }
 
 /// Somebody has clicked on a part of a row next to this line.
