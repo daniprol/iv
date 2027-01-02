@@ -29,6 +29,14 @@ def shell_in(iv, folder, arguments=(), **size):
     return session
 
 
+def wake_shell(session):
+    """After a new size, the shell of Git for Windows often loses the next key, in every terminal. Programs made for Windows don't. So here
+    it gets one that nobody misses."""
+    if WINDOWS:
+        session.type("\r")
+        time.sleep(0.2)
+
+
 def test_runs_a_shell(iv, folder):
     """What it writes is a text, and leaving the shell brings the file back."""
     (folder / "a.txt").write_text("my file\n")
@@ -49,13 +57,12 @@ def test_tells_the_program_its_size(iv, folder):
     session.type("stty size\r")
     session.wait_for("22 80")
     session.resize(30, 100)
+    wake_shell(session)
     session.type("stty size\r")
     session.wait_for("28 100")
-    session.type(LEAVE + ":vsplit\r")
-    if WINDOWS:
-        # The first key after a new size got lost there once. We think that the shell of Git loses it, because iv writes all keys in order.
-        time.sleep(0.5)
-    session.type("istty size\r")
+    session.type(LEAVE + ":vsplit\ri")
+    wake_shell(session)
+    session.type("stty size\r")
     session.wait_until(lambda screen: "28 50" in screen.text() or "28 49" in screen.text(), "half of the width")
     session.type(LEAVE + ":qa!\r")
     assert session.exit_code() == 0
