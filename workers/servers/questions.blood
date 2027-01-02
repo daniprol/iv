@@ -19,8 +19,8 @@ priv enum Purpose {
     /// Our first message.
     Start
     Problems { uri: str }
-    /// The editor wants to know it.
-    Editor { question: u64, buffer: u64, what: iv.Question }
+    /// The editor wants to know it. `revision` is the one of its text.
+    Editor { question: u64, buffer: u64, revision: u64, what: iv.Question }
     /// Somebody has chosen an action, and the server hadn't said yet what it changes.
     ActionEdit { question: u64 }
     /// A command of the server, which is the last part of an action.
@@ -104,9 +104,22 @@ priv fn who_answers(servers: Servers, text: u64, what: iv.Question) -> WhoAnswer
         if server.stage == .Ready { names.push(server.setup.name.clone()) }
     }
     if somebody_is_coming { return .Later }
-    if names.is_empty() && !untrusted.is_empty() { return .Nobody { problem: "$untrusted waits until you trust this project with :trust." } }
-    if names.is_empty() { return .Nobody { problem: "No language server runs for this text. :servers says why." } }
-    .Nobody { problem: "${std.text.join(names, " and ")} can't do this." }
+    .Nobody { problem: why_nobody(names, untrusted, what) }
+}
+
+/// `names` are the servers that are ready, and can't do it. `untrusted` is one that waits for `:trust`, if there is one.
+priv fn why_nobody(names: Vec<str>, untrusted: str, what: iv.Question) -> str {
+    if names.is_empty() && untrusted.is_empty() { return "No language server runs for this text. :servers says why." }
+    let sentences: Vec<str> = []
+    if !names.is_empty() {
+        sentences.push("${std.text.join(names, " and ")} can't ${if what is .Format { .. } { "format" } else { "do this" }}.")
+    }
+    if !untrusted.is_empty() {
+        sentences.push("$untrusted waits until you trust this project with :trust.")
+    } else if what is .Format { .. } {
+        sentences.push("See :help format on save")
+    }
+    std.text.join(sentences, " ")
 }
 
 priv fn lsp.Abilities.can_answer(can: lsp.Abilities, what: iv.Question) -> bool {
@@ -120,7 +133,7 @@ priv fn lsp.Abilities.can_answer(can: lsp.Abilities, what: iv.Question) -> bool 
         .ProjectSymbols { .. } => can.project_symbols
         .Rename { .. } => can.rename
         .Actions { .. } | .RunAction { .. } => can.actions
-        .Format => can.format
+        .Format { .. } => can.format
         .Completions { .. } | .ExplainCompletion { .. } => can.completion
         .Parameters { .. } => can.parameters
         .Hints { .. } => can.hints
@@ -142,7 +155,7 @@ priv fn ask_server(mut servers: Servers, server: u64, text: u64, waiting: Waitin
     }
     let message = message_for(servers.all[server], servers.texts[text], what)
     let now_ms = servers.now_ms
-    ask_question(mut servers.all[server], .Editor { question, buffer, what: what.clone() }, now_ms, message)
+    ask_question(mut servers.all[server], .Editor { question, buffer, revision: servers.texts[text].revision, what: what.clone() }, now_ms, message)
 }
 
 /// The completions in the answer to a question of the editor.
@@ -182,7 +195,7 @@ priv fn message_for(server: Server, text: OpenText, what: iv.Question) -> str {
             let range = lsp.Range { start: place_in(text, start, counting), end: place_in(text, end, counting) }
             lsp.ask_actions(id, text.uri, range, problems_in(server, text.uri, range))
         }
-        .Format => lsp.ask_format(id, text.uri, 4, false)
+        .Format { tab_width, uses_tabs } => lsp.ask_format(id, text.uri, tab_width, uses_tabs)
         .Completions { position, typed } => lsp.ask_completions(id, text.uri, place_in(text, position, counting), typed)
         .ExplainCompletion { list, completion, .. } => {
             lsp.ask_completion(id, if offered_completion(server, list, completion) is .Some(item) { item.json } else { "{}" })

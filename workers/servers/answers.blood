@@ -2,14 +2,13 @@
 /// positions.
 namespace workers
 
-/// `edits` is how many edits the server had heard of when we asked.
+/// `is_current` says whether the texts are still those that the server was asked about.
 priv fn read_answer(
-    mut servers: Servers, server: u64, question: u64, buffer: u64, what: iv.Question, edits: u64, result: str,
+    mut servers: Servers, server: u64, question: u64, buffer: u64, what: iv.Question, is_current: bool, result: str,
 ) -> iv.Answer
     needs { std.sys.Fs } fails { std.json.Bad } {
     let .Some(text) = text_of(servers, buffer) else { return .Nothing }
     let counting = servers.all[server].abilities.counting
-    let is_current = edits == servers.all[server].edits
     match what {
         .Hover { .. } => {
             let found = lsp.read_hover(result)?
@@ -21,7 +20,7 @@ priv fn read_answer(
             if !is_current { return out_of_date() }
             file_changes(servers, server, lsp.read_project_edit(result)?)
         }
-        .Format => {
+        .Format { .. } => {
             if !is_current { return out_of_date() }
             let edits = lsp.read_text_edits(result)?
             file_changes(servers, server, lsp.ProjectEdit { files: [lsp.FileEdits { uri: servers.texts[text].uri.clone(), version: .None, edits }] })
@@ -154,6 +153,7 @@ priv fn file_changes(servers: Servers, server: u64, wanted: lsp.ProjectEdit) -> 
         let edit = lsp.edit_from(text, file.edits, servers.all[server].abilities.counting) ?? {
             return .Failed { problem: "$name wants two changes at the same place, so iv has changed nothing." }
         }
+        let edit = with_smaller_changes(text, edit)
         if edit.changes.is_empty() { continue }
         let buffer: Option<u64> = if open is .Some(i) { .Some(servers.texts[i].buffer) } else { .None }
         let revision = if open is .Some(i) { servers.texts[i].revision } else { 0 }
