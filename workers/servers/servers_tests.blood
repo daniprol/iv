@@ -398,3 +398,75 @@ test "a server that is slow or ends doesn't keep a file where it is" {
         let .Failed { .. } = answers_about_moves(mut servers)[0] else { assert false }
     }
 }
+
+// ---- Two servers for one text ----
+
+/// Servers with pyright and ruff for `import os`. Both only start.
+priv fn two_servers() -> Servers needs { std.sys.Fs } {
+    let servers = Servers {}
+    let pyright = iv.LanguageServer { name: "pyright", commands: [["pyright-langserver"]], filetypes: ["python"] }
+    let ruff = iv.LanguageServer { name: "ruff", commands: [["ruff", "server"]], filetypes: ["python"] }
+    take_request(mut servers, .StartServers {
+        buffer: 2, path: "/work/a.py", language: "python", revision: 0, text: edit.Text.from_str("import os\n"), servers: [pyright, ruff]
+    })
+    for server in 0..2 { greet(mut servers.all[server], 7, 0) }
+    servers
+}
+
+priv fn says(mut servers: Servers, server: u64, json: str) needs { std.sys.Fs } {
+    servers.all[server].inbox.add(std.bytes.of_str(lsp.with_length(json)))
+    make_servers_work(mut servers)
+}
+
+priv fn can(abilities: str) -> str { "{\"id\":1,\"result\":{\"capabilities\":$abilities}}" }
+
+test "what both servers can repair stands in one list, and each gets what somebody has chosen of its own" {
+    provide { std.sys.MemFs } {
+        let servers = two_servers()
+        for server in 0..2 { says(mut servers, server, can("{\"codeActionProvider\":true}")) }
+        take_request(mut servers, .AskServers { question: 5, buffer: 2, what: .Actions { start: 0, end: 0 } })
+        says(mut servers, 0, "{\"id\":2,\"result\":[{\"title\":\"Explain\",\"command\":{\"title\":\"Explain\",\"command\":\"explain\"}}]}")
+        assert answers(mut servers).is_empty()
+        let take_away = "{\"file:///work/a.py\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":1,\"character\":0}},\"newText\":\"\"}]}"
+        says(mut servers, 1, "{\"id\":2,\"result\":[{\"title\":\"Take it away\",\"edit\":{\"changes\":$take_away}}]}")
+        let .Actions { actions } = answers(mut servers)[0] else { assert false }
+        assert actions.map({ action => action.title.clone() }) == ["Explain", "Take it away"]
+        take_request(mut servers, .AskServers { question: 6, buffer: 2, what: .RunAction { action: 1 } })
+        let .Edits { files } = answers(mut servers)[0] else { assert false }
+        assert files[0].edit.changes == [edit.Change { start: 0, end: 10, added: "" }]
+        // The next list starts anew.
+        take_request(mut servers, .AskServers { question: 7, buffer: 2, what: .Actions { start: 0, end: 0 } })
+        for server in 0..2 { says(mut servers, server, "{\"id\":3,\"result\":[]}") }
+        let .Actions { actions: none } = answers(mut servers)[0] else { assert false }
+        assert none.is_empty()
+    }
+}
+
+test "repairs are for all problems of the line, and not only for the word at the cursor" {
+    provide { std.sys.MemFs } {
+        let servers = two_servers()
+        says(mut servers, 0, can("{\"codeActionProvider\":true}"))
+        let problems: Vec<str> = []
+        let found: [(u64, str); 2] = [(0, "unused"), (1, "other line")]
+        for (line, message) in found {
+            problems.push("{\"range\":{\"start\":{\"line\":$line,\"character\":7},\"end\":{\"line\":$line,\"character\":9}},\"message\":\"$message\"}")
+        }
+        says(mut servers, 0, "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///work/a.py\",\"diagnostics\":[${std.text.join(problems, ",")}]}}")
+        let _ = sent(mut servers)
+        take_request(mut servers, .AskServers { question: 5, buffer: 2, what: .Actions { start: 0, end: 0 } })
+        let (_, text) = sent(mut servers)
+        assert text.contains("unused") && !text.contains("other line")
+    }
+}
+
+test "the first server answers even if the second one is ready sooner, but formatting doesn't wait for it" {
+    provide { std.sys.MemFs } {
+        let servers = two_servers()
+        says(mut servers, 1, can("{\"hoverProvider\":true,\"documentFormattingProvider\":true}"))
+        let hover = iv.Question.Hover { position: 0 }
+        assert who_answers(servers, 0, hover) is .Later
+        assert who_answers(servers, 0, .Format { tab_width: 4, uses_tabs: false }) is .Server { server: 1 }
+        says(mut servers, 0, can("{\"hoverProvider\":true}"))
+        assert who_answers(servers, 0, hover) is .Server { server: 0 }
+    }
+}
