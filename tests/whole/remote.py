@@ -287,7 +287,8 @@ def test_edits_many_files_as_one_text(iv, folder):
 
 def test_programs_of_this_computer_open_files_of_this_computer(iv, folder):
     """`iv ctl` runs here. What it calls `local.txt` isn't a file on the other computer, even if there is one."""
-    computer = computer_with_project(folder, iv)
+    # On macOS, the folder has two names. iv writes `~` only if both are the same one.
+    computer = computer_with_project(folder.resolve(), iv)
     (computer.here / "local.txt").write_text("on this computer\n")
     (computer.home / "local.txt").write_text("on the other one\n")
     with ctl.sockets() as variables:
@@ -307,8 +308,9 @@ def test_settings_are_from_here(iv, folder):
     (computer.home / ".config/iv/init.lua").write_text("error('not these')\n")
     session = open_there(iv, computer, "~/app/notes.txt")
     session.wait_for("1 remember the milk")
-    session.type(":!hostname; pwd\r")
-    session.wait_for("home/app")
+    # Only the end, because folders for tests have long names on macOS.
+    session.type(":!pwd | grep -o 'home/app$'\r")
+    session.wait_until(lambda screen: "home/app" in [line.strip() for line in screen.lines()], "the folder on the other computer")
     quit_without_saving(session)
 
 
