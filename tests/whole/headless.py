@@ -5,6 +5,7 @@ import subprocess
 
 from git_signs import git
 from plugins import make_plugin
+from terminals import WINDOWS
 
 
 def run(iv, folder, *arguments, text=b""):
@@ -12,6 +13,8 @@ def run(iv, folder, *arguments, text=b""):
     environment = {
         "PATH": os.environ["PATH"], "HOME": str(folder), "XDG_CONFIG_HOME": str(folder), "XDG_STATE_HOME": str(folder / "state"),
     }
+    if WINDOWS:
+        environment.update({"USERPROFILE": str(folder), "LOCALAPPDATA": str(folder / "state")})
     # If iv waited for somebody, this would fail after 20 seconds.
     result = subprocess.run([iv, "--headless", *arguments], cwd=folder, env=environment, input=text, capture_output=True, timeout=20)
     return result.returncode, result.stdout, result.stderr.decode()
