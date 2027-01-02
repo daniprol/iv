@@ -81,7 +81,12 @@ def test_a_rebase_with_five_conflicts(iv, folder):
     assert git(folder, "show", "HEAD:a.txt") == numbered({3: "token 3", 20: "other 20"})
     assert git(folder, "show", "HEAD:b.txt") == numbered({5: "other 5\ntoken 5"})
     assert git(folder, "show", "HEAD:c.txt") == numbered({1: "check 1", 29: "check 29"})
-    assert git(folder, "status", "--porcelain") == ""
+    import subprocess, time
+    def raw(*a): return subprocess.run(["git", *a], cwd=folder, capture_output=True).stdout
+    left = raw("status", "--porcelain")
+    about = (left, raw("diff"), raw("ls-files", "--eol"), (folder / "c.txt").read_bytes(), raw("show", "HEAD:c.txt"), raw("ls-files", "--debug", "c.txt"), (folder / "c.txt").stat())
+    time.sleep(1)
+    assert left == b"", (about, raw("status", "--porcelain"), session.picture())
     quit_without_saving(session)
 
 
