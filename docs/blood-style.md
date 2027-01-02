@@ -140,6 +140,8 @@ All of these are from Blood 0.0.30.
 | Change something inside an `Option` | There is no `is .Some(mut x)` | A struct with its own "nothing", such as `Picker.is_open`. Or `.clone()` it, change it, and put it back |
 | Start a child of a `ui` view left of its parent, with negative padding | Nothing happens: `ui` takes 0 instead | A `col` with `align: .End, justify: .End` that ends where the child ends. `window/image.blood` does |
 | Align the children of a `ui` `stack` | `align` does nothing there, only in a `row` and a `col` | A `col` around the child |
+| Wait for files and for a channel at the same time | `select` only knows channels | `std.sync.IoSlot` waits for both. `workers/terminals/terminals.blood` does |
+| Call a function with names, `draw(width: 3)` | `extra_struct_field` | A struct with defaults as the last parameter: `draw(Size { width: 3 })` |
 | Use a `fails` result in a `catch` with one last arm for the rest | `name: Type =>` is a `syntax_error` | A name alone: `other => ..` |
 | Give `ui.PaintText` a rectangle that is higher than the text | The text is in its middle only if there isn't room for two lines. Otherwise it is at the top | A rectangle as high as `font_metrics(..).line_h()`. `window/prose.blood` does |
 | Give something that `paint_rect` draws a shadow | `ui.PaintRect` has none | A `stack_at` of the same size behind it, with `shadow_blur` in its style. `window/draw.blood` does |
@@ -148,5 +150,8 @@ Found another one? Add a line.
 | Answer `.None`, `.Lines` or a stored function from an `if` or `match` | Blood doesn't know the type | Say it: `let place: Option<u64> = if ..` |
 | Match a range, `'a'..'z'` | There are no such patterns | Compare in an `if`, or list the cases |
 | Show a value when an `assert` fails | `assert` takes no message | `assert (if is_right { "" } else { details }) == ""`, because both sides of `==` are shown |
+| Write a constant list with the wrong length, `[str; 3]` for four | `check` says so at once, but `test` may never end | Run `blood check` first |
+| Link the folder of a package into the workspace | `a package path is a real directory` | Copy it, as `iv build` does |
 | Keep a closure that uses a variable around it, `let short = { path => .. base .. }` | `unsupported closure` | Write it where you call it, or a `priv fn` with one more parameter |
 | Put a range into a struct or a signature, `std.Range<u64>` | The type is refused | A small struct of your own, such as `NewLines { first, end }` |
+| End a program that has left a copy of itself behind, such as `xclip`, with `IoChild.abort` | That ends the copy too, since both are in one process group | `IoChild.detach` once it has succeeded |

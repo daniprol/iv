@@ -15,9 +15,12 @@ pub struct Span {
     pub underline: Option<iv.Tone> = .None
     /// The text stands on a tile in this colour, because it is the start of its code.
     pub swatch: Option<iv.Swatch> = .None
-    /// If the text is prose on the desktop: its letters, and where each byte of it stands, counted from `x`, with one more for the end.
+    /// If the text is prose on the desktop: its letters.
     pub face: Option<vim.Face> = .None
+    /// Where each byte of the text stands, counted from `x`, with one more for the end. Empty if `measure` knows that.
     pub places: Vec<f64> = []
+    /// A program in a terminal wants its letters to look like this, whatever `tone` says.
+    pub look: Option<iv.Look> = .None
 }
 
 /// `width` is that of the character under the cursor. The main cursor is the one that blinks.
@@ -36,6 +39,8 @@ pub struct Row {
     pub is_continued: bool = false
     /// The main cursor is in this line, and the option `cursorline` is on.
     pub is_cursor_line: bool = false
+    /// The whole row is what the next key is for, as in a list.
+    pub is_chosen: bool = false
     /// The row belongs to an example in the help, which has a background of its own.
     pub shade: Option<Shade> = .None
 }
@@ -80,6 +85,7 @@ priv fn rows_with(
         editor.vim.shown_matches(text, lines, if is_active(editor, window) { window.selections.head() } else { std.u64.MAX })
     }
     let has_short_colours = editor.has_short_colours(window.buffer)
+    let looks = editor.looks_of_lines(window.buffer, lines)
     let first_row = window.top_row
     for i in 0..lines.len() {
         if rows.len() == most { break }
@@ -90,6 +96,7 @@ priv fn rows_with(
         if previewed is .Some(all) { shown.change_to(all[i], ruler, measure) }
         shown.has_swatches = editor.options.swatches
         shown.has_short_colours = has_short_colours
+        shown.looks = looks.get_cloned(i) ?? []
         // The window may have become wider since somebody scrolled.
         first_row = std.num.min(first_row, shown.starts.len() - 1)
         for i in first_row..std.num.min(shown.starts.len(), first_row + most - rows.len()) {
@@ -120,6 +127,8 @@ priv struct Line {
     /// Whether colours that are written in it have a tile, and whether `#fff` is one here.
     has_swatches: bool = false
     has_short_colours: bool = false
+    /// What a program says about its parts.
+    looks: Vec<iv.LookPart> = []
 }
 
 priv fn Line.read(
@@ -324,6 +333,7 @@ priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: vim.
     let next_highlight: u64 = 0
     let next_match: u64 = 0
     let next_swatch: u64 = 0
+    let next_look: u64 = 0
     let sweep = ProblemSweep {}
     for character in characters {
         if character.kind == .Hint { continue }
@@ -343,6 +353,9 @@ priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: vim.
         while next_swatch < swatches.len() && swatches[next_swatch].end <= character.at { next_swatch += 1 }
         let has_swatch = next_swatch < swatches.len() && swatches[next_swatch].start <= character.at && !is_selected && found == .No
         let swatch: Option<iv.Swatch> = if has_swatch { .Some(swatches[next_swatch]) } else { .None }
+        while next_look < line.looks.len() && line.looks[next_look].end <= character.at { next_look += 1 }
+        let has_look = next_look < line.looks.len() && line.looks[next_look].start <= character.at
+        let look: Option<iv.Look> = if has_look { .Some(line.looks[next_look].look) } else { .None }
         let last = row.spans.len()
         // With letters of different widths, a tab is not as wide as some number of spaces.
         let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
@@ -350,10 +363,10 @@ priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: vim.
         if set is .Some(known) { follows = follows && !known.has_stop_at(character.at) && row.spans[last - 1].face == face }
         let looks_same = follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected
             && row.spans[last - 1].underline == underline && row.spans[last - 1].found == found
-        if looks_same && row.spans[last - 1].swatch == swatch {
+        if looks_same && row.spans[last - 1].swatch == swatch && row.spans[last - 1].look == look {
             row.spans[last - 1].text.push(text)
         } else {
-            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, found, underline, swatch, face })
+            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, found, underline, swatch, face, look })
         }
         if face is .Some(_) { add_places(mut row, character, text.len()) }
         let text_width = if character.kind == .Space && set is .None { text.len().to_f64() * ruler.column() } else { character.width }

@@ -17,6 +17,6 @@ Rules that always hold:
 - Only `script` knows luna. Only `parser` and `desktop` have C code.
 - Change the folders of your workstream. For others, send a small pull request of its own.
 - Run `tools/check.sh` before you push. It builds, because `blood check` alone misses some errors.
-- Merge with `tools/merge.sh NUMBER`, and never in another way. It checks your change together with `main` as it is now.
+- Merge with `tools/merge.sh NUMBER`, and never in another way. The first time, it asks for the checks on a Mac. When they are green, run it again.
 - Don't copy code from other editors. Learn from how they behave.
 - Say what you tested and what you didn't.

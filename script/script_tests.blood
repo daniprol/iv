@@ -15,6 +15,7 @@ priv fn open(text: str, files: Vec<(str, str)>) -> Session {
     let editor = iv.Editor.new(text)
     let folders = Folders {
         settings: "/home/ada/.config/iv", state: .Some("/state"), home: .Some("/home/ada")
+        plugins: .Some("/home/ada/.local/share/iv/plugins")
     }
     editor.folder = "/project"
     let jobs = ask_for_settings(folders, mut editor)
@@ -29,14 +30,17 @@ priv fn open(text: str, files: Vec<(str, str)>) -> Session {
 /// An editor in which `init.lua` has run.
 priv fn start_with(text: str, settings: str) -> Session { open(text, [(INIT, settings.clone())]) }
 
-/// Goes on until nobody waits for a file or a program any more.
+/// Goes on until nobody waits for a file or a program any more, in the order of the main loop.
 priv fn settle(mut session: Session) {
     while true {
         session.engine.run_calls(mut session.editor)
+        session.editor.save_prepared(session.engine.buffers_before_save())
+        if provide { iv.Plugins.Last } { session.editor.press_again() } { continue }
         let requests = std.mem.take(mut session.editor.requests)
         if requests.is_empty() { return }
         for request in requests {
             if request is .StopJob { job } { session.stopped.push(job) }
+            if request is .WriteFile { path, text, .. } { session.files.insert(path.clone(), text.to_str()) }
             if request is .StartJob { job, work } {
                 let result = answer_job(mut session, work)
                 if result is .Ran { output, .. } && work is .Run { program } && program.tells_lines {
@@ -60,6 +64,12 @@ priv fn answer_job(mut session: Session, work: iv.Job) -> iv.JobResult {
         }
         .ReadText { path } => {
             if session.files.lookup(path) is .Some(text) { .Text { text } } else { .Missing { problem: "Can't read $path: no such file." } }
+        }
+        .ReadFirstText { paths } => {
+            for place in 0..paths.len() {
+                if session.files.lookup(paths[place]) is .Some(text) { return .FirstText { place, text } }
+            }
+            .Missing { problem: "There is none of these files." }
         }
         .WriteText { path, text } => {
             session.files.insert(path.clone(), text.clone())
@@ -209,7 +219,7 @@ test "a script lets somebody choose from a list, and two scripts don't get in ea
 
 test "a picker gets its items from a program, and what nobody needs any more is stopped" {
     let source = """
-iv.command("grep", function()
+iv.command("livegrep", function()
   iv.picker.open({
     search = function(query, give)
       iv.run({ "grep", query }, { on_lines = function(lines) return give(lines) end })
@@ -222,13 +232,13 @@ end)
     let session = start_with("", source)
     session.programs.insert("grep ab", "ab")
     session.programs.insert("grep a", "a1\na2")
-    type_keys(mut session, ":grep<CR>a")
+    type_keys(mut session, ":livegrep<CR>a")
     assert session.editor.picker.results.map { item => item.text.clone() } == ["a1", "a2"]
     type_keys(mut session, "b<CR>")
     assert session.editor.message == "ab for ab"
 
     // Two letters before the first answer: the first search never goes on.
-    type_keys(mut session, ":grep<CR>")
+    type_keys(mut session, ":livegrep<CR>")
     provide { iv.Plugins.Last } {
         session.editor.handle(.Key { key: vim.Key.new("a") })
         session.engine.run_calls(mut session.editor)
@@ -261,6 +271,22 @@ end)
     assert session.editor.message == "chose 2"
 }
 
+test "the last picker of a script comes back, but a question doesn't" {
+    let source = """
+iv.command("notes", function()
+  iv.picker.open({ items = function() return { "one", "two" } end, choose = function(item) print("chose " .. item) end })
+end)
+iv.command("ask", function() iv.picker.choose("Which?", { "a", "b" }) end)
+"""
+    let session = start_with("", source)
+    type_keys(mut session, ":notes<CR>tw<CR>:ask<CR><CR>:pick last<CR>")
+    assert session.editor.picker.results.map { item => item.text.clone() } == ["two"]
+    type_keys(mut session, "<CR>")
+    assert session.editor.message == "chose two"
+    type_keys(mut session, ":reload<CR>:pick last<CR>")
+    assert !session.editor.picker.is_open
+}
+
 test "without a function to choose, a picker opens the place of an item" {
     let source = "iv.command('places', function() iv.picker.open({ items = { { path = 'a.txt', line = 2, column = 3 } } }) end)"
     let session = start_with("", source)
@@ -290,7 +316,7 @@ test "a mistake in a picker says what and where" {
 test "settings can wait for files, and other scripts run in the meantime" {
     let session = start_with("", "iv.on('open', function() print('opened') end) local t = iv.fs.read('/a') print(t)")
     session.files.insert("/a", "the text")
-    session.editor.script_calls.push(.Reload)
+    session.editor.script_calls.push(.Reload { done: "" })
     session.engine.run_calls(mut session.editor)
     assert session.engine.is_starting()
     settle(mut session)
@@ -469,4 +495,49 @@ test "iv.lsp.config changes what it names, and leaves the rest" {
     let none = own.get("none")?
     assert (tags.encode(), depth.encode(), none.encode()) == ("[\"a\",\"b\"]", "2", "{}")
     assert session.editor.language.own_servers.any { server => server.name == "pyright" && !server.is_on }
+}
+
+// ---- Before a save ----
+
+/// Types `:w` in the file `/a.txt` with the text `b a  `, and answers what is in the file then.
+priv fn saved_with(settings: str) -> (str, str) {
+    let session = start_with("b a  ", settings)
+    session.editor.buffers[0].path = .Some("/a.txt")
+    type_keys(mut session, ":w<CR>")
+    (session.files.lookup("/a.txt") ?? "nothing", session.editor.message.clone())
+}
+
+test "a script changes the text before it is saved, also with the help of a program" {
+    let trim = "iv.on('before_save', function(event)\nlocal b = event.buffer\nb:replace(0, b:length(), (b:text():gsub(' +$', '')))\nend)"
+    assert saved_with(trim) == ("b a\n", "")
+    let format = """
+iv.on("before_save", function(event)
+  local result = iv.run({ "sort" }, { input = event.buffer:text() })
+  event.buffer:replace(0, event.buffer:length(), event.path .. " " .. result.output)
+end)
+"""
+    assert saved_with(format) == ("/a.txt sort <b a  >\n", "iv saves a.txt as soon as its text is ready.")
+}
+
+test "a broken script doesn't keep iv from saving, and one that saves again does no harm" {
+    let (text, message) = saved_with("iv.on('before_save', function()\nerror('oh') end)")
+    assert (text, message.clone()) == ("b a  \n", "~/.config/iv/init.lua:2: oh")
+    assert saved_with("iv.on('before_save', function() iv.cmd('w') end)") == ("b a  \n", "")
+}
+
+// ---- Keymaps that start like others ----
+
+test "the key after a short keymap is for its script" {
+    let session = start_with("one two", """
+iv.keymap.set("n", "gc", function() print("key " .. iv.key()) end)
+iv.keymap.set("n", "gcc", function() print("gcc") end)
+iv.keymap.set("n", "gz", function()
+  for _, range in ipairs(iv.motion()) do print("motion " .. range[1] .. " " .. range[2]) end
+end)
+iv.keymap.set("n", "gzz", function() print("gzz") end)
+""")
+    for (keys, message) in [("gcc", "gcc"), ("gcw", "key w"), ("gzz", "gzz"), ("gzw", "motion 0 4"), ("gziw", "motion 0 3")] {
+        type_keys(mut session, keys)
+        assert (keys.clone(), session.editor.message.clone()) == (keys.clone(), message.clone())
+    }
 }

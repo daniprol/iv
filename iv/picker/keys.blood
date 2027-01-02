@@ -5,8 +5,8 @@ namespace iv
 priv const PAGE: u64 = 10
 
 priv fn handle_in_picker(mut editor: Editor, move input: Input) needs { Plugins } {
-    if editor.picker.choosing is .Some(_) {
-        if !cancels_choice(editor, input) {
+    if editor.picker.held is .Some(_) {
+        if !cancels_held_key(editor, input) {
             editor.waiting.push(move input)
             return
         }
@@ -16,17 +16,25 @@ priv fn handle_in_picker(mut editor: Editor, move input: Input) needs { Plugins 
         .Key { key } => press_in_picker(mut editor, key)
         .Paste { text } => change_query(mut editor, "${editor.picker.query}${text.replace("\n", " ")}")
         // A click on the text behind the picker.
-        .Mouse { action: .Press { .. }, .. } | .OpenHelp { .. } => editor.close_picker()
-        .Mouse { action: .Drag, .. } => {}
+        .Mouse { action: .Drag | .DragPast { .. }, .. } => {}
+        .Mouse { .. } | .ProgramMouse { .. } | .OpenHelp { .. } | .GoToWindow { .. } => editor.close_picker()
+        .PressItem { place, clicks } => {
+            // The list may have changed between two clicks. Then the second one only selects.
+            let is_same = clicks == 2 && place == editor.picker.selected
+            if is_same { choose(mut editor, "<CR>") } else { select(mut editor, place) }
+        }
+        .ScrollPicker { rows, direction, in_preview: true } => scroll_preview(mut editor, rows, direction)
+        .ScrollPicker { rows, direction: .Down, .. } => select(mut editor, editor.picker.selected + rows)
+        .ScrollPicker { rows, direction: .Up, .. } => select(mut editor, std.u64.saturating_sub(editor.picker.selected, rows))
         // `Editor.handle` has dealt with all of these.
-        .Scroll { .. } | .MoveImage { .. } | .ZoomImage { .. } | .OpenPaths { .. } | .Run { .. } | .FrontChanged { .. }
-            | .NotificationClicked { .. } | .Quit => {}
+        .Scroll { .. } | .ScrollSideways { .. } | .MoveBorder { .. } | .MoveImage { .. } | .ZoomImage { .. } | .OpenPaths { .. }
+            | .Run { .. } | .FrontChanged { .. } | .NotificationClicked { .. } | .ChooseInMenu { .. } | .Quit => {}
     }
 }
 
 /// Somebody has pressed Enter before we have found anything, and goes on typing. That is for what Enter opens. Only
 /// Escape right after Enter means that they have changed their mind, and Ctrl-C always does.
-priv fn cancels_choice(editor: Editor, input: Input) -> bool {
+priv fn cancels_held_key(editor: Editor, input: Input) -> bool {
     let .Key { key } = input else { return false }
     let keys = key.written()
     keys == "<C-c>" || keys == "<Esc>" && editor.waiting.is_empty()
@@ -48,17 +56,17 @@ priv fn press_in_picker(mut editor: Editor, key: vim.Key) needs { Plugins } {
         change_query(mut editor, "${editor.picker.query}$character")
         return
     }
-    match keys {
+    match key.without_extras().written() {
         "<Esc>" | "<C-c>" | "<C-[>" => editor.close_picker()
         // Keys that somebody presses before iv has started arrive with `Ctrl-J` for Enter.
         "<CR>" | "<C-j>" | "<C-m>" => choose(mut editor, "<CR>")
         "<C-s>" | "<C-v>" => choose(mut editor, keys)
-        "<Down>" | "<C-n>" => select(mut editor, editor.picker.selected + 1)
-        "<Up>" | "<C-p>" => select(mut editor, std.u64.saturating_sub(editor.picker.selected, 1))
-        "<PageDown>" => select(mut editor, editor.picker.selected + PAGE)
-        "<PageUp>" => select(mut editor, std.u64.saturating_sub(editor.picker.selected, PAGE))
-        "<C-f>" => scroll_preview(mut editor, .Down)
-        "<C-b>" => scroll_preview(mut editor, .Up)
+        _ if goes_in_list(keys) => go_in_list(mut editor, keys)
+        "<Tab>" | "<C-i>" => mark(mut editor, "<Down>")
+        "<S-Tab>" => mark(mut editor, "<Up>")
+        _ if sends_to_list(keys) => send_to_list(mut editor, keys)
+        "<C-f>" => scroll_preview(mut editor, PAGE, .Down)
+        "<C-b>" => scroll_preview(mut editor, PAGE, .Up)
         "<BS>" | "<C-h>" => change_query(mut editor, without_last_character(editor.picker.query))
         "<C-w>" => change_query(mut editor, without_last_word(editor.picker.query))
         "<C-u>" => change_query(mut editor, "")
@@ -70,11 +78,46 @@ priv fn change_query(mut editor: Editor, query: str) {
     if query == editor.picker.query { return }
     editor.picker.query = query.clone()
     editor.picker.selected = 0
+    editor.picker.place = .None
     find_results(mut editor)
+}
+
+/// Marks the selected item, or takes its mark away, and goes to the next one with `keys`.
+priv fn mark(mut editor: Editor, keys: str) {
+    let .Some(item) = editor.picker.results.get_cloned(editor.picker.selected) else { return }
+    if editor.picker.progress == .Waiting || editor.picker.is_question || !fits_with_others(item.choice) { return }
+    if editor.picker.has_marked(item) {
+        editor.picker.marked.retain { marked => !marked.is_same(item) }
+    } else {
+        editor.picker.marked.push(item)
+    }
+    go_in_list(mut editor, keys)
+}
+
+/// Linux closes the window of iv with `Ctrl-Q`, so there is another key.
+priv fn sends_to_list(keys: str) -> bool { keys is "<C-q>" | "<C-l>" }
+
+priv fn goes_in_list(keys: str) -> bool { keys is "<Down>" | "<C-n>" | "<Up>" | "<C-p>" | "<PageDown>" | "<PageUp>" }
+
+/// Selects another item. If the list still belongs to an older query, that happens as soon as the new one is there.
+priv fn go_in_list(mut editor: Editor, keys: str) {
+    if editor.picker.progress == .Waiting {
+        editor.picker.held = .Some(keys.clone())
+        return
+    }
+    editor.picker.held = .None
+    let now = editor.picker.selected
+    select(mut editor, match keys {
+        "<Down>" | "<C-n>" => now + 1
+        "<PageDown>" => now + PAGE
+        "<PageUp>" => std.u64.saturating_sub(now, PAGE)
+        _ => std.u64.saturating_sub(now, 1)
+    })
 }
 
 /// Selects the item at a place in the list, or the last one if there aren't that many.
 priv fn select(mut editor: Editor, place: u64) {
+    editor.picker.place = .None
     editor.picker.selected = std.num.min(place, std.u64.saturating_sub(editor.picker.results.len(), 1))
     show_preview(mut editor)
 }
@@ -92,22 +135,23 @@ priv fn without_last_word(text: str) -> str {
     text[0..end].clone()
 }
 
-/// Closes the picker and does what the selected item is for. If nothing has been found yet, that happens as soon as
-/// it is, so that people can type faster than we search.
+/// Closes the picker and does what the marked items are for, or the selected one if none is marked. If nothing has been
+/// found yet, that happens as soon as it is, so that people can type faster than we search.
 priv fn choose(mut editor: Editor, keys: str) needs { Plugins } {
     if editor.picker.progress == .Waiting {
-        editor.picker.choosing = .Some(keys.clone())
+        editor.picker.held = .Some(keys.clone())
         return
     }
-    editor.picker.choosing = .None
-    if editor.picker.results.get_cloned(editor.picker.selected) is .Some(item) {
+    editor.picker.held = .None
+    let items = editor.picker.marked.clone()
+    if items.is_empty() && editor.picker.results.get_cloned(editor.picker.selected) is .Some(item) { items.push(item) }
+    if !items.is_empty() {
         let is_own_key = editor.picker.keys.any { own => own.keys == keys }
-        let choice = item.choice.clone()
-        tell_user(mut editor, .Chosen { items: [item], keys: keys.clone(), query: editor.picker.query.clone() })
+        let choices = items.map { item => item.choice.clone() }
+        tell_user(mut editor, .Chosen { items, keys: keys.clone(), query: editor.picker.query.clone() })
         forget_picker(mut editor)
-        if !is_own_key { run_choice(mut editor, choice, window_for(keys)) }
+        if !is_own_key { run_choices(mut editor, choices, window_for(keys)) }
     }
-    handle_waiting(mut editor)
 }
 
 priv fn window_for(keys: str) -> OpenIn {
@@ -116,6 +160,12 @@ priv fn window_for(keys: str) -> OpenIn {
         "<C-v>" => .WindowNextToIt
         _ => .ThisWindow
     }
+}
+
+priv fn run_choices(mut editor: Editor, move choices: Vec<Choice>, place: OpenIn) needs { Plugins } {
+    // In one window, the last one stays visible. People expect the first.
+    if place == .ThisWindow { choices.reverse() }
+    for choice in choices { run_choice(mut editor, choice, place) }
 }
 
 priv fn run_choice(mut editor: Editor, choice: Choice, place: OpenIn) needs { Plugins } {

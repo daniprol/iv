@@ -116,7 +116,9 @@ def main():
         try:
             listener.wait_for(lambda phrase: "notes.txt" in phrase, 20)
             osascript("-e", f'tell application "System Events" to set frontmost of (first process whose unix id is {window.pid}) to true')
-            time.sleep(3)
+            # After ten seconds, VoiceOver explains once what a text field is, in the middle of whatever it says then.
+            listener.wait_for(lambda phrase: "currently on a text field" in phrase, 15)
+            time.sleep(1)
             for keys, phrase in STORY:
                 heard = len(listener.phrases)
                 print(f"{time.strftime('%X')} {keys}", flush=True)

@@ -52,7 +52,7 @@ def test_goes_back_to_a_project(iv, folder):
     assert (folder / "state/iv/recent").stat().st_mode & 0o777 == 0o600
     second = Session(iv, [], folder)
     second.wait_for("garden/")
-    second.type("\rg\rt\r")
+    second.type("\rg\rtu\r")
     second.wait_for("yellow")
     second.wait_for("NORMAL  tulips.txt")
     second.type(":q\r")

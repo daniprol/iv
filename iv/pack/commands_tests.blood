@@ -1,0 +1,91 @@
+namespace iv
+
+/// An editor whose settings have added the plugin `comment` from Git, and `own` from a folder.
+priv fn editor_with_plugins() -> Editor {
+    let editor = Editor.new()
+    editor.pack.folder = "/plugins"
+    editor.add_plugin(LuaPlugin { name: "comment", source: .Some("https://github.com/ada/comment"), folder: "/plugins/comment", keys: [vim.keys("gc")] })
+    editor.add_plugin(LuaPlugin { name: "own", source: .None, folder: "/home/ada/own", state: .Failed, problem: .Some("init.lua:1: # no |") })
+    editor
+}
+
+priv fn update_of_comment() -> PluginUpdate { PluginUpdate { name: "comment", commit: "abc", changes: ["Faster", "[No](link)"] } }
+
+/// Takes the last request away, so that the next one stands out.
+priv fn newest_request(mut editor: Editor) -> Request {
+    let assert .Ok(request) = try editor.requests.pop()
+    request
+}
+
+test "people see what is new before they take it" {
+    provide { Plugins.Last } {
+        let editor = editor_with_plugins()
+        editor.run("pluginupdate")
+        let assert .FindPluginUpdates { wanted, .. } = newest_request(mut editor)
+        assert wanted.len() == 1 && wanted[0].name == "comment"
+        editor.receive(.PluginUpdatesFound { updates: [update_of_comment()], problems: [] })
+        assert editor.message.starts_with("New: comment.") && editor.requests.is_empty()
+        editor.run("pluginupdate! own")
+        assert editor.requests.is_empty() && editor.message == "You have no plugin own from Git."
+        editor.run("pluginupdate!")
+        let assert .CheckPlugins { wanted: all, updates, .. } = newest_request(mut editor)
+        assert all.len() == 2 && updates == [update_of_comment()]
+    }
+}
+
+test "pluginupdate! takes what it finds if nobody has looked before" {
+    provide { Plugins.Last } {
+        let editor = editor_with_plugins()
+        editor.run("pluginupdate! comment")
+        assert newest_request(mut editor) is .FindPluginUpdates { .. }
+        editor.receive(.PluginUpdatesFound { updates: [update_of_comment()], problems: [] })
+        assert newest_request(mut editor) is .CheckPlugins { .. }
+        editor.run("pluginupdate")
+        editor.receive(.PluginUpdatesFound { updates: [], problems: [] })
+        assert editor.message == "Your plugins are up to date."
+    }
+}
+
+test "pluginclean! only deletes what it has shown" {
+    provide { Plugins.Last } {
+        let editor = editor_with_plugins()
+        editor.run("pluginclean!")
+        assert newest_request(mut editor) is .FindUnusedPlugins { .. }
+        editor.receive(.UnusedPluginsFound { names: ["old", "older"] })
+        assert editor.message == "Not in your settings: old, older. Delete with :pluginclean!"
+        editor.run("pluginclean!")
+        assert newest_request(mut editor) is .DeletePlugins { names, .. } && names == ["old", "older"]
+        editor.receive(.PluginsDeleted { names: ["old", "older"], problems: [] })
+        assert editor.message == "Deleted old and older."
+    }
+}
+
+test "the page with your plugins says how they are, and follows what happens" {
+    provide { Plugins.Last } {
+        let editor = editor_with_plugins()
+        editor.run("plugins")
+        let text = editor.buffers[editor.current()].text.to_str()
+        let assert .Some(row) = text.lines().find({ line => line.contains("comment") })
+        assert row.contains("waits") && row.contains("newest") && row.contains("gc")
+        assert text.contains("init.lua:1: # no |") && text.contains(":pluginupdate looks for newer versions.")
+        editor.receive(.PluginUpdatesFound { updates: [update_of_comment()], problems: [] })
+        let new = editor.buffers[editor.current()].text.to_str()
+        assert new.contains("    Faster\n    [No](link)\n")
+    }
+}
+
+test "iv says which plugins in Blood it doesn't have, and the newest counts" {
+    provide { Plugins.Last } {
+        let editor = editor_with_plugins()
+        let in_blood = ["comment", "own"].map { name => BloodPlugin { name: "$name", commit: if name == "comment" { "new" } else { "" } } }
+        editor.pack.built = [BloodPlugin { name: "comment", commit: "old" }, BloodPlugin { name: "own", commit: "" }]
+        editor.receive(.PluginsChecked { changed: [], failed: [], in_blood: in_blood.clone(), problem: .None })
+        assert editor.message.starts_with("comment is written in Blood.")
+        editor.run("plugins")
+        assert editor.buffers[editor.current()].text.to_str().contains("needs iv build")
+        editor.message = ""
+        editor.pack.built = in_blood.clone()
+        editor.receive(.PluginsChecked { changed: [], failed: [], in_blood: in_blood.clone(), problem: .None })
+        assert editor.message.is_empty()
+    }
+}

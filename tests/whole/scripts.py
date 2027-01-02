@@ -159,8 +159,55 @@ def test_lists_commits_with_a_picker_of_a_plugin(iv, folder):
     session.wait_for("+Plant a tree")
     session.wait_for("Check out")
     session.type("\x0f")
+    # Git is still busy when the picker is gone, and iv stops it if we leave now.
+    last_title = [*git, "log", "-1", "--format=%s"]
+    session.wait_until(lambda _: subprocess.run(last_title, check=True, capture_output=True, text=True).stdout == "Plant a tree\n", "the older commit")
+    session.type(":q!\r")
+    assert session.exit_code() == 0
+
+
+def test_changes_a_file_before_it_is_saved(iv, folder):
+    """With Lua alone, and with a program. `:wq` waits for both, and a program that never ends holds it up only for a while."""
+    write_settings(folder, """
+        iv.on("before_save", function(event)
+          local buffer = event.buffer
+          if event.path:match("%.txt$") then
+            buffer:replace(0, buffer:length(), (buffer:text():gsub("[ \\t]+\\n", "\\n")))
+          elseif event.path:match("%.list$") then
+            buffer:replace(0, buffer:length(), iv.run({ "sh", "-c", "sleep 0.3; sort" }, { input = buffer:text() }).output)
+          else
+            iv.run({ "sleep", "100" })
+          end
+        end)
+    """)
+    for name, before, after in [
+        ("a.txt", "b  \na\n", "xb\na\n"), ("a.list", "b\na\n", "a\nxb\n"), ("a.other", "b  \na\n", "xb  \na\n"),
+    ]:
+        file = folder / name
+        file.write_text(before)
+        session = Session(iv, [str(file)], folder)
+        session.wait_for("b")
+        session.type("ix\x1b:wq\r")
+        assert session.exit_code() == 0
+        assert file.read_text() == after
+
+
+def test_waits_for_the_longer_keymap(iv, folder):
+    write_settings(folder, """
+        iv.opt.timeoutlen = 300
+        iv.keymap.set("n", "gc", function() print("short") end)
+        iv.keymap.set("n", "gcc", function() print("long") end)
+        iv.keymap.set("i", "jk", "<Esc>")
+    """)
+    session = Session(iv, [], folder)
+    session.wait_for("NORMAL")
+    session.type("gcc")
+    session.wait_for("long")
+    session.type("gc")
+    session.wait_for("short")
+    session.type("gcihello j")
+    session.wait_for("hello j")
+    session.type("jk")
     session.wait_for("NORMAL")
     session.type(":q!\r")
     assert session.exit_code() == 0
-    subject = subprocess.run([*git, "log", "-1", "--format=%s"], check=True, capture_output=True, text=True).stdout
-    assert subject == "Plant a tree\n"

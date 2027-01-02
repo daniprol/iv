@@ -8,7 +8,7 @@ For everybody who adds something that people see. The code is in `view/` (what i
 **The text is the brightest thing on the screen.** Everything around it is quieter, and gets louder only when somebody needs it.
 
 1. **At home in every terminal.** Without a theme, surfaces are shades of the terminal's own background, and letters have its own 16 colours.
-2. **Only symbols that every font has:** lines `│ ─ ╭ ╮ ╰ ╯`, blocks `┃ ┇ ▔ ▁ ▐`, and `● … ·`. No Nerd Font, no icons, no emoji. A word says
+2. **Only symbols that every font has:** lines `│ ─ ╭ ╮ ╰ ╯`, blocks `┃ ┇ ▔ ▁ ▐`, and `● … ·`. In the tree of files also `▶ ▼ + − → ! ✗ ▲ *`. No icons of a Nerd Font, unless somebody sets the option `nerdfont`, and no emoji. A word says
    more than an icon: `function`, not `ƒ`.
 3. **A colour never stands alone.** Next to it there is a word, a symbol, or a line under the text. People who can't tell red from green read the same.
 4. **Nothing jumps.** Make room before something arrives, and keep the width of numbers that change.
@@ -63,13 +63,41 @@ Call `editor.change_files`. It asks first, in a box called `file changes`:
 - Only `y` says yes, and only when somebody presses it while the box is there. Enter, macros, clicks and pastes don't.
 - `n` goes back and changes nothing.
 
+One step that loses nothing, such as another name for one file, happens without the box. Somebody has just typed it, and `u` takes it back.
+
+## Programs in a window
+
+- A program has the whole window: no line numbers, no signs, and nothing wraps. Each character stands in its cell, also in the desktop window.
+- Its 16 colours are those of the theme, from `Theme.terminal_colour`. Without a theme, they are those of the terminal around iv.
+- While keys are for the program, the status line says `TERMINAL` and shows no position, and the cursor has the shape that the program wants.
+- What iv says below the output is dim and in brackets: `[ended with code 2]`.
+
+## The tree of files
+
+```
+ shop                 main │
+ ▼ src                     │   an open folder: its lines speak for themselves
+ │ ▶ lib                 ● │   a closed one speaks for everything in it
+ │ * main.ts           ✗ ● │   not saved, has an error, and differs from the last commit
+ │   server.ts         ▲   │
+   README.md             + │
+```
+
+- **Names stay in line.** Signs between the arrow and the name, as in other trees, push names around when something changes. So each kind of sign has a column of its own at the right edge: first what is wrong, then what Git says.
+- **One sign for each kind, the worst one.** Four signs next to a folder say less than one. The last line has the rest in words: `src  has changes, 2 errors, 1 warning`.
+- **The signs for changes are those of GitHub,** since most people know them already: `●` changed, `+` new, `−` deleted, `→` renamed. A letter such as `M` or `U` has to be learned.
+- **Names of changed files have the colour of their sign,** and folders always have `.Type`. What Git ignores, or what somebody has cut, is `.Comment`. The file that you were in is bold.
+- **A name is typed where it will stand,** with the cursor in the line. What Enter and Escape do is in the last line, and also why a name doesn't work, before somebody presses Enter.
+- **Names are cut, and signs never are.** The tree doesn't scroll to the side, or nobody could see how deep a file is.
+- Icons for kinds of files are an option, because no program can find out which font a terminal has. Without one they would be empty boxes, and the extension says the same.
+
 ## Pages and prose
 
 In the window, a page of the help, a card and documentation have proportional letters: `Span.face` says which ones, and `Span.places` where they stand. In the terminal the same pages have the same words.
 
 - A line of prose is at most 66 columns wide, about 75 letters. Tables and examples may use the whole page.
 - An example has a box behind it with round corners, in the colour of other boxes. In a card, it has none.
-- Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. There are no italic letters, and emphasis is a tone.
+- Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. Blood's `ui` has no italic letters, so words in italics are bold too.
 
 ## Messages
 
@@ -108,6 +136,16 @@ The list is in `iv/language/completion_box.blood`.
   Where the parameters of a call stand already, it goes on the other side of them.
 - The list only opens when there is something in it, and doesn't get narrower until the word changes. Never "Loading" in a box: that would cover text to say nothing.
 - The first row is not selected on its own. Enter starts a new line until somebody has chosen a row, so iv never types something that nobody asked for.
+
+## The menu of the right button
+
+Its code is in `iv/menu.blood`.
+
+- It opens below the click and starts in the same column, so what it is about stays visible. What was selected stays selected.
+- At most 8 items, each with its key at the right edge, in `.Comment`. The key is what people should take with them. An item without a key needs a key first.
+- Only what works here: nothing is gray. Without a language server, there is no `Go to definition`.
+- No lines between groups and no menus inside of menus. Something longer is a list in the picker.
+- Nothing opens because the mouse passes over it.
 
 ## Problems in the code
 

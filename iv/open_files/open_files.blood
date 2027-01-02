@@ -1,0 +1,76 @@
+/// The files that are open, whether a window shows them or not.
+namespace iv
+
+/// The `id`s of the buffers that people know of, in the order in which they have opened them. Pages of the help aren't files, and neither
+/// is the empty text at the start, as long as nobody has typed anything.
+pub fn Editor.open_files(editor: Editor) -> Vec<u64> {
+    editor.buffers.filter { buffer => is_file(editor, buffer) }.map { buffer => buffer.id }
+}
+
+priv fn is_file(editor: Editor, buffer: edit.Buffer) -> bool {
+    if editor.is_page(buffer.id) || editor.is_tree(buffer.id) { return false }
+    buffer.path is .Some(_) || buffer.is_changed() || buffer.text.len() > 0
+}
+
+/// The name of an open file as people see it, with its folders: `src/main.ts` or `[no name]`.
+pub fn Editor.file_title(editor: Editor, buffer: u64) -> str {
+    if editor.path_of(buffer) is .Some(path) { return editor.shown_path(path) }
+    "[no name]"
+}
+
+/// The whole path of an open file, if it has one.
+pub fn Editor.path_of(editor: Editor, buffer: u64) -> Option<str> {
+    let index = editor.index_of(buffer)?
+    editor.buffers[index].path.clone()
+}
+
+/// Closes a file. Windows that show it stay open, and show another one. Nothing happens if it isn't saved. With `force`, its changes are
+/// lost.
+pub fn Editor.close_file(mut editor: Editor, buffer: u64, force: bool) {
+    let .Some(index) = editor.index_of(buffer) else { return }
+    if editor.is_page(buffer) { return editor.close_help() }
+    if editor.is_tree(buffer) { return close_tree(mut editor) }
+    if !force && unsaved_name(editor, buffer) is .Some(name) {
+        editor.show_problem("$name isn't saved. Save it with :w, or close it without saving with :bd!")
+        return
+    }
+    if is_being_saved(editor, editor.buffers[index]) {
+        // If saving goes wrong, this is the only place where the text still is.
+        editor.show_problem("${editor.file_title(buffer)} is being saved right now. Close it in a moment.")
+        return
+    }
+    let path = editor.path_of(buffer)
+    if path is .Some(closed) { editor.recent_files.retain { file => file != closed } }
+    for w in 0..editor.windows.len() { if editor.windows[w].buffer == buffer { show_instead(mut editor, w, buffer) } }
+    for window in mut editor.windows { if window.previous_buffer == .Some(buffer) { window.previous_buffer = .None } }
+    if editor.index_of(buffer) is .Some(_) { close_buffer(mut editor, buffer) }
+    close_unused_buffers(mut editor)
+}
+
+/// Shows in window number `w` what people would expect after closing what is there now.
+priv fn show_instead(mut editor: Editor, w: u64, closing: u64) {
+    let next = file_after_closing(editor, editor.windows[w], closing) ?? new_empty_buffer(mut editor)
+    let active = editor.active
+    if w == active && editor.vim.is_typing() { press_in_vim(mut editor, vim.Key.new("Escape")) }
+    editor.active = w
+    change_buffer(mut editor, next)
+    editor.windows[w].previous_buffer = .None
+    editor.active = active
+}
+
+/// What the window showed before, or else what somebody has looked at last, or else the file next to it.
+priv fn file_after_closing(editor: Editor, window: Window, closing: u64) -> Option<u64> {
+    let files = editor.open_files().filter { file => file != closing }
+    if window.previous_buffer is .Some(before) && files.contains(before) { return .Some(before) }
+    for path in editor.recent_files {
+        if editor.buffers.find({ buffer => buffer.path == .Some(path.clone()) && buffer.id != closing }) is .Some(buffer) { return .Some(buffer.id) }
+    }
+    files.get_cloned(std.u64.saturating_sub(files.len(), 1))
+}
+
+priv fn new_empty_buffer(mut editor: Editor) -> u64 {
+    let id = editor.next_buffer
+    editor.next_buffer += 1
+    editor.buffers.push(edit.Buffer.new(id, ""))
+    id
+}

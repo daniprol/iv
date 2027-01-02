@@ -1,0 +1,122 @@
+namespace iv
+
+/// An editor with these files open. Each has its own name as its text. The last one is in the window.
+priv fn with_files(names: Vec<str>) -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.folder = "/work"
+    for name in names {
+        editor.open(name)
+        let buffer = editor.windows[editor.active].buffer
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("$name\n") })
+    }
+    editor.requests.clear()
+    editor
+}
+
+/// What the active window shows.
+priv fn shown_file(editor: Editor) -> str { editor.file_title(editor.windows[editor.active].buffer) }
+
+priv fn titles(editor: Editor) -> str { std.text.join(editor.open_files().map { file => editor.file_title(file) }, " ") }
+
+test "]b and :bn go through the open files, and start again after the last one" {
+    let cases = [
+        ("]b", "a"), ("[b", "b"), ("2]b", "b"), ("2[b", "a"), ("3]b", "c"), (":bn<CR>", "a"), (":bp<CR>", "b"), ("[B", "a"), ("]B", "c")
+        (":bf<CR>", "a"), (":bf<CR>:bl<CR>", "c"), (":b a<CR>", "a"), (":b 2<CR>", "b"), (":b 2<CR>:b #<CR>", "c"), (":b 9<CR>", "c")
+    ]
+    provide { Plugins.Last } {
+        for (written, expected) in cases {
+            let editor = with_files(["a", "b", "c"])
+            press_all(mut editor, written)
+            assert (written.clone(), shown_file(editor)) == (written.clone(), expected.clone())
+        }
+    }
+}
+
+test ":b finds a file by a part of its name, and says if there are several" {
+    provide { Plugins.Last } {
+        let editor = with_files(["src/main.ts", "lib/index.ts", "src/index.ts"])
+        press_all(mut editor, ":b MAIN<CR>")
+        assert shown_file(editor) == "src/main.ts"
+        press_all(mut editor, ":b index<CR>")
+        assert shown_file(editor) == "src/main.ts" && editor.message.starts_with("2 open files have index in their names.")
+        press_all(mut editor, ":b lib/index.ts<CR>")
+        assert shown_file(editor) == "lib/index.ts"
+        press_all(mut editor, ":b nothing<CR>")
+        assert editor.message.starts_with("No open file is called nothing.")
+    }
+}
+
+test "closing a file shows the one before in the same window" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a", "b", "c"])
+        press_all(mut editor, ":b a<CR>:bd<CR>")
+        assert shown_file(editor) == "c" && titles(editor) == "b c"
+        // Workers, and with them language servers, hear of it.
+        assert editor.requests.any { request => request is .Closed { .. } }
+        press_all(mut editor, ":bd<CR>:bd<CR>")
+        assert titles(editor) == "" && editor.windows.len() == 1 && editor.buffers.len() == 1
+        press_all(mut editor, ":bd<CR>")
+        assert editor.windows.len() == 1 && editor.buffers.len() == 1
+    }
+}
+
+test "all windows with the file stay, and the active one too" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a", "b"])
+        press_all(mut editor, ":vsplit<CR>:split<CR>")
+        let active = editor.windows[editor.active].id
+        press_all(mut editor, ":bd<CR>")
+        assert editor.windows.len() == 3 && editor.windows[editor.active].id == active
+        for window in editor.windows { assert editor.file_title(window.buffer) == "a" }
+    }
+}
+
+test "a file that isn't saved stays open, whatever somebody types to close it" {
+    provide { Plugins.Last } {
+        for written in [":bd<CR>", ":b b<CR>:bd a<CR>", ":b b<CR>:bd 1<CR>"] {
+            let editor = with_files(["a", "b"])
+            press_all(mut editor, ":b a<CR>ix<Esc>$written")
+            assert titles(editor) == "a b" && editor.message.starts_with("a isn't saved.")
+            press_all(mut editor, ":b a<CR>")
+            assert editor.buffers[editor.current()].text.to_str() == "xa\n"
+        }
+        let editor = with_files(["a", "b"])
+        press_all(mut editor, ":b a<CR>ix<Esc>:bd!<CR>")
+        assert titles(editor) == "b"
+    }
+}
+
+test "a file that is being saved stays open until the workers say that it is safe" {
+    provide { Plugins.Last } {
+        for written in [":bd<CR>", ":bd!<CR>"] {
+            let editor = with_files(["a", "b"])
+            press_all(mut editor, "ix<Esc>:w<CR>$written")
+            assert titles(editor) == "a b"
+            editor.announce()
+            editor.save_prepared([])
+            editor.receive(.WriteFailed { buffer: editor.windows[0].buffer, problem: "The disk is full." })
+            press_all(mut editor, ":bd<CR>")
+            assert titles(editor) == "a b" && editor.message.starts_with("b isn't saved.")
+        }
+    }
+}
+
+test "a text without a name can be closed too" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a"])
+        press_all(mut editor, ":new<CR>ihello<Esc>")
+        assert titles(editor) == "a [no name]"
+        press_all(mut editor, ":bd<CR>")
+        assert titles(editor) == "a [no name]"
+        press_all(mut editor, ":bd!<CR>")
+        assert titles(editor) == "a" && editor.windows.len() == 2 && shown_file(editor) == "a"
+    }
+}
+
+test "closing a file takes it out of the list of :ls" {
+    provide { Plugins.Last } {
+        let editor = with_files(["a", "b", "c"])
+        press_all(mut editor, ":bd a<CR>")
+        assert shown_file(editor) == "c" && buffer_items(editor).map { item => item.text.clone() } == ["b"]
+    }
+}

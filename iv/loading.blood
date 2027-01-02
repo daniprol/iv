@@ -4,7 +4,7 @@ namespace iv
 priv fn loading_commands() -> Vec<Command> {
     [
         Command {
-            name: "edit", short: "e", run: edit_command
+            name: "edit", short: "e", completes: .Files, run: edit_command
             description: "Opens a file. # stands for the one that this window showed before. Without a name, loads the file of this window again. With !, this throws away what isn't saved."
         }
     ]
@@ -45,6 +45,7 @@ pub fn Editor.open_at(mut editor: Editor, path: str, line: u64, column: u64) {
 /// Moves the cursors that wait for the text of this buffer. The text may be another one than somebody thought, so
 /// a place that it doesn't have becomes the nearest one.
 priv fn arrive(mut editor: Editor, buffer: u64) {
+    if !editor.places.all.is_empty() && !is_followed(editor, buffer) { follow_places(mut editor, buffer, 0) }
     for arrival in move std.mem.take(mut editor.arrivals) {
         if arrival.buffer != buffer {
             editor.arrivals.push(arrival)
@@ -79,10 +80,11 @@ priv fn show_first_part(mut editor: Editor, buffer: u64, move text: edit.Text) {
 /// The file has been read, and this is what it has.
 priv fn finish_loading(
     mut editor: Editor, buffer: u64, move text: edit.Text, format: edit.FileFormat, damaged: bool,
-) needs { Plugins } {
+) {
     let .Some(index) = editor.index_of(buffer) else { return }
     editor.buffers[index].loading = false
-    editor.buffers[index].format = format
+    let ends_last_line = text.len() == 0 || text.ends_with_newline()
+    editor.buffers[index].format = edit.FileFormat { ends_last_line, ..format }
     editor.buffers[index].read_only = damaged
     // Another program may have written a text where an image was.
     forget_image(mut editor, buffer)
@@ -102,11 +104,10 @@ priv fn finish_loading(
     }
     editor.events.push(.Opened { buffer })
     make_waiting_changes(mut editor, buffer)
-    handle_waiting(mut editor)
 }
 
 /// There is no file with this name.
-priv fn finish_without_file(mut editor: Editor, buffer: u64) needs { Plugins } {
+priv fn finish_without_file(mut editor: Editor, buffer: u64) {
     let .Some(index) = editor.index_of(buffer) else { return }
     editor.buffers[index].loading = false
     if stop_reloading(mut editor, buffer) {
@@ -117,18 +118,16 @@ priv fn finish_without_file(mut editor: Editor, buffer: u64) needs { Plugins } {
         if editor.message.is_empty() { editor.message = "A new file." }
         editor.events.push(.Opened { buffer })
     }
-    handle_waiting(mut editor)
 }
 
 /// There is a file, but we can't read it.
-priv fn fail_loading(mut editor: Editor, buffer: u64, move problem: str) needs { Plugins } {
+priv fn fail_loading(mut editor: Editor, buffer: u64, move problem: str) {
     let .Some(index) = editor.index_of(buffer) else { return }
     editor.buffers[index].loading = false
     // Without a path, `:w` can't replace a file that we couldn't read by an empty one. After loading it again,
     // the buffer still has its text, and the worker notices if the file is another one than before.
     if !stop_reloading(mut editor, buffer) { editor.buffers[index].path = .None }
     make_waiting_changes(mut editor, buffer)
-    handle_waiting(mut editor)
     editor.show_problem(problem)
 }
 

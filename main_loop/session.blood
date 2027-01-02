@@ -22,6 +22,7 @@ pub fn start(
 ) -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Clock, iv.Plugins } {
     editor.folder = first_folder()
     editor.home = std.sys.home_dir() ?? ""
+    editor.pack.built = built_plugins()
     match path {
         .Some(file) => editor.open(file)
         .None => {
@@ -52,12 +53,17 @@ pub fn Session.catch_up(
     mut session: Session, to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
 ) needs { std.sys.Clock, iv.Plugins } {
     while workers.next_reply(from_workers) is .Some(reply) { receive(mut session.open_work, mut session.editor, reply) }
-    session.engine.run_calls(mut session.editor)
+    session.run_scripts()
     session.play_macro()
     session.editor.announce()
     // Scripts can wait for the same events, and change something themselves.
-    session.engine.run_calls(mut session.editor)
+    session.run_scripts()
     session.editor.announce_scripts()
+    // One of them may have saved a file, and another one wants to change that before.
+    if session.editor.has_told_saves() {
+        session.run_scripts()
+        session.editor.announce_scripts()
+    }
     submit(mut session.open_work, mut session.editor, to_workers)
 }
 
@@ -71,7 +77,7 @@ pub fn Session.rest(mut session: Session, to_workers: std.sync.Channel<iv.Reques
 pub fn Session.handle(mut session: Session, move inputs: Vec<iv.Input>) needs { iv.Plugins } {
     for input in move inputs {
         session.editor.handle(input)
-        session.engine.run_calls(mut session.editor)
+        session.run_scripts()
         // What was typed after `:q` is not for us any more.
         if session.is_over() { return }
     }
@@ -81,10 +87,20 @@ pub fn Session.handle(mut session: Session, move inputs: Vec<iv.Input>) needs { 
 priv fn Session.play_macro(mut session: Session) needs { std.sys.Clock, iv.Plugins } {
     if !session.is_busy() { return }
     let end = std.sys.Clock.now() + PLAYING_MS * 1_000_000
-    while !session.is_over() && std.sys.Clock.now() < end && session.editor.play_next_key() {
+    while !session.is_over() && std.sys.Clock.now() < end && session.editor.play_next_key() { session.run_scripts() }
+}
+
+/// Runs what scripts have to do after a key, and then what had to wait for that: saving a file, or the keys after a keymap.
+priv fn Session.run_scripts(mut session: Session) needs { iv.Plugins } {
+    loop {
         session.engine.run_calls(mut session.editor)
+        session.editor.save_prepared(session.engine.buffers_before_save())
+        if !session.editor.press_again() { return }
     }
 }
+
+/// Whether the settings have run, and everything is there that they want. For `iv build`, which needs nothing else.
+pub fn Session.is_settled(session: Session) -> bool { !session.engine.is_starting() && session.editor.pack.is_ready() }
 
 /// Whether there is something to do without waiting for a key or a reply.
 pub fn Session.is_busy(session: Session) -> bool { session.editor.has_keys_to_play() }

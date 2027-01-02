@@ -8,6 +8,8 @@ Nobody has to remember what `c2w` does on the last word of a line: real Neovim t
   registers. `tools/install_neovim.sh` downloads the right version. Commit these files, because the tests only read them.
 - `cases_tests.blood` plays them in iv, with and without a newline at the end of the text, and compares.
 
+[saving](saving/README.md) has cases about what is in a file after `:w`.
+
 To add cases, write them into a file of `cases`, and then:
 
 ```

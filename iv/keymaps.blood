@@ -20,6 +20,8 @@ pub enum Target {
     Keys { keys: Vec<vim.Key> }
     /// A function in a script. The package `script` knows it by this number.
     Script { function: u64 }
+    /// Loads a plugin first, and then does what the plugin has for these keys. See `pack/pack.blood`.
+    Plugin { name: str }
 }
 
 pub struct Keymaps {
@@ -28,21 +30,25 @@ pub struct Keymaps {
     pub changes: u64 = 0
     /// The first keys of a keymap with several.
     pub pending: Vec<vim.Key> = []
+    /// After it, iv doesn't wait any more for a longer keymap. 0 if it has no reason to stop.
+    priv pause: u64 = 0
 }
 
+/// What keys lead to. `keys` are those of the keymap, and `rest` are keys after those. They still have to look for a keymap of their own.
 priv enum Found {
-    Found { target: Target }
+    Found { target: Target, keys: Vec<vim.Key>, rest: Vec<vim.Key> }
     /// There are keymaps that go on from here.
     Waiting
-    /// These keys have no keymap.
-    Nothing { keys: Vec<vim.Key> }
+    /// This key has no keymap.
+    Nothing { key: vim.Key, rest: Vec<vim.Key> }
 }
 
 /// The keymaps that iv has from the start. Those of the settings take their place.
 priv fn first_keymaps() -> Keymaps {
-    // In Vim, this key is the same as `k`. Many people have it for files, also in other editors.
-    let all: Vec<Keymap> = [first_keymap("<C-p>", "pick files", "Finds a file by a few letters of its path.")]
+    // In Vim, these keys are the same as `k` and `j`. Many people have them for files, also in other editors.
+    let all: Vec<Keymap> = [first_keymap("<C-p>", "pick files", "Finds a file by a few letters of its path."), first_keymap("<C-n>", "tree", "Shows the files of the project at the left, or hides them.")]
     all.append_move(language_keymaps())
+    all.append_move(place_keymaps())
     for mode in [vim.Mode.Normal, .Insert, .Visual] { all.push(Keymap { mode, ..first_keymap("<F1>", "help", "Finds something in the help.") }) }
     Keymaps { all }
 }
@@ -54,9 +60,21 @@ priv fn first_keymap(keys: str, line: str, description: str) -> Keymap {
 /// The same for Insert mode.
 priv fn typing_keymap(keys: str, line: str, description: str) -> Keymap { Keymap { mode: .Insert, ..first_keymap(keys, line, description) } }
 
+/// Whether these keys run it in this mode. Many keymaps start with the same key, such as `<Space>`. So this looks at the last one first,
+/// which makes iv start faster with many plugins.
+priv fn Keymap.is_for(keymap: Keymap, mode: vim.Mode, keys: Vec<vim.Key>) -> bool {
+    if keymap.mode != mode || keymap.keys.len() != keys.len() { return false }
+    for i in 1..=keys.len() {
+        let place = keys.len() - i
+        if keymap.keys[place] != keys[place] { return false }
+    }
+    true
+}
+
 /// Adds a keymap. An older one with the same keys in the same mode goes away.
 pub fn Keymaps.set(mut keymaps: Keymaps, move keymap: Keymap) {
-    keymaps.all.retain { old => old.mode != keymap.mode || old.keys != keymap.keys }
+    let is_old = keymaps.all.any { old => old.is_for(keymap.mode, keymap.keys) }
+    if is_old { keymaps.all.retain { old => !old.is_for(keymap.mode, keymap.keys) } }
     keymaps.all.push(move keymap)
     keymaps.changes += 1
 }
@@ -64,42 +82,90 @@ pub fn Keymaps.set(mut keymaps: Keymaps, move keymap: Keymap) {
 /// Removes a keymap. Answers whether there was one.
 pub fn Keymaps.remove(mut keymaps: Keymaps, mode: vim.Mode, keys: Vec<vim.Key>) -> bool {
     let before = keymaps.all.len()
-    keymaps.all.retain { keymap => keymap.mode != mode || keymap.keys != keys }
+    keymaps.all.retain { keymap => !keymap.is_for(mode, keys) }
     keymaps.changes += 1
     keymaps.all.len() < before
 }
 
 /// Adds a keymap that iv or a plugin suggests. The settings have run before, so a keymap of the user stays.
 pub fn Keymaps.set_default(mut keymaps: Keymaps, move keymap: Keymap) {
-    if keymaps.all.find({ old => old.mode == keymap.mode && old.keys == keymap.keys }) is .None { keymaps.set(move keymap) }
+    if keymaps.all.find({ old => old.is_for(keymap.mode, keymap.keys) }) is .None { keymaps.set(move keymap) }
 }
 
+/// If there are keymaps for `gc` and `gcc`, `gc` waits for a moment: see `has_limit`. Only a longer one of the user is worth that. iv's
+/// own `grn` must not slow down a `gr` of the user.
+///
+/// A keymap for `<C-i>` is also one for Tab and the other way round, because many terminals send the same for both. Only
+/// if both have a keymap, each key runs its own. The same goes for `<C-m>` and Enter, and for `<C-[>` and Escape.
 pub fn Keymaps.press(mut keymaps: Keymaps, mode: vim.Mode, key: vim.Key) -> Found {
     keymaps.pending.push(key.clone())
+    let found: Option<u64> = .None
     let goes_on = false
-    for keymap in keymaps.all {
+    let goes_on_for_user = false
+    for i in 0..keymaps.all.len() {
+        let keymap = keymaps.all[i]
         if keymap.mode != mode || !starts_with(keymap.keys, keymaps.pending) { continue }
-        if keymap.keys.len() == keymaps.pending.len() {
-            keymaps.pending.clear()
-            return .Found { target: keymap.target.clone() }
+        if keymap.keys.len() > keymaps.pending.len() {
+            goes_on = true
+            if keymap.set_at is .Some(_) { goes_on_for_user = true }
+        } else if found is .None || keymap.keys == keymaps.pending {
+            found = .Some(i)
         }
-        goes_on = true
     }
-    if goes_on { .Waiting } else { .Nothing { keys: std.mem.take(mut keymaps.pending) } }
+    if found is .Some(i) && !goes_on_for_user && (!goes_on || keymaps.all[i].set_at is .Some(_)) {
+        return .Found { target: keymaps.all[i].target.clone(), keys: std.mem.take(mut keymaps.pending), rest: [] }
+    }
+    if goes_on { .Waiting } else { give_up(mut keymaps, mode) }
 }
 
+/// No longer keymap comes. So the keys until now mean the longest keymap that they start with, and without one, the first key is for Vim.
+priv fn give_up(mut keymaps: Keymaps, mode: vim.Mode) -> Found {
+    let keys = std.mem.take(mut keymaps.pending)
+    if longest_start(keymaps, mode, keys) is .Some(i) {
+        let Keymap { target, keys: used, .. } = keymaps.all[i]
+        return .Found { target: target.clone(), keys: keys.slice(0, used.len()), rest: keys.slice(used.len(), keys.len()) }
+    }
+    .Nothing { key: keys[0].clone(), rest: keys.slice(1, keys.len()) }
+}
+
+/// Where the longest keymap is that starts these keys, in `keymaps.all`.
+priv fn longest_start(keymaps: Keymaps, mode: vim.Mode, keys: Vec<vim.Key>) -> Option<u64> {
+    let longest: Option<u64> = .None
+    let length: u64 = 0
+    for i in 0..keymaps.all.len() {
+        let keymap = keymaps.all[i]
+        let used = keymap.keys.len()
+        if keymap.mode != mode || used < length || !starts_with(keys, keymap.keys) { continue }
+        // See `Keymaps.press` for two keymaps of the same length.
+        if used == length && keymap.keys != keys.slice(0, used) { continue }
+        longest = .Some(i)
+        length = used
+    }
+    longest
+}
+
+/// Whether the wait for the next key ends on its own, because something happens without it too: a shorter keymap, or a letter that
+/// somebody types. In all other cases there is no hurry, and a box shows what can come next.
+priv fn has_limit(keymaps: Keymaps, mode: vim.Mode) -> bool {
+    if keymaps.pending.is_empty() { return false }
+    let is_text = mode is .Insert | .Replace | .CommandLine && keymaps.pending[0].character() is .Some(_)
+    is_text || longest_start(keymaps, mode, keymaps.pending) is .Some(_)
+}
+
+/// Whether the keys of a keymap start like this.
 priv fn starts_with(keys: Vec<vim.Key>, start: Vec<vim.Key>) -> bool {
     if keys.len() < start.len() { return false }
     for i in 0..start.len() {
-        if keys[i] != start[i] { return false }
+        if keys[i].in_old_terminals() != start[i].in_old_terminals() { return false }
     }
     true
 }
 
-priv fn run_target(mut editor: Editor, target: Target) {
+priv fn run_target(mut editor: Editor, target: Target, pressed: Vec<vim.Key>) {
     match target {
         .Command { line } => editor.run(line)
-        .Keys { keys } => for key in keys { press_in_vim(mut editor, key) }
+        .Keys { keys } => for key in keys { if !press_in_tree(mut editor, key) { press_in_vim(mut editor, key) } }
         .Script { function } => editor.script_calls.push(.Function { function, argument: "" })
+        .Plugin { name } => load_for(mut editor, name, .Keys { keys: pressed.clone() })
     }
 }

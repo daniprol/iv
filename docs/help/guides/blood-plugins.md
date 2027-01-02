@@ -1,13 +1,34 @@
-<!-- search: plugin, extension, native plugin, blood, layer, service, on_key, on_event, event, autocmd, hook, compile, fast plugin, api, rust -->
+<!-- search: plugin, extension, native plugin, blood, layer, service, on_key, on_event, event, autocmd, hook, compile, iv build, iv new-plugin, template, fast plugin, api, rust -->
 # Writing a plugin in Blood
 
 A plugin in Blood can do everything that iv does itself, and as fast. Use it for work on every key or on large texts, and Lua for everything else.
 
-You need to build iv yourself for this, as the [README](https://github.com/daniprol/iv#try-it) describes.
+You don't need to know Blood to start. This makes a small plugin that works, in the folder `words`:
 
-## A first plugin
+```sh
+iv new-plugin words --blood
+```
 
-This one types `wow` when you press `!`, and counts how often. It has two files, in a folder `plugins/words` of your copy of iv. The first is `package.blood`:
+It prints the three steps to try it: add the folder to your [settings](plugins.md), type `iv build`, and start iv.
+
+## Building iv with your plugins
+
+A program in Blood can't load code while it runs. So `iv build` makes a new iv that has your plugins inside:
+
+1. It looks in your settings for plugins in Blood, and gets those that are missing.
+2. It shows what each of them may touch, such as files or programs, and asks whether to go on.
+3. It gets the source of your version of iv, and builds it together with the plugins. That takes a minute or two.
+4. The new iv takes the place of the old one. If something goes wrong before that, you keep the old one.
+
+It needs Git and Clang. If Blood is missing, it offers to install it in `~/.blood`.
+
+Type `iv build` again after you have changed a plugin, and after `iv update`. iv tells you when a plugin is missing.
+
+If you have built iv yourself, the new one stays in `~/.local/share/iv/build/target`. And for now, only iv in the terminal can have such plugins, not [iv in a window](window.md).
+
+## What is in a plugin
+
+This one types `wow` when you press `!`, and counts how often. It has two files. The first is `package.blood`:
 
 ```blood
 /// Types a word for you.
@@ -42,26 +63,18 @@ pub layer Plugin: iv.Plugins needs { iv.Plugins } {
 
 A plugin is a layer around the next plugin. It does its part, and then calls the same function of `iv.Plugins`, so that the others hear of it too. What it remembers is in a `Mutex`.
 
-Three lines put it into iv:
+The layer has to be called `Plugin`, and the package needs `caps`. If there is an `init.lua` in the folder too, iv runs it as that of a [Lua plugin](lua-plugin.md). It is a good place for keymaps.
 
-| File | Add |
-|:--|:--|
-| `workspace.blood` | `"plugins/words"` in `members` |
-| `main_loop/package.blood` | `Dep { name: "words" }` in `deps` |
-| `main_loop/plugins.blood` | `words.Plugin,` before `iv.Plugins.Last` |
-
-Then build and start it:
-
-```sh
-blood run app.main --release -- notes.txt
-```
+Others can add your plugin with one line, if the folder is a repository of Git.
 
 ## What you can use
 
 | You want to | Use |
 |:--|:--|
 | Hear of something | The cases of `iv.Event`: a file was opened, edited, saved or closed, and more |
+| Change a text before it's saved | `.Saving`. What you change when you hear of it is saved too |
 | Add a command | `editor.add_command(name, description)`. Running it is an event, `.Command` |
+| Read an option from the settings | `editor.plugin_option("words", "noun")`. It can be a text, a whole number or a switch |
 | Suggest a key | `editor.keymaps.set_default(keymap)`. Keymaps of the user win |
 | Read a text | `editor.buffers[editor.current()].text` |
 | Change a text | `editor.change(buffer, edit)`. Undo and all cursors work by themselves |
@@ -84,4 +97,4 @@ The [Git signs](git.md) are a plugin of this kind, in `plugins/git_signs`. They 
 
 New to Blood? Start with [Learn Blood with iv](../inside/learn-blood.md).
 
-See also: [Git signs](git.md), [Building your own picker](own-picker.md)
+See also: [Adding plugins](plugins.md), [Git signs](git.md), [Building your own picker](own-picker.md)

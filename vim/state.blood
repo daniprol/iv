@@ -5,7 +5,7 @@
 namespace vim
 
 @derive(Copy, Eq, Show)
-pub enum Mode { Normal, Insert, Replace, Visual, VisualLine, VisualBlock, OperatorPending, CommandLine }
+pub enum Mode { Normal, Insert, Replace, Visual, VisualLine, VisualBlock, OperatorPending, CommandLine, Terminal }
 
 pub fn Mode.is_visual(mode: Mode) -> bool { mode is .Visual | .VisualLine | .VisualBlock }
 
@@ -14,6 +14,7 @@ pub struct State {
     pub mode: Mode = Mode.Normal
     /// The keys of a command that isn't complete yet, such as `2d`.
     pub pending: Vec<Key> = []
+    priv is_in_word: bool = false
     /// What somebody types at the bottom of the screen, in the mode `CommandLine`.
     pub command_line: CommandLine = CommandLine {}
     pub history: History = History {}
@@ -38,6 +39,8 @@ pub struct State {
     pub lines_to_indent: Vec<LineRange> = []
     /// For `daf` and the like. Whoever runs Vim fills it in before a key, if `wants_code` says so.
     pub code: CodeObjects = CodeObjects {}
+    /// Where the mouse is, as long as the key `<LeftMouse>` is at work.
+    priv clicked: Option<u64> = .None
 
     /// The cursors, as long as a key is at work. Between two keys, the window has them.
     priv cursors: edit.Selections = edit.Selections.one(0)
@@ -108,8 +111,24 @@ pub enum Outcome {
     Window { keys: str, count: Option<u64> }
     /// The place that somebody wants to go to is in another buffer. It has this mark there.
     OtherBuffer { buffer: u64, mark: str }
+    /// Somebody wants to see what they have typed in the line. `line` is what is in it now.
+    ShowHistory { kind: LineKind, line: str, cursor: u64 }
     /// Something for people to read, as after `ga`.
     Say { message: str }
+}
+
+/// A click after an operator such as `d` is its motion. The answer is nothing if no operator waits, or if it waits for
+/// something else, as after `df`. Then the keys so far are forgotten.
+pub fn State.takes_click(mut state: State, position: u64) -> bool {
+    if state.mode != .OperatorPending { return false }
+    let typed = state.pending.clone()
+    typed.push(Key.new("LeftMouse"))
+    let _ = read_command(typed, false) catch {
+        Unfinished { .. } => return false
+        NoCommand { .. } => return false
+    }
+    state.clicked = .Some(position)
+    true
 }
 
 /// Goes back to Normal mode, and forgets keys that wait for more. For when the text is another one now.
@@ -117,6 +136,13 @@ pub fn State.leave_mode(mut state: State) {
     state.mode = .Normal
     state.touched = .None
     state.pending.clear()
+}
+
+/// Whether the next key belongs to what the last one has begun, as the `j` of `fj` does. Keymaps don't get such a key. After a count
+/// or an operator, they do.
+pub fn State.wants_rest(state: State) -> bool {
+    if state.mode == .CommandLine { return !state.command_line.pending.is_empty() }
+    !state.pending.is_empty() && (state.is_in_word || state.is_typing())
 }
 
 /// Whether keys go into the text. All of them together are one step of undo.
@@ -145,6 +171,7 @@ priv fn finish_press(mut state: State, mut buffer: edit.Buffer) {
     state.cursors.merge()
     forget_columns(mut state)
     state.insert.left_at = .Some(state.cursors.head())
+    state.clicked = .None
 }
 
 priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcome {
@@ -167,7 +194,9 @@ priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcom
     let outcome = match state.mode {
         .Insert | .Replace => press_in_insert(mut state, without_ctrl(key), mut buffer)
         .CommandLine => press_in_command_line(mut state, without_ctrl(key), mut buffer)
-        .Normal | .Visual | .VisualLine | .VisualBlock | .OperatorPending => press_in_normal(mut state, key, mut buffer)
+        .Normal | .Visual | .VisualLine | .VisualBlock | .OperatorPending => press_in_normal(mut state, without_unused_extras(key), mut buffer)
+        // All keys are for the program in the window. Whoever runs Vim gives them to it.
+        .Terminal => Outcome.Unknown
     }
     let is_alone = !state.repeat.is_running && state.playing.is_empty() && state.lines_at_work == 0 && !state.is_asking()
     if !state.is_typing() && is_alone { buffer.end_step() }
@@ -185,15 +214,17 @@ priv fn press_key(mut state: State, key: Key, mut buffer: edit.Buffer) -> Outcom
 
 /// Some keys are the same as a letter with Ctrl, since the first terminals. People use both while they type.
 priv fn without_ctrl(key: Key) -> Key {
-    if !key.ctrl { return key.clone() }
-    match key.name {
-        "[" => Key.new("Escape")
+    match key.written() {
         // Keys that somebody presses before iv has started arrive with `Ctrl-J` for Enter.
-        "j" | "m" => Key.new("Enter")
-        "h" => Key.new("Backspace")
-        "i" => Key.new("Tab")
-        _ => key.clone()
+        "<C-j>" => Key.new("Enter")
+        "<C-h>" => Key.new("Backspace")
+        _ => key.in_old_terminals().without_extras()
     }
+}
+
+/// In Normal mode, these two do something of their own.
+priv fn without_unused_extras(key: Key) -> Key {
+    if key.written() is "<S-CR>" | "<C-Tab>" { key.clone() } else { key.without_extras() }
 }
 
 /// Runs something once for every cursor. Answers what it led to, and `Failed` only if it failed for all.

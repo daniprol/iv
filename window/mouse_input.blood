@@ -1,0 +1,120 @@
+/// What the mouse does, in the words of the editor.
+namespace window
+
+/// While somebody holds the mouse above or below a window, its text scrolls this often, in milliseconds.
+priv const SCROLL_PAUSE_MS: u64 = 50
+/// The text scrolls faster if the mouse is further away. This many rows at a time are enough.
+priv const MOST_ROWS: u64 = 5
+
+/// Any button goes down. `mods` are the keys that somebody holds.
+priv fn press_button(mut screen: Screen, editor: iv.Editor, button: ui.Button, mods: ui.Mods, mut inputs: Vec<iv.Input>) needs { ui.WindowHost } {
+    let is_mac = std.os.macos()
+    // A Mac knows the right button as Ctrl and a click too. So there, Cmd is the key that goes somewhere.
+    if button == .Left && !(is_mac && mods.ctrl) {
+        press_left(mut screen, editor, iv.HeldKeys { shift: mods.shift, goes: if is_mac { mods.cmd } else { mods.ctrl }, alt: mods.opt }, mut inputs)
+        return
+    }
+    let .Text { window } = target_under_mouse(screen, editor) else { return }
+    add_mouse_input(screen, if button == .Middle { .Paste } else { .OpenMenu }, window, editor, mut inputs)
+}
+
+priv fn press_left(mut screen: Screen, editor: iv.Editor, keys: iv.HeldKeys, mut inputs: Vec<iv.Input>) needs { ui.WindowHost } {
+    let target = target_under_mouse(screen, editor)
+    screen.mouse.held = target
+    if target is .Text { .. } && contents_under_mouse(screen, editor) is .Some(opens) {
+        inputs.push(.OpenHelp { target: opens })
+        return
+    }
+    match target {
+        .Text { window } => {
+            add_mouse_input(screen, iv.MouseAction.of_click(editor, window, screen.mouse.clicks, keys), window, editor, mut inputs)
+        }
+        .StatusLine { window } => inputs.push(.GoToWindow { window })
+        .PickerItem { place } => inputs.push(.PressItem { place, clicks: screen.mouse.clicks })
+        .MenuItem { place } => inputs.push(.ChooseInMenu { place })
+        .Line { .. } | .PickerList | .PickerPreview | .Nothing => {}
+    }
+}
+
+/// The mouse has moved, or it waits above or below the window where the button went down. `time` is in nanoseconds.
+priv fn drag_held(mut screen: Screen, time: u64, editor: iv.Editor, mut inputs: Vec<iv.Input>) needs { ui.WindowHost } {
+    let look = look_of(screen, editor)
+    let (column, row) = nearest_cell(screen.mouse, look)
+    if screen.mouse.held.move_border(column, row) is .Some(input) {
+        inputs.push(input.clone())
+        return
+    }
+    // Selecting goes on in the same window, also if the mouse has left it.
+    let .Text { window } = screen.mouse.held else { return }
+    let past_edge = past_edge_of(screen, window, look) ?? {
+        screen.mouse.scrolls_at = 0
+        return add_mouse_input(screen, .Drag, window, editor, mut inputs)
+    }
+    if time < screen.mouse.scrolls_at { return }
+    screen.mouse.scrolls_at = time + SCROLL_PAUSE_MS * 1_000_000
+    let (direction, rows) = past_edge
+    add_mouse_input(screen, .DragPast { direction, rows: std.num.min(rows, MOST_ROWS) }, window, editor, mut inputs)
+}
+
+/// How far the mouse is above or below the text of a window.
+priv fn past_edge_of(screen: Screen, window: u64, look: Look) -> Option<(iv.Scrolling, u64)> {
+    let .Some(picture) = screen.picture else { return .None }
+    let .Some(shown) = picture.windows.find({ shown => shown.id == window }) else { return .None }
+    shown.past_edge(((screen.mouse.y - look.top) / look.font.line_height).floor().to_i64())
+}
+
+/// The wheel over the picker: a list moves by items, and the preview by rows.
+priv fn turn_wheel_on_picker(mut screen: Screen, points: f64, in_preview: bool, mut inputs: Vec<iv.Input>) {
+    if screen.mouse.picker_wheel * points < 0.0 { screen.mouse.picker_wheel = 0.0 }
+    screen.mouse.picker_wheel += points
+    let rows = (screen.mouse.picker_wheel.abs() / screen.font.line_height).to_u64()
+    if rows == 0 { return }
+    inputs.push(.ScrollPicker { rows, direction: if points < 0.0 { .Up } else { .Down }, in_preview })
+    screen.mouse.picker_wheel = 0.0
+}
+
+/// Two fingers send small steps. They count together until they are as wide as a column.
+priv fn turn_wheel_sideways(mut screen: Screen, window: u64, points: f64, mut inputs: Vec<iv.Input>) {
+    // Turning back starts again.
+    if screen.mouse.sideways * points < 0.0 { screen.mouse.sideways = 0.0 }
+    screen.mouse.sideways += points
+    let columns = (screen.mouse.sideways.abs() / screen.font.column_width).to_u64()
+    if columns == 0 { return }
+    inputs.push(.ScrollSideways { window, columns, direction: if points < 0.0 { .Left } else { .Right } })
+    screen.mouse.sideways = 0.0
+}
+
+/// The arrow changes its shape over a border, because nothing else says that somebody can drag it.
+priv fn show_what_mouse_does(mut screen: Screen, editor: iv.Editor) needs { ui.WindowHost } {
+    // While somebody drags a border, the mouse can be ahead of it.
+    let target = if screen.mouse.held == .Nothing { target_under_mouse(screen, editor) } else { screen.mouse.held }
+    let _ = screen.window.set_cursor(match target {
+        .Line { .. } => ui.PointerCursor.ResizeEW
+        .StatusLine { window } if editor.has_window_below(window) => ui.PointerCursor.ResizeNS
+        .Text { .. } | .StatusLine { .. } | .PickerItem { .. } | .PickerList | .PickerPreview | .MenuItem { .. } | .Nothing => {
+            ui.PointerCursor.Default
+        }
+    })
+}
+
+priv fn target_under_mouse(screen: Screen, editor: iv.Editor) -> view.Target needs { ui.WindowHost } {
+    if !editor.options.mouse { return .Nothing }
+    let .Some(picture) = screen.picture else { return .Nothing }
+    target_under(screen.mouse, picture, look_of(screen, editor))
+}
+
+priv fn contents_under_mouse(screen: Screen, editor: iv.Editor) -> Option<str> needs { ui.WindowHost } {
+    let .Some(picture) = screen.picture else { return .None }
+    contents_under(screen.mouse, picture, look_of(screen, editor))
+}
+
+priv fn add_mouse_input(
+    screen: Screen, action: iv.MouseAction, window: u64, editor: iv.Editor, mut inputs: Vec<iv.Input>,
+) needs { ui.WindowHost } {
+    let .Some(picture) = screen.picture else { return }
+    let font = screen.font
+    let position = position_under(screen.mouse, window, picture, look_of(screen, editor), editor, {
+        text => measure(font, screen.window, text)
+    })
+    if position is .Some(at) { inputs.push(.Mouse { action, window, position: at }) }
+}

@@ -1,0 +1,141 @@
+/// The mode `Terminal`, in which keys are for the program in the window and not for iv.
+///
+/// `Ctrl-\ Ctrl-N` goes back to Normal mode, and the keys that start Insert mode in other texts go to the program again. That is how it
+/// works in Neovim, and why: a program can need every other key, Escape too.
+namespace iv
+
+/// Goes to the mode `Terminal`, if the active window has a program that still runs.
+priv fn go_to_program(mut editor: Editor) {
+    let .Some(at) = terminal_index(editor, editor.windows[editor.active].buffer) else { return }
+    if !editor.terminals.open[at].is_running {
+        editor.message = "This program has ended."
+        return
+    }
+    editor.vim.leave_mode()
+    editor.vim.mode = .Terminal
+    editor.terminals.is_leaving = false
+    editor.terminals.is_back_after_command = false
+    go_to_program_cursor(mut editor, editor.active, at)
+}
+
+/// Back to Normal mode. The cursor stays where the program had it.
+priv fn leave_program(mut editor: Editor) {
+    editor.terminals.is_leaving = false
+    if editor.vim.mode == .Terminal { editor.vim.leave_mode() }
+}
+
+/// Another window can be the active one now, and then keys are not for the program any more.
+priv fn leave_program_if_gone(mut editor: Editor) {
+    if editor.vim.mode == .Terminal && !is_running(editor, editor.windows[editor.active].buffer) { leave_program(mut editor) }
+}
+
+/// Answers whether the key was for the program, or for the way to it and back.
+priv fn press_in_terminal(mut editor: Editor, key: vim.Key) -> bool {
+    let buffer = editor.windows[editor.active].buffer
+    if editor.vim.mode == .Terminal {
+        press_in_program(mut editor, buffer, key)
+        return true
+    }
+    if !editor.is_terminal(buffer) || editor.vim.mode != .Normal { return false }
+    let before = vim.written(editor.vim.pending)
+    match key.written() {
+        "i" | "a" | "I" | "A" if before.is_empty() => go_to_program(mut editor)
+        "p" | "P" if before.is_empty() || before.len() == 2 && before.starts_with("\"") => {
+            give_register(mut editor, buffer, if before.is_empty() { "\"" } else { before[1..2].clone() })
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn press_in_program(mut editor: Editor, buffer: u64, key: vim.Key) {
+    let pressed = key.written()
+    if std.mem.replace(mut editor.terminals.is_leaving, false) {
+        match pressed {
+            "<C-n>" => return leave_program(mut editor)
+            "<C-o>" => {
+                leave_program(mut editor)
+                editor.terminals.is_back_after_command = true
+                return
+            }
+            // Twice, it is for the program.
+            _ => {}
+        }
+    } else if pressed == "<C-\\>" {
+        editor.terminals.is_leaving = true
+        return
+    }
+    editor.requests.push(.TypeInTerminal { buffer, input: .Key { key: key.clone() } })
+    // Somebody may have turned the wheel to read what was there before.
+    if !editor.shows_program_screen(editor.active) && terminal_index(editor, buffer) is .Some(at) { go_to_program_cursor(mut editor, editor.active, at) }
+}
+
+/// `p` gives the program a text that somebody has copied, as if they had pasted it there.
+priv fn give_register(mut editor: Editor, buffer: u64, name: str) {
+    editor.vim.pending.clear()
+    if !is_running(editor, buffer) {
+        editor.message = "This program has ended."
+        return
+    }
+    let .Some(register) = editor.vim.register(editor.windows[editor.active].selections, name) else {
+        editor.message = "Register $name is empty."
+        return
+    }
+    let text = std.text.join(register.texts, "\n")
+    if register.shape == .Lines { text.push("\n") }
+    editor.requests.push(.TypeInTerminal { buffer, input: .Paste { text } })
+}
+
+/// After `Ctrl-\ Ctrl-O` and one command, keys are for the program again.
+priv fn go_back_after_command(mut editor: Editor) {
+    if !editor.terminals.is_back_after_command || !editor.vim.pending.is_empty() || editor.vim.mode is .CommandLine | .OperatorPending { return }
+    editor.terminals.is_back_after_command = false
+    if editor.vim.mode == .Normal && is_running(editor, editor.windows[editor.active].buffer) { go_to_program(mut editor) }
+}
+
+/// Whether the mouse is for the program in this window: it has asked for it, and its whole screen is visible. With Shift, the mouse is
+/// always for iv, as in other terminals. The frontends look after that.
+pub fn Editor.has_mouse_for_program(editor: Editor, window: u64) -> bool {
+    let .Some(w) = editor.window_index(window) else { return false }
+    let .Some(at) = terminal_index(editor, editor.windows[w].buffer) else { return false }
+    editor.terminals.open[at].wants_mouse && editor.shows_program_screen(w)
+}
+
+/// Whether window number `w` begins with the first row of the screen of a program that still runs.
+pub fn Editor.shows_program_screen(editor: Editor, w: u64) -> bool {
+    let .Some(at) = terminal_index(editor, editor.windows[w].buffer) else { return false }
+    editor.terminals.open[at].is_running && editor.windows[w].top_line == editor.terminals.open[at].first_row
+}
+
+/// Nothing is below the screen of a program, so nobody can scroll further down than that. In a window with fewer rows than the screen,
+/// they can.
+pub fn Editor.stop_at_program_screen(mut editor: Editor, w: u64) {
+    let .Some(at) = terminal_index(editor, editor.windows[w].buffer) else { return }
+    let OpenTerminal { first_row, rows, is_running, .. } = editor.terminals.open[at]
+    if is_running && editor.windows[w].rows >= rows && editor.windows[w].top_line > first_row { editor.windows[w].top_line = first_row }
+}
+
+/// A click goes to the window too, and keys are for its program then.
+priv fn click_in_program(mut editor: Editor, window: u64, click: TerminalClick) {
+    if !editor.has_mouse_for_program(window) { return }
+    if click.action == .Press && !(click.button is .WheelUp | .WheelDown) {
+        if editor.windows[editor.active].id != window { editor.vim.leave_mode() }
+        editor.go_to_window(window)
+        if editor.vim.mode != .Terminal { go_to_program(mut editor) }
+    }
+    let .Some(w) = editor.window_index(window) else { return }
+    editor.requests.push(.TypeInTerminal { buffer: editor.windows[w].buffer, input: .Mouse { click } })
+}
+
+/// Where the program has its cursor in the active window, and how it looks. Nothing if the program hides it, if it isn't in the window, or if
+/// keys are for iv.
+pub fn Editor.program_cursor(editor: Editor) -> Option<ProgramCursor> {
+    if editor.vim.mode != .Terminal { return .None }
+    let .Some(at) = terminal_index(editor, editor.windows[editor.active].buffer) else { return .None }
+    let OpenTerminal { cursor, first_row, .. } = editor.terminals.open[at]
+    let .Some(place) = cursor else { return .None }
+    let Window { top_line, rows, .. } = editor.windows[editor.active]
+    let line = first_row + place.row
+    if line < top_line || line >= top_line + rows { return .None }
+    .Some(ProgramCursor { row: line - top_line, ..place })
+}

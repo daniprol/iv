@@ -1,0 +1,111 @@
+/// Commands and keys for the files that are open: to the next one, to one by its name, and closing them.
+namespace iv
+
+priv fn open_file_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "bdelete", short: "bd", run: close_file_command
+            description: "Closes this file. Its windows stay, and show the file before. Nothing happens if it isn't saved. With !, its changes are lost. With a name, closes that file."
+        }
+        Command {
+            name: "bnext", short: "bn", run: { mut editor, arguments => go_through_files(mut editor, number_in(arguments), false) }
+            description: "Shows the next open file in this window. They are in the order in which you have opened them."
+        }
+        Command {
+            name: "bprevious", short: "bp", run: { mut editor, arguments => go_through_files(mut editor, number_in(arguments), true) }
+            description: "Shows the open file before this one."
+        }
+        Command {
+            name: "bfirst", short: "bf", run: { mut editor, _ => show_open_file(mut editor, 0) }
+            description: "Shows the first open file."
+        }
+        Command {
+            name: "blast", short: "bl", run: { mut editor, _ => show_last_file(mut editor) }
+            description: "Shows the last open file."
+        }
+        Command {
+            name: "buffer", short: "b", run: show_file_command
+            description: "Shows an open file by a part of its name, or by its number: the first one is 1. With #, the file that this window showed before."
+        }
+        Command {
+            name: "buffers", short: "buffers", run: { mut editor, _ => editor.run("pick buffers") }
+            description: "Lists the files that are open. Type a part of a name to choose one."
+        }
+        Command {
+            name: "ls", short: "ls", run: { mut editor, _ => editor.run("pick buffers") }
+            description: "Does the same as :buffers."
+        }
+    ]
+}
+
+priv fn open_file_keys() -> Vec<WindowKey> {
+    [
+        WindowKey { keys: "]b", description: "Shows the next open file.", run: { mut editor, count => go_through_files(mut editor, count, false) } }
+        WindowKey { keys: "[b", description: "Shows the open file before this one.", run: { mut editor, count => go_through_files(mut editor, count, true) } }
+        WindowKey { keys: "]B", description: "Shows the last open file.", run: { mut editor, _ => show_last_file(mut editor) } }
+        WindowKey { keys: "[B", description: "Shows the first open file.", run: { mut editor, _ => show_open_file(mut editor, 0) } }
+    ]
+}
+
+priv fn number_in(arguments: Arguments) -> Option<u64> { (try std.num.parse_u64(arguments.text)).ok() }
+
+/// Goes `count` files on, or 1. After the last one comes the first one.
+priv fn go_through_files(mut editor: Editor, count: Option<u64>, is_back: bool) {
+    let files = editor.open_files()
+    if files.is_empty() { return }
+    let steps = (count ?? 1) % files.len()
+    let next = if files.find_index({ file => file == editor.windows[editor.active].buffer }) is .Some(now) {
+        (now + if is_back { files.len() - steps } else { steps }) % files.len()
+    } else {
+        // Something that isn't in the list, such as an empty text.
+        if is_back { files.len() - 1 } else { 0 }
+    }
+    show_open_file(mut editor, next)
+}
+
+/// Shows a file by its place in `open_files`. Nothing happens if there are not so many.
+priv fn show_open_file(mut editor: Editor, place: u64) {
+    if editor.open_files().get_cloned(place) is .Some(buffer) { show_buffer(mut editor, buffer) }
+}
+
+priv fn show_last_file(mut editor: Editor) { show_open_file(mut editor, std.u64.saturating_sub(editor.open_files().len(), 1)) }
+
+priv fn show_file_command(mut editor: Editor, arguments: Arguments) {
+    if arguments.text.is_empty() { return }
+    if arguments.text == "#" { return show_previous(mut editor) }
+    if open_file_called(mut editor, arguments.text) is .Some(buffer) { show_buffer(mut editor, buffer) }
+}
+
+priv fn close_file_command(mut editor: Editor, arguments: Arguments) {
+    let chosen: Option<u64> = if arguments.text.is_empty() {
+        .Some(editor.windows[editor.active].buffer)
+    } else {
+        open_file_called(mut editor, arguments.text)
+    }
+    if chosen is .Some(buffer) { editor.close_file(buffer, arguments.force) }
+}
+
+/// The open file with this number, or with this in its path. If there is none, or if it could be several, says so.
+priv fn open_file_called(mut editor: Editor, name: str) -> Option<u64> {
+    let files = editor.open_files()
+    if (try std.num.parse_u64(name)).ok() is .Some(number) {
+        if number > 0 && number <= files.len() { return .Some(files[number - 1]) }
+        editor.show_problem("There is no open file $number. ${if files.len() == 1 { "There is 1." } else { "There are ${files.len()}." }}")
+        return .None
+    }
+    let path = editor.full_path(name)
+    let found: Vec<u64> = []
+    for file in files {
+        let shown = editor.file_title(file)
+        // The whole name says which one it is, even if others contain it too.
+        if shown == name || editor.path_of(file) == .Some(path.clone()) { return .Some(file) }
+        if shown.lower().contains(name.lower()) { found.push(file) }
+    }
+    if found.len() == 1 { return .Some(found[0]) }
+    editor.show_problem(if found.is_empty() {
+        "No open file is called $name. Open it with :e $name"
+    } else {
+        "${found.len()} open files have $name in their names. Type more of it, or choose one with :ls"
+    })
+    .None
+}

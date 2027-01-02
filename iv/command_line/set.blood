@@ -1,0 +1,170 @@
+/// `:set number`, `:set ts=4` and so on: changes an option until iv ends. To keep it, people write it in their settings.
+namespace iv
+
+/// How a file is indented because somebody has typed it. That counts more than what the file looks like.
+@derive(Copy, Eq, Show)
+priv struct TypedIndentation { buffer: u64, expandtab: bool, shiftwidth: u64, softtabstop: u64 }
+
+/// One of the words after `:set`.
+@derive(Eq, Show)
+priv enum SetWord {
+    /// `tabstop=4`, `number` or `nowrap`
+    Change { name: str, value: Value }
+    /// `tabstop?`
+    Show { name: str }
+}
+
+/// Why a word makes no sense. The text is for people.
+priv struct SetProblem { problem: str }
+
+priv fn set_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "set", short: "se", completes: .Options, run: { mut editor, arguments => set_command(mut editor, arguments, false) }
+            description: "Changes an option until iv ends, such as `:set number`, `:set nowrap` or `:set ts=4`. `:set ts?` shows one, and `:set` alone all that you have changed. To keep it, write it in your settings."
+        }
+        Command {
+            name: "setlocal", short: "setl", completes: .Options, run: { mut editor, arguments => set_command(mut editor, arguments, true) }
+            description: "Changes how this text is indented, such as `:setlocal sw=2`, and nothing in other files."
+        }
+    ]
+}
+
+priv fn set_command(mut editor: Editor, arguments: Arguments, only_here: bool) {
+    if arguments.text.is_empty() || arguments.text == "all" { return show_options(mut editor, arguments.text == "all") }
+    let shown: Vec<str> = []
+    for word in set_words(arguments.text) {
+        try {
+            match read_set_word(options_here(editor), word)? {
+                .Show { name: "filetype" } => shown.push("filetype=${editor.filetype(editor.windows[editor.active].buffer) ?? ""}")
+                .Show { name } => shown.push(written_option(options_here(editor), name))
+                .Change { name, value } => change_option(mut editor, name, value, only_here)?
+            }
+        } catch { SetProblem { problem } => return editor.show_problem(problem) }
+    }
+    if !shown.is_empty() { editor.message = std.text.join(shown, "  ") }
+}
+
+/// Blanks stand between the words, and `\ ` is a blank in a value.
+priv fn set_words(text: str) -> Vec<str> {
+    text.replace("\\ ", "\u{0}").split_whitespace().map { word => word.replace("\u{0}", " ") }
+}
+
+/// The options, with those for the indentation as they are in the current text.
+priv fn options_here(editor: Editor) -> Options {
+    let options = editor.options.clone()
+    let vim.Options { expandtab, shiftwidth, softtabstop, .. } = editor.vim.options
+    options.vim = vim.Options { expandtab, shiftwidth, softtabstop, ..options.vim }
+    options
+}
+
+priv fn read_set_word(options: Options, word: str) -> SetWord fails { SetProblem } {
+    let end = std.text.skip_bytes(word, 0) { byte => std.text.is_ascii_alpha(byte) }
+    let typed = word[0..end].clone()
+    let sign = word[end..word.len()].clone()
+    let name = long_option_name(typed)
+    if name == "filetype" {
+        return if sign.starts_with("=") { .Change { name, value: .Text { text: sign[1..sign.len()].clone() } } } else { .Show { name } }
+    }
+    let .Some(old) = options.get(name) else {
+        // `nowrap` and `invwrap`. Those names can't start an option, or that would be it.
+        for start in ["no", "inv"] {
+            let rest = long_option_name(typed[std.num.min(start.len(), typed.len())..typed.len()].clone())
+            if typed.starts_with(start) && sign.is_empty() && options.get(rest) is .Some(.Switch { on }) {
+                return .Change { name: rest, value: .Switch { on: start == "inv" && !on } }
+            }
+        }
+        fail SetProblem { problem: no_option(typed) }
+    }
+    if sign == "?" { return .Show { name } }
+    if sign == "&" { return .Change { name, value: Options {}.get(name) ?? old.clone() } }
+    match old {
+        .Switch { on } => match sign {
+            "" => .Change { name, value: .Switch { on: true } }
+            "!" => .Change { name, value: .Switch { on: !on } }
+            _ => fail SetProblem { problem: "Type :set $name or :set no$name." }
+        }
+        .Number { number } => if sign.is_empty() { .Show { name } } else { .Change { name, value: .Number { number: new_number(name, number, sign)? } } }
+        .Text { .. } => match sign {
+            "" => .Show { name }
+            _ if sign.starts_with("=") || sign.starts_with(":") => .Change { name, value: .Text { text: sign[1..sign.len()].clone() } }
+            _ => fail SetProblem { problem: "Type a new value behind a =, such as :set $name=${written_value(old)}." }
+        }
+    }
+}
+
+/// What `=4`, `+=2` or `-=2` makes of a number.
+priv fn new_number(name: str, old: u64, sign: str) -> u64 fails { SetProblem } {
+    let digits = std.text.skip_bytes(sign, 0) { byte => !std.text.is_ascii_digit(byte) }
+    let number = std.num.parse_u64(sign[digits..sign.len()]) catch { _ => fail SetProblem { problem: "Type a number behind the =, such as :set $name=$old." } }
+    match sign[0..digits] {
+        "=" | ":" => number
+        "+=" => std.u64.saturating_add(old, number)
+        "-=" => std.u64.saturating_sub(old, number)
+        "^=" => std.u64.saturating_mul(old, number)
+        _ => fail SetProblem { problem: "Type the number behind a =, such as :set $name=$old." }
+    }
+}
+
+/// `tabstop` for `ts`. The first of the other words that the help knows is the short name of Vim.
+priv fn long_option_name(typed: str) -> str {
+    if typed == "ft" { return "filetype" }
+    for info in option_list() { if info.name == typed || short_option_name(info.name) == typed { return info.name.clone() } }
+    typed.clone()
+}
+
+priv fn short_option_name(name: str) -> str { other_words_for(name).trim().split(" ")[0].clone() }
+
+priv fn change_option(mut editor: Editor, name: str, value: Value, only_here: bool) fails { SetProblem } {
+    if name == "filetype" {
+        editor.run("filetype ${written_value(value)}")
+        return
+    }
+    let is_indentation = name is "expandtab" | "shiftwidth" | "softtabstop"
+    if only_here && !is_indentation { fail SetProblem { problem: "$name is the same for all files. Type :set ${written_name(name, value)}" } }
+    if is_indentation {
+        let here = options_here(editor)
+        if here.set(name, value) is .Some(problem) { fail SetProblem { problem } }
+        let vim.Options { expandtab, shiftwidth, softtabstop, .. } = here.vim
+        let buffer = editor.windows[editor.active].buffer
+        editor.typed_indentations.retain { typed => typed.buffer != buffer }
+        editor.typed_indentations.push(TypedIndentation { buffer, expandtab, shiftwidth, softtabstop })
+        // More than one word can change them.
+        editor.vim.options = vim.Options { expandtab, shiftwidth, softtabstop, ..editor.vim.options }
+        if only_here { return }
+    }
+    if editor.options.set(name, value) is .Some(problem) { fail SetProblem { problem } }
+    // No line of a script has set it to this.
+    let _ = editor.option_lines.remove(name)
+}
+
+/// The options that aren't as they are from the start, or all of them.
+priv fn show_options(mut editor: Editor, is_all: bool) {
+    let now = options_here(editor)
+    let first = Options {}
+    let lines: Vec<str> = []
+    for info in option_list() {
+        if is_all || now.get(info.name) != first.get(info.name) { lines.push(written_option(now, info.name)) }
+    }
+    if lines.is_empty() { editor.message = "You have changed no options. :help options shows all." } else { show_output(mut editor, ":set", std.text.join(lines, "\n"), false) }
+}
+
+/// An option as people type it after `:set`.
+priv fn written_option(options: Options, name: str) -> str {
+    if options.get(name) is .Some(value) { written_name(name, value) } else { name.clone() }
+}
+
+priv fn written_name(name: str, value: Value) -> str {
+    match value {
+        .Switch { on } => if on { name.clone() } else { "no$name" }
+        .Number { .. } | .Text { .. } => "$name=${written_value(value).replace(" ", "\\ ")}"
+    }
+}
+
+priv fn written_value(value: Value) -> str {
+    match value {
+        .Switch { on } => "$on"
+        .Number { number } => "$number"
+        .Text { text } => text.clone()
+    }
+}

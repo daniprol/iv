@@ -78,6 +78,7 @@ programs, and the compiler checks that.
 | `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
 | `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
+| `web` | iv in a web page, with files in memory | `view`, `iv`, `script`, `workers`, `parser` | the page |
 
 Everything else is a folder inside one of these. A new package needs
 a reason like "other permissions" or "other C code", not "it's a different subject".
@@ -187,8 +188,8 @@ there. We can still [change our mind](#changing-the-lua).
 iv.opt.number = true
 iv.keymap.set("n", "<leader>f", iv.picker.files, { desc = "Find a file" })
 
-iv.on("save", function(event)
-  if event.filetype == "go" then iv.cmd("format") end
+iv.on("before_save", function(event)
+  if event.path:match("%.go$") then iv.cmd("format") end
 end)
 
 local text = iv.fs.read("notes.txt")   -- looks like waiting, but the editor goes on
@@ -267,8 +268,9 @@ pub layer Plugin(settings: Settings): iv.Plugins needs { iv.Plugins } {
 - **A plugin is a `layer` around the next plugin** **(tried, with settings and state)**. It does its part and calls the next one, or not.
   Blood has no list of values of different types, which the trait in version 0.3 needed.
 - **`caps` in the manifest says what it may touch,** and the compiler holds it to that. `caps: []` can change texts and nothing else.
-- **`iv build`** reads the list in `~/.config/iv/plugins.toml`, writes a `main.blood` with one `provide` line, and builds your own
-  iv. That needs Blood and Clang on your computer, and takes seconds, not milliseconds.
+- **`iv build`** runs your settings without a screen to find the plugins in Blood, adds them to a copy of iv's source, and builds your own
+  iv. That needs Blood and Clang on your computer, and takes a minute or two. So there is one list of plugins, one lock file and one way to
+  update for both languages.
 - **We build Git signs and the file picker on this API.** If they need something that plugins don't have, the API is not good enough.
 - **Two functions, `on_key` and `on_event`.** `Event` is an enum, and a plugin looks at the cases that it cares about. So a new event
   costs plugins nothing, and doesn't break them.

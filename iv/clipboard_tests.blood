@@ -1,0 +1,91 @@
+namespace iv
+
+/// An editor in a terminal, with these keys typed.
+priv fn in_terminal(text: str, keys: str) -> Editor needs { Plugins } {
+    let editor = Editor.new(text)
+    editor.asks_for_clipboard = true
+    for key in vim.keys(keys) { editor.handle(.Key { key: key.clone() }) }
+    editor
+}
+
+test "pasting from the clipboard waits for what is in it now" {
+    provide { Plugins.Last } {
+        let editor = in_terminal("ab", "\"+px")
+        assert editor.buffers[0].text.to_str() == "ab"
+        assert editor.requests.any { request => request is .ReadClipboard { question: 1, what: .Copied } }
+        editor.receive(.ClipboardRead { question: 1, text: .Some("one\r\ntwo") })
+        while editor.play_next_key() {}
+        // The `x` came after it.
+        assert editor.buffers[0].text.to_str() == "ane\ntwob"
+    }
+}
+
+test "if nobody can read the clipboard, it has what was copied here" {
+    provide { Plugins.Last } {
+        let editor = in_terminal("ab", "\"+yl\"+p")
+        editor.receive(.ClipboardRead { question: 1, text: .None })
+        assert editor.buffers[0].text.to_str() == "aab"
+    }
+}
+
+test "only keys that read the clipboard wait" {
+    provide { Plugins.Last } {
+        for (keys, expected) in [
+            ("\"+p", true), ("2\"*gP", true), ("v\"+p", true), ("i<C-r>+", true), ("i<C-r><C-o>*", true), (":<C-r>+", true)
+            ("yyp", false), ("\"ap", false), ("\"+yip", false), ("\"+yy", false), ("i+", false), (":+", false)
+        ] {
+            let editor = in_terminal("ab", keys)
+            let asks = editor.requests.any { request => request is .ReadClipboard { .. } }
+            assert (if asks == expected { "" } else { keys }) == ""
+        }
+    }
+}
+
+/// What is in the clipboard after these keys, with a value for the option.
+priv fn copied_with(value: str, keys: str) -> Option<str> needs { Plugins } {
+    let editor = Editor.new("one two\nthree\n")
+    assert editor.options.set("clipboard", .Text { text: value.clone() }) is .None
+    for key in vim.keys(keys) { editor.handle(.Key { key: key.clone() }) }
+    editor.vim.registers.copied.clone()
+}
+
+test "the option says what goes to the clipboard" {
+    provide { Plugins.Last } {
+        for (value, keys, expected) in [
+            ("copied", "yw", "one "), ("copied", "yy", "one two\n"), ("copied", "dw", ""), ("copied", "\"ayw", ""), ("copied", "\"+dw", "one ")
+            ("unnamedplus", "yw", "one "), ("unnamedplus", "dw", "one "), ("unnamedplus", "x", "o"), ("unnamedplus", "\"ayw", "")
+            ("", "yw", ""), ("", "\"+yw", "one ")
+        ] {
+            let copied = copied_with(value, keys) ?? ""
+            assert (if copied == expected { "" } else { "$value $keys: $copied" }) == ""
+        }
+    }
+}
+
+test "without changing the option, y copies for other programs, and p has the last text from here" {
+    provide { Plugins.Last } {
+        let editor = in_terminal("one two", "ywwxp")
+        assert editor.vim.registers.copied == .Some("one ")
+        assert editor.buffers[0].text.to_str() == "one wto"
+        assert editor.options.set("clipboard", .Text { text: "maybe" }) is .Some(_)
+    }
+}
+
+test "with unnamedplus, p pastes what another program has copied" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("ab")
+        editor.asks_for_clipboard = true
+        assert editor.options.set("clipboard", .Text { text: "unnamedplus" }) is .None
+        editor.handle(.Key { key: vim.Key.new("p") })
+        editor.receive(.ClipboardRead { question: 1, text: .Some("!") })
+        assert editor.buffers[0].text.to_str() == "a!b"
+    }
+}
+
+test "a block stays a block in the clipboard" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("ab\ncd\n")
+        for key in vim.keys("<C-v>j\"+y$\"+p") { editor.handle(.Key { key: key.clone() }) }
+        assert editor.buffers[0].text.to_str() == "aba\ncdc\n"
+    }
+}

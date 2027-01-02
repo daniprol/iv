@@ -1,0 +1,79 @@
+/// Newer versions of plugins, and plugins that nobody needs any more.
+namespace workers
+
+/// So many commits are enough to see what is new.
+priv const MAX_CHANGES: str = "--max-count=30"
+
+/// Gets the newest commit of each plugin, but leaves its files as they are.
+priv fn find_updates(wanted: Vec<iv.WantedPlugin>, folder: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> iv.Reply
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let updates: Vec<iv.PluginUpdate> = []
+    let problems: Vec<str> = []
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        let .Some(lock) = move wait_for_lock("$folder/.lock", stopped)? else { return .PluginUpdatesFound { updates, problems } }
+        defer std.sys.Fs.Lock.release(move lock)
+        let results = std.tasks.for_n_bounded(wanted.len(), AT_THE_SAME_TIME) { i => find_update(wanted[i], stopped, programs) }
+        for i in 0..wanted.len() {
+            match results[i] {
+                .New { update } => updates.push(update.clone())
+                .Nothing => {}
+                .Failed { problem } => problems.push("Can't look for a newer ${wanted[i].name}: $problem")
+            }
+        }
+    } catch {
+        std.sys.IoError { path, kind, .. } => problems.push("Can't look for newer plugins: $path: ${reason(kind)}.")
+    }
+    .PluginUpdatesFound { updates, problems }
+}
+
+priv enum UpdateResult { New { update: iv.PluginUpdate }, Nothing, Failed { problem: str } }
+
+priv fn find_update(plugin: iv.WantedPlugin, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> UpdateResult
+    needs { std.sys.Fs, std.sys.Process } {
+    // It couldn't be had until now, and people know that already.
+    let .Some(old) = commit_in(plugin.folder) else { return .Nothing }
+    try {
+        let commit = fetch(plugin.folder, plugin.version.clone() ?? "HEAD", stopped, programs)?
+        if commit == old { return .Nothing }
+        let changes = run_git(plugin.folder, ["log", MAX_CHANGES, "--format=%s", "$old..$commit"], stopped, programs)?
+        .New { update: iv.PluginUpdate { name: plugin.name.clone(), commit, changes: changes.lines() } }
+    } catch { PluginProblem { text } => .Failed { problem: text } }
+}
+
+/// The plugins in our folder that aren't in `used`. What doesn't come from Git isn't ours.
+priv fn unused_plugins(used: Vec<str>, folder: str) -> Vec<str> needs { std.sys.Fs } {
+    // Without the folder, there are no plugins.
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => [] }
+    let names = entries.map { entry => entry.name.clone() }
+        .filter { name => !name.starts_with(".") && !used.contains(name) && exists("$folder/$name/.git") }
+    names.sort()
+    names
+}
+
+priv fn delete_plugins(
+    names: Vec<str>, folder: str, lock_file: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
+) -> iv.Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let deleted: Vec<str> = []
+    let problems: Vec<str> = []
+    try {
+        let .Some(lock) = move wait_for_lock("$folder/.lock", stopped)? else { return .PluginsDeleted { names: deleted, problems } }
+        defer std.sys.Fs.Lock.release(move lock)
+        let locked = read_locked(lock_file)?
+        for name in names {
+            let place = "$folder/$name"
+            if has_changes(place, stopped, programs)? {
+                problems.push("You have changed files of $name, so iv didn't delete $place.")
+                continue
+            }
+            std.sys.Fs.remove_tree(place)?
+            locked.retain { old => old.name != name }
+            deleted.push(name.clone())
+        }
+        if write_text(lock_file, iv.write_lock_file(locked)) is .Failed { problem } { problems.push(problem) }
+    } catch {
+        PluginProblem { text } => problems.push("Can't delete plugins: $text")
+        std.sys.IoError { path, kind, .. } => problems.push("Can't delete plugins: $path: ${reason(kind)}.")
+    }
+    .PluginsDeleted { names: deleted, problems }
+}

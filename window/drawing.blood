@@ -49,8 +49,12 @@ priv struct Look {
     top: f64 = 0.0
     font: Font
     mode: vim.Mode
+    /// For the mode `Terminal`, in which the program decides.
+    program_cursor: iv.ProgramCursorShape = iv.ProgramCursorShape.Block
     /// The picker has the main cursor.
     is_picking: bool = false
+    /// What somebody types is in the tree of files, and not in the last line.
+    is_naming: bool = false
     scroll: Scroll = Scroll {}
     /// What an input method hasn't finished yet. It stands at the main cursor.
     composing: str = ""
@@ -91,7 +95,7 @@ priv fn add_rows(mut drawing: Drawing, window: view.WindowPicture, look: Look, m
         let y = y_of(look, window.place.row + i) - hidden
         add_row(mut drawing.text, window.rows[i], window.place, x, y, look, measure)
         for cursor in window.rows[i].cursors {
-            if cursor.is_main && (look.mode == .CommandLine || look.is_picking) { continue }
+            if cursor.is_main && (look.mode == .CommandLine && !look.is_naming || look.is_picking) { continue }
             if cursor.is_main && !look.composing.is_empty() {
                 drawing.main_cursor = .Some(add_composing(mut drawing.cursors, look, x + cursor.x, y, measure))
                 continue
@@ -140,17 +144,22 @@ priv fn add_row(
     mut layer: Layer, row: view.Row, place: iv.Place, x: f64, y: f64, look: Look, measure: str -> f64,
 ) {
     let height = look.font.line_height
-    if row.is_cursor_line {
+    if row.is_cursor_line || row.is_chosen {
         // It reaches the edges, as the status line does.
         let start = if place.column == 0 { 0.0 } else { x }
         let end = if is_rightmost(place, look) { look.width } else { x + place.columns.to_f64() * look.font.column_width }
-        layer.boxes.push(Box { x: start, y, width: end - start, height, colour: look.theme.cursor_line })
+        layer.boxes.push(Box { x: start, y, width: end - start, height, colour: if row.is_chosen { look.theme.selection } else { look.theme.cursor_line } })
     }
     let marked_height = height
     for span in row.spans { marked_height = std.num.max(marked_height, height + room_below(span, look.font)) }
     for span in row.spans {
         let letters = look.theme.colour_of(span.tone)
         let behind: Option<u32> = .None
+        if span.look is .Some(wanted) {
+            let (wanted_letters, wanted_behind) = look.theme.program_colours(wanted)
+            letters = wanted_letters
+            behind = wanted_behind
+        }
         if span.found != .No {
             let (found_letters, found_behind) = look.theme.match_colours(span.found == .Current)
             letters = found_letters
@@ -169,6 +178,7 @@ priv fn add_row(
         if span.underline is .Some(tone) {
             add_wave(mut layer, x + span.x, y, span.width(measure), height, look.theme.colour_of(tone))
         }
+        if span.look is .Some(wanted) { add_look_lines(mut layer, wanted, x + span.x, y, span.width(measure), height, letters) }
         add_span(mut layer, span, x + span.x, y, letters, look.font, measure)
     }
 }
@@ -212,10 +222,14 @@ priv const NEARLY: f64 = 0.5
 /// The same shapes as in the terminal: a block, or a thin line before or below the character. `block` is the place of
 /// that character. Answers the box that it has drawn.
 priv fn add_cursor(mut layer: Layer, look: Look, mode: vim.Mode, covered: Option<view.Span>, block: Box, measure: str -> f64) -> Box {
-    let box = match mode {
+    // What a program wants looks like one of iv's own cursors.
+    let shown_mode = if mode != .Terminal { mode } else {
+        match look.program_cursor { .Block => vim.Mode.Normal, .Underline => vim.Mode.Replace, .Bar => vim.Mode.Insert }
+    }
+    let box = match shown_mode {
         .Insert | .CommandLine => Box { width: 2.0, ..block }
         .Replace | .OperatorPending => Box { y: block.y + block.height - 2.0, height: 2.0, ..block }
-        .Normal | .Visual | .VisualLine | .VisualBlock => {
+        .Normal | .Visual | .VisualLine | .VisualBlock | .Terminal => {
             if covered is .Some(letter) { add_span(mut layer, letter, block.x, block.y, look.theme.background, look.font, measure) }
             block
         }
@@ -331,6 +345,9 @@ priv fn add_box(mut drawing: Drawing, box: view.BoxPicture, frame: Option<view.B
         if box.selected_row == .Some(i) {
             let colour = look.theme.selection
             layer.boxes.push(Box { x: place.x + ROW_INSET, y, width: place.width - 2.0 * ROW_INSET, height: line_height, radius: ROW_RADIUS, colour })
+        }
+        if box.marked_rows.contains(i) {
+            add_text(mut layer, "•", text_x - look.font.column_width, y, line_height, look.theme.colour_of(.Matched), measure)
         }
         for span in box.rows[i].spans {
             add_span(mut layer, span, text_x + span.x, y, look.theme.colour_of(span.tone), look.font, measure)

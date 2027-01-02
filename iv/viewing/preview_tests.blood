@@ -16,13 +16,15 @@ priv fn make_pages(mut editor: Editor) -> u64 needs { Plugins } {
     let made: u64 = 0
     loop {
         editor.update_preview()
-        let orders: Vec<(PageVersion, str)> = []
+        let orders: Vec<(PageVersion, Page)> = []
         for request in move std.mem.take(mut editor.requests) {
-            if request is .MakePage { version, text } { orders.push((version, text.to_str())) }
+            if request is .MakePage { version, text, letters } {
+                orders.push((version, page_from_markdown(text.to_str(), version.columns, letters)))
+            }
         }
         if orders.is_empty() { return made }
-        for (version, text) in orders {
-            editor.receive(.PageMade { version, page: page_from_markdown(text, version.columns) })
+        for (version, page) in move orders {
+            editor.receive(.PageMade { version, page: move page })
             made += 1
         }
     }
@@ -86,6 +88,23 @@ test "the preview shows the place of the cursor" {
             editor.update_preview()
             assert (line, preview_line(editor)) == (line, shown.clone())
         }
+    }
+}
+
+test "the preview shows each place of a text with wide characters" {
+    provide { Plugins.Last } {
+        let text = "Some *words* 漢字 and [漢字漢字](a.txt).\n"
+        let editor = with_markdown(text)
+        editor.run("preview")
+        let _ = make_pages(mut editor)
+        let place: u64 = 0
+        while place < text.len() {
+            editor.windows[0].selections = edit.Selections.one(place)
+            editor.update_preview()
+            assert preview_line(editor).contains("漢字")
+            place = editor.buffers[0].text.next(place)
+        }
+        assert place == text.len()
     }
 }
 
@@ -187,5 +206,21 @@ test "only Markdown has a preview" {
         let editor = Editor.new("words")
         editor.run("preview")
         assert editor.windows.len() == 1 && editor.message.starts_with("Only Markdown has a preview.")
+    }
+}
+
+test "on the desktop, the preview has letters as in a book" {
+    provide { Plugins.Last } {
+        let editor = with_markdown("# A title\n\nSome To and é, and **more** than that.\n")
+        editor.run("preview")
+        assert make_pages(mut editor) == 1 && editor.preview.page.set_lines.is_empty()
+        // Other letters need a new page.
+        editor.use_letters(easy_letters())
+        assert make_pages(mut editor) == 1 && editor.preview.page.has_guesses()
+        learn_all(mut editor)
+        assert !editor.preview.page.has_guesses() && make_pages(mut editor) == 0
+        // What is known by the time when a page comes isn't asked again.
+        press_all(mut editor, "Goé To<Esc>")
+        assert make_pages(mut editor) == 1 && editor.unknown_letters().is_empty()
     }
 }

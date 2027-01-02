@@ -6,21 +6,31 @@ priv struct FileList {
     start: str = ""
     /// "" is all of `start`. Nothing means that nobody searches.
     folder: Option<str>
-    /// From the folder on, so without its name.
+    /// From the folder on, so without its name. Those that somebody had open lately are in front.
     paths: Vec<str> = []
+    /// Those in front. They are there at once, and we pass over them when we find them.
+    recent: Set<str> = Set.new()
+    /// Texts that are open and have changes.
+    unsaved: Vec<iv.UnsavedText> = []
     /// Whether these are all. Otherwise `find_more` finds the next one.
     is_complete: bool = false
     walk: walk.Walk
 }
 
-priv fn files_in(start: str, folder: str, folders: Folders) -> FileList needs { std.sys.Fs } {
+/// `recent` has whole paths, the last one first.
+priv fn files_in(start: str, folder: str, folders: Folders, recent: Vec<str>) -> FileList needs { std.sys.Fs } {
     let root = std.path.join(start, folder)
-    let options = walk.Options.from_strs([if root.is_empty() { "." } else { root }])
+    let options = walk.Options.from_strs([if root.is_empty() { "." } else { root.clone() }])
     // Files such as `.bashrc` and `.github/` are for editing too. `.git` stays out.
     options.hidden = true
     // Rules that somebody has for all repositories, often in `~/.config/git/ignore`.
     options.global_ignore = walk.resolve_global_ignore(folders.home, folders.settings)
-    FileList { start: start.clone(), folder: .Some(folder.clone()), walk: walk.Walk.new(move options) }
+    let files = FileList { start: start.clone(), folder: .Some(folder.clone()), walk: walk.Walk.new(move options) }
+    for path in recent {
+        let inside = std.text.strip_prefix(path, "$root/") catch { NotFound { .. } => continue }
+        if exists(path) && files.recent.insert(inside.clone()) { files.paths.push(inside) }
+    }
+    files
 }
 
 priv fn no_files() -> FileList {
@@ -38,7 +48,8 @@ priv fn find_more(mut files: FileList) needs { std.sys.Fs } {
         .Symlink => leads_to_file(entry.path.to_str_lossy())
         .Dir | .Other => false
     }
-    if is_file { files.paths.push(entry.rel.to_str_lossy()) }
+    let path = entry.rel.to_str_lossy()
+    if is_file && !files.recent.contains(path) { files.paths.push(path) }
 }
 
 priv fn leads_to_file(link: str) -> bool needs { std.sys.Fs } {
