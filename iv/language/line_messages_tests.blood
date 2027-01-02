@@ -1,0 +1,74 @@
+namespace iv
+
+test "a line has the worst of its problems first, and the one at the cursor can be another" {
+    provide { Plugins.Last } {
+        let editor = served_editor("one two three\nfour")
+        find_problems(mut editor, [problem(0, 3, "a", .Warning), problem(4, 7, "b", .Hint), problem(8, 13, "c"), problem(14, 18, "d")])
+        for (cursor, at_cursor) in [(0u64, "a"), (3, "a"), (5, "b"), (9, "c"), (14, "d")] {
+            editor.windows[editor.active].selections = edit.Selections.one(cursor)
+            let problems = editor.problems_in_line()
+            let messages = problems.map { found => found.message.clone() }
+            let wanted: Vec<str> = if cursor < 14 { ["c", "a", "b"] } else { ["d"] }
+            assert (cursor, messages, problems[editor.problem_at_cursor(problems)].message.clone()) == (cursor, wanted, at_cursor.clone())
+        }
+    }
+}
+
+test "the messages of the visible lines come from all servers" {
+    provide { Plugins.Last } {
+        let editor = served_editor("one\ntwo\nthree\nfour")
+        assert editor.line_messages(2, [0, 1, 2, 3]).is_empty()
+        find_problems(mut editor, [problem(0, 1, "far away"), problem(4, 7, "same"), problem(8, 10, "warned", .Warning)])
+        let revision = editor.buffers[0].revision
+        editor.receive(.ProblemsFound { server: "ruff", buffer: .Some(2), path: "main.go", revision, problems: [problem(8, 9, "same\nlonger")] })
+        // Line 2 has a fold, so nobody asks for it.
+        assert editor.line_messages(2, [1, 2, 3]) == [
+            .Some(LineMessage { severity: .Error, text: "same", count: 1 })
+            .Some(LineMessage { severity: .Error, text: "same", count: 2, is_repeated: true })
+            .None
+        ]
+    }
+}
+
+test "the cursor has to rest in a line with problems, and only there" {
+    provide { Plugins.Last } {
+        let editor = served_editor("one\ntwo\nthree")
+        find_problems(mut editor, [problem(4, 7, "wrong")])
+        editor.watch_cursor()
+        assert editor.is_resting()
+        editor.requests.clear()
+        editor.windows[editor.active].selections = edit.Selections.one(4)
+        editor.watch_cursor()
+        // Another picture of the same place starts nothing.
+        editor.watch_cursor()
+        assert !editor.is_resting() && editor.requests.len() == 1
+        let .Pause { pause, .. } = editor.requests[0] else { assert false }
+        editor.receive(.PauseEnded { pause: pause + 7 })
+        assert !editor.is_resting()
+        editor.receive(.PauseEnded { pause })
+        assert editor.is_resting()
+    }
+}
+
+test "the box of problems says what would be repaired" {
+    provide { Plugins.Last } {
+        let editor = served_editor("one two")
+        find_problems(mut editor, [problem(0, 3, "wrong\nvery"), problem(4, 7, "odd", .Warning)])
+        press_keys(mut editor, "<C-w>d")
+        assert editor.boxes[0].lines == ["✗ wrong", "very", "compiler", "", "▲ odd", "compiler"]
+        let repair = FoundAction { title: "Add one", is_preferred: false, is_repair: true, disabled: .None }
+        answer_last(mut editor, .Actions { actions: [
+            FoundAction { title: "Move it", is_repair: false, ..repair.clone() }
+            repair.clone()
+            FoundAction { title: "Add two", is_preferred: true, ..repair.clone() }
+            FoundAction { title: "Can't", disabled: .Some("no"), ..repair.clone() }
+        ] })
+        assert editor.boxes[0].lines == ["✗ wrong", "very", "compiler   gra: Add two  +1", "", "▲ odd", "compiler"]
+        assert !editor.picker.is_open
+        // Somebody has closed it before the answer came.
+        press_keys(mut editor, "<Esc><C-w>d")
+        editor.boxes.clear()
+        answer_last(mut editor, .Actions { actions: [repair] })
+        assert editor.boxes.is_empty() && editor.message.is_empty()
+    }
+}
