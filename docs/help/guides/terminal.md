@@ -1,4 +1,4 @@
-<!-- search: terminal, shell, bash, zsh, fish, program, run, build, tui, htop, lazygit, escape, leave terminal, ctrl-\, tmux, output, scrollback, exit code -->
+<!-- search: terminal, shell, powershell, bash, zsh, fish, program, run, build, tui, htop, lazygit, escape, leave terminal, ctrl-\, tmux, output, scrollback, exit code -->
 # Programs in a window
 
 `:terminal` runs your shell in the window, and every other program that works in a terminal too. So a build, a log or a tool such as `htop` can stay next to your text.
@@ -8,6 +8,8 @@
 | `:terminal` | Your shell |
 | `:terminal make test` | One command |
 | `:split`, then `:terminal` | Your shell and your text, one above the other |
+
+On Windows, your shell is PowerShell. For another one, set the variable `SHELL` to its whole path, such as `C:\Program Files\Git\bin\bash.exe`.
 
 It starts in the folder of your project. `:te` is the short name.
 

@@ -13,13 +13,25 @@ priv const GIT_MS: u64 = 300_000
 /// Runs Git in a folder, and answers what it wrote.
 priv fn run_git(
     folder: str, arguments: Vec<str>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
-) -> str needs { std.sys.Fs, std.sys.Process } fails { PluginProblem } {
+) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { PluginProblem } {
     // Without an answer to its questions, Git fails and says why. ssh asks itself, unless it has to ask a program, and `false` is
     // one that always fails. It explains problems in English, as iv does.
-    let all: Vec<str> = ["LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS=false", "SSH_ASKPASS_REQUIRE=force", "git", "-C", folder.clone()]
+    let variables: Vec<str> = ["LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS=false", "SSH_ASKPASS_REQUIRE=force"]
+    // On Windows, Git may change the ends of lines. But files of a plugin stay as their author has written them.
+    let all: Vec<str> = ["-C", folder.clone(), "-c", "core.autocrlf=false"]
     for argument in arguments { all.push(argument.clone()) }
-    let program = iv.Program { name: "env", arguments: move all, time_limit_ms: GIT_MS }
-    match run_program(NO_JOB, program, stopped, programs, { _ => }) {
+    let program = iv.Program { name: "git", time_limit_ms: GIT_MS }
+    let folders = programs.clone()
+    if std.os.windows() {
+        program.arguments = move all
+        folders.variables.append_move(move variables)
+    } else {
+        program.name = "env"
+        program.arguments = move variables
+        program.arguments.push("git")
+        program.arguments.append_move(move all)
+    }
+    match run_program(NO_JOB, program, stopped, folders, { _ => }) {
         .Ran { exit_code: 0, output, .. } => output.clone()
         .Ran { exit_code: 127, .. } => fail PluginProblem { text: "iv needs the program git for plugins, and can't find it." }
         .Ran { error_output, .. } => fail PluginProblem { text: reason_of_git(error_output) }

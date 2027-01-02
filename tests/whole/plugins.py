@@ -16,7 +16,7 @@ def make_plugin(folder, name):
     git(repository, "init", "-q")
     git(repository, "add", ".")
     git(repository, "commit", "-qm", "Start")
-    return f"file://{repository}"
+    return f"file://{repository.as_posix()}"
 
 
 def test_gets_plugins_and_uses_them_at_once(iv, folder):
@@ -39,7 +39,7 @@ def test_gets_plugins_and_uses_them_at_once(iv, folder):
     assert session.exit_code() == 0
 
     # Without the server, and with keys that come faster than the plugin.
-    shutil.rmtree(folder / "server")
+    (folder / "server").rename(folder / "another place")
     session = Session(iv, ["a.js"], folder)
     session.type("gccjgcc:wq\r")
     assert session.exit_code() == 0
@@ -78,7 +78,7 @@ def test_shows_updates_and_takes_them(iv, folder):
 
 
 def test_says_which_plugin_it_cannot_get(iv, folder):
-    write_settings(folder, f'iv.pack.add("file://{folder}/nothing.git")')
+    write_settings(folder, f'iv.pack.add("file://{folder.as_posix()}/nothing.git")')
     session = Session(iv, [], folder)
     session.wait_for("Can't get the plugin nothing: ")
     session.type("ihello")

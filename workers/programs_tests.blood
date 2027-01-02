@@ -17,7 +17,9 @@ test "a shell that doesn't answer changes nothing, and nobody asks again" {
 }
 
 test "programs are found where the settings of the shell say" {
-    provide { std.sys.Host } {
+    // There, nobody asks a shell.
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let folder = std.r#test.TempDir.with_prefix("iv-programs")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let home = std.path.parent(folder.join("x")?)?
@@ -33,8 +35,29 @@ test "programs are found where the settings of the shell say" {
     }
 }
 
+test "Windows finds programs without the end of their names" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let folders = ProgramFolders { variables: ["PATH=C:\\nowhere;C:\\Windows\\System32"] }
+        assert find_program("cmd", folders) == "C:\\Windows\\System32/cmd.exe"
+        assert find_program("no-such-program", folders) == "no-such-program"
+    }
+}
+
+test "without a sh, the shell of Windows runs a line" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Windows needs the others, such as `SystemRoot`.
+        let variables = all_variables().filter { variable => !std.text.ascii_lower_str(variable).starts_with("path=") }
+        variables.push("PATH=C:\\Windows\\System32")
+        let result = result_of(shell("echo \"é\" two| sort & exit 3"), ProgramFolders { variables })
+        assert result == .Ran { exit_code: 3, output: "\"é\" two\r\n", error_output: "" }
+    }
+}
+
 test "a program can be a link, as all from Homebrew are" {
-    provide { std.sys.Host } {
+    if std.os.windows() { return }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         // On Linux, `sh` is a link. On macOS it isn't, and must be found too.
         assert find_program("sh", ProgramFolders { variables: ["PATH=/nowhere:/bin"] }) == "/bin/sh"
     }

@@ -1,15 +1,18 @@
 namespace workers
 
+/// The lines below are for `sh`. On Windows, the tests use the one of Git.
+priv const SH: str = if std.os.windows() { "sh" } else { "/bin/sh" }
+
 /// Answers of a worker that runs one terminal. `inputs` is what somebody types as soon as `mark` is on the screen.
-priv fn in_terminal(command: str, mark: str, move requests: Vec<iv.Request>, folders: Folders = Folders {}) -> Vec<iv.Reply>
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys } {
+priv fn in_terminal(command: str, mark: str, move requests: Vec<iv.Request>, shell: str = SH) -> Vec<iv.Reply>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
     let to_workers = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(to_workers)
     let from_workers = std.sync.Channel.unbounded<iv.Reply>()
     defer std.sync.Channel.release(from_workers)
     let all: Vec<iv.Reply> = []
     scope {
-        let working = fork { work(to_workers, from_workers, folders, { => }) }
+        let working = fork { work(to_workers, from_workers, Folders { shell: shell.clone() }, { => }) }
         let ground = iv.Ground { letters: 0xFFFFFF, background: 0x102030 }
         let _ = to_workers.try_send(.StartTerminal { buffer: 1, command: command.clone(), folder: "/", rows: 5, columns: 40, ground })
         let waits = !requests.is_empty()
@@ -49,7 +52,7 @@ priv fn end_of(replies: Vec<iv.Reply>) -> Option<iv.ProgramEnd> {
 }
 
 test "a program writes more lines than the screen has, and ends" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
         let replies = in_terminal("for i in 1 2 3 4 5 6 7 8; do echo line $$i; done; exit 3", "", [])
         assert shown_lines(replies) == ["line 1", "line 2", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8"]
         assert end_of(replies) == .Some(iv.ProgramEnd.WithCode { code: 3 })
@@ -57,7 +60,7 @@ test "a program writes more lines than the screen has, and ends" {
 }
 
 test "a program gets keys, pasted text and its new size" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
         let replies = in_terminal("echo ready; read a; stty size; read b; echo got $$a and $$b", "ready", [
             .ResizeTerminal { buffer: 1, rows: 9, columns: 50 }
             .TypeInTerminal { buffer: 1, input: .Key { key: vim.Key.new("x") } }
@@ -72,14 +75,14 @@ test "a program gets keys, pasted text and its new size" {
 }
 
 test "closing a terminal ends its program" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
         let timer = std.time.Timer.start()
         let to_workers = std.sync.Channel.unbounded<iv.Request>()
         defer std.sync.Channel.release(to_workers)
         let from_workers = std.sync.Channel.unbounded<iv.Reply>()
         defer std.sync.Channel.release(from_workers)
         scope {
-            let working = fork { work(to_workers, from_workers, Folders {}, { => }) }
+            let working = fork { work(to_workers, from_workers, Folders { shell: SH.clone() }, { => }) }
             for buffer in 1..4 {
                 let ground = iv.Ground { letters: 0, background: 0xFFFFFF }
                 let _ = to_workers.try_send(.StartTerminal { buffer, command: "echo here; sleep 100", folder: "/", rows: 5, columns: 40, ground })
@@ -97,8 +100,8 @@ test "closing a terminal ends its program" {
 }
 
 test "a shell that doesn't exist has a reason" {
-    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys } {
-        let replies = in_terminal("", "", [], Folders { shell: "/none/sh" })
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.tasks.PoolTasks, std.sys.Poll.Live, std.os.Libc, parser.TreeSitter, pty.PtySys, WindowsClipboard } {
+        let replies = in_terminal("", "", [], "/none/sh")
         assert end_of(replies) == .Some(iv.ProgramEnd.NotStarted { problem: "Can't run /none/sh: there is no such file or folder." })
     }
 }
@@ -159,11 +162,11 @@ test "a title goes with the program that has chosen it" {
     let screen = new_screen(2, 10, iv.Ground { letters: 0, background: 0xFFFFFF })
     let reader = ScreenReader {}
     let titles: Vec<str> = []
-    for written in ["\x1b]0;shell\x07", "\x1b[?1049h\x1b]0;vim\x07", "\x1b[?1049l", "\x1b]0;src\x07"] {
+    for written in ["\x1b]0;shell\x07", "\x1b[?1049h\x1b]0;vim\x07", "\x1b[?1049l", "\x1b]0;src\x07", "\x1b]0;C:\\Windows\\cmd.EXE\x07"] {
         screen.feed_str(written)
         titles.push(reader.read(mut screen).title.clone())
     }
-    assert titles == ["shell", "vim", "shell", "src"]
+    assert titles == ["shell", "vim", "shell", "src", ""]
 }
 
 test "keys have the codes that programs expect" {

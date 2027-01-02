@@ -7,6 +7,7 @@ A test gets the path of iv and an empty folder. Each one runs in a process of it
 """
 
 import concurrent.futures
+import functools
 import importlib
 import os
 import subprocess
@@ -19,6 +20,9 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parents[1] / "tools"))
 
 SECONDS_PER_TEST = 60
+# The installer for Windows is another one: install.ps1. tests/whole/install_on_windows.ps1 tests it. And a script can't stand for
+# Blood there, so only tests/build tries own plugins.
+NOT_ON_WINDOWS = ["install", "own_plugins"]
 # iv uses more than one thread, and so does the test next to it.
 AT_THE_SAME_TIME = max(os.cpu_count() // 2, 1)
 
@@ -26,7 +30,7 @@ AT_THE_SAME_TIME = max(os.cpu_count() // 2, 1)
 def all_tests():
     """Pairs of a file and a function in it."""
     for file in sorted(HERE.glob("*.py")):
-        if file != Path(__file__):
+        if file != Path(__file__) and not (sys.platform == "win32" and file.stem in NOT_ON_WINDOWS):
             module = importlib.import_module(file.stem)
             yield from ((file.stem, name) for name in vars(module) if name.startswith("test_"))
 
@@ -37,7 +41,8 @@ def run_in_own_process(program, test):
     try:
         result = subprocess.run(
             [sys.executable, __file__, "--one", program, *test],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=SECONDS_PER_TEST,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", timeout=SECONDS_PER_TEST,
+            env={**os.environ, "PYTHONUTF8": "1"},
         )
         worked, output = result.returncode == 0, result.stdout
     except subprocess.TimeoutExpired:
@@ -47,6 +52,9 @@ def run_in_own_process(program, test):
 
 
 def run_here(program, file, name):
+    if sys.platform == "win32":
+        # Python would write other line ends there, and the tests are about every byte.
+        Path.write_text = functools.partialmethod(Path.write_text, newline="\n")
     with tempfile.TemporaryDirectory() as folder:
         getattr(importlib.import_module(file), name)(program, Path(folder))
 

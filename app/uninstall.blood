@@ -16,11 +16,19 @@ priv fn uninstall(options: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys
         return 1
     }
     try {
+        let own = own_folder()
         for file in files {
+            if own == .Some(file.clone()) { continue }
             // One that is gone already is fine.
             if !std.sys.Fs.exists(file)? { continue }
             // On a Mac, an app is a folder.
             if std.sys.Fs.stat(file)?.kind == .Dir { std.sys.Fs.remove_tree(file)? } else { std.sys.Fs.remove(file)? }
+        }
+        // On Windows, more than files has to go: an entry in the settings, and one in the PATH.
+        if own is .Some(folder) {
+            let code = run_powershell("$folder/uninstall.ps1", [])?
+            if code == 0 { print("iv is gone.\n") }
+            return code
         }
         // Last, so that you can try again if something went wrong before.
         if list_of_installed_files() is .Some(list) { std.sys.Fs.remove(list)? }
@@ -32,9 +40,10 @@ priv fn uninstall(options: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys
 
 priv fn folders_of_the_user() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
     let folders: Vec<str> = []
-    for folder in [std.sys.config_dir(), std.sys.state_dir()] {
-        let .Some(parent) = folder else { continue }
-        if std.sys.Fs.exists("$parent/iv") ?? false { folders.push("$parent/iv") }
+    // On Windows, `config_dir` is another folder, but iv has its settings in the same one everywhere.
+    let settings = if std.os.windows() { std.sys.Env.var("XDG_CONFIG_HOME") ?? "${std.sys.home_dir() ?? ""}/.config" } else { std.sys.config_dir() ?? "" }
+    for parent in [settings, std.sys.state_dir() ?? ""] {
+        if !parent.is_empty() && (std.sys.Fs.exists("$parent/iv") ?? false) { folders.push(iv.with_slashes("$parent/iv")) }
     }
     if data_folder() is .Some(folder) && (std.sys.Fs.exists("$folder/plugins") ?? false) { folders.push("$folder/plugins") }
     folders

@@ -149,7 +149,7 @@ priv enum GetResult { Ready { commit: str }, Failed { problem: str } }
 
 priv fn get_plugin(
     plugin: iv.WantedPlugin, commit: Option<str>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
-) -> GetResult needs { std.sys.Fs, std.sys.Process } {
+) -> GetResult needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     if is_right(plugin, commit) { return .Ready { commit: commit_in(plugin.folder) ?? "" } }
     try {
         let folder = plugin.folder
@@ -157,7 +157,7 @@ priv fn get_plugin(
             take_version(folder, plugin.version, commit, stopped, programs)?
         } else {
             // It gets its place when it is complete, so that a half one never counts.
-            let new = "${std.path.parent(folder) ?? ""}/.new-${plugin.name}"
+            let new = "${iv.parent_folder(folder) ?? ""}/.new-${plugin.name}"
             download(new, plugin, commit, stopped, programs)?
             std.sys.Fs.rename(new, folder)?
         }
@@ -170,7 +170,7 @@ priv fn get_plugin(
 
 /// Whether the folder of a plugin comes from this source. If not, it makes room. It never deletes what somebody has changed.
 priv fn is_from(folder: str, source: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { PluginProblem, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { PluginProblem, std.sys.IoError } {
     if !exists("$folder/.git") { fail PluginProblem { text: "there is something else in $folder." } }
     if has_changes(folder, stopped, programs)? {
         fail PluginProblem { text: "you have changed its files in $folder. Copy them somewhere else, and delete that folder." }
@@ -184,7 +184,7 @@ priv fn is_from(folder: str, source: str, stopped: std.sync.Mutex<Stopped>, prog
 /// Whether somebody has changed files of a plugin, or even made a commit there. Git keeps a list of where each commit that was ever
 /// in the folder came from, and only those made there say `commit`.
 priv fn has_changes(folder: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> bool
-    needs { std.sys.Fs, std.sys.Process } fails { PluginProblem } {
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { PluginProblem } {
     if !run_git(folder, ["status", "--porcelain"], stopped, programs)?.is_empty() { return true }
     let commits = run_git(folder, ["log", "--walk-reflogs", "--grep-reflog=^commit", "--max-count=1", "--format=%h"], stopped, programs)?
     !commits.trim().is_empty()
@@ -192,7 +192,7 @@ priv fn has_changes(folder: str, stopped: std.sync.Mutex<Stopped>, programs: Pro
 
 priv fn download(
     folder: str, plugin: iv.WantedPlugin, commit: Option<str>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
-) needs { std.sys.Fs, std.sys.Process } fails { PluginProblem, std.sys.IoError } {
+) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { PluginProblem, std.sys.IoError } {
     // What is left from an iv that ended too early.
     if exists(folder) { std.sys.Fs.remove_tree(folder)? }
     std.sys.Fs.make_dir_all(folder)?
@@ -204,7 +204,7 @@ priv fn download(
 /// Puts the files of a commit into the folder, or of the newest one of `version` if there is no commit.
 priv fn take_version(
     folder: str, version: Option<str>, commit: Option<str>, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders,
-) needs { std.sys.Fs, std.sys.Process } fails { PluginProblem } {
+) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { PluginProblem } {
     let target = commit.clone() ?? fetch(folder, version.clone() ?? "HEAD", stopped, programs)?
     if commit is .Some(known) {
         let _ = fetch(folder, known, stopped, programs) catch {
@@ -217,7 +217,7 @@ priv fn take_version(
 
 /// Gets a branch, a tag or a commit, with its history. Answers the commit.
 priv fn fetch(folder: str, version: str, stopped: std.sync.Mutex<Stopped>, programs: ProgramFolders) -> str
-    needs { std.sys.Fs, std.sys.Process } fails { PluginProblem } {
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { PluginProblem } {
     // With this filter, Git leaves out old files until somebody looks at them.
     let _ = run_git(folder, ["fetch", "--quiet", "--force", "--no-tags", "--filter=blob:none", "origin", version.clone()], stopped, programs)?
     run_git(folder, ["rev-parse", "FETCH_HEAD^{commit}"], stopped, programs)?.trim()
