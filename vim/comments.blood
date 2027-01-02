@@ -1,0 +1,117 @@
+/// `gc` makes comments of lines, and lines of comments. `gcc` does it for one line, and `dgc` deletes a comment.
+namespace vim
+
+/// The signs around the text of a comment: `//` and nothing, or `/*` and `*/`.
+@derive(Eq, Show)
+priv struct CommentSigns { before: str, after: str }
+
+/// `style` is a comment with `%s` in the place of its text, such as `/* %s */`.
+priv fn signs_of(style: str) -> CommentSigns {
+    let parts = style.split("%s")
+    CommentSigns { before: parts[0].clone(), after: if parts.len() > 1 { parts[1].clone() } else { "" } }
+}
+
+/// The same without the spaces that people like to have around the text. `//x` is a comment too.
+priv fn CommentSigns.tight(signs: CommentSigns) -> CommentSigns {
+    CommentSigns { before: signs.before.trim().clone(), after: signs.after.trim().clone() }
+}
+
+/// The operator `gc`. If all lines are comments already, their signs go away, and otherwise every line gets them.
+priv fn toggle_comments(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
+    if state.comment_style.is_empty() {
+        return .Say { message: "This language has no comments. If it is another one, say so as in :filetype python" }
+    }
+    let (first, last) = first_and_last_line(buffer.text, area)
+    // `gcc` also goes back to the first character that is not blank, and `gcj` stays in its column.
+    let cursor = if command.word.means is .Lines { std.num.min(area.cursor, first_not_blank(buffer.text, first)) } else { area.cursor }
+    let signs = signs_of(state.comment_style)
+    let changes = if are_comments(buffer.text, first, last, signs) { without_signs(buffer.text, first, last, signs) } else { with_signs(buffer.text, first, last, signs) }
+    if !changes.is_empty() { apply(mut state, mut buffer, edit.Edit { changes: move changes }) }
+    touch(mut state, buffer.text.line_start(first), buffer.text.line_end(last))
+    move_cursor(mut state, buffer, std.num.min(cursor, buffer.text.line_end(first)))
+    .Done
+}
+
+priv fn are_comments(text: edit.Text, first: u64, last: u64, signs: CommentSigns) -> bool {
+    for line in first..=last {
+        if !is_blank_line(text, line) && !is_comment(text.line(line), signs) { return false }
+    }
+    true
+}
+
+/// Whether nothing but a comment is in the line.
+priv fn is_comment(line: str, signs: CommentSigns) -> bool {
+    let CommentSigns { before, after } = signs.tight()
+    let text = line.trim()
+    text.len() >= before.len() + after.len() && text.starts_with(before) && text.ends_with(after)
+}
+
+/// All signs stand in one column, that of the line with the smallest indentation. Empty lines between the others get signs too, so
+/// that the comment is one block.
+priv fn with_signs(text: edit.Text, first: u64, last: u64, signs: CommentSigns) -> Vec<edit.Change> {
+    let indent = smallest_indent(text, first, last)
+    let changes: Vec<edit.Change> = []
+    for line in first..=last {
+        let start = text.line_start(line)
+        let end = text.line_end(line)
+        if is_blank_line(text, line) {
+            let CommentSigns { before, after } = signs.tight()
+            changes.push(edit.Change { start, end, added: "$indent$before$after" })
+            continue
+        }
+        let place = start + indent.len()
+        changes.push(edit.Change { start: place, end: place, added: signs.before.clone() })
+        if !signs.after.is_empty() { changes.push(edit.Change { start: end, end, added: signs.after.clone() }) }
+    }
+    changes
+}
+
+/// The blanks at the start of the line that has the fewest of them. Empty lines don't count.
+priv fn smallest_indent(text: edit.Text, first: u64, last: u64) -> str {
+    let smallest: Option<str> = .None
+    for line in first..=last {
+        if is_blank_line(text, line) { continue }
+        let content = text.line(line)
+        let length = indent_length(content)
+        if smallest is .None || length < (smallest ?? "").len() { smallest = .Some(content[0..length].clone()) }
+    }
+    smallest ?? ""
+}
+
+/// Nothing stays of a line that only had signs in it.
+priv fn without_signs(text: edit.Text, first: u64, last: u64, signs: CommentSigns) -> Vec<edit.Change> {
+    let changes: Vec<edit.Change> = []
+    for line in first..=last {
+        if is_blank_line(text, line) { continue }
+        let content = text.line(line)
+        let start = text.line_start(line)
+        let from = indent_length(content)
+        let to = content.trim_end().len()
+        let comment = content[from..to]
+        // The space belongs to the signs only if it is there, and that can be different in each line.
+        let has_spaces = comment.len() >= signs.before.len() + signs.after.len() && comment.starts_with(signs.before) && comment.ends_with(signs.after)
+        let CommentSigns { before, after } = if has_spaces { signs.clone() } else { signs.tight() }
+        if comment.len() == before.len() + after.len() {
+            changes.push(edit.Change { start, end: start + content.len(), added: "" })
+            continue
+        }
+        changes.push(edit.Change { start: start + from, end: start + from + before.len(), added: "" })
+        if !after.is_empty() { changes.push(edit.Change { start: start + to - after.len(), end: start + to, added: "" }) }
+    }
+    changes
+}
+
+/// The text object `gc`: all lines around the cursor that are comments and stand below each other. It only follows an operator, since in
+/// Visual mode `gc` is the operator itself.
+priv fn comment_object() -> Word {
+    object("gc", "The comment: all lines of it. `dgc` deletes it, and `gcgc` takes its signs away.", { text, selection, ask =>
+        let here = text.line_at(selection.head)
+        let signs = signs_of(ask.comment_style)
+        if signs.before.is_empty() || !is_comment(text.line(here), signs) { return .None }
+        let first = here
+        while first > 0 && is_comment(text.line(first - 1), signs) { first -= 1 }
+        let last = here
+        while last + 1 < shown_lines(text) && is_comment(text.line(last + 1), signs) { last += 1 }
+        .Some(whole_lines(text, text.line_start(first), text.line_start(last)))
+    })
+}
