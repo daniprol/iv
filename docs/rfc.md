@@ -78,6 +78,7 @@ programs, and the compiler checks that.
 | `git_signs` | A Blood plugin that comes with iv, in `plugins/` | `edit`, `vim`, `iv` | nothing |
 | `main_loop` | What both programs do between two pictures | `iv`, `script`, `workers` | files, programs |
 | `app`, `app_window` | `main`: puts the parts together | all of them | all of it |
+| `web` | iv in a web page, with files in memory | `view`, `iv`, `script`, `workers`, `parser` | the page |
 
 Everything else is a folder inside one of these. A new package needs
 a reason like "other permissions" or "other C code", not "it's a different subject".
@@ -91,7 +92,7 @@ so `iv-window` is a program of its own, and `iv --window` starts it.
 |:--|:--|
 | `iv notes.txt` | iv in the terminal |
 | `iv --window notes.txt` | iv in a window. The menu of the desktop and the file manager start the same |
-| `iv --headless` (later) | iv without a screen: first for scripts and tests, later as the server for editing over SSH |
+| `iv --headless -c '%s/a/b/' -c w notes.txt` | iv without a screen, for scripts and tests. Later also the server for editing over SSH |
 
 **The name `iv` is the public API.** A Blood plugin writes `iv.Editor` and `iv.Plugins`, and a Lua plugin writes `iv.opt`.
 Blood has no imports, so a package name is part of every call. Names stay short, and no package has the name of an obvious

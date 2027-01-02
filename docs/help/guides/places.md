@@ -14,12 +14,13 @@ Type `:grep TODO`. iv lists every line with `TODO` in a window at the bottom. `E
 | `:grep -w "two words" src` | Whole words, only in the folder `src` |
 | `:make` | Each place where `make` says that something is wrong |
 | `:make test` | The same for `make test` |
+| `Ctrl-Q` in the [picker](picker.md#going-through-everything-that-matches) | All files or lines that match, or those that you have marked with `Tab` |
 
 You can go on working while they run. `Ctrl-C` in Normal mode stops them.
 
 `:grep` runs `rg` if you have it, with the words behind it as in a terminal. Without it, iv takes `git grep`, or else `grep`. It looks in files as they are saved.
 
-To see results while you type, and to choose only one of them, use [`:pick text`](picker.md).
+To see results while you type, use [`:pick text`](picker.md), and press `Ctrl-Q` when they are right.
 
 ## Going through it
 

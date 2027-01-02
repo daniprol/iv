@@ -89,7 +89,7 @@ An item is a text, or a table. iv looks at these names, and you can add others f
 All these functions can [wait](lua-plugin.md#waiting), for a program or for a file. If somebody types on or goes to another item, iv ends what isn't needed any more, and stops its program.
 `give` answers `false` when iv has enough, and a function for `on_lines` that answers `false` stops its program. That is why the example above returns what `give` answers.
 
-`Escape`, `Enter`, `Tab`, `Ctrl-Q` and the [other keys of the list](picker.md#while-the-list-is-open) do the same in every picker, so you can't change them.
+`Escape`, `Enter`, `Tab`, `Ctrl-Q`, `Ctrl-L` and the [other keys of the list](picker.md#while-the-list-is-open) do the same in every picker, so you can't change them. `Ctrl-Q` needs items with a `path`.
 
 ## Searching with a program
 

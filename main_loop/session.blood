@@ -10,13 +10,15 @@ priv const PLAYING_MS: u64 = 20
 pub struct Session {
     pub editor: iv.Editor
     priv engine: script.Engine
+    priv open_work: OpenWork
 }
 
 /// Starts to read the file, runs the settings as soon as they are there, and waits a moment for the file. The editor should know
-/// already how large the screen is.
+/// already how large the screen is. Without `has_settings`, iv is as somebody gets it who has none.
 pub fn start(
     move editor: iv.Editor, path: Option<str>,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
+    has_settings: bool = true,
 ) -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Clock, iv.Plugins } {
     editor.folder = first_folder()
     editor.home = std.sys.home_dir() ?? ""
@@ -29,17 +31,20 @@ pub fn start(
         }
     }
     let folders = find_folders()
-    let settings = script.ask_for_settings(folders, mut editor)
+    let settings: Option<script.SettingsJobs> = if has_settings { .Some(script.ask_for_settings(folders, mut editor)) } else { .None }
     // The workers read all files while we get Lua ready.
-    workers.submit(mut editor.requests, to_workers)
-    let engine = script.Engine.start(folders, settings, mut editor)
-    run_settings(mut engine, mut editor, to_workers, from_workers)
+    let open_work = OpenWork {}
+    submit(mut open_work, mut editor, to_workers)
+    let engine = if settings is .Some(jobs) { script.Engine.start(folders, jobs, mut editor) } else { script.Engine.start_clean(folders, mut editor) }
+    run_settings(mut engine, mut editor, mut open_work, to_workers, from_workers)
     iv.Plugins.on_event(mut editor, .Started)
     // The start of a large file may be there already.
     let current = editor.current()
     let has_nothing_to_show = editor.buffers[current].loading && editor.buffers[current].text.len() == 0
-    if has_nothing_to_show && workers.next_reply_within(from_workers, FIRST_PICTURE_MS) is .Some(reply) { editor.receive(reply) }
-    Session { editor: move editor, engine: move engine }
+    if has_nothing_to_show && workers.next_reply_within(from_workers, FIRST_PICTURE_MS) is .Some(reply) {
+        receive(mut open_work, mut editor, reply)
+    }
+    Session { editor: move editor, engine: move engine, open_work }
 }
 
 /// Takes in what the workers have answered, runs what the last keys have caused, and passes on what the editor
@@ -47,7 +52,7 @@ pub fn start(
 pub fn Session.catch_up(
     mut session: Session, to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
 ) needs { std.sys.Clock, iv.Plugins } {
-    while workers.next_reply(from_workers) is .Some(reply) { session.editor.receive(reply) }
+    while workers.next_reply(from_workers) is .Some(reply) { receive(mut session.open_work, mut session.editor, reply) }
     session.run_scripts()
     session.play_macro()
     session.editor.announce()
@@ -59,13 +64,13 @@ pub fn Session.catch_up(
         session.run_scripts()
         session.editor.announce_scripts()
     }
-    workers.submit(mut session.editor.requests, to_workers)
+    submit(mut session.open_work, mut session.editor, to_workers)
 }
 
 /// Asks for what the picture still lacks, such as the colours of code, and cleans up after scripts. Call it when the picture
 /// is drawn and nobody waits.
 pub fn Session.rest(mut session: Session, to_workers: std.sync.Channel<iv.Request>) {
-    workers.submit(mut session.editor.requests, to_workers)
+    submit(mut session.open_work, mut session.editor, to_workers)
     session.engine.rest()
 }
 
@@ -105,5 +110,5 @@ pub fn Session.is_over(session: Session) -> bool { session.editor.quitting == .N
 /// Call it after the last picture, also when the screen is gone: then the workers keep what isn't saved.
 pub fn Session.end(mut session: Session, to_workers: std.sync.Channel<iv.Request>) {
     session.editor.end()
-    workers.submit(mut session.editor.requests, to_workers)
+    submit(mut session.open_work, mut session.editor, to_workers)
 }

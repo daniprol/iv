@@ -1,0 +1,68 @@
+/// Language servers know files and not the joint text, so questions go to the file at the cursor.
+namespace iv
+
+/// What a key has asked the servers, and of which file.
+priv fn asked_with(mut editor: Editor, keys: str) -> Option<(str, Question)> needs { Plugins } {
+    editor.requests.clear()
+    press_keys(mut editor, keys)
+    for request in editor.requests {
+        if request is .AskServers { buffer, what, .. } {
+            let index = editor.index_of(buffer) ?? 0
+            return .Some((editor.buffers[index].path.clone() ?? "", what.clone()))
+        }
+    }
+    .None
+}
+
+test "questions are about the file at the cursor, and a rename comes back as one step" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.go", "package a\n\nvar sum = 1\n")
+        disk.insert("/p/b.go", "package a\n\nfunc f() { sum++ }\n")
+        let editor = Editor.new("")
+        editor.folder = "/p"
+        editor.resize(80, 24)
+        let places: Vec<ListedPlace> = ["a.go", "b.go"].map { path => ListedPlace { path: path.clone(), line: .Some(2) } }
+        editor.show_places("grep sum", places)
+        editor.run("cedit 0")
+        work_on(mut editor, mut disk)
+        assert joint_lines(editor) == "var sum = 1 func f() { sum++ }"
+        // A search starts no servers. The first question does.
+        assert !editor.has_server(editor.excerpts.files[0].buffer)
+        press_keys(mut editor, "w")
+        assert asked_with(mut editor, "K") == .Some(("/p/a.go", .Hover { position: 15 }))
+        assert editor.requests.any { request => request is .StartServers { .. } }
+        assert asked_with(mut editor, "j0fsgd") == .Some(("/p/b.go", .Places { position: 22, kind: .Definition }))
+        assert asked_with(mut editor, ":rename total<CR>") == .Some(("/p/b.go", .Rename { position: 22, name: "total" }))
+        let files: Vec<FileChange> = []
+        for (number, start) in [(0u64, 15u64), (1, 22)] {
+            let buffer = editor.excerpts.files[number].buffer
+            let open = editor.buffers[editor.index_of(buffer) ?? 0]
+            let change = edit.Edit { changes: [edit.Change { start, end: start + 3, added: "total" }] }
+            files.push(FileChange { path: open.path.clone() ?? "", buffer: .Some(buffer), revision: open.revision, edit: change })
+        }
+        answer_last(mut editor, .Edits { files })
+        check_excerpts(editor)
+        assert joint_lines(editor) == "var total = 1 func f() { total++ }"
+        press_keys(mut editor, "u")
+        check_excerpts(editor)
+        assert joint_lines(editor) == "var sum = 1 func f() { sum++ }"
+    }
+}
+
+test "a new line is indented as the file at the cursor does it" {
+    provide { Plugins.Last } {
+        let disk: Map<str, str> = Map.new()
+        disk.insert("/p/a.js", "if (a) {\n  b()\n}\n")
+        disk.insert("/p/b.py", "if a:\n    b()\n")
+        let editor = Editor.new("")
+        editor.folder = "/p"
+        editor.resize(80, 24)
+        let places: Vec<ListedPlace> = ["a.js", "b.py"].map { path => ListedPlace { path: path.clone(), line: .Some(0) } }
+        editor.show_places("grep if", places)
+        editor.run("cedit 0")
+        work_on(mut editor, mut disk)
+        type_and_work(mut editor, mut disk, "oc()<Esc>Goc()<Esc>")
+        assert joint_lines(editor) == "if (a) {   c() if a:     c()"
+    }
+}
