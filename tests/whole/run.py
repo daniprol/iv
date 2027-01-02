@@ -25,11 +25,13 @@ SECONDS_PER_TEST = 60
 # Blood there, so only tests/build tries own plugins. `iv ctl` needs Unix sockets, and the other computer of remote.py is made of scripts.
 NOT_ON_WINDOWS = ["install", "own_plugins", "ctl", "remote"]
 # The name of a file can't have a `:` there, and Ctrl-Z doesn't stop a program. The agent that gets
-# notes is a script for Unix, and the other one uses `iv ctl`. Git can't ask a program for a password that is a script.
+# notes is a script for Unix, and the other one uses `iv ctl`. Git can't ask a program for a password that is a script. A terminal
+# always reads there, and writes the codes for the cursor in its own way.
 TESTS_NOT_ON_WINDOWS = [
     "test_a_file_can_look_like_a_place", "test_goes_back_to_the_shell", "test_an_agent_gets_three_notes_in_one_go", "test_an_agent_asks_for_notes",
     "test_each_agent_gets_the_notes_about_its_files",
     "test_a_missing_password_says_what_to_do",
+    "test_waits_for_a_terminal_that_reads_nothing", "test_gives_the_cursor_back",
 ]
 # iv uses more than one thread, and so does the test next to it.
 AT_THE_SAME_TIME = max(os.cpu_count() // 2, 1)
