@@ -109,7 +109,7 @@ priv fn type_lines(mut state: State, mut buffer: edit.Buffer, text: str) {
     let lines = text.split("\n")
     for i in 0..lines.len() {
         if i > 0 {
-            break_line(mut state, mut buffer)
+            break_line(mut state, mut buffer, .None)
             remember_text(mut state, "\n")
         }
         if !lines[i].is_empty() { type_at_cursor(mut state, mut buffer, lines[i]) }
@@ -163,10 +163,11 @@ priv fn character_next_to(state: State, text: edit.Text, side: Side) -> Option<s
 /// The key Enter.
 priv fn type_new_line(mut state: State, mut buffer: edit.Buffer, _command: Command) -> Outcome {
     if state.insert.keeps_columns && type_over_line_end(mut state, mut buffer) { return .Done }
-    if state.insert.has_fresh_indent { remove_blanks_before(mut state, mut buffer, state.insert.saved_indent is .None) }
-    break_line(mut state, mut buffer)
+    let comment = comment_after_enter(state, buffer.text)
+    if state.insert.has_fresh_indent { remove_blanks_before(mut state, mut buffer, comment is .None && state.insert.saved_indent is .None) }
+    break_line(mut state, mut buffer, comment)
     remember_text(mut state, "\n")
-    state.insert.has_fresh_indent = state.options.autoindent
+    state.insert.has_fresh_indent = state.options.autoindent || comment is .Some(_)
     .Done
 }
 
@@ -181,22 +182,31 @@ priv fn type_over_line_end(mut state: State, mut buffer: edit.Buffer) -> bool {
     true
 }
 
+/// What the new line starts with, if the cursor is in a comment.
+priv fn comment_after_enter(state: State, text: edit.Text) -> Option<str> {
+    if !state.comments_go_on || !state.options.comment_after_enter { return .None }
+    let head = cursor(state)
+    let line = text.line_at(head)
+    start_of_next_comment(state, text, line, text.slice(text.line_start(line), head), text.slice(head, text.line_end(line)))
+}
+
 /// Nobody typed anything in the line, so its indentation goes away. The next line gets the same.
 priv fn remove_blanks_before(mut state: State, mut buffer: edit.Buffer, saves: bool) {
     let head = cursor(state)
-    let start = buffer.text.line_start(buffer.text.line_at(head))
+    let start = head
+    while !is_line_start(buffer.text, start) && is_blank(buffer.text, start - 1) { start -= 1 }
     if start == head || !is_line_end(buffer.text, head) { return }
     if saves { state.insert.saved_indent = .Some(buffer.text.slice(start, head)) }
     apply(mut state, mut buffer, edit.Edit.delete(start, head))
 }
 
-/// Breaks the line at the cursor. The new one starts with the same indentation, or as its language wants it.
-priv fn break_line(mut state: State, mut buffer: edit.Buffer) {
+/// Breaks the line at the cursor. The new one starts with the same indentation, or as its language wants it, or goes on with the comment.
+priv fn break_line(mut state: State, mut buffer: edit.Buffer, comment: Option<str>) {
     let head = cursor(state)
     let line = buffer.text.line_at(head)
     let before = buffer.text.slice(buffer.text.line_start(line), head)
     let rest = buffer.text.slice(head, buffer.text.line_end(line))
-    let indent = if state.options.autoindent { state.insert.saved_indent.clone() ?? indent_after(state, before, rest) } else { "" }
+    let indent = if comment is .Some(start) { start.clone() } else if state.options.autoindent { state.insert.saved_indent.clone() ?? indent_after(state, before, rest) } else { "" }
     if is_last_cursor(state) { state.insert.saved_indent = .None }
     // Blanks after the cursor would be at the start of the new line, together with the new indentation.
     let end = if state.options.autoindent { head + indent_length(rest) } else { head }

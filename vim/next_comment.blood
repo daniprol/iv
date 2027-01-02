@@ -1,0 +1,57 @@
+/// A new line after a comment is a comment too: after Enter, and after `o` and `O`. The option `formatoptions` can turn that off.
+namespace vim
+
+/// What a new line next to `line` starts with, if that one is a comment that goes on. `before` is the part of it that stays above the
+/// new line, and `after` the part that goes into it.
+priv fn start_of_next_comment(state: State, text: edit.Text, line: u64, before: str, after: str) -> Option<str> {
+    let content = text.line(line)
+    let leader = leader_at(text, line)
+    // The cursor is before the sign.
+    if before.len() < leader.end { return .None }
+    let signs = without_spaces(signs_of(state.comment_style))
+    let indent = content[0..leader.start].clone()
+    match leader.kind {
+        .EveryLine => if !signs.after.is_empty() || !content[leader.start..leader.end].starts_with(signs.before) { .None } else {
+            .Some(before[0..std.num.min(leader.text, before.len())].clone())
+        }
+        // `#` and `--` have no such blocks, and neither has HTML.
+        .CommentStart | .CommentMiddle | .CommentEnd if !(signs.before is "//" | "/*") => .None
+        .CommentStart if before.contains("*/") => .None
+        .CommentStart => .Some(if closes_comment(after) { "$indent " } else { "$indent * " })
+        // The end of a comment is one column to the right of its start.
+        .CommentEnd => .Some(start_of_comment(text, line))
+        .CommentMiddle if before.contains("*/") => .Some(start_of_comment(text, line))
+        .CommentMiddle => .Some(if closes_comment(after) { indent } else { leader_after(leader, content, state.options) })
+        .Blanks | .Item => .None
+    }
+}
+
+/// The same for a line above `line`.
+priv fn start_of_comment_before(state: State, text: edit.Text, line: u64) -> Option<str> {
+    let leader = leader_at(text, line)
+    let content = text.line(line)
+    match leader.kind {
+        .CommentStart => .None
+        .CommentEnd => .Some("${content[0..leader.start]}* ")
+        _ => start_of_next_comment(state, text, line, content, "")
+    }
+}
+
+priv fn closes_comment(text: str) -> bool { text[indent_length(text)..text.len()].starts_with("*/") }
+
+/// The indentation of the line with the `/*`, if all lines down to `line` start with a `*`.
+priv fn start_of_comment(text: edit.Text, line: u64) -> str {
+    let first = line
+    while first > 0 && starts_with_star(text.line(first)) { first -= 1 }
+    let content = text.line(first)
+    content[0..indent_length(content)].clone()
+}
+
+/// A `/` right after the ` * ` of a new line ends the comment, as people know it from other editors: ` */`.
+priv fn close_comment(mut state: State, mut buffer: edit.Buffer) {
+    let head = cursor(state)
+    let start = buffer.text.line_start(buffer.text.line_at(head))
+    let before = buffer.text.slice(start, head)
+    if before.trim() != "* /" || !is_line_end(buffer.text, head) { return }
+    apply(mut state, mut buffer, edit.Edit.delete(head - 2, head - 1))
+}

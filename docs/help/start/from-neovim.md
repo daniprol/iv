@@ -96,7 +96,7 @@ The modes `x` and `v` are the same. In a keymap, only `desc` counts. iv ignores 
 
 ## Options
 
-These have the same name and mean the same: `number`, `relativenumber`, `cursorline`, `signcolumn`, `scrolloff`, `sidescrolloff`, `wrap`, `linebreak`, `breakindent`, `ignorecase`, `smartcase`, `hlsearch`, `incsearch`, `wrapscan`, `splitright`, `splitbelow`, `expandtab`, `tabstop`, `shiftwidth`, `softtabstop`, `shiftround`, `autoindent`, `textwidth`, `startofline`, `tildeop` and `guifont`. `mouse` is `true` or `false`.
+These have the same name and mean the same: `number`, `relativenumber`, `cursorline`, `signcolumn`, `scrolloff`, `sidescrolloff`, `wrap`, `linebreak`, `breakindent`, `ignorecase`, `smartcase`, `hlsearch`, `incsearch`, `wrapscan`, `splitright`, `splitbelow`, `expandtab`, `tabstop`, `shiftwidth`, `softtabstop`, `shiftround`, `autoindent`, `textwidth`, `startofline`, `tildeop` and `guifont`. `mouse` is `true` or `false`, and `formatoptions` only has the letters `r` and `o`.
 
 Everything else can go. iv often does by itself what such an option is for: `termguicolors`, `updatetime` or `foldmethod`, for example. A few are still missing, such as `undofile` and `listchars`. [Options of Neovim](../guides/not-in-iv.md#options-of-neovim) says which is which.
 
