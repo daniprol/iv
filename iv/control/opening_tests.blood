@@ -1,0 +1,117 @@
+namespace iv
+
+/// An editor with the file `/a.txt`, which somebody has used a moment ago. The screen has 80 columns and 24 rows.
+priv fn editor_in_use() -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.resize(80, 24)
+    editor.open("/a.txt")
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("one\ntwo\nthree\n") })
+    editor.seconds = 100
+    editor.handle(.Key { key: vim.Key.new("j") })
+    editor.requests.clear()
+    editor
+}
+
+priv fn ask(mut editor: Editor, move asked: ProgramQuestion) needs { Plugins } {
+    editor.receive(.ProgramAsks { question: 7, asked })
+    editor.announce()
+}
+
+/// The answers to programs since the last call.
+priv fn program_answers(mut editor: Editor) -> Vec<ProgramAnswer> {
+    let all: Vec<ProgramAnswer> = []
+    for request in move std.mem.take(mut editor.requests) { if request is .AnswerProgram { answer, .. } { all.push(answer.clone()) } }
+    all
+}
+
+priv fn open_b(line: Option<u64> = .None) -> ProgramQuestion { .Open { files: [FileToOpen { path: "/b.txt", line, column: 0 }] } }
+
+/// The paths in the windows, and a `*` at the one with the cursor.
+priv fn shown_files(editor: Editor) -> Vec<str> {
+    editor.layout.windows().map { id =>
+        let window = editor.windows[editor.window_index(id) ?? 0]
+        let path = if editor.index_of(window.buffer) is .Some(index) { editor.buffers[index].path.clone() ?? "" } else { "" }
+        if editor.windows[editor.active].id == id { "$path*" } else { path }
+    }
+}
+
+/// Where the cursor is in the first window that shows a buffer.
+priv fn cursor_in(editor: Editor, buffer: u64) -> Option<u64> {
+    for window in editor.windows { if window.buffer == buffer { return .Some(window.selections.head()) } }
+    .None
+}
+
+test "a program hears where iv works, and how long nobody has pressed a key" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        editor.folder = "/home/ada"
+        editor.seconds = 107
+        ask(mut editor, .Hello)
+        assert program_answers(mut editor) == [.Hello { folder: "/home/ada", idle_seconds: 7 }]
+    }
+}
+
+test "a file takes the window only if nobody is busy there" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        editor.seconds = 103
+        ask(mut editor, open_b())
+        assert shown_files(editor) == ["/b.txt*"]
+        assert program_answers(mut editor) == [.Opened]
+    }
+}
+
+test "a file appears in another window while somebody types, and the keys stay where they were" {
+    provide { Plugins.Last } {
+        for keys in ["", "i", "d", ":", "v"] {
+            let editor = editor_in_use()
+            for key in move vim.keys(keys) { editor.handle(.Key { key }) }
+            // Only who has just moved the cursor is done after two seconds.
+            if !keys.is_empty() { editor.seconds = 200 }
+            let mode = editor.vim.mode
+            ask(mut editor, open_b())
+            assert shown_files(editor) == ["/a.txt*", "/b.txt"]
+            assert editor.vim.mode == mode
+        }
+    }
+}
+
+test "the second file goes to the same window beside" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        ask(mut editor, open_b())
+        ask(mut editor, .Open { files: [FileToOpen { path: "/c.txt", line: .None, column: 0 }] })
+        assert shown_files(editor) == ["/a.txt*", "/c.txt"]
+    }
+}
+
+test "a file that is beside opens at its line" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        ask(mut editor, open_b(.Some(2)))
+        let buffer = buffer_of_file(editor, "/b.txt") ?? 0
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str("1\n2\n3\n") })
+        assert cursor_in(editor, buffer) == .Some(4)
+        assert editor.buffers[editor.current()].path == .Some("/a.txt")
+    }
+}
+
+test "somebody who looks at another program isn't busy" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        editor.handle(.FrontChanged { is_in_front: false })
+        ask(mut editor, open_b())
+        assert shown_files(editor) == ["/b.txt*"]
+    }
+}
+
+test "the other files are open too, without a window" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        let files = ["/b.txt", "/c.txt"].map { path => FileToOpen { path: path.clone(), line: .None, column: 0 } }
+        ask(mut editor, .Open { files })
+        assert shown_files(editor) == ["/a.txt*", "/b.txt"]
+        assert editor.buffers.any { buffer => buffer.path == .Some("/c.txt") }
+        assert editor.message == "A program has opened b.txt and 1 more. Ctrl-W w goes there."
+    }
+}

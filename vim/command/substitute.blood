@@ -36,14 +36,14 @@ priv struct SubstituteWalk {
     from: u64
     end: u64
     last_end: Option<u64> = .None
+    /// The end of the line that the last match began in. Looking it up for each one of a million matches takes seconds.
+    line_end: Option<u64> = .None
 }
 
 priv fn substitute_command(mut state: State, mut buffer: edit.Buffer, typed: TypedCommand) -> Outcome fails { CommandProblem } {
-    let read = read_substitute(mut state, typed)?
+    let read = read_substitute(state, typed)?
     let lines = with_count(typed.lines, read.count, buffer)?
-    let compiled = compile_with_case(state, read.search, read.flags.ignores_case)?
-    let parts = read_replacement(read.replacement)?
-    remember_substitute(mut state, read)
+    let substitution = ready_to_replace(mut state, buffer, read)?
     // This is the way to join lines without spaces, and a faster one.
     let only_joins = read.search.pattern == "\\n" && read.replacement.is_empty() && !read.flags.asks && !read.flags.only_counts
     let last = std.num.min(lines.last, shown_lines(buffer.text) - 1)
@@ -51,41 +51,65 @@ priv fn substitute_command(mut state: State, mut buffer: edit.Buffer, typed: Typ
         join_lines(mut state, mut buffer, lines.first - 1, last, false)
         return .Done
     }
-    let substitution = Substitution { pattern: compiled, replacement: parts, flags: read.flags, around: around(state, buffer, [read.search]) }
     let walk = SubstituteWalk { from: buffer.text.line_start(lines.first - 1), end: buffer.text.line_end(lines.last - 1) + 1 }
     if read.flags.asks { return start_asking(mut state, mut buffer, substitution, walk) }
     replace_rest(mut state, mut buffer, substitution, walk, 0)
 }
 
+/// Remembers what was typed, for the next `:s`, and makes it ready to run.
+priv fn ready_to_replace(mut state: State, buffer: edit.Buffer, read: ReadSubstitute) -> Substitution fails { CommandProblem } {
+    let pattern = compile_with_case(state, read.search, read.flags.ignores_case)?
+    let replacement = read_replacement(read.replacement)?
+    remember_substitute(mut state, read)
+    Substitution { pattern, replacement, flags: read.flags, around: around(state, buffer, [read.search.clone()]) }
+}
+
+/// What a `:s` is going to change, and in how many lines.
+priv struct Replacements { changes: Vec<edit.Change> = [], lines: u64 = 0 }
+
+/// Finds all matches that are left, and what comes in their place.
+priv fn add_replacements(mut all: Replacements, text: edit.Text, substitution: Substitution, move walk: SubstituteWalk) {
+    let last_line_end: Option<u64> = .None
+    while next_to_replace(mut walk, text, substitution) is .Some(found) {
+        all.changes.push(change_for(text, found, substitution))
+        if walk.line_end != last_line_end { all.lines += 1 }
+        last_line_end = walk.line_end
+    }
+}
+
 /// Replaces all matches that are left, in one edit. `done` is how many were replaced before.
 priv fn replace_rest(mut state: State, mut buffer: edit.Buffer, substitution: Substitution, move walk: SubstituteWalk, done: u64) -> Outcome {
-    let changes: Vec<edit.Change> = []
-    let lines: u64 = 0
-    let last_line: Option<u64> = .None
-    while next_to_replace(mut walk, buffer.text, substitution) is .Some(found) {
-        changes.push(change_for(buffer.text, found, substitution))
-        let line = buffer.text.line_at(found.begin)
-        if last_line != .Some(line) { lines += 1 }
-        last_line = .Some(line)
-    }
-    let count = changes.len()
+    let end = walk.end
+    let all = Replacements {}
+    add_replacements(mut all, buffer.text, substitution, walk)
+    let count = all.changes.len()
+    let is_in_global = !state.waiting_lines.is_empty()
     if count + done == 0 {
         // In `:g`, it is usual that not every line has a match.
-        if substitution.flags.is_quiet || !state.waiting_lines.is_empty() { return .Done }
-        tell_problem(mut state, "There is no ${(last_pattern(state.search) ?? LastSearch { pattern: "" }).pattern} in ${if walk.end > buffer.text.len() { "this text" } else { "these lines" }}.")
+        if substitution.flags.is_quiet || is_in_global { return .Done }
+        tell_problem(mut state, "There is no ${(last_pattern(state.search) ?? LastSearch { pattern: "" }).pattern} in ${if end > buffer.text.len() { "this text" } else { "these lines" }}.")
         return .Failed
     }
-    if substitution.flags.only_counts { return .Say { message: "${counted(count, "match", "matches")} in ${counted(lines, "line", "lines")}." } }
-    if count > 0 {
+    if substitution.flags.only_counts { return .Say { message: "${counted(count, "match", "matches")} in ${counted(all.lines, "line", "lines")}." } }
+    if count == 0 { return .Done }
+    if is_in_global {
+        // It has remembered where the cursor was before, and its marks for the last change only know the last line.
+        state.touched = .None
+    } else {
         let _ = add_jump_here(mut state, mut buffer)
-        let last = changes[count - 1].end
-        let change = edit.Edit { changes: move changes }
-        let place = change.move_position(last, .After)
-        apply(mut state, mut buffer, move change)
-        move_to_first_character(mut state, buffer, buffer.text.line_at(std.num.min(place, text_end(buffer.text))))
     }
-    if count > MANY_CHANGES && state.notice is .None { state.notice = .Some(Notice { message: "Replaced ${counted(count, "match", "matches")} in ${counted(lines, "line", "lines")}." }) }
+    let change = edit.Edit { changes: move all.changes }
+    let place = change.move_position(change.changes[count - 1].end, .After)
+    replace(mut state, mut buffer, move change, all.lines, place)
     .Done
+}
+
+/// Makes the changes in so many lines, and goes to the line of `place`, which is a position in the new text.
+priv fn replace(mut state: State, mut buffer: edit.Buffer, move change: edit.Edit, lines: u64, place: u64) {
+    let count = change.changes.len()
+    apply(mut state, mut buffer, move change)
+    move_to_first_character(mut state, buffer, buffer.text.line_at(std.num.min(place, text_end(buffer.text))))
+    if count > MANY_CHANGES && state.notice is .None { state.notice = .Some(Notice { message: "Replaced ${counted(count, "match", "matches")} in ${counted(lines, "line", "lines")}." }) }
 }
 
 /// Fewer changes than that, and people see all of them without a message.
@@ -104,7 +128,11 @@ priv fn next_to_replace(mut walk: SubstituteWalk, text: edit.Text, substitution:
     let Substitution { pattern, flags, around, .. } = substitution
     while walk.from < walk.end {
         let found = pattern.next(text, walk.from, walk.end, around) ?? { break }
-        let line_end = text.line_end(text.line_at(found.begin))
+        let line_end = match walk.line_end {
+            .Some(end) if found.begin <= end => end
+            _ => text.line_end(text.line_at(found.begin))
+        }
+        walk.line_end = .Some(line_end)
         let is_empty = found.start == found.end
         // Nothing right behind a match is not a match of its own: `:s/o*/X/g` makes one `X` out of each `o`.
         let counts = !(is_empty && walk.last_end == .Some(found.start))
@@ -121,7 +149,7 @@ priv fn next_to_replace(mut walk: SubstituteWalk, text: edit.Text, substitution:
 /// What somebody has typed after `:s`, with everything from before that they have left out.
 priv struct ReadSubstitute { search: LastSearch, replacement: str, flags: SubstituteFlags, count: str }
 
-priv fn read_substitute(mut state: State, typed: TypedCommand) -> ReadSubstitute fails { CommandProblem } {
+priv fn read_substitute(state: State, typed: TypedCommand) -> ReadSubstitute fails { CommandProblem } {
     let text = typed.text.clone()
     let old_flags = state.search.substitute.clone().map({ move last => last.flags }) ?? SubstituteFlags {}
     if typed.name is "&" | "~" || !starts_with_delimiter(text) {

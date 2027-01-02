@@ -65,6 +65,11 @@ for replacing lines of several excerpts by another number of lines: nobody could
 Excerpts of the same file never overlap. If their lines would touch, or a single line would be left out between them, they become one. So each line of a file is at most
 once in the joint text, and no change has to be made twice.
 
+### While files load
+
+The text grows from the top to the bottom as the files come. Until the last one is there, keys wait, as they do for any file that is loading. Otherwise `:%s` would leave out
+the files that come later, and nobody would notice. `Ctrl-C` goes on with the files that are there, and iv says how many are missing.
+
 ### Undo
 
 Each file has its own undo, and keeps it. The joint text has none. Instead, iv notes for each change which files went from which step to which one. `u` in the joint text goes back
@@ -72,7 +77,7 @@ in all of them, and `Ctrl-R` forward. Two cases:
 
 - **You changed the file in its own window after that.** That counts as a change like any other, and `u` takes it back first. It's the same as with two windows of one file.
   A new version from the disk counts too.
-- **You have taken it back there already.** Then `u` only does the rest.
+- **You have taken it back there already,** or a part of it. Then `u` only does the rest.
 
 After undo, the joint text shows the same lines of the file as before the change, and not only those that were left.
 

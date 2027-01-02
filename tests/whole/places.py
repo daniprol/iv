@@ -24,18 +24,19 @@ def test_replaces_a_name_in_all_files(iv, folder):
 
 
 def test_goes_to_what_make_finds(iv, folder):
-    (folder / "main.c").write_text("one\ntwo\nthree\n")
-    (folder / "Makefile").write_text("all:\n\t@echo 'main.c:2:3: error: bad'; exit 1\n")
+    # Not a file in C. Where clangd is installed, iv says that the project needs trust for it, in place of the message below.
+    (folder / "notes.txt").write_text("one\ntwo\nthree\n")
+    (folder / "Makefile").write_text("all:\n\t@echo 'notes.txt:2:3: error: bad'; exit 1\n")
     session = Session(iv, [], folder)
     session.type(":make\r")
-    session.wait_for("main.c:2:3")
+    session.wait_for("notes.txt:2:3")
     session.type("\r")
     session.wait_for("three")
     session.type(":ccl\r:cc\r")
     session.wait_for("1 of 1: error: bad")
     session.type("x:wa\r:qa\r")
     assert session.exit_code() == 0
-    assert (folder / "main.c").read_text() == "one\ntw\nthree\n"
+    assert (folder / "notes.txt").read_text() == "one\ntw\nthree\n"
 
 
 def test_completes_files_and_commands(iv, folder):

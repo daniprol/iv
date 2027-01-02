@@ -2,9 +2,11 @@
 namespace app
 
 /// Runs the editor until somebody quits. Answers the exit code.
-priv fn run(opening: main_loop.Opening) -> u8 needs {
+///
+/// If the files are on another computer, `connections` has the connection to it. Otherwise it is empty.
+priv fn run(opening: main_loop.Opening, connections: std.sync.Channel<workers.RemoteConnection>) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Signals, std.sys.Process, std.sys.ProcSys
-    std.sys.Poll, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
+    std.sys.Poll, std.sys.Unix, std.sys.Net, std.tasks.Tasks, std.os.Libc, std.os.ExitCleanup
     terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, parser.TreeSitter, pty.PtySys, workers.WindowsClipboard, term.WindowsConsole, iv.Plugins
 } {
     // Before we take over the terminal: whoever writes into the pipe may still have a question there.
@@ -28,7 +30,14 @@ priv fn run(opening: main_loop.Opening) -> u8 needs {
     let exit_code: u8 = 0
     // The scope ends when the worker has done everything, so what we asked it to save is saved.
     scope {
-        let working = fork { workers.work(to_workers, from_workers, folders, { => let _ = waker.wake() }) }
+        let is_remote = opening.remote is .Some(_)
+        let working = fork {
+            if is_remote {
+                workers.work_remotely(connections, VERSION, to_workers, from_workers, folders, { => let _ = waker.wake() })
+            } else {
+                workers.work(to_workers, from_workers, folders, { => let _ = waker.wake() })
+            }
+        }
         exit_code = edit_until_quit(main_loop.Opening { files, ..opening.clone() }, piped, mut screen, to_workers, from_workers)
         std.sync.Channel.close(to_workers)
         std.tasks.Task.join_ok(move working)

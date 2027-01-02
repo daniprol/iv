@@ -1,0 +1,70 @@
+/// Showing a file because a program wants it. The rule: somebody who types in one text must not go on in another one.
+namespace iv
+
+/// So long after the last key, nobody is typing any more.
+priv const IDLE_SECONDS: u64 = 2
+
+priv fn open_for_program(mut editor: Editor, files: Vec<FileToOpen>) {
+    if files.is_empty() { return }
+    for i in 1..files.len() { editor.open_behind(files[i].path) }
+    let others = if files.len() == 1 { "" } else { " and ${files.len() - 1} more" }
+    if is_somebody_busy(editor) {
+        show_beside(mut editor, files[0])
+        editor.message = "A program has opened ${short_name(files[0].path)}$others. Ctrl-W w goes there."
+    } else {
+        open_file(mut editor, files[0])
+        editor.message = "A program has opened ${short_name(files[0].path)}$others."
+    }
+}
+
+priv fn open_file(mut editor: Editor, file: FileToOpen) {
+    if file.line is .Some(line) { open_place(mut editor, file.path, line, .Some(file.column)) } else { editor.open(file.path) }
+}
+
+/// Whether somebody would be surprised if the active window showed another text now.
+priv fn is_somebody_busy(editor: Editor) -> bool {
+    let window = editor.windows[editor.active]
+    if window.is_terminal || is_bottom_window(editor, window) || editor.picker.is_open || has_to_wait(editor) { return true }
+    if editor.vim.mode != .Normal || !editor.vim.pending.is_empty() || !editor.keymaps.pending.is_empty() { return true }
+    editor.is_in_front && editor.seconds < editor.control.last_key + IDLE_SECONDS
+}
+
+/// Shows a file in another window than the active one. The cursor stays where it is, and so does what somebody is about to type.
+priv fn show_beside(mut editor: Editor, file: FileToOpen) {
+    let active = editor.windows[editor.active].id
+    let before = editor.previous_window
+    let window = window_beside(editor) ?? split_for_program(mut editor)
+    let index = editor.window_index(window) ?? { return }
+    editor.active = index
+    open_file(mut editor, file)
+    editor.active = editor.window_index(active) ?? 0
+    editor.previous_window = if before == active { window } else { before }
+}
+
+/// A window for files that isn't the active one: the one where somebody was before, or the first one.
+priv fn window_beside(editor: Editor) -> Option<u64> {
+    let active = editor.windows[editor.active].id
+    let all = editor.layout.windows()
+    let _ = all.insert(0, editor.previous_window) ?? ()
+    for id in all {
+        let index = editor.window_index(id) ?? { continue }
+        let window = editor.windows[index]
+        if id != active && !window.is_terminal && has_text(editor, window) && !editor.is_page(window.buffer) { return .Some(id) }
+    }
+    .None
+}
+
+/// A new window with an empty text. It is next to the active one if there is room for two, and otherwise below it.
+priv fn split_for_program(mut editor: Editor) -> u64 {
+    let Window { id: old, columns, .. } = editor.windows[editor.active]
+    let window = Window.new(editor.next_window, new_empty_buffer(mut editor))
+    let id = window.id
+    editor.next_window += 1
+    let direction: Direction = if columns >= COLUMNS_FOR_TWO { .Right } else { .Down }
+    share_equally(mut editor, editor.layout.split(old, id, direction, false))
+    editor.windows.push(move window)
+    arrange(mut editor)
+    id
+}
+
+priv const COLUMNS_FOR_TWO: u64 = 120

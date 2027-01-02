@@ -109,6 +109,8 @@ priv fn add_arrived_files(mut editor: Editor) {
     count_excerpts(mut editor.excerpts)
     note_agreement(mut editor)
     go_to_wanted_excerpt(mut editor)
+    let has_news = editor.excerpts.missing > 0 || editor.message == WAITS_FOR_FILES
+    if editor.excerpts.waiting.is_empty() && has_news && is_in_excerpts_window(editor) { tell_excerpts(mut editor) }
 }
 
 priv fn add_file(mut editor: Editor, arrived: PlacesInFile, index: u64) {
@@ -166,6 +168,8 @@ priv fn append_to_joint_text(mut editor: Editor, added: str) {
 /// Goes to the place of the list where somebody was, as soon as it is there.
 priv fn go_to_wanted_excerpt(mut editor: Editor) {
     let place = editor.excerpts.wanted.clone() ?? { return }
+    // Somebody has clicked into another window. Its cursor stays.
+    if !is_in_excerpts_window(editor) { return }
     if go_to_excerpt(mut editor, place) || editor.excerpts.waiting.is_empty() { editor.excerpts.wanted = .None }
 }
 
@@ -189,9 +193,29 @@ priv fn put_cursor(mut editor: Editor, position: u64) {
     editor.windows[window].move_cursor(text, position, .Normal)
 }
 
-/// Keys wait until the place is there, as they do for a file that is loading.
-priv fn waits_for_excerpts(editor: Editor) -> bool {
-    editor.excerpts.wanted is .Some(_) && editor.has_excerpts(editor.windows[editor.active].buffer)
+priv fn is_in_excerpts_window(editor: Editor) -> bool { editor.has_excerpts(editor.windows[editor.active].buffer) }
+
+/// Keys wait until all files are there. `:%s` would leave out those that come later, and `G` would go to another line.
+priv fn waits_for_excerpts(editor: Editor) -> bool { !editor.excerpts.waiting.is_empty() && is_in_excerpts_window(editor) }
+
+/// What somebody reads who types while files are missing.
+priv const WAITS_FOR_FILES: str = "Reading the other files. Ctrl-C goes on without them."
+
+/// Ctrl-C: goes on with the files that are there, and forgets what somebody has typed for all of them.
+priv fn stop_waiting_for_excerpts(mut editor: Editor) {
+    let late: Vec<PlacesInFile> = []
+    let arrived: Vec<PlacesInFile> = []
+    for file in move std.mem.take(mut editor.excerpts.waiting) {
+        let is_late = if editor.index_of(file.buffer) is .Some(index) { editor.buffers[index].loading } else { true }
+        if is_late { late.push(file) } else { arrived.push(file) }
+    }
+    editor.waiting = []
+    editor.excerpts.waiting = arrived
+    add_arrived_files(mut editor)
+    editor.excerpts.wanted = .None
+    for file in late { if file.was_closed { close_unused_file(mut editor, file.buffer) } }
+    let files = if late.len() == 1 { "One file of the list is" } else { "${late.len()} files of the list are" }
+    editor.show_problem("$files missing here, because you stopped. :cedit opens all of them.")
 }
 
 priv fn tell_excerpts(mut editor: Editor) {

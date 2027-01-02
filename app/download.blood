@@ -1,0 +1,51 @@
+/// Gets an iv for another kind of computer, for `iv ssh://computer/file`. A Mac can't send its own program to a server with Linux.
+namespace app
+
+/// Every version has its own folder there. `IV_DOWNLOADS` is for tests, like in install.sh.
+priv const ALL_DOWNLOADS: str = "https://github.com/daniprol/iv/releases/download"
+
+/// Downloads the archive $1 from $2 into the folder $3, and unpacks the program. An archive that is there already, and whole, isn't downloaded again.
+priv const DOWNLOAD: str = "set -e
+mkdir -p \"$3\"
+cd \"$3\"
+is_whole() {
+    grep -F \"  $1\" checksums.txt >expected 2>/dev/null || return 1
+    if command -v sha256sum >/dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi >/dev/null 2>&1
+}
+if ! is_whole \"$1\"; then
+    curl -fsSL \"$2/checksums.txt\" -o checksums.txt
+    curl -fsSL \"$2/$1\" -o \"$1\"
+    is_whole \"$1\" || { echo \"The download of $1 is damaged.\" >&2; exit 1; }
+fi
+tar -xzf \"$1\" bin/iv"
+
+/// Answers the path of the program. `system` is what `uname -sm` says there.
+priv fn download(system: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { NoRemote } {
+    let .Some(name) = name_of_download(system) else {
+        fail NoRemote { exit_code: explain("There is no iv for $system. Build it there, and put it in ~/.local/bin. How: https://github.com/daniprol/iv") }
+    }
+    let .Some(cache) = std.sys.cache_dir() else { fail NoRemote { exit_code: explain("iv needs the variable HOME, for a place to download to.") } }
+    let folder = "$cache/iv/$VERSION-$name"
+    let downloads = std.sys.Env.var("IV_DOWNLOADS") ?? "$ALL_DOWNLOADS/v$VERSION"
+    print("Downloading iv for $system..\n")
+    try {
+        let shell = std.sys.command("sh")
+        // After the script comes its name, and then what it gets as arguments.
+        for argument in ["-c", DOWNLOAD, "download", "iv-$VERSION-$name.tar.gz", downloads, folder.clone()] { std.sys.arg(mut shell, argument) }
+        let _ = std.sys.Process.run(shell)?
+        "$folder/bin/iv"
+    } catch {
+        std.sys.Nonzero { output } => fail NoRemote { exit_code: explain("Can't download iv. ${output.stderr.trim()}") }
+        std.sys.IoError { path, kind, .. } => fail NoRemote { exit_code: explain("Can't download iv, because of $path: ${kind.message()}.") }
+    }
+}
+
+/// The names that our downloads use. install.sh has the same list.
+priv fn name_of_download(system: str) -> Option<str> {
+    match system {
+        "Linux x86_64" => .Some("linux-x86_64")
+        "Linux aarch64" | "Linux arm64" => .Some("linux-arm64")
+        "Darwin arm64" => .Some("macos-arm64")
+        _ => .None
+    }
+}

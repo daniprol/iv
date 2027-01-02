@@ -1,0 +1,77 @@
+/// Files of the list that take a while. What somebody types at once is for all of them.
+namespace iv
+
+/// The worker has read one of the files. Afterwards, iv does what has waited.
+priv fn file_arrives(mut editor: Editor, disk: Map<str, str>, path: str) needs { Plugins } {
+    let buffer = editor.buffers.find { open => open.path == .Some(path.clone()) }
+    let .Some(open) = buffer else { return }
+    editor.receive(if disk.get_cloned(path) is .Some(text) { .FileRead { buffer: open.id, text: edit.Text.from_str(text) } } else { .FileMissing { buffer: open.id } })
+    while editor.play_next_key() {}
+    check_excerpts(editor)
+}
+
+/// `:cedit` for one place in each of three files, none of which is there yet.
+priv fn editor_that_waits() -> Editor needs { Plugins } {
+    let editor = Editor.new("")
+    editor.folder = "/p"
+    editor.resize(80, 24)
+    editor.show_places("grep x", places_from("a1 b1 c1"))
+    editor.run("cedit 0")
+    editor
+}
+
+test "what somebody types waits for all files, in whatever order they come" {
+    provide { Plugins.Last } {
+        for order in [["a", "b", "c"], ["a", "c", "b"], ["c", "b", "a"]] {
+            let disk = files_to_edit()
+            let editor = editor_that_waits()
+            file_arrives(mut editor, disk, "/p/${order[0]}.txt")
+            press_keys(mut editor, ":%s/1/X/<CR>Gx")
+            assert editor.message == WAITS_FOR_FILES
+            file_arrives(mut editor, disk, "/p/${order[1]}.txt")
+            assert !editor.buffers.any { buffer => buffer.is_changed() }
+            file_arrives(mut editor, disk, "/p/${order[2]}.txt")
+            assert joint_lines(editor) == "aX bX X"
+        }
+    }
+}
+
+test "commands after a bar wait too" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = Editor.new("")
+        editor.folder = "/p"
+        editor.show_places("grep x", places_from("a1 b1"))
+        editor.run("cedit 0 | %s/1/X/")
+        file_arrives(mut editor, disk, "/p/a.txt")
+        file_arrives(mut editor, disk, "/p/b.txt")
+        assert joint_lines(editor) == "aX bX"
+    }
+}
+
+test "Ctrl-C goes on with the files that are there, and closes the others" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let editor = editor_that_waits()
+        file_arrives(mut editor, disk, "/p/a.txt")
+        file_arrives(mut editor, disk, "/p/c.txt")
+        press_keys(mut editor, ":%s/1/X/<CR><C-c>")
+        check_excerpts(editor)
+        assert joint_lines(editor) == "a1 c1"
+        assert editor.message.starts_with("One file of the list is missing here")
+        assert !editor.buffers.any { buffer => buffer.path == .Some("/p/b.txt") }
+        press_keys(mut editor, "Gx")
+        assert joint_lines(editor) == "a1 1"
+    }
+}
+
+test "says so when a file of the list is gone" {
+    provide { Plugins.Last } {
+        let disk = files_to_edit()
+        let _ = disk.remove("/p/b.txt")
+        let editor = editor_that_waits()
+        for name in ["a", "b", "c"] { file_arrives(mut editor, disk, "/p/$name.txt") }
+        assert joint_lines(editor) == "a1 c1"
+        assert editor.message.starts_with("One file of the list is missing here")
+    }
+}

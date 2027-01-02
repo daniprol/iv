@@ -1,0 +1,209 @@
+namespace iv
+
+/// The differences between a proposal and a text, as the workers find them, if both have the same number of lines and no neighbours differ.
+priv fn differences_by_line(wanted: str, text: str) -> Vec<Difference> {
+    let (old, new) = (wanted.lines(), text.lines())
+    let all: Vec<Difference> = []
+    for i in 0..old.len() { if old[i] != new[i] { all.push(Difference { old_line: i, old_count: 1, new_line: i, new_count: 1 }) } }
+    all
+}
+
+/// Answers the requests for comparing and saving, as the workers would.
+priv fn let_workers_answer(mut editor: Editor) needs { Plugins } {
+    for request in move std.mem.take(mut editor.requests) {
+        match request {
+            .Compare { buffer, name, revision, old, text } => {
+                editor.receive(.Compared { buffer, name, revision, differences: differences_by_line(old, text.to_str()) })
+            }
+            .WriteFile { buffer, revision, path, .. } => editor.receive(.FileWritten { buffer, revision, path })
+            other => {
+                editor.requests.push(other)
+                continue
+            }
+        }
+    }
+    editor.announce()
+    editor.save_prepared([])
+}
+
+/// Somebody has `/a.txt` open, and a program wants other lines there.
+priv fn with_proposal(wanted: str) -> Editor needs { Plugins } {
+    let editor = editor_in_use()
+    ask(mut editor, .Propose { path: "/a.txt", text: wanted.clone(), program: "claude" })
+    let_workers_answer(mut editor)
+    editor
+}
+
+priv fn text_of_list(editor: Editor) -> str {
+    for text in editor.bottom_texts {
+        if text.kind == .Proposal && editor.index_of(text.buffer) is .Some(index) { return editor.buffers[index].text.to_str() }
+    }
+    "closed"
+}
+
+priv fn text_of_a(editor: Editor) -> str { editor.buffers[editor.index_of(2) ?? 0].text.to_str() }
+
+priv const WANTED: str = "ONE\ntwo\nTHREE\n"
+
+test "a proposal is a list of changes, and neither the cursor nor the text moves" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        assert text_of_list(editor) == "Line 1\n- one\n+ ONE\n\nLine 3\n- three\n+ THREE"
+        assert editor.message == "claude wants to change a.txt. Decide with :proposal"
+        assert editor.windows[editor.active].buffer == 2 && text_of_a(editor) == "one\ntwo\nthree\n"
+        // Keys still go to the file.
+        type_keys(mut editor, "x")
+        assert text_of_a(editor) == "one\nwo\nthree\n"
+    }
+}
+
+test "y takes a change and n refuses one, and then the file is saved and the program hears of it" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        type_keys(mut editor, ":proposal<CR>")
+        assert title_of_proposal(editor) == "claude wants to change /a.txt  2 changes"
+        type_keys(mut editor, "y")
+        assert text_of_a(editor) == "ONE\ntwo\nthree\n" && text_of_list(editor) == "Line 3\n- three\n+ THREE"
+        type_keys(mut editor, "n")
+        assert text_of_list(editor) == "closed"
+        // Not before the file is saved.
+        assert program_answers(mut editor) == []
+        // The first time, plugins hear of the save. Then the workers do it.
+        let_workers_answer(mut editor)
+        let_workers_answer(mut editor)
+        assert program_answers(mut editor) == [.Decided { taken: 1, refused: 1, is_saved: true }]
+        assert text_of_a(editor) == "ONE\ntwo\nthree\n" && editor.windows[editor.active].buffer == 2
+    }
+}
+
+priv fn program_answers_are_empty(editor: Editor) -> bool { !editor.requests.any { request => request is .AnswerProgram { .. } } }
+
+test "each change that somebody takes is a step for u" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        type_keys(mut editor, ":proposal<CR>Y")
+        assert text_of_a(editor) == WANTED
+        type_keys(mut editor, "u")
+        assert text_of_a(editor) == "ONE\ntwo\nthree\n" || text_of_a(editor) == "one\ntwo\nTHREE\n"
+        type_keys(mut editor, "u")
+        assert text_of_a(editor) == "one\ntwo\nthree\n"
+    }
+}
+
+test "N refuses all, and nothing is saved" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        type_keys(mut editor, ":proposal<CR>N")
+        assert program_answers(mut editor) == [.Decided { taken: 0, refused: 2, is_saved: true }]
+        assert text_of_a(editor) == "one\ntwo\nthree\n"
+    }
+}
+
+test "a file with other changes isn't saved" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        type_keys(mut editor, "x")
+        ask(mut editor, .Propose { path: "/a.txt", text: "ONE\nwo\nthree\n", program: "claude" })
+        let_workers_answer(mut editor)
+        type_keys(mut editor, ":proposal<CR>y")
+        assert program_answers(mut editor) == [.Decided { taken: 1, refused: 0, is_saved: false }]
+        assert editor.message == "a.txt isn't saved, because it has other changes too. Save it with :w"
+    }
+}
+
+test "the list follows what somebody types in the file meanwhile" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        // The cursor is in the second line. Somebody makes the first change themselves.
+        type_keys(mut editor, "ggRONE<Esc>")
+        let name = name_of_comparison(editor.control.proposals[0])
+        let revision = editor.buffers[editor.current()].revision
+        editor.receive(.Compared { buffer: 2, name, revision, differences: differences_by_line(WANTED, text_of_a(editor)) })
+        assert text_of_list(editor) == "Line 3\n- three\n+ THREE"
+    }
+}
+
+test "a key for a list that is out of date changes nothing" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        type_keys(mut editor, ":proposal<CR>")
+        let _ = editor.change(2, edit.Edit.insert(0, "new\n"))
+        type_keys(mut editor, "y")
+        assert text_of_a(editor) == "new\none\ntwo\nthree\n"
+        assert editor.message == "The text has just changed. Press the key again."
+    }
+}
+
+test "a second proposal waits for the first, and somebody in the list goes on there" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        editor.receive(.ProgramAsks { question: 8, asked: .Propose { path: "/a.txt", text: "one\nTWO\nthree\n", program: "aider" } })
+        editor.announce()
+        assert text_of_list(editor).starts_with("Line 1")
+        type_keys(mut editor, ":proposal<CR>N")
+        let_workers_answer(mut editor)
+        assert text_of_list(editor) == "Line 2\n- two\n+ TWO"
+        assert window_with_proposal(editor) == .Some(editor.windows[editor.active].id)
+    }
+}
+
+test "a program that goes away takes its list along, and what somebody has taken stays" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        type_keys(mut editor, ":proposal<CR>y")
+        editor.receive(.ProgramLeft { question: 7 })
+        editor.announce()
+        assert text_of_list(editor) == "closed" && text_of_a(editor) == "ONE\ntwo\nthree\n"
+        assert program_answers(mut editor).is_empty()
+        type_keys(mut editor, ":proposal<CR>")
+        assert editor.message == "No program wants to change anything. iv ctl diff asks for that."
+    }
+}
+
+test "q keeps the decision for later" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        type_keys(mut editor, ":proposal<CR>q")
+        assert text_of_list(editor) == "closed" && program_answers_are_empty(editor)
+        type_keys(mut editor, ":proposal<CR>Y")
+        assert text_of_a(editor) == WANTED
+    }
+}
+
+test "the window above shows the change at the cursor" {
+    provide { Plugins.Last } {
+        let editor = with_proposal(WANTED)
+        type_keys(mut editor, ":proposal<CR>G")
+        assert cursor_in(editor, 2) == .Some(8)
+    }
+}
+
+test "a proposal for a file that isn't open opens it behind, and closes it if nothing was taken" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        ask(mut editor, .Propose { path: "/b.txt", text: "new\n", program: "claude" })
+        editor.receive(.FileRead { buffer: 3, text: edit.Text.from_str("new\n") })
+        editor.announce()
+        let_workers_answer(mut editor)
+        assert program_answers(mut editor) == [.Decided { taken: 0, refused: 0, is_saved: true }]
+        assert editor.index_of(3) is .None && shown_files(editor) == ["/a.txt*"]
+    }
+}
+
+test "a text that isn't there is no proposal" {
+    provide { Plugins.Last } {
+        let editor = editor_in_use()
+        ask(mut editor, .Propose { path: "/b.txt", text: "new\n", program: "claude" })
+        editor.receive(.ReadFailed { buffer: 3, problem: "Can't open b.txt: no permission." })
+        editor.announce()
+        let answers = program_answers(mut editor)
+        assert answers.len() == 1 && answers[0] is .Refused { .. }
+    }
+}
+
+test "line ends and a missing last one are no changes" {
+    let buffer = edit.Buffer.new(1, "")
+    assert as_in_iv("a\nb", buffer, true) == "a\nb\n" && as_in_iv("a\nb", buffer, false) == "a\nb"
+    buffer.format = edit.FileFormat { line_ends: .Windows, byte_order_mark: true, ..buffer.format }
+    assert as_in_iv("\u{feff}a\r\nb\r\n", buffer, true) == "a\nb\n"
+}

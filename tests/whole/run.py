@@ -21,8 +21,8 @@ sys.path.insert(0, str(HERE.parents[1] / "tools"))
 
 SECONDS_PER_TEST = 60
 # The installer for Windows is another one: install.ps1. tests/whole/install_on_windows.ps1 tests it. And a script can't stand for
-# Blood there, so only tests/build tries own plugins.
-NOT_ON_WINDOWS = ["install", "own_plugins"]
+# Blood there, so only tests/build tries own plugins. `iv ctl` needs Unix sockets, and the other computer of remote.py is made of scripts.
+NOT_ON_WINDOWS = ["install", "own_plugins", "ctl", "remote"]
 # The name of a file can't have a `:` there, and Ctrl-Z doesn't stop a program.
 TESTS_NOT_ON_WINDOWS = ["test_a_file_can_look_like_a_place", "test_goes_back_to_the_shell"]
 # iv uses more than one thread, and so does the test next to it.

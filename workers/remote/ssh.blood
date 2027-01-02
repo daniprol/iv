@@ -1,0 +1,119 @@
+/// The program `ssh`, which takes us to the other computer. We use the one that somebody has set up already, with its keys, names and
+/// settings. It asks for passwords itself, in the terminal, and we never see them.
+namespace workers
+
+/// The command for the shell on the other computer. It starts an iv of our version, or says that there is none. With `program_bytes`,
+/// our program comes through the connection first, and it's this long.
+///
+/// An iv that we have put there is in `~/.cache/iv/0.0.3/iv`. Each version has its own folder, because an iv only talks to one of the
+/// same version, and somebody else may use another one.
+///
+/// People have all kinds of shells. In each of them, this is a call of `sh` with one word in quotes: so there must be no `'` in the
+/// script, and no newline.
+priv fn command_there(version: str, program_bytes: Option<u64>) -> str {
+    let folder = "$$HOME/.cache/iv/$version"
+    let script = ""
+    if program_bytes is .Some(bytes) {
+        // `mv` is one step, so nobody ever starts half a program.
+        script.push("mkdir -p \"$folder\" && head -c $bytes >\"$folder/iv.new\" && chmod +x \"$folder/iv.new\" && mv \"$folder/iv.new\" \"$folder/iv\"; ")
+    }
+    script.push("for iv in \"$folder/iv\" iv \"$$HOME/.local/bin/iv\"; do ")
+    script.push("if [ \"$$(\"$$iv\" --version 2>/dev/null </dev/null)\" = \"iv $version\" ]; then exec \"$$iv\" --serve; fi; done; ")
+    script.push("echo \"$MISSING$$(uname -s) $$(uname -m)\"")
+    "sh -c '$script'"
+}
+
+/// The script says this if there is no iv of our version. The system comes after it: `Linux x86_64`.
+priv const MISSING: str = "iv is missing on "
+
+/// Starts ssh. Without `may_ask`, it fails instead of asking for a password, because iv has the terminal by then.
+priv fn start_ssh(address: Address, command: str, may_ask: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let program = std.sys.command("ssh")
+    // So we hear within 15 seconds that a connection is gone. Otherwise that can take many minutes.
+    program.args = ["-T", "-o", "RemoteCommand=none", "-o", "Compression=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"]
+    if !may_ask { for word in ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"] { program.args.push(word.clone()) } }
+    if address.port is .Some(port) { for word in ["-p", "$port"] { program.args.push(word.clone()) } }
+    for word in ["--", address.computer.clone(), command.clone()] { program.args.push(word.clone()) }
+    // It stays in our group of processes. Otherwise it couldn't ask for a password in the terminal.
+    std.sys.spawn_io(program, std.sys.SpawnOptions.piped())?
+}
+
+/// What goes to ssh and comes from it.
+priv struct Talk {
+    is_ready: bool = false
+    /// What has come before the line that says that iv is ready.
+    before: std.bytes.Bytes = std.bytes.Bytes.new()
+    mailbox: Mailbox = Mailbox {}
+    outbox: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How much of `outbox` ssh has taken.
+    sent: u64 = 0
+    /// The end of what ssh has written to its error output.
+    last_words: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Why there is no connection.
+@derive(Eq, Show)
+pub enum NotConnected {
+    /// There is no iv of our version, and the computer has this system: `Linux x86_64`.
+    Missing { system: str }
+    /// For the user, as the end of a sentence.
+    Failed { problem: str }
+}
+
+priv fn send_to(mut talk: Talk, message: ToRemote) { talk.outbox.push_bytes(packed(message).view_of()) }
+
+/// Gives ssh what we have for it, and takes what it has written, without waiting. Answers whether anything has moved.
+priv fn move_bytes_through(mut child: std.sys.IoChild, mut talk: Talk, version: str) -> bool needs { std.sys.Process } fails { NotConnected } {
+    let sent_before = talk.sent
+    let can_write = send_some(mut child, mut talk)
+    let output = std.bytes.Bytes.new()
+    let can_read = read_from(mut child, mut output)
+    // Maybe it has closed its error output, which means nothing.
+    let _ = child.read_stderr_within(mut talk.last_words, 0) ?? 0
+    if talk.last_words.len() > 2 * LAST_WORDS { talk.last_words.consume(talk.last_words.len() - LAST_WORDS) }
+    let has_moved = talk.sent != sent_before || !output.is_empty()
+    if talk.sent == talk.outbox.len() {
+        talk.outbox.clear()
+        talk.sent = 0
+    }
+    if talk.is_ready { talk.mailbox.add(output.view_of()) } else { look_for_ready_line(mut talk, output, version)? }
+    if !can_read || !can_write { fail NotConnected.Failed { problem: last_line_of(talk.last_words) ?? "the connection has ended" } }
+    has_moved
+}
+
+/// Answers false if ssh takes nothing ever again.
+priv fn send_some(mut child: std.sys.IoChild, mut talk: Talk) -> bool needs { std.sys.Process } {
+    while talk.sent < talk.outbox.len() {
+        let end = std.num.min(talk.outbox.len(), talk.sent + 65_536)
+        talk.sent += child.write_some(talk.outbox.view_range(talk.sent, end)) catch {
+            std.sys.IoError { kind, .. } => return kind == .WouldBlock
+        }
+    }
+    true
+}
+
+priv fn look_for_ready_line(mut talk: Talk, output: std.bytes.Bytes, version: str) fails { NotConnected } {
+    talk.before.push_bytes(output.view_of())
+    let ready = ready_line(version)
+    let length = talk.before.len()
+    let place = std.bytes.find(talk.before.view_of(), 0, length, std.bytes.of_str(ready))
+    if place < length {
+        talk.is_ready = true
+        talk.mailbox.add(talk.before.view_range(place + ready.len(), length))
+        talk.before.clear()
+        return
+    }
+    let text = std.text.from_utf8_lossy(talk.before)
+    for line in text.split("\n") {
+        // The last one may not be complete.
+        if line.starts_with(MISSING) && text.contains("$line\n") { fail NotConnected.Missing { system: line[MISSING.len()..line.len()].trim() } }
+    }
+}
+
+/// The last thing that ssh has said, as a part of a sentence.
+priv fn last_line_of(words: std.bytes.Bytes) -> Option<str> {
+    let lines = std.text.from_utf8_lossy(words).lines().map({ line => line.trim() }).filter { line => !line.is_empty() }
+    if lines.is_empty() { return .None }
+    let last = lines[lines.len() - 1].clone()
+    .Some(if last.ends_with(".") { last[0..last.len() - 1].clone() } else { last })
+}

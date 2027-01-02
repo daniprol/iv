@@ -11,6 +11,8 @@ pub struct Session {
     pub editor: iv.Editor
     priv engine: script.Engine
     priv open_work: OpenWork
+    /// Other programs can talk to this iv.
+    priv is_listening: bool = false
 }
 
 /// Starts to read the file, runs the settings as soon as they are there, and waits a moment for the file. The editor should know
@@ -19,11 +21,18 @@ pub fn start(
     move editor: iv.Editor, opening: Opening,
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
 ) -> Session needs { std.sys.Fs, std.sys.Env, std.sys.Clock, iv.Plugins } {
-    editor.folder = first_folder()
-    editor.home = home_folder() ?? ""
+    let folders = find_folders()
+    if opening.remote is .Some(remote) {
+        editor.folder = remote.welcome.folder.clone()
+        editor.home = remote.welcome.home.clone()
+        editor.remote = .Some(iv.Remote { name: remote.name.clone(), home_here: home_folder() ?? "" })
+        folders = on_this_computer(folders)
+    } else {
+        editor.folder = first_folder()
+        editor.home = home_folder() ?? ""
+    }
     editor.pack.built = built_plugins()
     open_first(mut editor, opening)
-    let folders = find_folders()
     let settings: Option<script.SettingsJobs> = if opening.has_settings { .Some(script.ask_for_settings(folders, mut editor)) } else { .None }
     // The workers read all files while we get Lua ready.
     let open_work = OpenWork {}
@@ -63,6 +72,11 @@ pub fn Session.catch_up(
 /// Asks for what the picture still lacks, such as the colours of code, and cleans up after scripts. Call it when the picture
 /// is drawn and nobody waits.
 pub fn Session.rest(mut session: Session, to_workers: std.sync.Channel<iv.Request>) {
+    if !session.is_listening && !session.editor.is_headless {
+        // Not before the first picture, because nobody can ask before that.
+        session.is_listening = true
+        session.editor.requests.push(.ListenToPrograms)
+    }
     submit(mut session.open_work, mut session.editor, to_workers)
     session.engine.rest()
 }

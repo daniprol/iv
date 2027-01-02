@@ -1,0 +1,54 @@
+/// Where another computer is: `ssh://ada@web:2222/srv/app/main.py`.
+namespace workers
+
+priv const SSH: str = "ssh://"
+
+@derive(Eq, Show)
+pub struct Address {
+    /// What `ssh` gets: `web` or `ada@web`. It can also be a name from the settings of ssh.
+    pub computer: str
+    pub port: Option<u64> = .None
+}
+
+/// A file or a folder on another computer. `path` is empty for the home folder.
+@derive(Eq, Show)
+pub struct RemotePlace { pub address: Address, pub path: str }
+
+/// `problem` is for the user.
+@derive(Eq, Show)
+pub struct WrongAddress { pub problem: str }
+
+pub fn is_address(name: str) -> bool { name.starts_with(SSH) }
+
+/// Reads what somebody has typed. As with Git, `/~/notes.txt` is in the home folder.
+pub fn read_address(typed: str) -> RemotePlace fails { WrongAddress } {
+    let rest = typed.strip_prefix(SSH) ?? typed.clone()
+    let end = rest.find("/") ?? rest.len()
+    let computer = rest[0..end].clone()
+    let path = rest[end..rest.len()].clone()
+    let port: Option<u64> = .None
+    // An address such as [2001:db8::1] has colons of its own.
+    let after_brackets = computer.rfind("]") ?? 0
+    let colon = computer.rfind(":") ?? 0
+    if colon > after_brackets {
+        let number = std.num.parse_u64(computer[colon + 1..computer.len()]) ?? 0
+        if number == 0 || number > 65_535 {
+            fail WrongAddress { problem: "${computer[colon + 1..computer.len()]} is no port. An address is ssh://ada@web:2222/srv/app" }
+        }
+        port = .Some(number)
+        computer = computer[0..colon].clone()
+    }
+    computer = computer.replace("[", "").replace("]", "")
+    let host = computer[(computer.rfind("@") catch { std.NotFound { .. } => 0 })..computer.len()].clone()
+    // What starts with a `-` would be an option for ssh, and some of them run programs.
+    if host.is_empty() || host == "@" || computer.starts_with("-") || host.starts_with("@-") {
+        fail WrongAddress { problem: "$typed has no name of a computer. An address is ssh://ada@web/srv/app" }
+    }
+    RemotePlace { address: Address { computer, port }, path: if path.starts_with("/~") { path[1..path.len()].clone() } else { path } }
+}
+
+/// For people: `ada@web:2222`.
+pub fn Address.name(address: Address) -> str { if address.port is .Some(port) { "${address.computer}:$port" } else { address.computer.clone() } }
+
+/// The path of a file with its computer, for lists that iv keeps here.
+priv fn with_computer(address: Address, path: str) -> str { "$SSH${address.name()}$path" }

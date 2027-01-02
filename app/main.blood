@@ -11,6 +11,9 @@ priv const USAGE: str = "iv: a text editor
     iv FILE:12     goes to line 12. iv +12 FILE does the same
     iv +/WORD FILE goes to the first line with this word. After the + can be any command
     iv -           takes the text from a pipe, as in: git diff | iv -
+    iv ssh://ada@web/srv/app/main.py
+                   works on the files of another computer, through ssh.
+                   ssh://web is the home folder there, and ssh://web/~/app a folder in it
     iv --clean     without your settings
     iv --window    the same in a window of its own
     iv --headless  iv without a screen, for scripts: see below
@@ -18,6 +21,8 @@ priv const USAGE: str = "iv: a text editor
     iv --help      this text
     iv update      gets the newest version, after asking
     iv uninstall   deletes iv, after asking. Your settings stay
+
+    iv ctl         shows files and changes in an iv that is running: iv ctl --help
 
     iv new-plugin NAME           a new plugin in Lua, in a folder with this name
     iv new-plugin NAME --blood   the same in Blood, for what has to be fast
@@ -36,7 +41,7 @@ Without a screen, iv does these steps in this order, for one file after the othe
 
 If a step fails, iv says so, leaves the rest of them out, and ends with 1.
 
-For a file that is called update, uninstall or build, write: iv ./update
+For a file that is called update, uninstall, build or ctl, write: iv ./update
 "
 
 pub fn main() -> u8 {
@@ -51,6 +56,9 @@ pub fn main() -> u8 {
             let options = arguments[1..arguments.len()]
             if arguments[0] == "--window" { return run_window(arguments) }
             if arguments[0] == "--headless" { return run_headless(options) }
+            // ssh starts this on another computer, for `iv ssh://computer/file`. People don't.
+            if arguments[0] == "--serve" { return serve() }
+            if arguments[0] == "ctl" { return run_ctl(options) }
             if arguments[0] == "update" { return update(options) }
             if arguments[0] == "uninstall" { return uninstall(options) }
             if arguments[0] == "build" { return build(options) }
@@ -61,7 +69,13 @@ pub fn main() -> u8 {
         let opening = main_loop.read_arguments(arguments) catch {
             main_loop.WrongArguments { problem } => return explain("$problem\n\n$USAGE")
         }
-        run(opening)
+        // Empty for files on this computer.
+        let connections = std.sync.Channel.unbounded<workers.RemoteConnection>()
+        defer std.sync.Channel.close_drain(move connections) { move connection => connection.close() }
+        if opening.files.any({ name => workers.is_address(name) }) {
+            opening = connect_first(opening, connections) catch { NoRemote { exit_code } => return exit_code }
+        }
+        run(opening, connections)
     }
 }
 
