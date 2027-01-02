@@ -14,12 +14,18 @@ pub struct Folders {
     pub trusted_projects: Option<str> = .None
     /// The file with what was open lately. Without one, iv forgets that when it ends.
     pub recent: Option<str> = .None
+    /// Where undo files go. Without it, undo ends when iv ends.
+    priv undo: Option<str> = .None
+    /// Where programs put files for a moment.
+    priv temporary: Vec<str> = []
     /// "" if we don't know it. The same for `settings`, which is `~/.config` for most people.
     pub home: str = ""
     pub settings: str = ""
     /// Where we keep whether the system was dark or light.
     priv look: Option<str> = .None
     priv trash: Option<Trash> = .None
+    /// Where Windows is, on Windows.
+    priv windows: str = "C:/Windows"
     priv shell: str = "/bin/sh"
     priv programs: ProgramFolders = ProgramFolders {}
     /// Our own `PATH`.
@@ -29,17 +35,31 @@ pub struct Folders {
     priv address: Option<str> = .None
 }
 
+/// The shell of the person, for `:terminal`.
+priv fn find_shell() -> str needs { std.sys.Env } {
+    let chosen = std.sys.Env.var_non_empty("SHELL")
+    if !std.os.windows() { return chosen ?? "/bin/sh" }
+    // Git Bash says `/usr/bin/bash` there, which only its own programs understand.
+    if chosen is .Some(shell) && !shell.starts_with("/") { shell.clone() } else { "powershell" }
+}
+
 pub fn folders() -> Folders needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
     Folders {
-        recovery: std.sys.state_dir().map { move folder => "$folder/iv/recovery" }
-        trusted_projects: std.sys.state_dir().map { move folder => "$folder/iv/trusted_projects.json" }
-        recent: std.sys.state_dir().map { move folder => "$folder/iv/recent" }
-        home: std.sys.Env.var("HOME") ?? "", settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-        look: std.sys.state_dir().map { move folder => "$folder/iv/look" }
+        recovery: state_path("recovery")
+        trusted_projects: state_path("trusted_projects.json")
+        recent: state_path("recent")
+        home: iv.with_slashes(std.sys.home_dir() ?? ""), settings: std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+        undo: state_path("undo"), temporary: ["/tmp", "/var/tmp", "/dev/shm", iv.with_slashes(std.sys.temp_dir())]
+        look: state_path("look")
         trash: find_trash(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "", std.os.macos())
-        shell: std.sys.Env.var("SHELL") ?? "/bin/sh", programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
+        windows: iv.with_slashes(std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows"), shell: find_shell(), programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
         clipboard: find_clipboard(), address: own_address()
     }
+}
+
+/// Something in the folder where iv keeps what it remembers, usually `~/.local/state/iv`.
+priv fn state_path(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.state_dir().map { move folder => iv.with_slashes("$folder/iv/$name") }
 }
 
 /// Passes on everything that the editor asks for, and leaves the list empty.
@@ -68,6 +88,7 @@ pub fn work(
     folders: Folders, wake: () -> (),
 ) needs {
     std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys
+    WindowsClipboard
 } {
     // What waits for each thread. Blood wants us to say when we don't need a channel any more, and `defer` does that at the end.
     let for_files = std.sync.Channel.unbounded<iv.Request>()
@@ -156,15 +177,15 @@ pub fn work(
         std.sync.Channel.close(for_clipboard)
         std.tasks.Task.join_ok(move copying)
         std.tasks.Task.join_ok(move images)
-        std.sync.Channel.close(for_servers)
-        std.sync.Channel.close(for_terminals)
-        std.sync.Channel.close(for_programs)
-        std.tasks.Task.join_ok(move serving)
         std.tasks.Task.join_ok(move code)
         std.tasks.Task.join_ok(move comparing)
         std.tasks.Task.join_ok(move files)
         std.tasks.Task.join_ok(move searching)
         stopped.with { mut stopped => stopped.everything = true }
+        std.sync.Channel.close(for_servers)
+        std.sync.Channel.close(for_terminals)
+        std.sync.Channel.close(for_programs)
+        std.tasks.Task.join_ok(move serving)
         jobs.drain_with { move job => std.tasks.Task.join_ok(move job) }
     }
 }
@@ -186,7 +207,7 @@ priv fn do_own_job(
     waiting: std.sync.Channel<iv.Request>, for_terminals: std.sync.Channel<iv.Request>, for_programs: std.sync.Channel<iv.Request>,
     folders: Folders, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>,
     wake: () -> (),
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc, std.tasks.Tasks, pty.PtySys } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc, std.tasks.Tasks, pty.PtySys, WindowsClipboard } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     match request {
@@ -200,9 +221,9 @@ priv fn do_own_job(
         .ListenToPrograms => look_after_programs(for_programs, from_workers, folders.address, wake)
         .EndPause { pause } => reply(.PauseEnded { pause }, from_workers, wake)
         .CheckSteps { question, steps, to_trash } => {
-            reply(check_steps(question, steps, if to_trash { folders.trash } else { .None }), from_workers, wake)
+            reply(check_steps(question, steps, if to_trash { trash_for(steps, folders) } else { .None }), from_workers, wake)
         }
-        .DoSteps { question, steps, to_trash } => reply(do_steps(question, steps, if to_trash { folders.trash } else { .None }), from_workers, wake)
+        .DoSteps { question, steps, to_trash } => reply(do_steps(question, steps, if to_trash { trash_for(steps, folders) } else { .None }), from_workers, wake)
         .OpenDesktop { folder, path } => {
             if open_desktop(folder, path) is .Some(problem) { reply(.DesktopFailed { problem }, from_workers, wake) }
         }
@@ -214,12 +235,16 @@ priv fn do_own_job(
         }
         .FindRecent => reply(.RecentFound { recent: find_recent(folders) }, from_workers, wake)
         .FindFile { paths } => reply(.FileFound { path: paths.find { path => is_file(path) } }, from_workers, wake)
-        .CheckPlugins { .. } | .FindPluginUpdates { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. } => {
+        .CheckPlugins { .. } | .FindPluginUpdates { .. } | .ReadPluginPages { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. } => {
             look_after_plugins(request, stopped, programs, from_workers, wake)
         }
         // `worker_for` gives all others to somebody else.
         _ => {}
     }
+}
+
+priv fn trash_for(steps: [iv.FileStep], folders: Folders) -> Option<Trash> needs { std.sys.Fs, std.sys.Process } {
+    if std.os.windows() { recycle_bin(steps, folders.windows) } else { folders.trash.clone() }
 }
 
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {

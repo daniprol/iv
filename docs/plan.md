@@ -171,10 +171,10 @@ machine, several runs. The comparison with Neovim, Helix and Zed.
 
 **Done when** a pull request that makes the start 2 ms slower fails, and a page shows all editors side by side.
 
-### R. Installing — owns `install.sh`, `tools/package.sh`, `tools/build_linux_window.sh`, `.github/workflows/release.yml`, `tests/whole/install.py`, `tests/desktop/`
+### R. Installing — owns `install.sh`, `install.ps1`, `tools/package.sh`, `tools/package.ps1`, `tools/build_linux_window.sh`, `.github/workflows/release.yml`, `tests/whole/install.py`, `tests/desktop/`
 
 One line with `curl` that installs iv without Blood, `iv update` and `iv uninstall`. Each asks first. Ready-built downloads for Linux on x86-64 and arm64, and for macOS
-on arm64. `iv update` runs the newest installer, so there is one way to replace iv and not two.
+on arm64. On Windows, a line for PowerShell does the same with `install.ps1`. `iv update` runs the newest installer, so there is one way to replace iv and not two.
 
 Where there is a desktop, the same line brings iv in a window, with its icon and its place in the menu. On Linux, the library that draws (wgpu-native) is inside the program. We
 build it on an old system, so that it runs on desktops from 2022 on.
@@ -218,7 +218,8 @@ says "ready", and try `K`, `gd`, `grr`, `:rename`, `gra` and a mistake. To see a
 
 ## Step 4: beyond
 
-- **Text from several files in one buffer:** results of a search, references, renames before they happen.
+- **Text from several files in one buffer** is done for the list of places, so for searches, compilers and references: `:cedit`, and [how it works](many-files.md). Renames
+  before they happen are missing.
 - **Agents:** [`iv ctl`](iv-ctl.md) is done: `iv/control/`, `workers/connections/` and `app/ctl/`. Next comes the [review of an agent's edits](agent-edits.md) in such a buffer, first
   with Git and then through the Agent Client Protocol.
 - **`iv --headless`** is done: iv without a screen, which runs keys, commands and Lua on files. `app/headless.blood` is its main loop. The server for the next point

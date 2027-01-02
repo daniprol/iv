@@ -1,0 +1,156 @@
+/// What a window needs to know to draw the joint text: names of files, real line numbers, and the colours of each file.
+namespace iv
+
+/// What stands above a line of the joint text.
+@derive(Eq, Show)
+pub enum ExcerptHeader {
+    /// The excerpts of this file start here. `is_changed` says that it isn't saved.
+    File { path: str, is_changed: bool }
+    /// Lines of the same file are left out here.
+    Gap
+}
+
+/// A line of the joint text, as one of its file.
+@derive(Eq, Show)
+pub struct LineOfFile {
+    pub buffer: u64
+    pub line: u64
+    /// Where the line starts in the file.
+    pub position: u64
+    /// A place of the list is in it.
+    pub has_place: bool
+    pub header: Option<ExcerptHeader>
+}
+
+/// Tells a window where files begin, and how high line numbers go. Call this before you draw. Other windows have nothing of this.
+pub fn Editor.prepare_excerpts(mut editor: Editor, window: u64) {
+    if !editor.has_excerpts(editor.windows[window].buffer) { return }
+    let headers: Vec<u64> = []
+    let highest: u64 = 0
+    for file in editor.excerpts.files {
+        for excerpt in file.excerpts {
+            headers.push(excerpt.line)
+            highest = std.num.max(highest, excerpt.first_line + excerpt.lines)
+        }
+    }
+    editor.windows[window].headers = headers
+    editor.windows[window].highest_number = .Some(highest)
+}
+
+/// Which line of which file a line of the joint text is. Nothing for all other texts.
+pub fn Editor.line_of_file(editor: Editor, buffer: u64, line: u64) -> Option<LineOfFile> {
+    if !editor.has_excerpts(buffer) { return .None }
+    let (f, e) = excerpt_at_line(editor.excerpts, line)?
+    let file = editor.excerpts.files[f]
+    let excerpt = file.excerpts[e]
+    let index = editor.index_of(file.buffer)?
+    let open = editor.buffers[index]
+    let in_file = excerpt.first_line + line - excerpt.line
+    let position = open.text.line_start(in_file)
+    let end = open.text.line_end(in_file)
+    let i = file.places.view_of().partition_point { place => place < position }
+    let has_place = i < file.places.len() && file.places[i] <= end
+    let header: Option<ExcerptHeader> = if line != excerpt.line {
+        .None
+    } else if e > 0 {
+        .Some(.Gap)
+    } else {
+        .Some(.File { path: editor.shown_path(open.path.clone() ?? ""), is_changed: open.is_changed() })
+    }
+    .Some(LineOfFile { buffer: file.buffer, line: in_file, position, has_place, header })
+}
+
+/// The excerpt with this line: its file, and its place there.
+priv fn excerpt_at_line(excerpts: Excerpts, line: u64) -> Option<(u64, u64)> {
+    for f in 0..excerpts.files.len() {
+        let all = excerpts.files[f].excerpts
+        if all.is_empty() || line >= all[all.len() - 1].line + all[all.len() - 1].lines { continue }
+        return .Some((f, all.view_of().partition_point { excerpt => excerpt.line + excerpt.lines <= line }))
+    }
+    .None
+}
+
+/// Asks for the colours of these lines, from `first` up to `end`. Their files have been seen now, so that Git and language servers say
+/// something about them too.
+priv fn want_excerpt_colours(mut editor: Editor, window: u64, first: u64, end: u64) {
+    let rows = editor.windows[window].rows
+    for f in 0..editor.excerpts.files.len() {
+        let all = editor.excerpts.files[f].excerpts.len()
+        if all == 0 || editor.excerpts.files[f].excerpts[all - 1].line + editor.excerpts.files[f].excerpts[all - 1].lines <= first { continue }
+        if editor.excerpts.files[f].excerpts[0].line >= end { return }
+        let buffer = editor.excerpts.files[f].buffer
+        see_file(mut editor, buffer)
+        let index = editor.index_of(buffer) ?? { continue }
+        for e in 0..all {
+            let Excerpt { number, start, end: excerpt_end, line, lines, .. } = editor.excerpts.files[f].excerpts[e]
+            if line + lines <= first || line >= end { continue }
+            let asked = editor.excerpts.files[f].excerpts[e].colours.asked
+            let wanted = colours_to_ask_for(mut editor, index, asked, start, excerpt_end, rows) ?? { continue }
+            editor.excerpts.files[f].excerpts[e].colours.asked = .Some(wanted)
+            editor.requests.push(.FindColours { viewer: .Excerpt { number }, buffer, start: wanted.start, end: wanted.end })
+        }
+    }
+}
+
+/// The colours of some lines of the joint text, for each of them.
+priv fn colours_of_excerpts(editor: Editor, lines: Vec<u64>) -> Vec<Vec<Highlight>> {
+    let all: Vec<Vec<Highlight>> = []
+    let next: u64 = 0
+    while next < lines.len() {
+        let first = next
+        let (f, e) = excerpt_at_line(editor.excerpts, lines[first]) ?? {
+            all.push([])
+            next += 1
+            continue
+        }
+        let file = editor.excerpts.files[f]
+        let excerpt = file.excerpts[e]
+        // Folds can leave gaps.
+        while next < lines.len() && lines[next] == lines[first] + next - first && lines[next] < excerpt.line + excerpt.lines { next += 1 }
+        let count = next - first
+        let found: Vec<Vec<Highlight>> = []
+        if editor.index_of(file.buffer) is .Some(index) && editor.filetype(file.buffer) is .Some(language) {
+            let start = excerpt.first_line + lines[first] - excerpt.line
+            found = highlights_of_lines(editor.buffers[index].text, excerpt.colours, language, start, start + count, count == lines.len())
+        }
+        while found.len() < count { found.push([]) }
+        for i in 0..count {
+            for highlight in mut found[i] { highlight.line = lines[first + i] }
+        }
+        all.append_move(found)
+    }
+    all
+}
+
+/// The problems of these lines of the joint text, for each of them.
+priv fn problems_of_excerpts(editor: Editor, lines: Vec<u64>) -> Vec<Vec<ProblemPart>> {
+    let all: Vec<Vec<ProblemPart>> = []
+    for line in lines {
+        let found: Vec<Vec<ProblemPart>> = if editor.line_of_file(editor.excerpts.buffer ?? 0, line) is .Some(place) { editor.problem_parts(place.buffer, [place.line]) } else { [] }
+        all.push(found.get_cloned(0) ?? [])
+    }
+    all
+}
+
+/// Plugins and language servers hear of a file when somebody sees it for the first time, and not when a search has found something in it.
+priv fn see_file(mut editor: Editor, buffer: u64) {
+    let index = editor.index_of(buffer) ?? { return }
+    if !editor.buffers[index].unseen { return }
+    editor.buffers[index].unseen = false
+    // If it is still loading, they hear of it when its text is there.
+    if !editor.buffers[index].loading { editor.events.push(.Opened { buffer }) }
+}
+
+/// What the status line says: `grep total  14 places in 9 files`. Nothing for all other texts.
+pub fn Editor.excerpts_title(editor: Editor, buffer: u64) -> Option<str> {
+    if !editor.has_excerpts(buffer) { return .None }
+    let places: u64 = 0
+    for file in editor.excerpts.files { places += file.places.len() }
+    let counted = if places == 1 { "1 place" } else { "$places places" }
+    .Some("${editor.excerpts.title}  $counted in ${counted_files(editor.excerpts.files.len())}")
+}
+
+/// Whether a file of the joint text isn't saved.
+pub fn Editor.has_unsaved_excerpts(editor: Editor, buffer: u64) -> bool {
+    editor.has_excerpts(buffer) && editor.excerpts.files.any { file => if editor.index_of(file.buffer) is .Some(index) { editor.buffers[index].is_changed() } else { false } }
+}

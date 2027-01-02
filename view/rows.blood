@@ -1,28 +1,6 @@
 /// Turns the visible part of a window into rows, ready to draw.
 namespace view
 
-/// A piece of a row that looks the same from start to end. `x` is the distance from the left of the window, in the
-/// unit of `measure`.
-@derive(Eq, Show)
-pub struct Span {
-    pub x: f64
-    pub text: str
-    pub tone: iv.Tone
-    pub is_selected: bool = false
-    /// What a search has found has a colour behind it.
-    pub found: Found = Found.No
-    /// There is a wavy line in this colour under the text, because something is wrong with it.
-    pub underline: Option<iv.Tone> = .None
-    /// The text stands on a tile in this colour, because it is the start of its code.
-    pub swatch: Option<iv.Swatch> = .None
-    /// If the text is prose on the desktop: its letters.
-    pub face: Option<vim.Face> = .None
-    /// Where each byte of the text stands, counted from `x`, with one more for the end. Empty if `measure` knows that.
-    pub places: Vec<f64> = []
-    /// A program in a terminal wants its letters to look like this, whatever `tone` says.
-    pub look: Option<iv.Look> = .None
-}
-
 /// `width` is that of the character under the cursor. The main cursor is the one that blinks.
 @derive(Copy, Eq, Show)
 pub struct Cursor { pub x: f64, pub width: f64, pub is_main: bool }
@@ -86,6 +64,8 @@ priv fn rows_with(
     }
     let has_short_colours = editor.has_short_colours(window.buffer)
     let looks = editor.looks_of_lines(window.buffer, lines)
+    let signs: Option<iv.BlankSigns> = if editor.options.list && !editor.buffers[index].locked { .Some(editor.options.listchars.clone()) } else { .None }
+    let copied = editor.copied_in(window)
     let first_row = window.top_row
     for i in 0..lines.len() {
         if rows.len() == most { break }
@@ -93,6 +73,8 @@ priv fn rows_with(
         let wrong = problems.get_cloned(i) ?? []
         let found = matches.get_cloned(i) ?? []
         let shown = Line.read(editor, window, text, lines[i], move highlights, move wrong, move found, mut ruler, measure)
+        if signs is .Some(known) { shown.blanks = .Some(blanks_of(known, shown.shown.content, is_typed_at_end(editor, window, text, lines[i]))) }
+        shown.copied = copied_parts(copied, text, lines[i], shown.length)
         if previewed is .Some(all) { shown.change_to(all[i], ruler, measure) }
         shown.has_swatches = editor.options.swatches
         shown.has_short_colours = has_short_colours
@@ -127,9 +109,18 @@ priv struct Line {
     /// Whether colours that are written in it have a tile, and whether `#fff` is one here.
     has_swatches: bool = false
     has_short_colours: bool = false
+    /// What `y` has just copied.
+    copied: Vec<Selected> = []
+    /// With the option `list`.
+    blanks: Option<Blanks> = .None
     /// What a program says about its parts.
     looks: Vec<iv.LookPart> = []
+    /// If the text has parts of several files: where the line is in its own. What others say about the line is about that one.
+    of_file: Option<iv.LineOfFile> = .None
 }
+
+/// How many rows stand above the text of the line: the name of a file, or a sign that lines are left out.
+priv fn Line.header_rows(line: Line) -> u64 { if line.of_file is .Some(place) && place.header is .Some(_) { 1 } else { 0 } }
 
 priv fn Line.read(
     editor: iv.Editor, window: iv.Window, text: edit.Text, number: u64, move highlights: Vec<iv.Highlight>,
@@ -142,7 +133,8 @@ priv fn Line.read(
     } else {
         []
     }
-    Line { number, position: text.line_start(number), length: shown.content.len(), shown, starts, selected, highlights, problems, matches }
+    let of_file = editor.line_of_file(window.buffer, number)
+    Line { number, position: text.line_start(number), length: shown.content.len(), shown, starts, selected, highlights, problems, matches, of_file }
 }
 
 /// Shows what the command that somebody is typing will do with the line.
@@ -151,11 +143,14 @@ priv fn Line.change_to(mut line: Line, previewed: vim.PreviewedLine, ruler: vim.
         vim.ShownMatch { start: line.position + found.start, end: line.position + found.end, is_current: found.is_current }
     }
     let content = previewed.content ?? { return }
-    line.starts = rows_of_preview(content, ruler, measure)
+    line.starts = line.starts.slice(0, line.header_rows())
+    line.starts.append_move(rows_of_preview(content, ruler, measure))
     line.shown = vim.ShownLine { content: content.clone() }
     line.highlights = moved_highlights(line.highlights, previewed.moves)
     line.moves = .Some(previewed.moves.clone())
     line.selected = []
+    line.copied = []
+    if line.blanks is .Some(blanks) { line.blanks = .Some(blanks_of(blanks.signs, content, false)) }
     line.problems = []
 }
 
@@ -168,39 +163,49 @@ priv fn Line.row(
     line: Line, editor: iv.Editor, window: iv.Window, i: u64, side_width: f64, ruler: vim.Ruler, measure: str -> f64,
 ) -> Row {
     let start = line.starts[i]
+    if i == 0 && line.of_file is .Some(place) && place.header is .Some(header) {
+        return header_row(header, line.number, line.position, side_width, side_width + ruler.width, ruler.column(), measure)
+    }
+    let is_first = i == line.header_rows()
     let is_last = i + 1 == line.starts.len()
     let end = if is_last { line.shown.content.len() } else { line.starts[i + 1].at }
     if is_after_newline(line.shown.content, end) { end -= 1 }
-    let row = Row { line: line.number, start: line.position + start.at, spans: [], is_continued: i > 0 }
+    let row = Row { line: line.number, start: line.position + start.at, spans: [], is_continued: !is_first }
     let .Some(index) = editor.index_of(window.buffer) else { return row }
     let cursor_line = editor.buffers[index].text.line_at(window.selections.head())
     row.is_cursor_line = editor.options.cursorline && window.page_margin is .None && is_active(editor, window) && line.number == cursor_line
-    let problem: Option<iv.Severity> = if i == 0 { iv.worst_problem(line.problems) } else { .None }
+    let problem: Option<iv.Severity> = if is_first { iv.worst_problem(line.problems) } else { .None }
     if window.sign_columns > 0 {
-        if line.sign(editor, window.buffer, problem, i, is_last) is .Some(sign) { row.spans.push(move sign) }
+        if line.sign(editor, window.buffer, problem, is_first, is_last) is .Some(sign) { row.spans.push(move sign) }
     }
     let number_columns = window.number_columns(editor.options, editor.buffers[index].text)
     if number_columns > 0 {
         let x = window.sign_columns.to_f64() * ruler.column()
-        let number = line_number(editor.options, line.number, cursor_line, is_active(editor, window), i > 0, number_columns, x)
+        let number = line_number(editor.options, line, cursor_line, is_active(editor, window), !is_first, number_columns, x)
+        if line.of_file is .Some(place) && place.has_place && is_first && number.tone == .LineNumber { number.tone = .Matched }
         if problem is .Some(severity) { number.tone = severity.tone() }
         row.spans.push(move number)
     }
     if editor.page_in(window.buffer) is .Some(page) && page.example_at(row.start) is .Some(_) {
         row.shade = .Some(Shade { x: side_width, width: iv.PAGE_COLUMNS.to_f64() * ruler.column() })
     }
-    let indent = if i == 0 || is_after_newline(line.shown.content, start.at) { 0.0 } else { ruler.indent(line.shown, measure) }
+    let indent = if is_first || is_after_newline(line.shown.content, start.at) { 0.0 } else { ruler.indent(line.shown, measure) }
     let hidden = window.left.to_f64() * ruler.column()
     let edges = Edges { left: side_width + indent, right: side_width + ruler.width }
     let characters = place_characters(line.shown, start, end, hidden, edges, ruler, measure)
-    add_spans(mut row, line, characters, ruler)
+    let edge_signs = signs_at_edges(line, characters, hidden, edges, ruler)
+    if edge_signs.is_empty() {
+        add_spans(mut row, line, characters, ruler, measure)
+    } else {
+        add_spans(mut row, line, beside(characters, edge_signs, edges, ruler.column()), ruler, measure)
+        row.spans.append_move(move edge_signs)
+    }
     add_hints(mut row, line, characters, measure)
     let after = if characters.is_empty() { edges.left } else { characters[characters.len() - 1].end_x() }
-    if is_last && is_selected(line.selected, end) && after < edges.right {
-        // The newline is selected too.
-        row.spans.push(Span { x: after, text: " ", tone: .Plain, is_selected: true })
-    }
     let hidden_lines = ruler.folds.last(line.number) - line.number
+    // A line that is left of the window ends there too, and a closed fold has a note at its end.
+    let has_sign = hidden_lines == 0 && (hidden == 0.0 || !characters.is_empty())
+    if is_last && after < edges.right { add_newline(mut row, line, end, after, has_sign) }
     if is_last && after < edges.right {
         // Where nothing stands yet.
         let free = after
@@ -233,13 +238,19 @@ priv fn add_fold_note(mut row: Row, hidden_lines: u64, x: f64, right: f64, measu
 /// The sign of row number `i`. Line numbers show problems with their colour. Without numbers, a letter does, and that is more
 /// important than the sign of a plugin.
 priv fn Line.sign(
-    line: Line, editor: iv.Editor, buffer: u64, problem: Option<iv.Severity>, i: u64, is_last: bool,
+    line: Line, editor: iv.Editor, buffer: u64, problem: Option<iv.Severity>, is_first: bool, is_last: bool,
 ) -> Option<Span> {
     if problem is .Some(severity) && !editor.options.has_numbers() {
         if severity.sign() is .Some(letter) { return .Some(Span { x: 0.0, text: letter, tone: severity.tone() }) }
     }
-    let .Some(sign) = editor.sign_at(buffer, line.position, line.position + line.length) else { return .None }
-    let is_here = match sign.rows { .First => i == 0, .Last => is_last, .All => true }
+    let owner = buffer
+    let position = line.position
+    if line.of_file is .Some(place) {
+        owner = place.buffer
+        position = place.position
+    }
+    let .Some(sign) = editor.sign_at(owner, position, position + line.length) else { return .None }
+    let is_here = match sign.rows { .First => is_first, .Last => is_last, .All => true }
     if is_here { .Some(Span { x: 0.0, text: sign.text.clone(), tone: sign.tone }) } else { .None }
 }
 
@@ -305,80 +316,6 @@ priv fn placed_kind(kind: vim.CharacterKind) -> PlacedKind {
     }
 }
 
-/// Adds the hints between the letters. They are selected if the text on both sides is.
-priv fn add_hints(mut row: Row, line: Line, characters: Vec<Placed>, measure: str -> f64) {
-    for placed in characters {
-        if placed.kind != .Hint { continue }
-        let text = ""
-        for hint in line.shown.hints { if hint.position == placed.at { text.push(hint.text) } }
-        let is_selected = is_selected(line.selected, placed.at - 1) && is_selected(line.selected, placed.at)
-        row.spans.push(Span { x: placed.x, text: start_of(text, placed.width, measure), tone: .Comment, is_selected })
-    }
-}
-
-/// The colours that are written in a row.
-priv fn Line.visible_swatches(line: Line, characters: Vec<Placed>) -> Vec<iv.Swatch> {
-    if !line.has_swatches || characters.is_empty() { return [] }
-    iv.swatches(line.shown.content, characters[0].at, characters[characters.len() - 1].end, line.has_short_colours)
-}
-
-/// Joins characters that look the same. The highlights are in the order of the line, and don't overlap.
-priv fn add_spans(mut row: Row, line: Line, characters: Vec<Placed>, ruler: vim.Ruler) {
-    let highlights = line.highlights
-    let swatches = line.visible_swatches(characters)
-    let set = line.shown.set
-    // Where the next character would be if it simply followed the text of the last span.
-    let next_x: Option<f64> = .None
-    // All these lists go from left to right, so the search in each goes on where it has stopped.
-    let next_highlight: u64 = 0
-    let next_match: u64 = 0
-    let next_swatch: u64 = 0
-    let next_look: u64 = 0
-    let sweep = ProblemSweep {}
-    for character in characters {
-        if character.kind == .Hint { continue }
-        let original = line.shown.content[character.at..character.end].clone()
-        while next_highlight < highlights.len() && highlights[next_highlight].end <= character.at { next_highlight += 1 }
-        let (text, tone) = match character.kind {
-            .Letter => (original, tone_of(highlights, next_highlight, character.at))
-            .Space | .Hint => (" ".repeat((character.width / ruler.column()).round().to_u64()), iv.Tone.Plain)
-            .Hidden => (vim.hidden_text(original), iv.Tone.Control)
-        }
-        let ProblemLook { underline, is_pale } = look_of_next(mut sweep, line.problems, character.at, character.end)
-        if is_pale { tone = .Hint }
-        let is_selected = is_selected(line.selected, character.at)
-        let position = line.position + character.at
-        while next_match < line.matches.len() && line.matches[next_match].end <= position { next_match += 1 }
-        let found = found_at(line.matches, next_match, position)
-        while next_swatch < swatches.len() && swatches[next_swatch].end <= character.at { next_swatch += 1 }
-        let has_swatch = next_swatch < swatches.len() && swatches[next_swatch].start <= character.at && !is_selected && found == .No
-        let swatch: Option<iv.Swatch> = if has_swatch { .Some(swatches[next_swatch]) } else { .None }
-        while next_look < line.looks.len() && line.looks[next_look].end <= character.at { next_look += 1 }
-        let has_look = next_look < line.looks.len() && line.looks[next_look].start <= character.at
-        let look: Option<iv.Look> = if has_look { .Some(line.looks[next_look].look) } else { .None }
-        let last = row.spans.len()
-        // With letters of different widths, a tab is not as wide as some number of spaces.
-        let follows = if next_x is .Some(x) { (x - character.x).abs() < ruler.column() / 100.0 } else { false }
-        let face: Option<vim.Face> = if set is .Some(known) { .Some(known.face_at(character.at)) } else { .None }
-        if set is .Some(known) { follows = follows && !known.has_stop_at(character.at) && row.spans[last - 1].face == face }
-        let looks_same = follows && row.spans[last - 1].tone == tone && row.spans[last - 1].is_selected == is_selected
-            && row.spans[last - 1].underline == underline && row.spans[last - 1].found == found
-        if looks_same && row.spans[last - 1].swatch == swatch && row.spans[last - 1].look == look {
-            row.spans[last - 1].text.push(text)
-        } else {
-            row.spans.push(Span { x: character.x, text: text.clone(), tone, is_selected, found, underline, swatch, face, look })
-        }
-        if face is .Some(_) { add_places(mut row, character, text.len()) }
-        let text_width = if character.kind == .Space && set is .None { text.len().to_f64() * ruler.column() } else { character.width }
-        next_x = .Some(character.x + text_width)
-    }
-}
-
-/// The tone of the byte `at`, if highlight number `next` has begun there.
-priv fn tone_of(highlights: Vec<iv.Highlight>, next: u64, at: u64) -> iv.Tone {
-    if next < highlights.len() && highlights[next].start <= at { highlights[next].tone } else { .Plain }
-}
-
 /// `end_x` is where a cursor after the last character is, if this row has the end of the line.
 priv fn add_cursors(
     mut row: Row, line: Line, characters: Vec<Placed>, end_x: Option<f64>, selections: edit.Selections, mode: vim.Mode,
@@ -409,16 +346,17 @@ priv fn add_cursors(
 /// The number of a line, as in `  12 `, or how far it is from the cursor. `columns` is how wide that is, and `x` where
 /// it starts. Only in the active window, the number of the current line stands out.
 priv fn line_number(
-    options: iv.Options, line: u64, cursor_line: u64, is_active: bool, is_continued: bool, columns: u64, x: f64,
+    options: iv.Options, line: Line, cursor_line: u64, is_active: bool, is_continued: bool, columns: u64, x: f64,
 ) -> Span {
     if is_continued { return Span { x, text: " ".repeat(columns), tone: .LineNumber } }
-    let is_current = line == cursor_line
-    let distance = if line > cursor_line { line - cursor_line } else { cursor_line - line }
-    let number = if options.relativenumber && !(is_current && options.number) { distance } else { line + 1 }
+    let is_current = line.number == cursor_line
+    let distance = if line.number > cursor_line { line.number - cursor_line } else { cursor_line - line.number }
+    let own_number = (if line.of_file is .Some(place) { place.line } else { line.number }) + 1
+    let number = if options.relativenumber && !(is_current && options.number) { distance } else { own_number }
     let digits = "$number"
     // With both options, Neovim moves the number of the current line to the left.
     let is_left = is_current && options.number && options.relativenumber
-    let padding = " ".repeat(columns - 1 - digits.len())
+    let padding = " ".repeat(std.u64.saturating_sub(columns, digits.len() + 1))
     Span {
         x
         text: if is_left { "$digits$padding " } else { "$padding$digits " }

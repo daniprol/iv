@@ -1,4 +1,4 @@
-# Builds the downloads that install.sh gets, and installs them once on each system.
+# Builds the downloads that install.sh and install.ps1 get, and installs them once on each system.
 #
 # To release a version, such as 0.0.2, merge a pull request that puts this number in
 #   app/package.blood, app/main.blood, app_window/package.blood, app_window/main.blood and app_window/Info.plist: what iv says about itself
@@ -14,7 +14,7 @@ on:
     paths: [.github/published-version.txt, .github/workflows/release.yml]
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-    paths: [install.sh, tools/package.sh, tools/make_app.sh, tools/build_linux_window.sh, tools/install_blood.sh, workspace.blood, .github/workflows/release.yml, .github/published-version.txt, "app/*install*.blood", app/update.blood, tests/whole/install.py, "tests/desktop/**", "app_window/**", "window/**", "desktop/**"]
+    paths: [install.sh, install.ps1, tools/package.sh, tools/package.ps1, tools/install_blood.ps1, tools/make_app.sh, tools/build_linux_window.sh, tools/install_blood.sh, workspace.blood, .github/workflows/release.yml, .github/published-version.txt, "app/*install*", app/update.blood, app/package.blood, tests/whole/install.py, tests/whole/install_on_windows.ps1, "tests/desktop/**", "app_window/**", "window/**", "desktop/**"]
 
 permissions:
   contents: read
@@ -76,6 +76,48 @@ jobs:
             target/release/*.tar.gz
             target/release/checksums.txt
 
+  build-windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: powershell
+        run: |
+          tools/install_blood.ps1
+          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
+      - name: Build
+        shell: powershell
+        run: tools/package.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: |
+            target/release/*.zip
+            target/release/checksums.txt
+      - name: Test the installer
+        shell: powershell
+        run: tests/whole/install_on_windows.ps1
+      - name: Use the window
+        shell: powershell
+        run: tests/desktop/try_window.ps1 target/release/iv/iv-window.exe
+
+  new-windows:
+    # Our machines have a lot installed. This is a Windows where iv is the first program.
+    needs: build-windows
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: release-windows, path: target/release }
+      - shell: powershell
+        run: |
+          # On a machine that has just started, it may not run yet. If it does, this changes nothing.
+          Start-Service docker
+          docker run --rm -v "${PWD}:C:\project" mcr.microsoft.com/windows/servercore:ltsc2025 powershell -ExecutionPolicy Bypass -File C:\project\tests\whole\install_on_new_windows.ps1
+          exit $LASTEXITCODE
+
   old-linux:
     # People have older systems than our machines. The same download has to start there.
     needs: build
@@ -110,7 +152,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push'
-    needs: [build, old-linux, linux-desktops]
+    needs: [build, build-windows, new-windows, old-linux, linux-desktops]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -138,7 +180,8 @@ jobs:
             # Fails if published-version.txt has another number than iv itself.
             ls downloads/*/"iv-$version-$system.tar.gz"
           done
+          ls downloads/*/"iv-$version-windows-x86_64.zip"
           # A draft first, so that nobody gets a release that is only half uploaded.
           gh release create "v$version" --draft --target "$GITHUB_SHA" --title "iv $version" --notes-file "docs/releases/$version.md" \
-            downloads/*/*.tar.gz checksums.txt install.sh
+            downloads/*/*.tar.gz downloads/*/*.zip checksums.txt install.sh install.ps1
           gh release edit "v$version" --draft=false --latest

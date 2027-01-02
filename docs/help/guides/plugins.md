@@ -1,4 +1,4 @@
-<!-- search: install, package manager, lazy, lazy.nvim, packer, vim-plug, vim.pack, mason, add plugin, get, download, github, lock file, lockfile, event, ft, cmd, startup, extensions, addons, dependencies -->
+<!-- search: install, package manager, lazy, lazy.nvim, :Lazy, packer, PackerSync, vim-plug, vim.pack, mason, add plugin, get, download, github, lock file, lockfile, event, ft, cmd, startup, extensions, addons, dependencies -->
 # Adding plugins
 
 Name a plugin in your settings, and iv gets it and keeps it at the same version.
@@ -51,11 +51,13 @@ It makes an iv that has the plugin inside, and takes a minute or two. [More abou
 
 | Command | What it does |
 |---|---|
-| `:plugins` | Shows your plugins, whether they are loaded, and what went wrong with them |
+| `:plugins` | Shows your plugins, whether they are loaded, and what went wrong with them. `Enter` on a name opens its page |
 | `:pluginupdate` | Looks for newer versions. `:plugins` then shows what is new in each |
 | `:pluginupdate!` | Takes the newer versions |
 | `:pluginclean` | Finds plugins that aren't in your settings any more |
 | `:pluginclean!` | Deletes those that `:pluginclean` has found |
+
+`F1` also searches what your plugins say about themselves.
 
 With a name, such as `:pluginupdate! surround`, an update is only for that plugin. iv never updates a plugin on its own.
 

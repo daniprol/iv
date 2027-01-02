@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from session import Session
+from terminals import make_program
 
 TEXT = "one two\nbad\none\n"
 
@@ -75,12 +76,9 @@ def start(iv, folder, way="works", name="gopls", file="main.go"):
 
 def install_server(folder, way="works", name="gopls", file="main.go"):
     """Writes a project, and our server. Its program has the name that iv knows for such a file."""
-    program = folder / "bin" / name
-    program.parent.mkdir()
-    program.write_text(
-        f"#!{sys.executable}\nimport sys\nsys.path[:0] = {sys.path!r}\nimport language_servers\nlanguage_servers.serve({way!r})\n"
+    make_program(
+        folder / "bin" / name, f"import sys\nsys.path[:0] = {sys.path!r}\nimport language_servers\nlanguage_servers.serve({way!r})\n"
     )
-    program.chmod(0o755)
     (folder / "go.mod").write_text("module fake\n")
     (folder / file).write_text(TEXT)
     (folder / "other.go").write_text("first\none\n")
@@ -88,7 +86,7 @@ def install_server(folder, way="works", name="gopls", file="main.go"):
 
 def open_file(iv, folder, file):
     path = os.environ["PATH"]
-    os.environ["PATH"] = f"{folder / 'bin'}:{path}"
+    os.environ["PATH"] = f"{folder / 'bin'}{os.pathsep}{path}"
     try:
         session = Session(iv, [file], folder)
     finally:

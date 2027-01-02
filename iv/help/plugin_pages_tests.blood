@@ -1,0 +1,60 @@
+namespace iv
+
+priv fn editor_with_pages() -> Editor {
+    let editor = editor_of(170)
+    editor.add_plugin(LuaPlugin { name: "shout", source: .None, folder: "/home/ada/shout" })
+    editor
+}
+
+priv fn answer_with_pages(mut editor: Editor, pages: Vec<HelpSource>) {
+    let assert .Ok(request) = try editor.requests.pop()
+    let assert .ReadPluginPages { plugins } = request
+    assert plugins.map({ plugin => plugin.folder.clone() }) == ["/home/ada/shout"]
+    provide { Plugins.Last } { editor.receive(.PluginPagesRead { pages: pages.clone() }) }
+}
+
+priv fn pages_of_shout() -> Vec<HelpSource> { [
+    HelpSource { path: "plugins/shout/README.md", source: "<img src=\"logo.png\">\n\n[![Tests](a.svg)](https://a.b) ![Demo](b.gif)\n\nMakes words loud. See [the options](docs/options.md#loudness)." }
+    HelpSource { path: "plugins/shout/docs/options.md", source: "# Options of shout\n\nYou can change these.\n\n## Loudness\n\nFrom 1 to 11, for megaphones." }
+] }
+
+test "the search finds the pages of plugins as soon as they have been read" {
+    let editor = editor_with_pages()
+    press_in_help(mut editor, ":help megaphones<CR>")
+    assert editor.picker.results.is_empty()
+    answer_with_pages(mut editor, pages_of_shout())
+    assert editor.picker.results[0].text == "Loudness"
+    assert editor.picker.results[0].detail.starts_with("plugin shout · From 1 to 11")
+    press_in_help(mut editor, "<CR>")
+    assert open_page(editor) == "plugins/shout/docs/options.md"
+    assert line_of_cursor(editor) == "Loudness"
+}
+
+test "a page without a title gets the name of its plugin, and links lead to the other pages" {
+    let editor = editor_with_pages()
+    press_in_help(mut editor, ":help shout<CR>")
+    answer_with_pages(mut editor, pages_of_shout())
+    assert editor.picker.results[0].text == "shout"
+    assert editor.picker.results[0].detail == "plugin shout · Makes words loud."
+    press_in_help(mut editor, "<CR>")
+    assert line_of_cursor(editor) == "shout"
+    assert editor.page_name(editor.buffers[editor.current()].id) == .Some("Help › shout › shout")
+    press_in_help(mut editor, "jjjj<CR>")
+    assert line_of_cursor(editor) == "Loudness"
+}
+
+test "the contents and the list of plugins lead to the pages" {
+    let editor = editor_with_pages()
+    press_in_help(mut editor, ":plugins<CR>")
+    answer_with_pages(mut editor, pages_of_shout())
+    let titles = editor.help.contents.map { line => "${line.level} ${line.title}" }
+    assert titles.slice(titles.len() - 3, titles.len()) == ["0 From your plugins", "1 shout", "2 Options of shout"]
+    let assert .Some(page) = help_page(editor, PLUGINS_PAGE, PAGE_COLUMNS)
+    assert page.links.any { link => link.target == "plugins/shout/README.md" }
+}
+
+test "without plugins, nobody asks for their pages" {
+    let editor = editor_of(170)
+    press_in_help(mut editor, ":help wrap<CR>")
+    assert !editor.requests.any { request => request is .ReadPluginPages { .. } }
+}

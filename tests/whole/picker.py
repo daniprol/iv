@@ -1,5 +1,7 @@
 """The picker: finding files and text by typing a few letters."""
 
+import re
+
 from session import Session
 
 
@@ -100,3 +102,15 @@ def test_sends_everything_to_the_list(iv, folder):
     session.type(":cdo s/old/new/\r:wa\r:qa\r")
     assert session.exit_code() == 0
     assert (folder / "many.txt").read_text() == "new word\n" * 700
+
+
+def test_colours_the_preview(iv, folder):
+    """Without waiting, iv knows nothing about Go, so these colours are from the worker."""
+    (folder / "main.go").write_text("package main\n\nfunc main() {}\n")
+    session = Session(iv, [], folder, rows=30, columns=120)
+    session.wait_for("NORMAL")
+    session.type("\x10")
+    session.wait_for("func main")
+    session.wait_until(lambda screen: re.search(rb"\x1b\[3[1-6]mpackage", session.last_output), "the colour of a word")
+    session.type("\x1b:q\r")
+    assert session.exit_code() == 0

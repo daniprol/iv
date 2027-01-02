@@ -21,12 +21,19 @@ priv const MARK: str = "iv-path:"
 
 /// Reads the variables. A terminal always says with `TERM` which one it is.
 priv fn program_folders() -> ProgramFolders needs { std.sys.Env } {
+    // There, all programs get the same `PATH`, and we need to know it: see `command_for`.
+    if std.os.windows() { return ProgramFolders { variables: all_variables() } }
     if std.sys.Env.var_non_empty("TERM") is .Some(_) { return ProgramFolders {} }
     let usual = if std.os.macos() { "/bin/zsh" } else { "/bin/sh" }
     ProgramFolders {
         shell: .Some(std.sys.Env.var_non_empty("SHELL") ?? usual.clone())
-        variables: std.sys.Env.vars().map { variable => "${variable.0}=${variable.1}" }
+        variables: all_variables()
     }
+}
+
+priv fn all_variables() -> Vec<str> needs { std.sys.Env } {
+    // Windows has some of its own without a name, for the folder of each disk.
+    std.sys.Env.vars().filter({ variable => !variable.0.is_empty() }).map { variable => "${variable.0}=${variable.1}" }
 }
 
 /// Takes the `PATH` from what the shell has written. Without one, everything stays as it was.
@@ -50,24 +57,103 @@ priv fn question(shell: str) -> iv.Program {
     }
 }
 
+/// The command that starts a program.
+///
+/// On Windows, most tools from npm are files for its shell, such as `tsc.cmd`, and only the shell can run them.
+priv fn command_for(name: str, arguments: Vec<str>, folders: ProgramFolders) -> std.sys.Command
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let program = find_program(name, folders)
+    let command = std.sys.command(program)
+    if std.os.windows() && program == "sh" && !folders.variables.is_empty() && arguments.len() == 2 && arguments[0] == "-c" {
+        // Most people have no `sh` there, so the shell of Windows reads the line. The number stands for UTF-8.
+        command = std.sys.Command.win_shell("cmd.exe", "chcp 65001 >nul & ${arguments[1]}")
+    } else if std.os.windows() && is_shell_file(program) {
+        let line = "\"${program.replace("/", "\\")}\""
+        for argument in arguments {
+            // The shell would read these as something else, and run what an argument says.
+            if ["\"", "%", "\n", "\r"].any({ special => argument.contains(special) }) { fail std.sys.IoError { path: name.clone(), kind: .Invalid } }
+            line.push(" \"$argument\"")
+        }
+        command = std.sys.Command.win_shell("cmd.exe", line)
+    } else {
+        command.args = arguments.clone()
+    }
+    if !folders.variables.is_empty() {
+        let variables = folders.variables.clone()
+        // Otherwise the shell of Windows looks in the folder of the project first, where anybody may have put a `node.exe`.
+        if std.os.windows() { variables.push("NoDefaultCurrentDirectoryInExePath=1") }
+        command.env = .Some(variables)
+    }
+    command
+}
+
+priv fn is_shell_file(program: str) -> bool {
+    let name = std.text.ascii_lower_str(program)
+    name.ends_with(".cmd") || name.ends_with(".bat")
+}
+
 /// A program with its whole path, as a shell finds it. If it isn't there, the name stays, and starting it says so.
 priv fn find_program(name: str, folders: ProgramFolders) -> str needs { std.sys.Fs } {
     if name.contains("/") { return name.clone() }
     for variable in folders.variables {
-        if !variable.starts_with("PATH=") { continue }
+        // Windows calls it `Path`.
+        if !std.text.ascii_lower_str(variable).starts_with("path=") { continue }
         let path = variable[5..variable.len()].clone()
-        for folder in path.split(":") {
-            let file = "$folder/$name"
-            if !folder.is_empty() && is_executable(file) { return file }
+        for folder in std.path.split_paths(path) {
+            for file_name in file_names(name) {
+                let file = "$folder/$file_name"
+                if !folder.is_empty() && is_executable(file) { return file }
+            }
         }
     }
     name.clone()
+}
+
+/// Windows finds `git.exe` if somebody writes `git`, and `npm.cmd` for `npm`. What is just called `npm` there is for other systems.
+priv fn file_names(name: str) -> Vec<str> {
+    if !std.os.windows() || is_shell_file(name) || std.text.ascii_lower_str(name).ends_with(".exe") { return [name.clone()] }
+    ["$name.exe", "$name.cmd", "$name.bat"]
 }
 
 priv fn is_executable(file: str) -> bool needs { std.sys.Fs } {
     try {
         // `stat` tells about a link itself, and not about what it stands for.
         let state = std.sys.Fs.stat(std.sys.Fs.resolve(file)?)?
-        state.kind == .File && state.mode & 0o111 != 0
+        // Windows has no such permission. There, the end of the name says it.
+        state.kind == .File && (std.os.windows() || state.mode & 0o111 != 0)
     } catch { std.sys.IoError { .. } => false }
+}
+
+/// Gives a program as many bytes as it takes now, and answers how many that are. Fails with `WouldBlock` if that is nothing.
+priv fn write_some(mut child: std.sys.IoChild, bytes: [u8], job: u64, stopped: std.sync.Mutex<Stopped>, patience_ms: u64) -> u64
+    needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    if !std.os.windows() { return child.write_some(bytes)? }
+    // There, Blood waits until the program takes it, and one that hangs never does. So meanwhile a task looks whether to go on, and
+    // cancels everything in this scope if not.
+    let is_late = std.sync.Atomic.new(false)
+    let count: u64 = 0
+    // What went wrong, if something did.
+    let problem: Option<std.sys.IoError> = .None
+    scope {
+        let this_scope = std.tasks.scope_token()
+        let watching = fork { cancel_when_stopped(job, stopped, patience_ms, is_late, this_scope) }
+        count = child.write_some(bytes) catch { failed => { problem = .Some(move failed); 0 } }
+        this_scope.cancel()
+        std.tasks.Task.join_ok(move watching)
+    }
+    let was_late = std.sync.Atomic.into_inner(move is_late)
+    let .Some(std.sys.IoError { kind, path }) = move problem else { return count }
+    fail std.sys.IoError { kind: if was_late { .TimedOut } else if kind == .BrokenPipe { .BrokenPipe } else { .WouldBlock }, path }
+}
+
+priv fn cancel_when_stopped(
+    job: u64, stopped: std.sync.Mutex<Stopped>, patience_ms: u64, is_late: std.sync.Atomic<bool>, scope_around: std.tasks.CancelToken,
+) needs { std.tasks.Tasks } {
+    for _ in 0..patience_ms / 20 {
+        // The program has taken everything, and nobody needs us any more.
+        std.tasks.sleep(std.time.millis(20)) catch { std.tasks.Cancelled { .. } => return }
+        if stopped.with({ stopped => stopped.everything || stopped.jobs.contains(job) }) { return scope_around.cancel() }
+    }
+    is_late.store(true, .SeqCst)
+    scope_around.cancel()
 }

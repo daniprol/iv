@@ -1,15 +1,10 @@
 """Runs an editor in a terminal of its own, for tests and measurements of the whole program."""
 
-import fcntl
 import os
-import pty
-import select
-import signal
-import struct
-import termios
 import time
 
 from screen import Screen
+from terminals import WINDOWS, Terminal
 
 
 class Session:
@@ -21,45 +16,35 @@ class Session:
         if not os.access(program, os.X_OK):
             raise FileNotFoundError(f"There is no program {program}.")
         self.screen = Screen(rows, columns, name)
-        self.cell = cell
         # When the program last wrote something. After a `wait_for`, that is when the text was there.
         self.drawn = None
-        # What the program used. Known after `exit_code`.
-        self.usage = None
         # The last things that the program wrote, with all codes. If it crashed, this says why.
         self.last_output = b""
-        self._exit = None
-        size = self._size()
         # Only these, so that the program behaves the same on everybody's computer.
         environment = {
             "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "TERM": "xterm-256color",
             "HOME": str(folder), "XDG_CONFIG_HOME": str(folder),
             "XDG_STATE_HOME": os.path.join(folder, "state"), **variables,
         }
+        if WINDOWS:
+            environment.update({"USERPROFILE": str(folder), "LOCALAPPDATA": environment["XDG_STATE_HOME"]})
         self.started = time.perf_counter()
-        self.process, self.terminal = pty.fork()
-        if self.process == 0:
-            try:
-                os.chdir(folder)
-                fcntl.ioctl(0, termios.TIOCSWINSZ, size)
-                os.execve(program, [program, *arguments], environment)
-            finally:
-                os._exit(127)
+        self._terminal = Terminal(program, arguments, folder, environment, rows, columns, cell)
 
     def type(self, keys):
-        os.write(self.terminal, keys.encode())
+        self._terminal.write(keys.encode())
 
     def resize(self, rows, columns):
         self.screen.resize(rows, columns)
-        # The system tells the program about it.
-        fcntl.ioctl(self.terminal, termios.TIOCSWINSZ, self._size())
-
-    def _size(self):
-        rows, columns = self.screen.rows, self.screen.columns
-        return struct.pack("HHHH", rows, columns, columns * self.cell[0], rows * self.cell[1])
+        self._terminal.resize(rows, columns)
 
     def signal(self, number):
-        os.kill(self.process, number)
+        self._terminal.signal(number)
+
+    @property
+    def usage(self):
+        """What the program used. Known after `exit_code`."""
+        return self._terminal.usage
 
     def wait_for(self, text, seconds=10):
         """Waits until `text` is on the screen. If it is there already, this doesn't wait."""
@@ -85,46 +70,47 @@ class Session:
     def exit_code(self, seconds=10):
         """Waits for the end of the program. If a signal ended it, this is the signal's number, negative."""
         end = time.perf_counter() + seconds
-        # The terminal closes when the last program in it ends.
-        while self._read(end - time.perf_counter()):
-            pass
-        while not self._has_ended():
+        # On Windows, the terminal stays open when the program ends. Elsewhere it closes with the last program in it.
+        while self._read(0.02 if WINDOWS else end - time.perf_counter()) or (WINDOWS and not self._terminal.has_ended()):
             if time.perf_counter() > end:
-                self.signal(signal.SIGKILL)
+                break
+        while not self._terminal.has_ended():
+            if time.perf_counter() > end:
+                self._terminal.kill()
                 raise AssertionError(f"The program did not quit. The screen:\n{self.picture()}")
             time.sleep(0.001)
-        os.close(self.terminal)
-        return os.waitstatus_to_exitcode(self._exit)
+        self._terminal.close()
+        return self._terminal.exit_code()
+
+    def close_terminal(self):
+        """Like somebody who closes the window that the program runs in."""
+        self._terminal.close()
+        self._wait_for_end()
 
     def crash(self):
         """Ends the program without a chance to do anything."""
-        self.signal(signal.SIGKILL)
-        os.waitpid(self.process, 0)
-        os.close(self.terminal)
+        self._terminal.kill()
+        self._wait_for_end()
+        self._terminal.close()
 
     def close_terminal(self):
         """Closes the window that the program runs in."""
-        os.close(self.terminal)
-        os.waitpid(self.process, 0)
+        self._terminal.close()
+        self._wait_for_end()
 
-    def _has_ended(self):
-        process, self._exit, self.usage = os.wait4(self.process, os.WNOHANG)
-        return process != 0
+    def _wait_for_end(self):
+        while not self._terminal.has_ended():
+            time.sleep(0.001)
 
     def _read(self, seconds):
         """Waits for output and puts it on the screen. Answers False if none came, or if the program is gone."""
-        if not select.select([self.terminal], [], [], max(seconds, 0))[0]:
-            return False
-        try:
-            output = os.read(self.terminal, 65536)
-        except OSError:
-            return False
+        output = self._terminal.read(seconds)
         if not output:
             return False
         self.drawn = time.perf_counter()
         self.last_output = (self.last_output + output)[-4000:]
         self.screen.feed(output)
         if self.screen.answers:
-            os.write(self.terminal, self.screen.answers)
+            self._terminal.write(self.screen.answers)
             self.screen.answers = b""
         return True

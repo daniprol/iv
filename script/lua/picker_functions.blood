@@ -2,11 +2,9 @@
 /// iv knows each item only by a number.
 namespace script
 
+/// It gets functions that only this text may use, so that no other script sees them.
 priv const PICKERS: str = r#"
-local open_list, add_items, finish_items = iv.picker.open_list, iv.picker.add_items, iv.picker.finish_items
-local show_preview, wait_for_end = iv.picker.show_preview, iv.picker.wait_for_end
-iv.picker.open_list, iv.picker.add_items, iv.picker.finish_items = nil, nil, nil
-iv.picker.show_preview, iv.picker.wait_for_end = nil, nil
+local open_list, add_items, finish_items, show_preview, wait_for_end = ...
 
 -- Calls a function of iv. If that fails, the message has the line of the script, and not one in here. The script is `level`
 -- calls away. With 0, no line of a script is to blame.
@@ -55,7 +53,8 @@ local function open(options)
       if found then add(0, about, found) end
       finish_items(about)
     elseif use == "preview" then
-      show_preview(picker, about, preview(given[about]) or "")
+      local item = given[about]
+      show_preview(picker, about, preview(item) or "", type(item) == "table" and item.filetype or "")
     elseif use == "chosen" then
       local chosen = {}
       for i, number in ipairs(about) do chosen[i] = given[number] end
@@ -69,14 +68,14 @@ local function open(options)
   return picker
 end
 
-function iv.picker.open(options) open(options) end
-
-function iv.picker.choose(title, items)
+local function choose(title, items)
   local chosen
   local picker = open({ title = title, items = items, choose = function(_, _, number) chosen = number end })
   call(3, wait_for_end, picker)
   return chosen
 end
+
+return { open = function(options) open(options) end, choose = choose }
 "#
 
 priv fn add_picker_functions(mut vm: luna.Vm<World>) {
@@ -96,17 +95,27 @@ priv fn add_picker_functions(mut vm: luna.Vm<World>) {
         } }
     }
 
-    describe(
+    add(
         mut vm, "iv.picker.open", "({ title = text, items = .., search = .., choose = .., preview = .., keys = .. })"
         "Opens a list of your own. Its items are a table, or a function that gives them, and search is a function that finds them for each query."
-    )
-    describe(
+    ) { mut vm => try {
+        let part = pickers_part(mut vm)?
+        call_in_lua(mut vm, part, "open")?
+    } }
+    add(
         mut vm, "iv.picker.choose", "(title, items)"
         "Lets you choose from a table of texts or items, and answers the place of the chosen one, from 1. After Escape, it answers nil."
-    )
+    ) { mut vm => try {
+        let part = pickers_part(mut vm)?
+        call_in_lua(mut vm, part, "choose")?
+    } }
+}
 
-    // These are for the Lua above, which takes them away from scripts.
-    vm.register("iv.picker.open_list") { mut vm => try {
+/// The functions of the script above.
+priv fn pickers_part(mut vm: luna.Vm<World>) -> luna.Value fails { luna.Error } {
+    if vm.world.pickers_part is .Some(part) { return vm.pinned(part) }
+
+    let open_list = vm.new_function("open_list") { mut vm => try {
         let (title, query): (str, str) = (vm.arg(1)?, vm.arg(2)?)
         let (search, has_preview): (bool, bool) = (vm.arg(3)?, vm.arg(4)?)
         let keys: Vec<(str, str)> = vm.arg(5)?
@@ -119,21 +128,22 @@ priv fn add_picker_functions(mut vm: luna.Vm<World>) {
         }
         answer(mut vm, opened)?
     } }
-    vm.register("iv.picker.add_items") { mut vm => try {
+    let add_items = vm.new_function("add_items") { mut vm => try {
         let (list, first): (u64, u64) = (vm.arg(1)?, vm.arg(2)?)
         let given: Vec<GivenItem> = vm.arg(3)?
         let rules = ItemRules { chooses: vm.arg(4)?, previews: vm.arg(5)? }
         answer(mut vm, try add_items(mut vm.world.editor, list, first, given, rules))?
     } }
-    vm.register("iv.picker.finish_items") { mut vm => try {
+    let finish_items = vm.new_function("finish_items") { mut vm => try {
         let list: u64 = vm.arg(1)?
         vm.world.editor.finish_items(list)
     } }
-    vm.register("iv.picker.show_preview") { mut vm => try {
-        let (picker, number, text): (u64, u64, str) = (vm.arg(1)?, vm.arg(2)?, vm.arg(3)?)
-        show_preview(mut vm.world.editor, picker, number, text)
+    let show_preview = vm.new_function("show_preview") { mut vm => try {
+        let (picker, number): (u64, u64) = (vm.arg(1)?, vm.arg(2)?)
+        let (text, filetype): (str, str) = (vm.arg(3)?, vm.arg(4)?)
+        show_preview(mut vm.world.editor, picker, number, text, filetype)
     } }
-    vm.register("iv.picker.wait_for_end") { mut vm => try {
+    let wait_for_end = vm.new_function("wait_for_end") { mut vm => try {
         let picker: u64 = vm.arg(1)?
         if !vm.can_wait() {
             vm.world.editor.close_picker()
@@ -143,6 +153,10 @@ priv fn add_picker_functions(mut vm: luna.Vm<World>) {
         vm.world.wait = .Some(.PickerEnd { picker })
         vm.yields()
     } }
+
+    let part = run_part(mut vm, PICKERS, (open_list, add_items, finish_items, show_preview, wait_for_end))?
+    vm.world.pickers_part = .Some(vm.pin(part))
+    part
 }
 
 /// A text alone, or a table. A table can have more in it than iv knows, for the script itself.
@@ -150,10 +164,11 @@ impl luna.FromLua for GivenItem {
     fn from_lua(v: luna.Value, heap: luna.Heap) -> GivenItem fails { luna.Wrong } {
         if v is .Text(_) { return GivenItem { text: luna.FromLua.from_lua(v, heap)? } }
         let detail: Option<str> = luna.read_field(v, heap, "detail")?
+        let filetype: Option<str> = luna.read_field(v, heap, "filetype")?
         GivenItem {
             text: luna.read_field(v, heap, "text")?, detail: detail ?? "", path: luna.read_field(v, heap, "path")?
             line: luna.read_field(v, heap, "line")?, column: luna.read_field(v, heap, "column")?
-            preview: luna.read_field(v, heap, "preview")?
+            preview: luna.read_field(v, heap, "preview")?, filetype: filetype ?? ""
         }
     }
 }

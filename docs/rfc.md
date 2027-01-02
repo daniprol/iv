@@ -136,8 +136,8 @@ Tree-sitter and language servers want to hear about edits anyway. Nothing is cop
   what the last 1,000 edits did to positions, without their text.
 
 **Undo** is a tree of steps, each with one edit and the selections from before it. All that is typed until Escape is joined into
-one step. It is saved next to the recovery file, so undo still
-works after you close a file.
+one step. The steps are saved with the file, in a folder next to the recovery files, so undo still works after you close iv. They only
+count if the file is exactly as iv saved it.
 
 **Files as they are.** The text in memory is always valid UTF-8 with `\n`. We remember what the file had: encoding, byte order
 mark, `\r\n`, a last line without newline. Saving writes it back the same way. A file with bytes that we can't read opens
@@ -307,6 +307,8 @@ themselves if you have no edits, and ask if you do.
    copy of the text and follows the edits. It only colours what a window shows, and some lines above and below.
 3. **While you type:** the colours move along with the text until the worker has answered, about 10 ms later in 1 MB of TypeScript.
 
+The preview of the picker gets its colours in the same two steps. There, the worker reads a text once and keeps no tree of it.
+
 **Indentation** needs no tree. Code is incomplete while somebody types it, and a new line can't wait for a worker. So Vim's keys look at
 the line above, with a small table for each language that says what opens and what closes a block. Tabs or spaces, and how many, iv
 finds out from the file.
@@ -352,8 +354,8 @@ or file type is used for the first time. The table with those triggers is in Blo
 
 We keep these in mind, but don't build for them yet.
 
-- **Text from several files in one buffer.** You edit the results of a search or an agent's proposal and save ten files at once. Room for
-  it: a window shows a buffer through a list of excerpts, which has one entry until then. Narrowing to one function is the same thing.
+- **An agent's proposal as one text.** Editing the results of a search in ten files at once is done, see [many-files.md](many-files.md). It's a buffer with
+  copies of lines that follow their files. Windows still show one buffer each.
 - **Agents.** A program drives iv with `iv ctl open`, `iv ctl diff` and `iv ctl diagnostics --json`. That is [built](iv-ctl.md). Next, you
   [review what an agent has written](agent-edits.md) in such a buffer, and after that iv speaks the Agent Client Protocol.
 - **Remote.** First `iv ssh://host/path`: iv runs there without a screen and talks through the SSH connection, which already is encrypted and

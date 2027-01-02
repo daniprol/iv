@@ -16,12 +16,13 @@ priv fn look_after_files(
     let files = Files {}
     let recovery = new_recovery(folders.recovery.clone())
     defer close_recovery(move recovery)
+    let undo_files = new_undo_files(folders)
     let last_round = std.time.Timer.start()
     while true {
         let pause = ROUND - std.num.min(last_round.elapsed_ns(), ROUND)
         match requests.recv_timeout(pause) {
             .Ok(request) => {
-                answer(mut files, mut recovery, folders, request, from_workers, wake)
+                answer(mut files, mut recovery, mut undo_files, folders, request, from_workers, wake)
                 // A new window for this project reads the list right after this.
                 if request is .RememberProject { .. } | .RememberMark { .. } { write_remembered(folders, mut files.to_remember) ?? () }
             }
@@ -51,20 +52,24 @@ priv fn make_round(
 }
 
 priv fn answer(
-    mut files: Files, mut recovery: Recovery, folders: Folders, request: iv.Request, from_workers: std.sync.Channel<iv.Reply>,
+    mut files: Files, mut recovery: Recovery, mut undo_files: UndoFiles, folders: Folders, request: iv.Request,
+    from_workers: std.sync.Channel<iv.Reply>,
     wake: () -> (),
-) needs { std.sys.Fs } {
+) needs { std.sys.Fs, std.sys.Clock } {
     match request {
         .ReadFile { buffer, path } => {
             if read_first_part(buffer, path) is .Some(first) { reply(first, from_workers, wake) }
+            // A buffer that loads its file again still has its steps.
+            let is_first = !is_known(files, buffer)
             let read = read_file(mut files, buffer, path)
             let lost: Option<edit.Text> = match read {
                 .FileRead { text, .. } => find_lost_text(mut recovery, buffer, .Some(path.clone()), text)
                 .FileMissing { .. } => find_lost_text(mut recovery, buffer, .Some(path.clone()), edit.Text.from_str(""))
                 _ => .None
             }
-            if read is .FileRead { .. } { files.to_remember.push(.File { path: path.clone() }) }
-            reply(read, from_workers, wake)
+            let past_follows = is_first && read is .FileRead { .. } && has_undo_file(undo_files, path)
+            reply(if past_follows { announcing_past(read) } else { read }, from_workers, wake)
+            if past_follows { reply(.PastFound { buffer, past: find_past(undo_files, path, hash_of_own(files, buffer, path)) }, from_workers, wake) }
             if lost is .Some(text) { reply(.LostTextFound { buffer, text }, from_workers, wake) }
         }
         .FileMoved { buffer, path } => for file in mut files.known { if file.buffer == buffer { file.path = path.clone() } }
@@ -75,11 +80,17 @@ priv fn answer(
             }
         }
         .DeleteLostText { buffer } => delete_lost_text(mut recovery, buffer)
-        .WriteFile { buffer, revision, path, text, format, replace } => {
+        .WriteFile { buffer, revision, path, text, format, replace, past } => {
             let written = write_file(mut files, mut recovery, buffer, revision, path, text, format, replace)
             if written is .FileWritten { .. } && owns(files, buffer, path) { forget_edits(mut recovery, buffer) }
-            if written is .FileWritten { .. } { files.to_remember.push(.File { path: path.clone() }) }
+            let is_written = written is .FileWritten { .. }
+            if is_written { files.to_remember.push(.File { path: path.clone() }) }
             reply(written, from_workers, wake)
+            if !is_written { return }
+            if past is .Some(past) && hash_of_own(files, buffer, path) is .Some(hash) && reads_the_same(text.to_str(), format) {
+                let problem = problem_of_undo(mut undo_files, try write_past(mut undo_files, path, hash, past))
+                if move problem is .Some(problem) { reply(.UndoFailed { problem }, from_workers, wake) }
+            }
         }
         .Edited { buffer, edit, .. } => keep_edit(mut recovery, buffer, edit)
         .KeepText { buffer, path, text } => {
@@ -109,9 +120,9 @@ priv fn answer(
         // `work` gives these to others.
         .StartJob { .. } | .StopJob { .. } | .OpenDesktop { .. } | .FindLook | .Compare { .. } | .StopComparing { .. } | .ShowNotification { .. } => {}
         .Search { .. } | .StopSearch | .ReadPreview { .. } | .FindRecent | .FindFile { .. } | .CheckSteps { .. } | .DoSteps { .. } => {}
-        .FollowCode { .. } | .FindColours { .. } | .FindObjects { .. } | .FindFolds { .. } | .Pause { .. } | .EndPause { .. } | .DrawImage { .. } | .MakePage { .. } | .FindIndents { .. } => {}
+        .ColourText { .. } | .FollowCode { .. } | .FindColours { .. } | .FindObjects { .. } | .FindFolds { .. } | .Pause { .. } | .EndPause { .. } | .DrawImage { .. } | .MakePage { .. } | .FindIndents { .. } => {}
         .StartTerminal { .. } | .ResizeTerminal { .. } | .TypeInTerminal { .. } | .ListenToPrograms | .AnswerProgram { .. } => {}
         .StartServers { .. } | .LeaveServers { .. } | .TellSaved { .. } | .AskServers { .. } | .RestartServers { .. } | .AskMoves { .. } | .TellMoves { .. } => {}
-        .TrustProject { .. } | .Copy { .. } | .ReadClipboard { .. } | .CheckPlugins { .. } | .FindPluginUpdates { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. } => {}
+        .TrustProject { .. } | .Copy { .. } | .ReadClipboard { .. } | .CheckPlugins { .. } | .FindPluginUpdates { .. } | .ReadPluginPages { .. } | .FindUnusedPlugins { .. } | .DeletePlugins { .. } => {}
     }
 }

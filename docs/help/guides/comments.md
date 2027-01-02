@@ -1,4 +1,4 @@
-<!-- search: comment out, uncomment, toggle comment, disable code, commentstring, commentary, Comment.nvim, mini.comment, gc, gcc -->
+<!-- search: comment out, uncomment, toggle comment, commentstring, commentary, continue comment, next line, formatoptions, stop automatic comments, Comment.nvim, mini.comment, gc, gcc -->
 # Comments
 
 `gcc` makes a comment of the line, and the same keys make a normal line of it again.
@@ -15,4 +15,16 @@ If only some of the lines are comments already, all of them get a sign, and the 
 
 iv knows how comments look from [the language of the file](colours.md). Files of other kinds get a `#`, which is right for most settings. `:filetype lua` says what it is if iv is wrong.
 
-While you type a comment, [Enter and long lines](small-changes.md) go on with its signs.
+## The next line
+
+After a comment, `Enter` and `o` start the next line with `//` too, and after `/**` with ` * `. Then `/` as the first key makes ` */` of it. If the next line is no comment, `Ctrl-U` takes the sign away.
+
+iv does this where Neovim does, and in Blood. In Python, Go and Markdown, for example, you get an ordinary line. To have that everywhere:
+
+```lua
+iv.opt.formatoptions = ""
+```
+
+With `"r"`, only `Enter` goes on with the comment, and with `"o"` only `o` and `O`.
+
+[Long lines](small-changes.md) that break by themselves always get the sign.

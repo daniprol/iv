@@ -11,6 +11,7 @@ else:             goes back as soon as you have typed it
 
 - **Enter** and `o` go one step deeper after `{`, `:`, `then`, `<div>` and the like, in all languages with [exact colours](colours.md) and in Blood.
 - **What closes a block**, such as `}`, `end` or `</div>`, goes one step back.
+- **After `return`** in Python, the next line goes one step back too, because nothing can follow it in its block. The same is true for `raise`, `pass`, `break` and `continue`.
 - **Tab** and **Backspace** go one step further or back. So do `>>` and `<<` for lines that are there already.
 - **A line that you have indented yourself** stays where you have put it.
 

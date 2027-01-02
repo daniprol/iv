@@ -1,0 +1,83 @@
+/// The signs of the options `list` and `listchars`, which stand where a line has tabs and blanks.
+namespace view
+
+/// What one line needs to know for its signs.
+priv struct Blanks {
+    signs: iv.BlankSigns
+    /// Blanks before this byte are before the first letter, and blanks from `trail_start` on are after the last one.
+    lead_end: u64
+    trail_start: u64
+}
+
+/// `typed_end` is where somebody types at the end of the line. A blank that was typed just now mostly has a word after it soon,
+/// and a sign that comes and goes with each word would be in the way.
+priv fn blanks_of(signs: iv.BlankSigns, line: str, typed_end: bool) -> Blanks {
+    let lead_end: u64 = 0
+    while lead_end < line.len() && is_blank(line.byte(lead_end)) { lead_end += 1 }
+    let trail_start = line.len()
+    if !typed_end { while trail_start > 0 && is_blank(line.byte(trail_start - 1)) { trail_start -= 1 } }
+    Blanks { signs: signs.clone(), lead_end, trail_start }
+}
+
+priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' }
+
+/// What stands at byte `at` instead of `character`, which takes so many columns. Nothing if it has no sign.
+priv fn sign_for(blanks: Blanks, character: str, at: u64, columns: u64) -> Option<str> {
+    let signs = blanks.signs
+    if character == "\t" { return if signs.tab.is_empty() { .None } else { .Some(tab_sign(signs.tab, columns)) } }
+    if character == "\u{a0}" || character == "\u{202f}" { return one_of(signs.nbsp, 0) }
+    if character != " " { return .None }
+    if at >= blanks.trail_start { return one_of(if signs.trail.is_empty() { signs.space } else { signs.trail }, 0) }
+    if at < blanks.lead_end && !signs.lead.is_empty() { return one_of(signs.lead, at) }
+    one_of(signs.space, 0)
+}
+
+priv fn one_of(signs: Vec<str>, number: u64) -> Option<str> {
+    if signs.is_empty() { .None } else { .Some(signs[number % signs.len()].clone()) }
+}
+
+/// `»   `, or `<-->` with three signs. A short tab has the first ones, and its end if there is room for that.
+priv fn tab_sign(signs: Vec<str>, columns: u64) -> str {
+    if columns == 0 { return "" }
+    if signs.len() < 3 { return "${signs[0]}${signs[1].repeat(columns - 1)}" }
+    if columns == 1 { return signs[2].clone() }
+    "${signs[0]}${signs[1].repeat(columns - 2)}${signs[2]}"
+}
+
+/// The signs for what is left and right of a window in which long lines don't wrap. `hidden` is how much of the line is left of it.
+priv fn signs_at_edges(line: Line, characters: Vec<Placed>, hidden: f64, edges: Edges, ruler: vim.Ruler) -> Vec<Span> {
+    let signs: Vec<Span> = []
+    let .Some(blanks) = line.blanks else { return signs }
+    let length = line.shown.content.len()
+    if ruler.options.wrap || length == 0 { return signs }
+    let goes_on = !characters.is_empty() && characters[characters.len() - 1].end < length
+    if hidden > 0.0 && one_of(blanks.signs.precedes, 0) is .Some(text) { signs.push(Span { x: edges.left, text, tone: .Blank }) }
+    if goes_on && one_of(blanks.signs.extends, 0) is .Some(text) { signs.push(Span { x: edges.right - ruler.column(), text, tone: .Blank }) }
+    signs
+}
+
+/// The same characters, as far as these signs leave room for them.
+priv fn beside(characters: Vec<Placed>, signs: Vec<Span>, edges: Edges, column: f64) -> Vec<Placed> {
+    let (left, right) = (edges.left, edges.right)
+    for sign in signs { if sign.x > edges.left { right = sign.x } else { left = sign.x + column } }
+    let all: Vec<Placed> = []
+    for placed in characters {
+        let x = std.num.max(placed.x, left)
+        let width = std.num.min(placed.x + placed.width, right) - x
+        // Widths can have fractions, and adding many of them isn't exact.
+        let is_cut = width < placed.width - column / 100.0
+        // Half of a wide character is empty.
+        if width > column / 100.0 { all.push(Placed { x, width, kind: if is_cut { .Space } else { placed.kind }, ..placed }) }
+    }
+    all
+}
+
+/// The newline can be selected or copied too, and have a sign. `end` is its byte in the line.
+priv fn add_newline(mut row: Row, line: Line, end: u64, x: f64, has_sign: bool) {
+    let is_selected = is_in(line.selected, end)
+    let found = if is_in(line.copied, end) { Found.Copied } else { Found.No }
+    let sign: Option<str> = if line.blanks is .Some(blanks) && has_sign { one_of(blanks.signs.eol, 0) } else { .None }
+    if !is_selected && found == .No && sign is .None { return }
+    let (text, tone) = if sign is .Some(known) { (known.clone(), iv.Tone.Blank) } else { (" ", iv.Tone.Plain) }
+    row.spans.push(Span { x, text: text.clone(), tone, is_selected, found })
+}
