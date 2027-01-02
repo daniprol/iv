@@ -108,6 +108,20 @@ editor.open_key_menu(iv.KeyMenu {
 
 The box opens after a short pause, so nobody has to wait for it who knows the keys. After `-n`, `c` runs `gitcommit --no-verify`. A menu works everywhere, and not only on a page.
 
+**A menu can be a question.** `words` stand above the keys, one line each. With `opens_at_once: true`, the box doesn't wait, because nobody has pressed a key for it. An item with an empty `command` only closes it:
+
+```blood
+editor.open_key_menu(iv.KeyMenu {
+    title: "Delete the table", words: ["Nobody can undo this.", ""], opens_at_once: true
+    items: [
+        iv.KeyMenuItem { keys: "y", command: "tabledrop", description: "delete it" }
+        iv.KeyMenuItem { keys: "n", command: "", description: "leave it as it is" }
+    ]
+})
+```
+
+**If something has to be found out first,** open the menu at once, and call `editor.update_key_menu` with better words when you know them. It changes only a menu with the same title that is still open.
+
 ## Good pages
 
 - **Show the page first,** and find out slow things after that. iv never waits for you.

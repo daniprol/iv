@@ -34,7 +34,7 @@ There are two kinds of places, and they have different keys. This is the most im
 | `g` | The status page | `Space g g` |
 | `e` | The status page beside the code, and back | `:gitstatus side` |
 | `s`, `u` | Stages, and takes out of the commit again | The change, the selected lines, or the file |
-| `x` | Throws a change away | Asks if it can't be undone with `u` |
+| `x` | Throws a change away. On a page, also deletes the branch or the stash at the cursor | Asks if it can't be undone with `u` |
 | `v` | Shows what a change has replaced | |
 | `d` | Reviews all changes as one text | `:gitreview` |
 | `D` | Compares with a branch or commit that you pick | `:gitcompare`, `:gitreview main` |
@@ -42,8 +42,8 @@ There are two kinds of places, and they have different keys. This is the most im
 | `c` | Commit menu: commit, amend, another message, fix up an older one | `:gitmenu commit` |
 | `U` | Undoes the last step that could lose work | `:gitundo` |
 | `A` | Stops a merge or a rebase | `:gitabort` |
-| `p`, `F` | Push menu; fetch and pull menu | |
-| `b`, `z` | Branches; stash | |
+| `p`, `F` | Push menu; pull and fetch menu | `:gitmenu push`, `:gitmenu pull` |
+| `b`, `z` | Branches; stashes | `:gitmenu branch`, `:gitmenu stash` |
 | `r`, `w` | Rebase; worktrees | |
 | `l` | History of the project, the file or the selected lines | `:gitlog`, and `:gitshow` for one commit |
 | `B` | Who wrote this line | |
@@ -137,9 +137,18 @@ Conflict 1 of 3  Space g  1 main  2 feat/auth: Add tokens  3 both  0 none  m sid
 
 ### Push, pull, branches, stash
 
-Menus and lists on the status page. A push never uses `--force`, only `--force-with-lease`, and asks.
+Four menus: `p`, `F`, `b` and `z`. The most common thing in each is the same letter again, so `p p` pushes, `b b` goes to another branch, and `z z` puts changes away. With the cursor on a
+branch, a stash or a commit of the page, the menu is for that one.
 
-Git can't ask for a password in the background. If it has to, iv says so and offers to run the command in [a terminal](help/guides/terminal.md) in a window, where it can.
+- **Each no comes with a way out.** If a server or Git refuses something, the menu "What now?" says why in plain words, and has a key for everything that helps: pull and push again, put changes into a stash,
+  run it in a terminal. In a text, somebody may be typing, so there it waits behind `Space g p`. `servers/troubles.blood` has all of them.
+- **A forced push names the commit that it replaces.** `--force-with-lease` alone compares with the last fetch, and a fetch in the background makes that useless. So iv shows the commits that would be gone,
+  and gives Git the name of the last one. If another one is there by then, Git refuses.
+- **A new branch never follows the one where it began.** Otherwise a push could go to `main`. Its first push gives it a place with its own name.
+- **A pull is a fetch, and then a step of its own** with what has come. So `:gitundo` can take it back, and nothing in your files changes while Git waits for a server.
+- **Only what nobody can undo asks first:** replacing and deleting on a server. Branches and stashes here come back with `U`.
+- **Git can't ask for a password in the background.** If it has to, iv offers to run the command in [a terminal](help/guides/terminal.md) in a window.
+- **iv asks Git for English** in these jobs, with `LANGUAGE=en`, because it reads what Git says. Sentences that we don't know are shown as they are.
 
 ### Rebase
 
@@ -173,7 +182,7 @@ Nothing of this is in the files, and Git doesn't see it. The notes are in `iv-no
 
 - **A change that you throw away in a text** is an ordinary edit. `u` brings it back.
 - **Before anything else that can lose work,** such as throwing away a whole file, a reset, a rebase or deleting a branch, iv saves everything in a commit that no branch has: what is in
-  the files, what is staged, where the branches stood, and how far a merge or a rebase was. `:gitundo` goes back to it. When files are thrown away, only those are saved, also new ones.
+  the files, what is staged, where the branches stood and which servers they belong to, the stashes, and how far a merge or a rebase was. `:gitundo` goes back to it. When files are thrown away, only those are saved, also new ones.
 - **No ref leads to these commits.** A list in `.git/iv/undo` has their names. With a ref, `git log --all` would show them, and `git push --mirror` would send them to everybody, and what people
   throw away can be a password. When Git tidies up, it may delete such commits once they are two weeks old, because nothing else points to them.
 - **Everything runs in one go,** as one script in the shell that comes with Git: save, do it, and write down what is different now. `plugins/git_tools/undoing.blood` has `change_all` for any command of Git.
@@ -213,7 +222,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 
 ## The pieces
 
-**G1 to G5 and G8b are done.** G6, G7 and G8a can be built at the same time. The phases are those of the proposal.
+**G1 to G6 and G8b are done.** G7 and G8a can be built at the same time. The phases are those of the proposal.
 
 | | Piece | Phase | Owns | Done when |
 |:--|:--|:--|:--|:--|
@@ -222,7 +231,7 @@ What iv has to offer to plugins for this, each built by the first part that need
 | G3 | **Comparing and history.** The picker for branches and commits, `:gitreview main` and `staged`, commits as a review, history of a file and of lines | 3 | `plugins/git_tools/comparing/`, `iv/excerpts/` | A branch shows the same lines as its pull request on GitHub |
 | G4 | **Side by side.** `:diffsplit` and friends, and the review in two columns. | 2 | `iv/differences/`, `view/` | Both sides stay in step while somebody types, scrolls and folds, also with long lines |
 | G5 | **Conflicts.** Colours, choices, silence of language servers, the three windows | 2 | `iv/conflicts/` | A rebase with five conflicts is done without a wrong side |
-| G6 | **Push, pull, branches, stash** | 4 | `plugins/git_tools/status/` | A rejected push and a missing password say what to do next |
+| G6 | **Push, pull, branches, stash** | 4 | `plugins/git_tools/servers/`, `plugins/git_tools/branches/` | A rejected push and a missing password say what to do next |
 | G7 | **Rebase, and lines of the history** | 4 | `plugins/git_tools/rebase/`, `plugins/git_tools/history/` | Reordering, joining and renaming five commits, with a conflict in between |
 | G8a | **Worktrees,** each with the number of changes that wait for you | 4 | `plugins/git_tools/worktrees/` | Two agents work in two worktrees, and you look at both without closing iv |
 | G8b | **Notes for an agent,** to a terminal, to the clipboard and through `iv ctl notes` | 4 | `plugins/git_tools/notes/` | An agent gets three notes in one go, and each still names the right line after edits above it |

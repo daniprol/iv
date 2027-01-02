@@ -34,6 +34,10 @@ Press `Space`, then `g`, and wait a moment: iv shows every key for Git. Those in
 | `Space g D` | `:gitcompare` | [Compares](history.md) your files with a branch or commit that you choose |
 | `Space g l` | `:gitlog` | Lists the commits that have changed this file, or [the selected lines](history.md#find-out-how-something-became-what-it-is) |
 | `Space g c c` | `:gitcommit` | [Commits](commit.md) what is staged |
+| `Space g p p` | `:gitpush` | [Pushes](push.md) this branch to its server |
+| `Space g F p` | `:gitpull` | [Pulls](push.md#pulling) what others have pushed |
+| `Space g b b` | `:gitswitch` | Goes to [another branch](branches.md) |
+| `Space g z z` | `:gitstash` | Puts all changes away [for later](branches.md#stashes) |
 
 **Only some lines of a change:** select them with `V`, then press `Space g s` or `Space g x`. Without a selection, it is always the whole change.
 

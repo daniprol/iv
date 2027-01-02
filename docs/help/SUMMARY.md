@@ -53,6 +53,8 @@
 - [Reviewing changes before a commit](guides/review.md)
 - [Notes for a coding agent](guides/notes.md)
 - [Committing](guides/commit.md)
+- [Pushing and pulling](guides/push.md)
+- [Branches and stashes](guides/branches.md)
 - [Comparing branches, and history](guides/history.md)
 - [Solving conflicts](guides/conflicts.md)
 
