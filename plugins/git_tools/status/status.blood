@@ -20,6 +20,8 @@ priv struct Status {
     place: iv.PagePlace = iv.PagePlace.Whole
     /// Where we still look for a repository.
     folders: Vec<str> = []
+    /// iv works in another folder now, and the page follows. The cursor stays where somebody types.
+    is_following: bool = false
     /// What we wait for.
     questions: Vec<AskedQuestion> = []
     /// Somebody has asked for a new look while the last one wasn't done.
@@ -63,7 +65,7 @@ priv struct Surroundings {
 }
 
 /// Somebody has typed `:gitstatus`, or `:gitstatus side`. Both are the same page, in two sizes.
-priv fn open_status(mut status: Status, mut editor: iv.Editor, arguments: str) {
+priv fn open_status(mut status: Status, mut editor: iv.Editor, arguments: str, folder: str) {
     let place: iv.PagePlace = match arguments {
         "" => .Whole
         "side" => .Left
@@ -76,22 +78,31 @@ priv fn open_status(mut status: Status, mut editor: iv.Editor, arguments: str) {
     let file = if editor.path_of(buffer) is .Some(path) { editor.full_path(path) } else { "" }
     status.first_file = .Some(file.clone())
     // The file at the cursor can be in another repository than the one where iv works. Or in none, such as a file of a library.
-    let folders: Vec<str> = [editor.folder.clone()]
+    let folders: Vec<str> = [editor.folder.clone(), folder.clone()]
     if !file.is_empty() { folders.push(iv.parent_folder(file) ?? editor.folder.clone()) }
     status.folders = folders
+    find_repository(mut status, mut editor)
+}
+
+/// Somebody has gone to another worktree. Beside the code, the page is about the one where iv works.
+priv fn follow_folder(mut status: Status, mut editor: iv.Editor) {
+    if editor.own_page_place(PAGE) is .None { return }
+    editor.unwatch(status.index)
+    status.folders = [editor.folder.clone()]
+    status.is_following = true
     find_repository(mut status, mut editor)
 }
 
 /// We know the repository, maybe from the last time. Then the page has what was there then, until Git has answered.
 priv fn enter_repository(mut status: Status, mut editor: iv.Editor, top: str, index: str) {
     if status.top != top {
-        status = Status { place: status.place, first_file: status.first_file.clone(), ..Status {} }
+        status = Status { place: status.place, first_file: status.first_file.clone(), is_following: status.is_following, ..Status {} }
         status.top = top.clone()
     }
     status.index = index.clone()
     status.asks_all = true
     editor.watch(index)
-    show_status(mut status, mut editor)
+    if std.mem.replace(mut status.is_following, false) { draw_status(mut status, mut editor) } else { show_status(mut status, mut editor) }
     look_at_status(mut status, mut editor)
 }
 

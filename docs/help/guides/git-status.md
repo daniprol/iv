@@ -38,6 +38,7 @@ The line at the bottom has the most important keys, and you can click them. `?` 
 | `c` | Opens a menu for [committing](commit.md): `c c` commits what is staged |
 | `]c` and `[c` | To the next file or change, and back |
 | `d` | [Reviews](review.md) all changes as one text |
+| `w` | Shows the [worktrees](worktrees.md), and what there is to review in each |
 | `e` | Shows the same page beside your code |
 | `q` | Closes the page |
 

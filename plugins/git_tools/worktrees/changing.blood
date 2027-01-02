@@ -1,0 +1,133 @@
+/// `:gitworktree` makes a worktree, and with `!`, removes one.
+namespace git_tools
+
+/// A worktree that somebody makes. First we ask whether there is a branch with this name.
+priv struct NewWorktree { job: u64, branch: str, path: str, folder: str }
+
+/// Git writes all files there, and runs hooks.
+priv const TIME_FOR_ALL_FILES_MS: u64 = 600_000
+/// At the end of `:gitworktree!`.
+priv const WITH_BRANCH: str = " --branch"
+
+priv fn worktree_command(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
+    let typed = arguments.text.trim()
+    if arguments.force { return remove_worktree(mut state, mut editor, typed) }
+    // Now somebody types the name, and this command comes again.
+    if typed.is_empty() {
+        editor.vim.open_command_line("gitworktree ")
+        return editor.show_box(iv.FloatingBox {
+            name: WORKTREES_PAGE, title: "New worktree", anchor: .Bottom, closes_on_key: true
+            lines: ["The name of a branch, such as feat/refunds. Git makes it if there is none.", "The folder is next to this one. For another place, type it after the name."]
+        })
+    }
+    let words = typed.splitn(" ", 2)
+    let branch = words[0].clone()
+    let wanted = (words.get_cloned(1) ?? "").trim()
+    let folder = folder_of_worktrees(state, editor)
+    // Git lists all of them, and the first one says where the new one belongs.
+    let program = git_in(folder, ["worktree", "list", "--porcelain"])
+    state.worktrees.new = .Some(NewWorktree { job: editor.start_job(.Run { program }), branch, path: if wanted.is_empty() { "" } else { editor.full_path(wanted) }, folder })
+}
+
+/// Where Git runs for a new worktree. It starts at the commit there.
+priv fn folder_of_worktrees(state: State, editor: iv.Editor) -> str {
+    if editor.is_on_page(WORKTREES_PAGE) && !state.worktrees.here.is_empty() { state.worktrees.here.clone() } else if editor.is_on_page(WORKTREES_PAGE) { state.worktrees.folder.clone() } else {
+        folder_to_compare(state, editor)
+    }
+}
+
+/// Next to the first one: `harbor-feat-refunds`. If that is only a repository, as in `harbor/.bare`, the others are beside it without its name.
+priv fn path_for(first: ListedWorktree, branch: str) -> str {
+    let name = branch.replace("/", "-")
+    let around = iv.parent_folder(first.path) ?? "/"
+    let own = iv.short_name(first.path)
+    if first.is_bare && own.starts_with(".") { return iv.join_path(around, name) }
+    iv.join_path(around, "${if first.is_bare { own.strip_suffix(".git") ?? own } else { own }}-$name")
+}
+
+priv fn continue_new_worktree(mut state: State, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    let new = state.worktrees.new ?? return
+    if new.job != job { return }
+    let NewWorktree { branch, path, folder, .. } = std.mem.take(mut state.worktrees.new) ?? return
+    if !(result is .Ran { exit_code: 0, .. }) { return editor.show_problem("Git says: ${what_went_wrong(result)}") }
+    let output = if result is .Ran { output, .. } { output.clone() } else { "" }
+    if output.starts_with("worktree ") {
+        let all = read_worktrees(output)
+        if all.find({ listed => listed.branch == branch }) is .Some(other) {
+            state.worktrees.wanted = id_of_worktree(other.path)
+            go_to_wanted(mut state.worktrees, mut editor)
+            return editor.show_problem("$branch is in ${editor.shown_folder(other.path)} already. Only one worktree can have a branch.")
+        }
+        let program = git_in(folder, ["for-each-ref", "--format=%(refname)", "refs/heads/$branch", "refs/remotes/*/$branch"])
+        state.worktrees.new = .Some(NewWorktree { job: editor.start_job(.Run { program }), branch, path: if path.is_empty() { path_for(all[0], branch) } else { path }, folder })
+        return
+    }
+    // A branch that only a server has gets one here with the same name.
+    let is_there = output.lines().any { name => name == "refs/heads/$branch" || name.starts_with("refs/remotes/") && name.ends_with("/$branch") }
+    let arguments: Vec<str> = if is_there { ["worktree", "add", "--", path.clone(), branch.clone()] } else { ["worktree", "add", "-b", branch.clone(), "--", path.clone()] }
+    let program = git_in(folder, arguments)
+    program.time_limit_ms = TIME_FOR_ALL_FILES_MS
+    let hint = if editor.is_on_page(WORKTREES_PAGE) { "Enter works there, and T opens a terminal for an agent." } else { "${written_leader(editor)} g w shows all worktrees." }
+    let words = "Made ${editor.shown_folder(path)} with the ${if is_there { "branch" } else { "new branch" }} $branch. $hint"
+    if !run_step(mut state.step, mut editor, folder, [program], words) { return }
+    editor.message = "Git makes ${editor.shown_folder(path)} ..."
+    state.worktrees.wanted = id_of_worktree(path)
+}
+
+/// `x`. The menu says what goes away, so pressing `x` twice is enough, and pressing it once does nothing.
+priv fn ask_to_remove(worktrees: Worktrees, mut editor: iv.Editor) {
+    let worktree = worktree_here(worktrees, editor) ?? return
+    let ListedWorktree { path, branch, .. } = worktree.listed
+    if why_not_to_remove(worktrees, editor, worktree) is .Some(why) { return editor.show_problem(why) }
+    let name = iv.short_name(path)
+    let has_branch = branch != NO_BRANCH
+    let what = if worktree.listed.is_gone { "take it out of this list" } else { "delete the folder, with what Git ignores" }
+    let stays = if has_branch { ", and keep the branch" } else if worktree.commits.is_empty() { "" } else { ". New commits without a branch: ${worktree.commits.len()}" }
+    let items: Vec<iv.KeyMenuItem> = [iv.KeyMenuItem { keys: "x", command: "gitworktree! $path", description: "$what$stays" }]
+    // Git refuses to delete a branch whose commits would be lost. So we only offer what works.
+    if has_branch && worktree.changes is .Some(_) && worktree.commits.is_empty() && !is_branch(worktrees.refs.main_branch, branch) {
+        items.push(iv.KeyMenuItem { keys: "b", command: "gitworktree! $path$WITH_BRANCH", description: "delete the branch too, because ${worktrees.refs.main_branch} has all of its commits" })
+    }
+    editor.open_key_menu(iv.KeyMenu { title: "Remove $name", items })
+}
+
+priv fn why_not_to_remove(worktrees: Worktrees, editor: iv.Editor, worktree: Worktree) -> Option<str> {
+    let path = worktree.listed.path
+    let name = iv.short_name(path)
+    if path == worktrees.all[0].listed.path { return .Some("$name has the repository, and all others need it.") }
+    if path == worktrees.here || is_in_folder(editor.folder, path) { return .Some("iv works in $name. Open another one first, and then remove this one from there.") }
+    if worktree.listed.lock is .Some(reason) { return .Some("$name is locked${if reason.is_empty() { "" } else { ": $reason" }}. :terminal git worktree unlock $path opens it.") }
+    if worktree.listed.is_gone { return .None }
+    if program_in(editor, path) is .Some(program) { return .Some("${program.name} still runs there. T goes to it.") }
+    if editor.buffers.any({ buffer => buffer.is_changed() && buffer.path is .Some(file) && is_in_folder(editor.full_path(file), path) }) {
+        return .Some("You have changed a file there and not saved it.")
+    }
+    let changes = worktree.changes ?? return .Some("Git still looks at $name. Try again in a moment.")
+    let count = changes.conflicts.len() + changes.changed.len() + changes.staged.len()
+    if count > 0 { return .Some("$name has ${files_in_words(count)} that ${if count == 1 { "isn't" } else { "aren't" }} committed. d reviews ${if count == 1 { "it" } else { "them" }}.") }
+    .None
+}
+
+/// `:gitworktree! NAME`. The name is a branch, or a folder. Git itself refuses if something there isn't committed.
+priv fn remove_worktree(mut state: State, mut editor: iv.Editor, typed: str) {
+    if state.worktrees.all.is_empty() || typed.is_empty() {
+        return editor.show_problem("${written_leader(editor)} g w shows all worktrees, and x removes the one at the cursor.")
+    }
+    let name = typed.strip_suffix(WITH_BRANCH) ?? typed.clone()
+    let found = state.worktrees.all.find { worktree => worktree.listed.path == name || worktree.listed.branch == name || worktree.listed.path == editor.full_path(name) }
+    let .Some(worktree) = found else { return editor.show_problem("There is no worktree $name.") }
+    if why_not_to_remove(state.worktrees, editor, worktree) is .Some(why) { return editor.show_problem(why) }
+    let ListedWorktree { path, branch, .. } = worktree.listed
+    let folder = state.worktrees.all[0].listed.path.clone()
+    let program = git_in(folder, ["worktree", "remove", "--", path.clone()])
+    program.time_limit_ms = TIME_FOR_ALL_FILES_MS
+    let programs: Vec<iv.Program> = [program]
+    let words = "Removed ${iv.short_name(path)}."
+    if name != typed {
+        // Only if the branch still has the commit that we know to be in the main branch. An agent may have gone on since then.
+        let commit = if worktree.changes is .Some(changes) { changes.commit.clone() } else { return }
+        programs.push(git_in(folder, ["update-ref", "-d", "refs/heads/$branch", commit]))
+        words = "Removed ${iv.short_name(path)} and the branch $branch."
+    }
+    let _ = run_step(mut state.step, mut editor, folder, programs, words)
+}

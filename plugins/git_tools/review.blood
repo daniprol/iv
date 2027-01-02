@@ -11,8 +11,11 @@ namespace git_tools
 priv struct Review {
     of: Comparison = Comparison.Unstaged
     /// What iv showed before, in case that there is nothing to show now.
-    before: Option<Comparison> = .None
+    before: Option<ReviewBefore> = .None
+    /// What is outside of it isn't in the review.
     folder: str = ""
+    /// Where somebody has asked for it. In another repository than the one where iv works, such as another worktree, the review has all of it.
+    asked_in: str = ""
     /// The way from the top of the repository to this folder, such as `web/shop/`.
     prefix: str = ""
     /// Where the index is. Empty until we know it.
@@ -31,6 +34,8 @@ priv struct Review {
     /// The file that somebody has come from: a whole path, or for a commit the name that it had there, as Git writes it.
     start_at: str = ""
 }
+
+priv struct ReviewBefore { of: Comparison, folder: str, asked_in: str }
 
 /// What a review compares. The old side comes first.
 @derive(Eq)
@@ -65,8 +70,10 @@ priv enum ReviewJob {
 /// Reviews show so many files at most, so we don't ask Git for the versions of others.
 priv const MOST_FILES: u64 = 1000
 
-/// The name that iv knows a review by. Another one is another review.
-priv fn name_of(of: Comparison) -> str {
+/// The name that iv knows a review by. Another one is another review, and so is one of another folder.
+priv fn name_of(review: Review) -> str { "${name_of_comparison(review.of)} in ${review.folder}" }
+
+priv fn name_of_comparison(of: Comparison) -> str {
     match of {
         .Unstaged => NAME
         .Staged => "$NAME staged"
@@ -76,7 +83,12 @@ priv fn name_of(of: Comparison) -> str {
     }
 }
 
-/// Stands in the status line.
+/// Stands in the status line. Somebody with several worktrees has to see which one it is.
+priv fn title_of_review(review: Review, editor: iv.Editor) -> str {
+    let title = title_of_comparison(review.of)
+    if review.folder == editor.folder { title } else { "$title in ${iv.short_name(review.folder)}" }
+}
+
 priv fn title_of_comparison(of: Comparison) -> str {
     match of {
         .Unstaged => "Review"
@@ -93,7 +105,7 @@ priv fn has_files(of: Comparison) -> bool { of is .Unstaged | .Since { .. } }
 priv fn is_in_review(editor: iv.Editor) -> bool { editor.has_review() && editor.has_excerpts(editor.windows[editor.active].buffer) }
 
 /// Whether the active window shows our review, and not that of a rename.
-priv fn is_in_own_review(review: Review, editor: iv.Editor) -> bool { is_in_review(editor) && editor.has_review_of(name_of(review.of)) }
+priv fn is_in_own_review(review: Review, editor: iv.Editor) -> bool { is_in_review(editor) && editor.has_review_of(name_of(review)) }
 
 /// What somebody has typed after `:gitreview` or `:gitcompare`: one point, two points, or `main...feat` as on GitHub.
 priv fn comparison_of(typed: str) -> Option<Comparison> {
@@ -107,43 +119,58 @@ priv fn comparison_of(typed: str) -> Option<Comparison> {
 
 priv const ONE_OR_TWO: str = "Type one branch or commit to compare your files with it, or two to compare those."
 
-priv fn review_command(mut review: Review, mut editor: iv.Editor, typed: str) {
+priv fn review_command(mut review: Review, mut editor: iv.Editor, typed: str, folder: str) {
     let of: Comparison = match typed.trim() {
         "" => .Unstaged
         "staged" => .Staged
         other => comparison_of(other) ?? return editor.show_problem(ONE_OR_TWO)
     }
-    start_review(mut review, mut editor, of, editor.folder)
+    start_review(mut review, mut editor, of, folder)
 }
 
-/// Somebody wants to see this. `folder` is where Git runs: what is outside of it isn't in the review. The cursor goes to the file `start_at`, if
-/// it is there.
+/// Where somebody wants to compare something: in the folder where iv works, unless the file at the cursor is from elsewhere, or a page of Git shows
+/// something else.
+priv fn folder_to_compare(state: State, editor: iv.Editor) -> str {
+    if editor.is_on_page(PAGE) { return if is_in_folder(editor.folder, state.status.top) { editor.folder.clone() } else { state.status.top.clone() } }
+    if editor.is_on_page(WORKTREES_PAGE) { return folder_on_page(state.worktrees, editor) }
+    let (buffer, _) = editor.file_at_cursor()
+    let path = editor.path_of(buffer) ?? return editor.folder.clone()
+    if editor.folder.is_empty() || is_in_folder(path, editor.folder) { editor.folder.clone() } else { iv.parent_folder(path) ?? editor.folder.clone() }
+}
+
+/// Also if both are the same.
+priv fn is_in_folder(path: str, folder: str) -> bool { path == folder || path.starts_with(if folder.ends_with("/") { folder.clone() } else { "$folder/" }) }
+
+/// Somebody wants to see this. `folder` is where Git runs: if iv works there, what is outside of it isn't in the review. The cursor goes to the
+/// file `start_at`, if it is there.
 priv fn start_review(mut review: Review, mut editor: iv.Editor, of: Comparison, folder: str, start_at: str = "") {
     review.start_at = start_at.clone()
-    let is_same = review.of == of && review.folder == folder
+    let is_same = review.of == of && review.asked_in == folder
     review.is_wanted = true
     if !is_same {
-        if editor.has_review_of(name_of(review.of)) { review.before = .Some(review.of.clone()) }
+        if editor.has_review_of(name_of(review)) { review.before = .Some(ReviewBefore { of: review.of.clone(), folder: review.folder.clone(), asked_in: review.asked_in.clone() }) }
         review.of = of.clone()
         // The answer of an older question is for nobody any more.
         review.job = .None
         review.known = Map.new()
     }
-    if review.index.is_empty() || review.folder != folder {
-        if !review.index.is_empty() { editor.unwatch(review.index) }
-        review.index = ""
-        review.folder = folder.clone()
-        review.job = .Some(.FindTop { job: editor.start_job(.Run { program: find_top(folder) }) })
-        return
-    }
+    if review.index.is_empty() || review.asked_in != folder { return find_repository_of_review(mut review, mut editor, folder) }
     ask_for_changes(mut review, mut editor)
+}
+
+priv fn find_repository_of_review(mut review: Review, mut editor: iv.Editor, folder: str) {
+    if !review.index.is_empty() { editor.unwatch(review.index) }
+    review.index = ""
+    review.folder = folder.clone()
+    review.asked_in = folder.clone()
+    review.job = .Some(.FindTop { job: editor.start_job(.Run { program: find_top(folder) }) })
 }
 
 /// Something may be different now. Does nothing if nobody reviews anything.
 priv fn look_at_review(mut review: Review, mut editor: iv.Editor) {
     // Two commits are the same for ever.
     if review.of is .Between { .. } | .Commit { .. } { return }
-    if editor.has_review_of(name_of(review.of)) && !review.index.is_empty() { ask_for_changes(mut review, mut editor) }
+    if editor.has_review_of(name_of(review)) && !review.index.is_empty() { ask_for_changes(mut review, mut editor) }
 }
 
 /// iv has read a file, maybe again. If we think that it has no changes, that can be wrong now.
@@ -214,6 +241,8 @@ priv fn continue_review(mut review: Review, mut editor: iv.Editor, job: u64, res
     review.job = .None
     let output = match result {
         .Ran { exit_code: 0, output, .. } => output.clone()
+        // A file of a library is in no repository. Then the changes are those where iv works.
+        .Ran { .. } if step is .FindTop { .. } && review.folder != editor.folder => return find_repository_of_review(mut review, mut editor, editor.folder)
         .Ran { error_output, .. } => return stop_review(mut review, mut editor, "Git says: ${error_output.trim()}")
         .Failed { problem } => return stop_review(mut review, mut editor, problem)
         _ => return
@@ -222,7 +251,11 @@ priv fn continue_review(mut review: Review, mut editor: iv.Editor, job: u64, res
         .FindTop { .. } => {
             let (index, prefix) = read_top(output) ?? return
             review.index = index
-            review.prefix = prefix
+            review.prefix = prefix.clone()
+            if review.folder != editor.folder && !prefix.is_empty() {
+                review.folder = top_of(review.folder, prefix, review.folder)
+                review.prefix = if review.folder == review.asked_in { prefix } else { "" }
+            }
             editor.watch(review.index)
             ask_for_changes(mut review, mut editor)
         }
@@ -257,12 +290,17 @@ priv fn continue_review(mut review: Review, mut editor: iv.Editor, job: u64, res
 priv fn stop_review(mut review: Review, mut editor: iv.Editor, why: str) {
     if !std.mem.replace(mut review.is_wanted, false) { return }
     editor.show_problem(why)
-    go_back(mut review)
+    go_back(mut review, mut editor)
 }
 
-priv fn go_back(mut review: Review) {
-    review.of = std.mem.take(mut review.before) ?? return
+priv fn go_back(mut review: Review, mut editor: iv.Editor) {
+    let ReviewBefore { of, folder, asked_in } = std.mem.take(mut review.before) ?? return
+    review.of = of
     review.known = Map.new()
+    if review.folder == folder { return }
+    // It is still open, so this looks at it again.
+    find_repository_of_review(mut review, mut editor, asked_in)
+    review.folder = folder
 }
 
 /// We know the two commits, and where they parted.
@@ -299,7 +337,7 @@ priv fn name_of_side(side: Side) -> str {
 
 /// Asks for all versions that iv doesn't have, at once.
 priv fn read_versions(mut review: Review, mut editor: iv.Editor, move files: Vec<ChangedFile>) {
-    if !editor.has_review_of(name_of(review.of)) { review.known = Map.new() }
+    if !editor.has_review_of(name_of(review)) { review.known = Map.new() }
     let hashes: Vec<str> = []
     let count: u64 = 0
     for file in files {
@@ -326,16 +364,16 @@ priv fn tell_review(mut review: Review, mut editor: iv.Editor, files: Vec<Change
     }
     review.known = known
     review.files = files.clone()
-    let name = name_of(review.of)
+    let name = name_of(review)
     if !std.mem.replace(mut review.is_wanted, false) { return editor.update_review(name, all) }
     if all.is_empty() && !editor.has_review_of(name) {
         editor.message = nothing_to_show(review.of)
-        return go_back(mut review)
+        return go_back(mut review, mut editor)
     }
     review.before = .None
     editor.message = hint_for(review.of, written_leader(editor))
     let words: Option<iv.ReviewWords> = if review.of is .Commit { .. } { std.mem.take(mut review.words) } else { .None }
-    editor.open_review(name, title_of_comparison(review.of), all, words, first_file(review))
+    editor.open_review(name, title_of_review(review, editor), all, words, first_file(review))
 }
 
 priv fn same_as_before(file: ChangedFile) -> iv.ReviewFile {

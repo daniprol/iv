@@ -28,7 +28,9 @@ A note stays at its lines, also when something above them changes. It isn't in t
 
 Run the agent in [a terminal inside iv](terminal.md), for example with `:split` and then `:terminal claude`. `Space g a` goes there and types all notes, each with its file, its line and the code. Read them, add a sentence if you like, and press `Enter`. Claude Code shows a long text only as `[Pasted text]`, but it gets all of it.
 
-If several agents run, or iv isn't sure which program is one, it asks you. Without a program that can take them, the notes go to the clipboard, and you paste them wherever your agent is. `:gitnotes copy` always does that.
+With [several worktrees](worktrees.md), each agent gets the notes about the files in the folder where you have started it. Those about the file that you are in go first, and `:gitnotes send` again gives the next agent its own.
+
+If several agents run in the same folder, or iv isn't sure which program is one, it asks you. Without a program that can take them, the notes go to the clipboard, and you paste them wherever your agent is. `:gitnotes copy` always does that.
 
 Your agent reads your files from the disk. iv tells you if one with a note isn't saved yet.
 
@@ -46,4 +48,4 @@ An agent can also fetch the notes itself. `iv ctl notes` prints them, and with `
 - Notes about files outside a repository are gone when you close iv.
 - If you have the same repository open in two iv, the one that writes last wins.
 
-See also: [Reviewing changes before a commit](review.md), [Programs in a window](terminal.md), [Driving iv from another program](ctl.md)
+See also: [Reviewing changes before a commit](review.md), [Worktrees: several agents at once](worktrees.md), [Programs in a window](terminal.md), [Driving iv from another program](ctl.md)

@@ -52,6 +52,7 @@
 - [What has changed: the status of Git](guides/git-status.md)
 - [Reviewing changes before a commit](guides/review.md)
 - [Notes for a coding agent](guides/notes.md)
+- [Worktrees: several agents at once](guides/worktrees.md)
 - [Committing](guides/commit.md)
 - [Comparing branches, and history](guides/history.md)
 - [Solving conflicts](guides/conflicts.md)

@@ -1,0 +1,138 @@
+/// The page with the worktrees: folders that belong to one repository, each with a branch of its own. So several coding agents can work at the
+/// same time, and the page says which of them has something that you haven't looked at yet.
+///
+/// - `asking.blood` asks Git about all of them, a few at a time, and looks again while the page is open.
+/// - `lines.blood` makes the lines of the page, and has its keys.
+/// - `opening.blood` goes to a worktree, reviews one, and opens a terminal there.
+/// - `changing.blood` makes and removes them.
+namespace git_tools
+
+/// The name of our page.
+priv const WORKTREES_PAGE: str = "git worktrees"
+
+priv struct Worktrees {
+    /// Where we ask Git which ones there are.
+    folder: str = ""
+    /// Where we still look for a repository.
+    folders: Vec<str> = []
+    /// The one where iv works, as Git writes it. Empty if it is none of them.
+    here: str = ""
+    /// The first one is the folder where everything began.
+    all: Vec<Worktree> = []
+    refs: Refs = Refs {}
+    questions: Vec<AskedAboutWorktree> = []
+    /// Those that we ask about as soon as Git has time.
+    waiting: Vec<str> = []
+    /// Somebody has asked for a new look while the last one wasn't done.
+    is_late: bool = false
+    /// What the lines of the page are about, by their `id`.
+    items: Map<str, WorktreeItem> = Map.new()
+    /// After it, we look again.
+    timer: u64 = 0
+    /// If Git is still busy after it, we ask less often.
+    patience: u64 = 0
+    is_slow: bool = false
+    /// The cursor goes to this one as soon as it is there.
+    wanted: str = ""
+    /// The one that somebody makes.
+    new: Option<NewWorktree> = .None
+    /// The one that somebody has just opened.
+    opened: Option<OpenedWorktree> = .None
+}
+
+@derive(Eq, Show)
+priv struct Worktree {
+    listed: ListedWorktree
+    /// Nothing until Git has answered.
+    changes: Option<Changes> = .None
+    /// The commits that the main branch doesn't have, the last one first.
+    commits: Vec<ListedCommit> = []
+    /// The commit here and that of the main branch, when we asked for `commits`. As long as both are the same, so is the answer.
+    between: str = ""
+}
+
+/// Everything that is for somebody to look at. What is staged has been seen: that's what staging is for in a review.
+priv fn to_review_in(worktree: Worktree) -> u64 {
+    let changes = worktree.changes ?? return worktree.commits.len()
+    changes.conflicts.len() + changes.changed.len() + worktree.commits.len()
+}
+
+/// Whether all of it is in commits. `:gitreview` alone would have nothing to show then.
+priv fn has_only_commits(worktree: Worktree) -> bool {
+    let changes = worktree.changes ?? return false
+    changes.conflicts.is_empty() && changes.changed.is_empty() && !worktree.commits.is_empty()
+}
+
+@derive(Eq, Show)
+priv enum WorktreeItem {
+    Worktree { path: str }
+    /// `path` is that of the worktree, and the one of the file starts there.
+    File { path: str, file: StatusFile }
+    Commit { path: str, name: str }
+}
+
+/// `:gitworktrees`. Typed again, the page closes. `folder` is the one of the file at the cursor or of the status page, which can be in another
+/// repository than the one where iv works.
+priv fn open_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor, folder: str) {
+    if editor.is_on_page(WORKTREES_PAGE) { return editor.close_own_page(WORKTREES_PAGE) }
+    worktrees.folders = [editor.folder.clone(), folder.clone()]
+    worktrees.questions = []
+    find_worktrees(mut worktrees, mut editor)
+}
+
+priv fn show_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor) {
+    editor.show_own_page(page_of_worktrees(mut worktrees, editor), .Whole)
+    go_to_wanted(mut worktrees, mut editor)
+}
+
+/// Gives the page what we know now.
+priv fn draw_worktrees(mut worktrees: Worktrees, mut editor: iv.Editor) {
+    editor.update_own_page(page_of_worktrees(mut worktrees, editor))
+    go_to_wanted(mut worktrees, mut editor)
+}
+
+priv fn go_to_wanted(mut worktrees: Worktrees, mut editor: iv.Editor) {
+    if worktrees.wanted.is_empty() || !worktrees.items.contains(worktrees.wanted) { return }
+    editor.go_to_page_line(WORKTREES_PAGE, std.mem.take(mut worktrees.wanted))
+}
+
+/// What somebody does on the page, apart from our commands.
+priv fn use_worktrees(mut state: State, mut editor: iv.Editor, how: iv.PageUse) {
+    match how {
+        .Pressed { keys: "gr", .. } => look_at_worktrees(mut state.worktrees, mut editor)
+        .Pressed { keys: "<CR>", lines } => if !lines.is_empty() { open_in_worktree(mut state, mut editor, lines[0]) }
+        .Pressed { keys: "T", .. } => open_terminal_in_worktree(state.worktrees, mut editor)
+        .Pressed { keys: "x", .. } => ask_to_remove(state.worktrees, mut editor)
+        .Pressed { .. } | .Unfolded { .. } | .Opened { .. } => {}
+        .Closed => {
+            state.worktrees.questions = []
+            state.worktrees.waiting = []
+            state.worktrees.timer = 0
+            state.worktrees.patience = 0
+            state.worktrees.is_late = false
+        }
+    }
+}
+
+/// The worktree that the line at the cursor is about.
+priv fn worktree_here(worktrees: Worktrees, editor: iv.Editor) -> Option<Worktree> {
+    let id = editor.chosen_on_page(WORKTREES_PAGE).get_cloned(0)?
+    let path = match worktrees.items.get_cloned(id)? { .Worktree { path } | .File { path, .. } | .Commit { path, .. } => path }
+    worktrees.all.find { worktree => worktree.listed.path == path }
+}
+
+priv fn folder_on_page(worktrees: Worktrees, editor: iv.Editor) -> str {
+    if worktree_here(worktrees, editor) is .Some(worktree) { worktree.listed.path.clone() } else { editor.folder.clone() }
+}
+
+/// As people see it next to the others, such as `../harbor-refunds`.
+priv fn name_of_worktree(worktrees: Worktrees, editor: iv.Editor, path: str) -> str {
+    if worktrees.all.is_empty() { return editor.shown_folder(path) }
+    let first = worktrees.all[0].listed.path
+    let around = iv.parent_folder(first) ?? ""
+    if path == first { iv.short_name(path) } else if is_in_folder(path, first) { name_from(first, path) } else if !around.is_empty() && is_in_folder(path, around) {
+        "../${name_from(around, path)}"
+    } else {
+        editor.shown_folder(path)
+    }
+}
