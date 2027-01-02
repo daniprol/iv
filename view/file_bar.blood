@@ -1,0 +1,91 @@
+/// The row with the names of all open files, above the text. See the option `bufferline`.
+///
+/// ```
+///   main.ts  *server.ts  lib/index.ts  app/index.ts  …
+/// ```
+///
+/// The file that somebody works on stands on the background of the text, so that it looks like its tab. A `*` means that a file isn't
+/// saved. It takes the place of a blank, so nothing jumps.
+namespace view
+
+@derive(Eq, Show)
+pub struct FileBar {
+    pub place: iv.Place
+    pub tabs: Vec<FileTab>
+    /// A `…` at an end where there is no room for more.
+    pub more: Vec<StatusPart>
+}
+
+/// `column` counts from the left of the row, and the places of `parts` from the left of the tab.
+@derive(Eq, Show)
+pub struct FileTab { pub buffer: u64, pub column: u64, pub columns: u64, pub parts: Vec<StatusPart>, pub is_active: bool }
+
+/// Room for the `…` and a blank.
+priv const MORE: u64 = 2
+
+priv fn file_bar(mut editor: iv.Editor, column_width: f64, measure: str -> f64) -> Option<FileBar> {
+    editor.update_file_bar()
+    let .Some(place) = editor.file_bar_place() else { return .None }
+    let files = editor.open_files()
+    let in_front = editor.file_in_front()
+    let names = editor.short_titles(files)
+    let tabs: Vec<FileTab> = []
+    for i in 0..files.len() {
+        let room = std.u64.saturating_sub(place.columns, 2 * MORE)
+        tabs.push(file_tab(editor, files[i], names[i], files[i] == in_front, room, column_width, measure))
+    }
+    let (first, end) = shown_tabs(tabs, editor.first_in_file_bar, place.columns)
+    editor.first_in_file_bar = first
+    let more: Vec<StatusPart> = []
+    if first > 0 { more.push(StatusPart { x: 0.0, text: "…" }) }
+    if end < tabs.len() { more.push(StatusPart { x: std.u64.saturating_sub(place.columns, 1).to_f64() * column_width, text: "…" }) }
+    let column: u64 = if first > 0 { MORE } else { 0 }
+    let shown: Vec<FileTab> = []
+    for i in first..end {
+        shown.push(FileTab { column, ..tabs[i].clone() })
+        column += tabs[i].columns
+    }
+    .Some(FileBar { place, tabs: shown, more })
+}
+
+/// One name, at most `room` columns wide.
+priv fn file_tab(editor: iv.Editor, file: u64, title: str, is_active: bool, room: u64, column_width: f64, measure: str -> f64) -> FileTab {
+    let is_changed = if editor.index_of(file) is .Some(b) { editor.buffers[b].is_changed() } else { false }
+    let parts: Vec<StatusPart> = []
+    if is_changed { parts.push(StatusPart { x: 0.0, text: NOT_SAVED, is_strong: true }) }
+    let x = column_width
+    if editor.options.nerdfont {
+        let (icon, _) = file_icon(iv.short_name(title))
+        parts.push(StatusPart { x, text: "$icon " })
+        x += 2.0 * column_width
+    }
+    let name = shortened(title, std.num.max(room.to_f64() * column_width - x - column_width, 0.0), measure)
+    let start = name_start(name)
+    // The folder is only there to tell two files from each other.
+    if start > 0 { parts.push(StatusPart { x, text: name[0..start].clone() }) }
+    parts.push(StatusPart { x: x + measure(name[0..start].clone()), text: name[start..name.len()].clone(), is_strong: is_active })
+    FileTab { buffer: file, column: 0, columns: ((x + measure(name)) / column_width).ceil().to_u64() + 1, parts, is_active }
+}
+
+/// The tabs that fit, from the first one up to, and not with, the last number. The active one is always there. `first` is where the row
+/// started before, and it only moves if it has to.
+priv fn shown_tabs(tabs: Vec<FileTab>, first: u64, columns: u64) -> (u64, u64) {
+    let all: u64 = 0
+    for tab in tabs { all += tab.columns }
+    if all <= columns { return (0, tabs.len()) }
+    let room = std.u64.saturating_sub(columns, 2 * MORE)
+    let active = tabs.find_index({ tab => tab.is_active }) ?? std.num.min(first, tabs.len() - 1)
+    let start = std.num.min(first, active)
+    while start < active && columns_of(tabs, start, active + 1) > room { start += 1 }
+    // After a file has closed, there may be room for one more at the left.
+    while start > 0 && columns_of(tabs, start - 1, tabs.len()) <= room { start -= 1 }
+    let end = start + 1
+    while end < tabs.len() && columns_of(tabs, start, end + 1) <= room { end += 1 }
+    (start, end)
+}
+
+priv fn columns_of(tabs: Vec<FileTab>, start: u64, end: u64) -> u64 {
+    let width: u64 = 0
+    for i in start..end { width += tabs[i].columns }
+    width
+}

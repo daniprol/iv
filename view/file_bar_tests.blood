@@ -1,0 +1,74 @@
+namespace view
+
+priv fn picture_with_files(names: [str], columns: u64) -> (iv.Editor, Picture) needs { iv.Plugins } {
+    let editor = iv.Editor.new()
+    editor.options.bufferline = .Always
+    editor.resize(columns, 12)
+    for name in names { editor.open(name) }
+    let drawn = picture(mut editor, 1.0, 0, vim.cells)
+    (move editor, move drawn)
+}
+
+/// What the row shows, with the name of the active file in brackets.
+priv fn shown(picture: Picture) -> str {
+    let .Some(bar) = picture.file_bar else { return "" }
+    let text = if bar.tabs.is_empty() || bar.tabs[0].column == 0 { "" } else { "… " }
+    for tab in bar.tabs {
+        let name = std.text.join(tab.parts.map { part => part.text.clone() }, "")
+        text.push(if tab.is_active { "[$name]" } else { " $name " })
+    }
+    if bar.more.any({ part => part.x > 0.0 }) { text.push("…") }
+    text
+}
+
+test "the row shows the open files, and what isn't saved has a star in front" {
+    provide { iv.Plugins.Last } {
+        let (editor, drawn) = picture_with_files(["a.txt", "lib/b.txt"], 40)
+        assert shown(drawn) == " a.txt [b.txt]"
+        let before = drawn.file_bar
+        editor.receive(.FileRead { buffer: 3, text: edit.Text.from_str("") })
+        editor.insert("x")
+        let after = picture(mut editor, 1.0, 0, vim.cells)
+        assert shown(after) == " a.txt [*b.txt]"
+        // Nothing jumps.
+        let assert (.Some(old), .Some(new)) = (before, after.file_bar)
+        for i in 0..2 { assert old.tabs[i].column == new.tabs[i].column && old.tabs[i].columns == new.tabs[i].columns }
+        editor.options.nerdfont = true
+        assert shown(picture(mut editor, 1.0, 0, vim.cells)).contains(" a.txt")
+    }
+}
+
+test "the mouse finds a name, and nothing beside them" {
+    provide { iv.Plugins.Last } {
+        let (_, drawn) = picture_with_files(["a.txt", "b.txt"], 40)
+        assert drawn.target_at(0, 0) == .FileTab { buffer: 2 } && drawn.target_at(6, 0) == .FileTab { buffer: 2 }
+        assert drawn.target_at(7, 0) == .FileTab { buffer: 3 } && drawn.target_at(14, 0) == .Nothing
+        assert drawn.target_at(0, 1) == .Text { window: 1 }
+    }
+}
+
+test "without room for all, the active one is there, and the row moves only if it has to" {
+    provide { iv.Plugins.Last } {
+        let (editor, drawn) = picture_with_files(["aaaa", "bbbb", "cccc", "dddd", "eeee"], 24)
+        assert shown(drawn) == "…  cccc  dddd [eeee]"
+        editor.run("bp")
+        assert shown(picture(mut editor, 1.0, 0, vim.cells)) == "…  cccc [dddd] eeee "
+        editor.run("bf")
+        assert shown(picture(mut editor, 1.0, 0, vim.cells)) == "[aaaa] bbbb  cccc …"
+        editor.resize(60, 12)
+        assert shown(picture(mut editor, 1.0, 0, vim.cells)) == "[aaaa] bbbb  cccc  dddd  eeee "
+    }
+}
+
+test "names fit in every screen" {
+    provide { iv.Plugins.Last } {
+        for columns in 1..40u64 {
+            let (_, drawn) = picture_with_files(["a/very/long/way/to/a/name/that/never/ends/日本語.txt", "b.txt", "x/b.txt"], columns)
+            let assert .Some(bar) = drawn.file_bar
+            for tab in bar.tabs {
+                for part in tab.parts { assert part.x + vim.cells(part.text) <= tab.columns.to_f64() }
+                if columns > 6 { assert tab.column + tab.columns <= columns }
+            }
+        }
+    }
+}

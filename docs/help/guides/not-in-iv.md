@@ -7,7 +7,7 @@ What people from Vim and Neovim look for, and what to use instead. The plan for 
 
 | Name | What to do until then |
 |---|---|
-| Tab pages | Use [windows](windows.md), or [find an open file](picker.md) with `:pick buffers`. |
+| Tab pages | Use [windows](windows.md), or [find an open file](picker.md) with `:pick buffers`. The option `bufferline` shows the open files [as tabs](files.md). |
 | Terminal in iv | Press `Ctrl-Z` to go to your shell, and type `fg` to come back. |
 | Sessions | `:pick recent` goes back to a [project or a file](projects.md) that you had open. |
 | Spell checking | Nothing yet. |

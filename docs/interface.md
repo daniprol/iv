@@ -84,6 +84,20 @@ One step that loses nothing, such as another name for one file, happens without 
 - **Names are cut, and signs never are.** The tree doesn't scroll to the side, or nobody could see how deep a file is.
 - Icons for kinds of files are an option, because no program can find out which font a terminal has. Without one they would be empty boxes, and the extension says the same.
 
+## The row of open files
+
+```
+  orders.ts  money.ts  main.ts  index.ts *server.ts
+```
+
+It is off until somebody sets the option `bufferline`, because the text needs the row more, and the status line has the name already.
+
+- **The file in front stands on the background of the text,** in bold, so it looks like its tab. The others stand on a quiet status line.
+- **Nothing jumps.** The `*` of a file that isn't saved takes the place of a blank. When there is no room for all, the row moves only as far as it has to.
+- **A name is as short as it can be.** Only two files with the same name show their folders, and only as many as it takes to tell them apart.
+- No button to close: the middle button does that, and `:bd`. No signs for errors either, since the tree and the status line have them.
+- It stands beside the tree, and not above it.
+
 ## Pages and prose
 
 In the window, a page of the help, a card and documentation have proportional letters: `Span.face` says which ones, and `Span.places` where they stand. In the terminal the same pages have the same words.
