@@ -7,7 +7,7 @@
 <p align="center">
   <b>The keys of Vim, with the plugins already inside.</b><br>
   Completion, fuzzy search, Git and a terminal work the first time you open it.<br>
-  In your terminal or in a window of its own, a file is open in about 5 milliseconds.
+  It runs in your terminal, where a file is open in about 5 milliseconds, or in a window of its own.
 </p>
 
 <p align="center">
@@ -62,7 +62,7 @@ What you would add to Neovim is part of iv. It looks and feels like one program,
 | nvim-lspconfig | [Language servers](docs/help/guides/language-servers.md) that you have start by themselves, and `:servers` says how to get one. Neovim's keys work: `K`, `grn`, `gra`, `grr`, `]d` |
 | nvim-cmp, blink.cmp, LuaSnip | Completion while you type, with imports, snippets and parameters |
 | nvim-treesitter, textobjects | Colours and folds for 32 languages, and keys such as `daf` for functions and arguments |
-| gitsigns, fugitive, lazygit, diffview, git-conflict | [All of the above](#git-from-the-first-change-to-the-push) |
+| gitsigns, fugitive, lazygit, diffview, git-conflict | [Git](#git-from-the-first-change-to-the-push), as you see it above |
 | nvim-tree, neo-tree | [A tree of your files](docs/help/guides/file-tree.md) with `Ctrl-N`. `u` takes back a move or a delete |
 | toggleterm | [`:terminal`](docs/help/guides/terminal.md) |
 | vim-visual-multi | [Many cursors](docs/help/guides/many-cursors.md): `Q` puts one here, `zqw` one at every word |
