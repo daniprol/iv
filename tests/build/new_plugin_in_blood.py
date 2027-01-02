@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 PROJECT = Path(__file__).parents[2]
@@ -21,8 +22,13 @@ def see_words(iv, folder):
     """Runs the command of the plugin."""
     session = Session(iv, ["notes.txt"], folder)
     session.wait_for("one two three")
-    session.type(":mywords\r")
-    session.wait_for("3 mots")
+    # A slow computer shows the text before it has read the settings, and then it says "3 words".
+    end = time.monotonic() + 10
+    while "3 mots" not in session.screen.text():
+        assert time.monotonic() < end, session.picture()
+        session.type(":mywords\r")
+        time.sleep(0.1)
+        session.read_what_is_there()
     session.type(":plugins\r")
     session.wait_for("loaded")
     session.type(":q!\r:q!\r")
