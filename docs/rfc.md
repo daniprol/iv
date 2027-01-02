@@ -205,12 +205,15 @@ local text = iv.fs.read("notes.txt")   -- looks like waiting, but the editor goe
 - **Settings run before the first picture,** so that colours and line numbers don't jump. In a program with the text, a Lua script,
   a plugin and a worker, the first text was on the screen after 3 ms, script included **(tried)**. If `init.lua` takes longer than
   its budget, iv draws first and goes on afterwards.
+- **Settings apply when you save them.** They run again from the start, in a second Lua machine beside the first one. The editor gets what
+  they set only when they are through, and if they have a mistake, it goes on with the old ones. So nobody ever types or sees something
+  with half of their settings: `iv/setup.blood` and `script/again.blood`.
 - **We use the same API.** The default keymaps are a Lua table, or data that looks like one. Every command has a name, and keymaps,
   the command line, Lua and Blood plugins all run commands by name.
 - **Lua is for decisions, Blood for loops.** Scripts say what to do; matching, colouring and searching are functions of iv that they
   call. luna is about as fast as the original Lua, and far slower than LuaJIT on arithmetic.
 - **Plugins are trusted**, as in Neovim: what you install can read your files. A project's own `.iv.lua` only runs after you
-  have allowed it, and again after it changes.
+  have allowed it, and again after another program changes it.
 - **Projects are not.** A language server that runs code of the project, such as rust-analyzer, starts only after `:trust`. `workers/servers/trust.blood` has the list of those that only read.
 
 ### Changing the Lua

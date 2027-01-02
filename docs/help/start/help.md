@@ -44,4 +44,4 @@ If you don't remember how a key goes on, press the first one and wait: after `Ct
 
 The pages about [options](../reference/options/look.md) say what each value is now, and which line of your settings has set it. [Your keymaps](../reference/keys/keymaps.md) lists the keys that you and your plugins have set.
 
-To use an example, copy it with `gy`. Then type `:settings`, which opens the file with your [settings](../guides/settings.md), press `p` to put the example there, and type `:w` and `:reload`.
+To use an example, copy it with `gy`. Then type `:settings`, which opens the file with your [settings](../guides/settings.md), press `p` to put the example there, and type `:w`.
