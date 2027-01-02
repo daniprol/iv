@@ -44,11 +44,11 @@ def state_of(project):
     return files, git(project, "status", "--porcelain=v2", "--branch"), git(project, "ls-files", "--stage"), git(project, "for-each-ref")
 
 
-def open_status(iv, folder, project, arguments=(), keys=" gg", rows=40, columns=100):
-    """`folder` is for the settings of iv and what it remembers, so that nothing of it is in the repository."""
+def open_status(iv, folder, project, arguments=(), keys=" gg", rows=40, columns=100, path=None):
+    """`folder` is for the settings of iv and what it remembers, so that nothing of it is in the repository. In `path` can be more programs."""
     session = Session(iv, list(arguments), project, rows=rows, columns=columns, variables={
         "XDG_CONFIG_HOME": str(folder / "settings"), "XDG_STATE_HOME": str(folder / "state"), "HOME": str(folder),
-        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_NOSYSTEM": "1", "PATH": os.pathsep.join([str(path), os.environ["PATH"]] if path else [os.environ["PATH"]]),
     })
     session.type(keys)
     return session

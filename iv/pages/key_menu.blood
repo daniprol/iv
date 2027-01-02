@@ -7,8 +7,12 @@ namespace iv
 /// What a plugin opens with `Editor.open_key_menu`.
 pub struct KeyMenu {
     pub title: str = ""
+    /// Stands above the keys, for a menu that is a question. Each one is a line of its own, and long ones are cut.
+    pub words: Vec<str> = []
     pub items: Vec<KeyMenuItem> = []
     pub switches: Vec<KeyMenuSwitch> = []
+    /// Nobody has pressed a key for this menu, so nobody knows that the next one is for it.
+    pub opens_at_once: bool = false
 }
 
 priv struct OpenKeyMenu {
@@ -22,7 +26,7 @@ priv struct OpenKeyMenu {
 @derive(Eq, Show)
 pub struct KeyMenuItem {
     pub keys: str
-    /// What `:` would run. The switches that are on come after it.
+    /// What `:` would run. The switches that are on come after it. Empty if the key only closes the menu.
     pub command: str
     pub description: str
 }
@@ -41,9 +45,22 @@ pub const KEY_MENU: str = "key menu"
 
 /// The next key is for this menu. Its box opens after a moment.
 pub fn Editor.open_key_menu(mut editor: Editor, move menu: KeyMenu) {
+    if menu.opens_at_once {
+        editor.pages.open_menu = OpenKeyMenu { menu: move menu }
+        return show_key_menu(mut editor)
+    }
     // With a mouse or a slow hand, somebody wants to see it.
     let pause = start_pause(mut editor, PAUSE_BEFORE_KEYS)
     editor.pages.open_menu = OpenKeyMenu { menu: move menu, pause }
+}
+
+/// Puts better words into a menu that is open, such as the name of a branch that had to be found out first. Nothing happens if it is closed, or if
+/// another one is open: the title says which one it is. Switches stay as they are.
+pub fn Editor.update_key_menu(mut editor: Editor, move menu: KeyMenu) {
+    if !is_key_menu_open(editor) || editor.pages.open_menu.menu.title != menu.title { return }
+    for switch in mut menu.switches { switch.is_on = editor.pages.open_menu.menu.switches.any({ old => old.keys == switch.keys && old.is_on }) }
+    editor.pages.open_menu.menu = move menu
+    if editor.pages.open_menu.pause == 0 { show_key_menu(mut editor) }
 }
 
 priv fn is_key_menu_open(editor: Editor) -> bool { !editor.pages.open_menu.menu.items.is_empty() }
@@ -62,9 +79,15 @@ priv fn show_key_menu(mut editor: Editor) {
     editor.pages.open_menu.pause = 0
     let menu = editor.pages.open_menu.menu
     let box = FloatingBox { name: KEY_MENU, title: menu.title.clone(), lines: [], is_list: true, anchor: .Bottom, rows: 40 }
+    for line in menu.words { add_menu_words(mut box, line) }
     for item in menu.items { add_menu_line(mut box, item.keys, item.description, "") }
     for switch in menu.switches { add_menu_line(mut box, switch.keys, switch.description, if switch.is_on { "on" } else { "off" }) }
     editor.show_box(move box)
+}
+
+priv fn add_menu_words(mut box: FloatingBox, words: str) {
+    box.lines.push(words.clone())
+    box.details.push("")
 }
 
 priv fn add_menu_line(mut box: FloatingBox, keys: str, description: str, detail: str) {
@@ -96,7 +119,13 @@ priv fn press_in_key_menu(mut editor: Editor, key: vim.Key) -> bool {
     true
 }
 
-/// Runs an item, or turns a switch. `place` counts the lines of the box.
+/// Somebody has clicked a line of the box.
+priv fn click_in_key_menu(mut editor: Editor, line: u64) {
+    let words = editor.pages.open_menu.menu.words.len()
+    if line >= words { choose_in_key_menu(mut editor, line - words) }
+}
+
+/// Runs an item, or turns a switch. `place` counts the items, and after them the switches.
 priv fn choose_in_key_menu(mut editor: Editor, place: u64) {
     let items = editor.pages.open_menu.menu.items.len()
     if place >= items + editor.pages.open_menu.menu.switches.len() { return }
@@ -107,6 +136,7 @@ priv fn choose_in_key_menu(mut editor: Editor, place: u64) {
         return show_key_menu(mut editor)
     }
     let line = editor.pages.open_menu.menu.items[place].command.clone()
+    if line.is_empty() { return close_key_menu(mut editor) }
     for switch in editor.pages.open_menu.menu.switches { if switch.is_on { line.push(" ${switch.argument}") } }
     close_key_menu(mut editor)
     editor.run(line)

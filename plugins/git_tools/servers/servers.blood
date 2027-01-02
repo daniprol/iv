@@ -1,0 +1,225 @@
+/// Push, pull and fetch: what goes to a server, and what comes from there.
+///
+///     :gitpush   which branch is this? -> which server? -> push -> say how it went
+///     :gitpull   which branch is this? -> fetch -> merge or rebase, as a step that `:gitundo` can take back
+///     :gitfetch  which servers are there? -> fetch -> is something new?
+///
+/// Git may take minutes for this, so people can go on meanwhile, also with staging and committing. Only one of these runs at a time.
+///
+/// Nobody can answer a question of Git here, such as one for a password: Git would ask in the terminal where iv draws. So we tell Git that it
+/// can't ask. Passwords that it has stored work, and so do windows that ask for one. If neither helps, iv offers to run the same command in a
+/// terminal: see `troubles.blood`.
+///
+/// - `standing.blood` knows where a branch goes.
+/// - `pushing.blood` and `pulling.blood` know what to tell Git, and what its answers mean.
+/// - `../status/menus.blood` has the menus.
+namespace git_tools
+
+priv struct Server {
+    talk: Option<Talk> = .None
+    /// The question behind a menu that is open.
+    menu_job: u64 = 0
+    /// Why the last one didn't work. The next menu offers what to do about it.
+    trouble: Option<Trouble> = .None
+}
+
+priv struct Talk {
+    job: u64
+    part: TalkPart
+    wish: ServerWish
+    /// Where Git runs.
+    folder: str
+    standing: Standing = Standing {}
+    server: str = ""
+}
+
+@derive(Eq)
+priv enum TalkPart {
+    FindBranch
+    FindServers
+    /// The commit that a branch has on the server, as far as we know.
+    FindCommitThere
+    /// What would be lost there.
+    FindLost { commit: str }
+    /// Git talks to the server.
+    Talk
+    /// How many commits are new, here and there.
+    Count
+}
+
+@derive(Eq)
+priv enum ServerWish {
+    Push { how: PushWay, skips_hooks: bool, in_terminal: bool }
+    Fetch { forgets_gone: bool, in_terminal: bool }
+    Pull { how: PullWay, puts_away: bool, pushes: bool, in_terminal: bool }
+}
+
+/// Why iv waits before it ends.
+priv const SERVER: str = "git_tools server"
+
+/// A command that talks to a server. It can't ask anybody for anything. `SSH_ASKPASS_REQUIRE` lets ssh ask in a window if there is a program for that,
+/// and otherwise ssh gives up. The last one is for us, because we read what Git says.
+priv const ASKS_NOBODY: [str; 3] = ["GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=force", "LANGUAGE=en"]
+
+priv fn talk_program(folder: str, arguments: Vec<str>) -> iv.Program {
+    let program = git_in(folder, arguments)
+    program.variables = ASKS_NOBODY.to_vec()
+    // As long as for a commit, because there is a hook before a push too.
+    program.time_limit_ms = COMMIT_MS
+    program
+}
+
+priv fn start_talk(mut state: State, mut editor: iv.Editor, move wish: ServerWish) {
+    if state.server.talk is .Some(talk) { return editor.show_problem("${words_of_talk(talk)} Stop it with :gitpush stop.") }
+    let folder = folder_of_commit(state.status, editor)
+    if wish is .Pull { .. } && unsaved_here(editor, folder) is .Some(name) { return say_unsaved(mut editor, name) }
+    state.server.trouble = .None
+    let (part, program) = if wish is .Fetch { .. } { (TalkPart.FindServers, list_servers(folder)) } else { (TalkPart.FindBranch, ask_for_standing(folder)) }
+    state.server.talk = .Some(Talk { job: editor.start_job(.Run { program }), part, wish, folder })
+}
+
+priv fn list_servers(folder: str) -> iv.Program { git_in(folder, ["remote"]) }
+
+/// What Git is doing, for the page and for whoever wants to do the next thing already.
+priv fn words_of_talk(talk: Talk) -> str {
+    match talk.wish {
+        .Push { how: .Delete { branch }, .. } => "Deleting $branch ..."
+        .Push { .. } => "Pushing ..."
+        .Fetch { .. } => "Fetching ..."
+        .Pull { .. } => "Pulling ..."
+    }
+}
+
+priv fn stop_talk(mut state: State, mut editor: iv.Editor) {
+    let talk = state.server.talk ?? {
+        editor.message = "Git doesn't talk to a server now."
+        return
+    }
+    editor.stop_job(talk.job)
+}
+
+priv fn continue_server(mut state: State, mut editor: iv.Editor, job: u64, result: iv.JobResult) {
+    if job == state.server.menu_job && job != 0 { return fill_server_menu(mut state, mut editor, result) }
+    let talk = state.server.talk.clone() ?? return
+    if talk.job != job { return }
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    let output = if result is .Ran { output, .. } { output.clone() } else { "" }
+    match talk.part.clone() {
+        .FindBranch => {
+            if !has_worked { return end_with(mut state, mut editor, trouble(what_went_wrong(result))) }
+            let name = if talk.wish is .Push { how: .Delete { branch }, .. } { branch.clone() } else { "" }
+            talk.standing = read_standing(output, name) ?? { return end_with(mut state, mut editor, no_branch(name)) }
+            if talk.wish is .Pull { .. } { go_on_pulling(mut state, mut editor, talk) } else { go_on_pushing(mut state, mut editor, talk) }
+        }
+        .FindServers => {
+            let servers = output.lines()
+            if servers.is_empty() { return end_with(mut state, mut editor, no_server()) }
+            if talk.wish is .Fetch { .. } { return start_fetch(mut state, mut editor, talk, servers) }
+            push_to_one_of(mut state, mut editor, talk, servers)
+        }
+        .FindCommitThere => ask_what_is_lost(mut state, mut editor, talk, if has_worked { output.trim() } else { "" })
+        .FindLost { commit } => ask_before_force(mut state, mut editor, talk, commit, read_commits(output))
+        .Talk => end_talk(mut state, mut editor, talk, result)
+        .Count => {
+            state.server.talk = .None
+            editor.message = what_is_new(if has_worked { output } else { "" })
+            look_after_talk(mut state, mut editor)
+        }
+    }
+}
+
+/// Goes on with the next question.
+priv fn next_part(mut state: State, mut editor: iv.Editor, move talk: Talk, move part: TalkPart, arguments: Vec<str>) {
+    talk.job = editor.start_job(.Run { program: git_in(talk.folder, arguments) })
+    talk.part = part
+    state.server.talk = .Some(move talk)
+}
+
+/// Everything is known, and Git talks to the server now.
+priv fn let_git_talk(mut state: State, mut editor: iv.Editor, move talk: Talk, arguments: Vec<str>) {
+    if is_for_terminal(talk.wish) {
+        state.server.talk = .None
+        return run_in_terminal(mut editor, talk.folder, arguments)
+    }
+    talk.job = editor.start_job(.Run { program: talk_program(talk.folder, arguments) })
+    talk.part = .Talk
+    editor.message = words_of_talk(talk)
+    // To stop a fetch costs nothing.
+    if talk.wish is .Push { .. } | .Pull { .. } { editor.hold_open(SERVER) }
+    state.server.talk = .Some(move talk)
+    show_talk(mut state, mut editor)
+}
+
+priv fn end_talk(mut state: State, mut editor: iv.Editor, talk: Talk, result: iv.JobResult) {
+    state.server.talk = .None
+    let has_worked = result is .Ran { exit_code: 0, .. }
+    if !(talk.wish is .Fetch { .. }) { editor.let_go(SERVER, has_worked) }
+    match talk.wish {
+        .Push { how, .. } => end_push(mut state, mut editor, talk, how, result)
+        .Fetch { .. } => {
+            if !has_worked { return end_with(mut state, mut editor, trouble_with_server(what_went_wrong(result), "gitfetch", "")) }
+            next_part(mut state, mut editor, talk.clone(), .Count, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}", "--"])
+        }
+        .Pull { how, puts_away, pushes, .. } => {
+            if !has_worked { return end_with(mut state, mut editor, trouble_with_server(what_went_wrong(result), "gitpull", talk.server)) }
+            integrate(mut state, mut editor, talk, how, puts_away, pushes)
+            show_talk(mut state, mut editor)
+        }
+    }
+}
+
+/// Nothing comes after this.
+priv fn end_with(mut state: State, mut editor: iv.Editor, move problem: Trouble) {
+    state.server.talk = .None
+    tell_trouble(mut state, mut editor, move problem)
+    look_after_talk(mut state, mut editor)
+}
+
+/// The page shows what Git is doing.
+priv fn show_talk(mut state: State, mut editor: iv.Editor) {
+    state.status.doing = if state.server.talk is .Some(talk) { words_of_talk(talk) } else { "" }
+    if state.status.changes is .Some(_) && editor.own_page_place(PAGE) is .Some(_) { draw_status(mut state.status, mut editor) }
+}
+
+/// Branches and commits may be others now, also if no file is.
+priv fn look_after_talk(mut state: State, mut editor: iv.Editor) {
+    show_talk(mut state, mut editor)
+    state.status.asks_all = true
+    look_everywhere(mut state, mut editor, state.status.index)
+}
+
+priv fn is_for_terminal(wish: ServerWish) -> bool {
+    match wish { .Push { in_terminal, .. } | .Fetch { in_terminal, .. } | .Pull { in_terminal, .. } => in_terminal }
+}
+
+/// In a window of its own, below the others.
+priv fn run_in_terminal(mut editor: iv.Editor, folder: str, arguments: Vec<str>) {
+    let words: Vec<str> = ["git"]
+    if folder != editor.folder {
+        words.push("-C")
+        words.push(folder.clone())
+    }
+    // This one is only for programs that read the answer.
+    for argument in arguments { if argument != "--porcelain" { words.push(argument.clone()) } }
+    editor.split(.Down)
+    editor.open_terminal(std.text.join(words.map({ word => in_shell(word) }), " "))
+}
+
+/// A word as a shell has to get it. The name of a branch can come from somebody else, and may have a `;` or a `$` in it.
+priv fn in_shell(word: str) -> str {
+    let is_plain = !word.is_empty()
+    for i in 0..word.len() {
+        let letter = word.byte(i)
+        is_plain = is_plain && (std.text.is_ascii_alnum(letter) || letter == '/' || letter == '-' || letter == '_' || letter == '.')
+    }
+    if is_plain { return word.clone() }
+    // PowerShell wants two of them.
+    "'${word.replace("'", if std.os.windows() { "''" } else { "'\\''" })}'"
+}
+
+/// A file that is about to change on the disk, while iv has another text of it. Nothing if all is well.
+priv fn unsaved_here(editor: iv.Editor, folder: str) -> Option<str> {
+    if unsaved_in(editor, folder) is .Some(name) { .Some(name) } else { unsaved_in(editor, editor.folder) }
+}
+
+priv fn say_unsaved(mut editor: iv.Editor, name: str) { editor.show_problem("$name isn't saved. Save it with :w first, or everything with :wa.") }

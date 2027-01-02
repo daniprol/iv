@@ -5,7 +5,8 @@ namespace git_tools
 priv fn act_on_page(mut state: State, mut editor: iv.Editor, name: str, arguments: iv.Arguments) -> bool {
     if !editor.is_on_page(PAGE) { return false }
     match name {
-        "gitstage" | "gitunstage" | "gitrestore" => change_chosen(mut state, mut editor, name, arguments)
+        "gitrestore" => if !delete_chosen(mut state, mut editor, arguments) { change_chosen(mut state, mut editor, name, arguments) }
+        "gitstage" | "gitunstage" => change_chosen(mut state, mut editor, name, arguments)
         "gitnext" => go_on_page(state.status, mut editor, .Next)
         "gitprevious" => go_on_page(state.status, mut editor, .Previous)
         "gitpreview" => if editor.chosen_on_page(PAGE).get_cloned(0) is .Some(id) { editor.turn_page_fold(PAGE, id) }
@@ -13,6 +14,26 @@ priv fn act_on_page(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitlog" => log_on_page(mut state, mut editor, arguments.force)
         "gitblame" => editor.message = "This works in a file. Enter opens it."
         _ => return false
+    }
+    true
+}
+
+/// On branches or stashes, `x` deletes them. Answers whether there was nothing else at the cursor or in the selection.
+priv fn delete_chosen(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) -> bool {
+    let (branches, stashes): (Vec<str>, Vec<str>) = ([], [])
+    for id in editor.chosen_on_page(PAGE, arguments.lines) {
+        match state.status.items.get_cloned(id) {
+            .Some(.Branch { name }) => branches.push(name)
+            .Some(.Stash { commit }) => stashes.push(commit)
+            _ => return false
+        }
+    }
+    if branches.is_empty() == stashes.is_empty() { return false }
+    editor.end_selection()
+    if stashes.is_empty() {
+        delete_branches(mut state, mut editor, state.status.top.clone(), branches, "")
+    } else {
+        drop_stashes(mut state, mut editor, stashes)
     }
     true
 }
@@ -198,6 +219,12 @@ priv fn open_item(mut state: State, mut editor: iv.Editor, id: str) {
             editor.message = "All conflicts are solved. C goes on, and A stops it."
         } else {
             go_to_next_conflict(mut state, mut editor, .Next)
+        }
+        // What somebody wants with a branch isn't always the same, so this says what is possible.
+        .Branch { .. } => open_menu(mut state, mut editor, "branch")
+        .Stash { commit } => {
+            let title = if state.status.surroundings.stashes.find({ stash => stash.commit == commit }) is .Some(stash) { stash.title.clone() } else { commit.clone() }
+            start_review(mut state.review, mut editor, .Commit { point: Point { name: commit, title } }, top)
         }
         .Worktree { path } => {
             let all = state.status.surroundings.worktrees.clone()

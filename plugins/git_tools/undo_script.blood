@@ -10,6 +10,8 @@ namespace git_tools
 ///     index ........ the index itself, and in `staged` what is in it, in words
 ///     branches ..... where each branch was
 ///     under-way .... what Git remembers about a merge or a rebase that isn't done
+///     stashes ...... the commits of all stashes, with their titles
+///     settings ..... which branch follows which one on a server
 ///
 /// For steps that only change some files, `files` is enough, and it has only those.
 ///
@@ -39,11 +41,12 @@ files_named() {
     GIT_INDEX_FILE=$temporary.index git write-tree
 }
 
-# All files that Git knows, and with them solved and unsolved conflicts.
+# All files that Git knows, and with them solved and unsolved conflicts. In "$temporary.more" can be names of others.
 files_known() {
     rm -f "$temporary.index"
     [ ! -e "$index" ] || cp "$index" "$temporary.index" || return 1
     GIT_INDEX_FILE=$temporary.index git add --update . 2> /dev/null
+    [ ! -s "$temporary.more" ] || GIT_INDEX_FILE=$temporary.index git update-index --add --remove -z --stdin < "$temporary.more"
     GIT_INDEX_FILE=$temporary.index git write-tree
 }
 
@@ -67,11 +70,16 @@ under_way() {
 
 staged() { git ls-files --stage | git hash-object -w --stdin; }
 
+stashes() { git stash list --format='%H %gs'; }
+
+settings() { git config --local --get-regexp '^branch[.]'; }
+
 everything() {
     files=$(files_known) && state=$(under_way) && staged=$(staged) && branches=$(branches | git hash-object -w --stdin) &&
     index_now=$(if [ -e "$index" ]; then git hash-object -w --no-filters "$index"; else git hash-object -w --stdin < /dev/null; fi) &&
-    printf '100644 blob %s\tbranches\n040000 tree %s\tfiles\n100644 blob %s\tindex\n100644 blob %s\tstaged\n040000 tree %s\tunder-way\n' \
-        "$branches" "$files" "$index_now" "$staged" "$state" | git mktree
+    stashes=$(stashes | git hash-object -w --stdin) && settings=$(settings | git hash-object -w --stdin) &&
+    printf '100644 blob %s\tbranches\n040000 tree %s\tfiles\n100644 blob %s\tindex\n100644 blob %s\tsettings\n100644 blob %s\tstaged\n100644 blob %s\tstashes\n040000 tree %s\tunder-way\n' \
+        "$branches" "$files" "$index_now" "$settings" "$staged" "$stashes" "$state" | git mktree
 }
 
 only_files() { files=$(files_named "$1") && printf '040000 tree %s\tfiles\n' "$files" | git mktree; }
@@ -135,6 +143,69 @@ take_back() {
     exit $code
 }
 
+# delete_branches WORDS NAME...: also those with commits that no other branch has. Says how many such commits there are.
+delete_branches() {
+    words=$1
+    shift
+    set -- "$@" --
+    lost=
+    others=
+    while [ "$1" != -- ]; do
+        git rev-parse --quiet --verify "refs/heads/$1" > /dev/null || refuse "no-branch $1"
+        lost="$lost refs/heads/$1"
+        others="$others --exclude=$1"
+        set -- "$@" "$1"
+        shift
+    done
+    shift
+    lost=$(git rev-list --count $lost --not $others --branches --remotes --tags HEAD)
+    change_all "$words" git branch --quiet -D "$@" && echo "iv: deleted $lost"
+}
+
+# Where a stash is in the list now, such as `stash@{2}`. "$1" is its commit, or a name like that.
+stash_named() {
+    commit=$(git rev-parse --quiet --verify "$1^{commit}") || return 1
+    place=$(git stash list --format=%H | grep -n "^$commit" | head -n 1 | cut -d : -f 1)
+    [ -n "$place" ] && echo "stash@{$((place - 1))}"
+}
+
+# bring_back WORDS HOW STASH: HOW is pop or apply. What was staged is staged again, if that is possible.
+bring_back() {
+    stash=$(stash_named "$3") || refuse no-stash
+    git ls-tree -r -z --name-only "$stash^3" > "$temporary.more" 2> /dev/null
+    change_all "$1" put_back "$2" "$stash"
+}
+
+put_back() {
+    said=$(LC_ALL=C git stash "$1" --index "$2" 2>&1)
+    code=$?
+    case $said in
+        *"Try without --index"*) git stash "$1" "$2" ;;
+        *) echo "$said"; return $code ;;
+    esac
+}
+
+# drop_stashes WORDS STASH...
+drop_stashes() {
+    words=$1
+    shift
+    change_all "$words" drop_all "$@"
+}
+
+drop_all() {
+    for stash; do
+        name=$(stash_named "$stash") || refuse no-stash
+        git stash drop --quiet "$name" || return 1
+    done
+}
+
+# branch_from_stash WORDS STASH NAME
+branch_from_stash() {
+    stash=$(stash_named "$2") || refuse no-stash
+    git ls-tree -r -z --name-only "$stash^3" > "$temporary.more" 2> /dev/null
+    change_all "$1" git stash branch "$3" "$stash"
+}
+
 # Tells iv why nothing has happened.
 refuse() {
     echo "iv: $*"
@@ -192,8 +263,8 @@ undo_all() {
                 if (before[name] == after[name]) continue
                 if (now[name] != after[name]) print name > other
                 if (name == "on" || name == "HEAD") continue
-                if (!(name in before)) print "delete " name " " after[name]
-                else if (!(name in after)) print "create " name " " before[name]
+                if (before[name] == "") print "delete " name " " after[name]
+                else if (after[name] == "") print "create " name " " before[name]
                 else print "update " name " " before[name] " " after[name]
             }
         }' "$temporary.before" "$temporary.after" "$temporary.now" > "$temporary.changes"
@@ -218,5 +289,29 @@ undo_all() {
     git ls-tree -r --name-only "$after^:under-way" | while read -r name; do
         mkdir -p "$(dirname "$home/../$name")" && git cat-file blob "$after^:under-way/$name" > "$home/../$name"
     done
+    bring_stashes_back
+    bring_settings_back
+}
+
+# Those that the step has deleted. They come to the top of the list. Git's list starts with the last one, so the oldest has to come first.
+bring_stashes_back() {
+    git cat-file blob "$after^:stashes" > "$temporary.before" 2> /dev/null || return 0
+    git cat-file blob "$after:stashes" > "$temporary.after"
+    sed '1!G;h;$!d' "$temporary.before" | while read -r commit title; do
+        grep -q "^$commit" "$temporary.after" || git stash store --message "$title" "$commit"
+    done
+}
+
+# Git forgets with a branch which one it follows on the server.
+bring_settings_back() {
+    git cat-file blob "$after^:settings" > "$temporary.before" 2> /dev/null || return 0
+    while read -r how branch _; do
+        name=${branch#refs/heads/}
+        case $how in
+            create) while read -r key value; do case $key in "branch.$name."*) git config --add "$key" "$value" ;; esac; done < "$temporary.before" ;;
+            delete) git config --remove-section "branch.$name" 2> /dev/null ;;
+        esac
+    done < "$temporary.changes"
+    return 0
 }
 "#

@@ -1,4 +1,4 @@
-/// The picker for a branch, a tag, a stash or a commit: `:gitcompare`, and `:gitlog!` for commits alone.
+/// The picker for a branch, a tag, a stash or a commit: `:gitcompare`, `:gitlog!` for commits alone, and `:gitswitch` for branches.
 ///
 /// Git lists them in several answers, one after the other, and the picker grows with each. So nobody waits for 10,000 commits to find `main`.
 namespace git_tools
@@ -25,13 +25,15 @@ priv enum Purpose {
     Compare
     /// Shows the commit.
     Show
+    /// Goes to the branch, merges it into the current one, or deletes it.
+    Switch, Merge, Delete
 }
 
 @derive(Copy, Eq)
 priv enum PointKind { Branch, Stash, Tag, Commit }
 
 @derive(Copy, Eq)
-priv enum PointQuestion { Branches, Stashes, Tags, Commits }
+priv enum PointQuestion { Branches, OwnBranches, BranchesOfServers, Stashes, Tags, Commits }
 
 priv struct FoundPoint { kind: PointKind, point: Point }
 
@@ -40,9 +42,16 @@ priv const MOST_COMMITS: str = "--max-count=20000"
 
 priv const COMPARE_HINT: str = "Enter: with your files   Tab, then Enter: two of these"
 
+/// `folder` says which repository.
 priv fn open_points(mut points: PointPicker, mut editor: iv.Editor, purpose: Purpose, folder: str) {
     editor.stop_job(points.job)
-    let (title, hint) = match purpose { .Compare => ("Compare with", COMPARE_HINT), .Show => ("History", "") }
+    let (title, hint) = match purpose {
+        .Compare => ("Compare with", COMPARE_HINT)
+        .Show => ("History", "")
+        .Switch => ("Go to a branch", "")
+        .Merge => ("Merge into this branch", "")
+        .Delete => ("Delete a branch", "Tab marks several. :gitundo brings them back")
+    }
     let keys: Vec<iv.PickerKey> = if purpose == .Show { [iv.PickerKey { keys: COMPARE_KEY, description: "compare your files with it" }] } else { [] }
     let picker = editor.open_own_picker(title, .Brought { has_preview: true }, keys, "", false, hint)
     points = PointPicker { picker, purpose, folder: folder.clone() }
@@ -64,12 +73,18 @@ priv fn use_points(mut state: State, mut editor: iv.Editor, picker: u64, how: iv
         .ItemsWanted { list, .. } => {
             state.points.list = list
             state.points.points = []
-            state.points.next = if state.points.purpose == .Show { [.Commits] } else { [.Branches, .Stashes, .Tags, .Commits] }
+            state.points.next = match state.points.purpose {
+                .Compare => [.Branches, .Stashes, .Tags, .Commits]
+                .Show => [.Commits]
+                .Switch | .Merge => [.OwnBranches, .BranchesOfServers]
+                .Delete => [.OwnBranches]
+            }
             ask_for_points(mut state.points, mut editor)
         }
         .PreviewWanted { item } => preview_point(mut state.points, mut editor, item)
         .Chosen { items, selected, keys, .. } => {
             stop_points(mut state.points, mut editor)
+            if state.points.purpose is .Switch | .Merge | .Delete { return use_branches(mut state, mut editor, items.map { item => item.number }) }
             let chosen = items.clone()
             // Somebody has marked the first one, and presses Enter on the second one.
             if chosen.len() == 1 && selected is .Some(last) && !last.is_same(chosen[0]) { chosen.push(last.clone()) }
@@ -98,6 +113,20 @@ priv fn compare_points(mut state: State, mut editor: iv.Editor, numbers: Vec<u64
     start_review(mut state.review, mut editor, of, folder)
 }
 
+/// The list was for going to a branch, or for merging or deleting some.
+priv fn use_branches(mut state: State, mut editor: iv.Editor, numbers: Vec<u64>) {
+    let names: Vec<str> = []
+    for number in numbers { if state.points.points.get_cloned(number) is .Some(found) { names.push(found.point.name) } }
+    if names.is_empty() { return }
+    match state.points.purpose {
+        .Delete => delete_branches(mut state, mut editor, state.points.folder.clone(), names.map({ name => short_ref(name) }), "")
+        _ if names.len() > 1 => editor.show_problem("Choose only one branch.")
+        .Merge => merge_command(mut state, mut editor, names[0])
+        .Switch => switch_to(mut state, mut editor, names[0], .Plain)
+        .Compare | .Show => {}
+    }
+}
+
 priv fn ask_for_points(mut points: PointPicker, mut editor: iv.Editor) {
     if points.next.is_empty() {
         points.asking = .None
@@ -108,6 +137,8 @@ priv fn ask_for_points(mut points: PointPicker, mut editor: iv.Editor) {
     let arguments: Vec<str> = match question {
         // People look for these first, whatever is newer.
         .Branches => ["for-each-ref", "--sort=-creatordate", "--format=$REF_FORMAT", "refs/heads", "refs/remotes"]
+        .OwnBranches => ["for-each-ref", "--sort=-committerdate", "--format=$REF_FORMAT", "refs/heads"]
+        .BranchesOfServers => ["for-each-ref", "--sort=-committerdate", "--format=$REF_FORMAT", "refs/remotes"]
         .Tags => ["for-each-ref", "--sort=-creatordate", "--format=$REF_FORMAT", "refs/tags"]
         .Stashes => ["log", "--walk-reflogs", "--no-show-signature", "--format=%gd%x1f%cr%x1f%gs", "refs/stash", "--"]
         .Commits => ["log", "--no-show-signature", MOST_COMMITS, "--format=%H%x1f%h%x1f%aN%x1f%ar%x1f%s", "HEAD", "--"]
@@ -132,8 +163,12 @@ priv fn take_points(mut points: PointPicker, mut editor: iv.Editor, job: u64, li
 
 priv fn add_point(mut points: PointPicker, mut items: Vec<iv.PickerItem>, question: PointQuestion, line: str) {
     let parts = line.split("\u{1f}")
-    let found = match question { .Branches | .Tags => read_ref(parts), .Stashes => read_stash(parts), .Commits => read_commit_line(parts) }
+    let found = match question { .Branches | .OwnBranches | .BranchesOfServers | .Tags => read_ref(parts), .Stashes => read_stash(parts), .Commits => read_commit_line(parts) }
     let (kind, point, detail) = found ?? return
+    // For these, somebody wants another branch. And one that is here and on a server counts only once.
+    let is_here = question is .OwnBranches && parts[5] == "*"
+    let is_twice = question is .BranchesOfServers && points.points.any { known => known.point.name == "refs/heads/${without_server(point.title)}" }
+    if is_here || is_twice { return }
     items.push(iv.PickerItem { text: if kind == .Commit { parts[4].clone() } else { point.title.clone() }, detail, choice: .Tell, preview: .Asked, number: points.points.len() })
     points.points.push(FoundPoint { kind, point })
 }
@@ -160,7 +195,7 @@ priv fn end_points(mut points: PointPicker, mut editor: iv.Editor, job: u64, res
     if job == points.preview_job { return show_point(mut points, mut editor, result) }
     if job != points.job { return }
     // Only the first question always has an answer. There may be no stash, and no commit yet.
-    let has_failed = result is .Failed { .. } || points.points.is_empty() && result is .Ran { exit_code: 128, .. } && points.asking is .Some(.Branches)
+    let has_failed = result is .Failed { .. } || points.points.is_empty() && result is .Ran { exit_code: 128, .. } && points.asking is .Some(.Branches | .OwnBranches)
     if has_failed && !points.next.is_empty() {
         editor.close_picker()
         return editor.show_problem("Git says: ${what_went_wrong(result)}")

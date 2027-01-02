@@ -164,5 +164,8 @@ All of these are from Blood 0.0.30.
 | Move a `linear` value into a `fork` | `worker_violation`, because a `fork` only borrows | Send it through a `Channel`, which hands it over. `app/remote.blood` does |
 | Give new values to two variables at once, `(first, last) = lines_of(..)` | `invalid_place`: only `let` takes a pair apart | A small struct, or two assignments |
 | Put channels into a `linear struct` of ours and use them in a `fork` | Blood wants the whole struct to be `Shareable` | A variable for each channel |
+| Look up a name that a `match` arm with a guard finds out, `.Some(x) if changes(mut state) =>` | Guards have to be pure | An `if` inside the arm |
+| Write a function inside a function, `let words = fn(name: str) -> str { .. }` | `unsupported word in this position` | A `priv fn` next to it |
+| Cut a text into letters with `split("")` | It stays in one piece | Go through its bytes, or write the spaces yourself |
 
 Found another one? Add a line at the end of the table.

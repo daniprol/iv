@@ -1,0 +1,102 @@
+/// `:gitpull` and `:gitfetch`.
+///
+/// A pull is two steps: get the new commits, and bring them together with those that are here. Only the second one changes files. So the first one can
+/// take its time, and `:gitundo` can take the second one back.
+namespace git_tools
+
+@derive(Copy, Eq)
+priv enum PullWay {
+    /// As the settings of Git say. Without any, Git refuses if there are new commits on both sides, and iv offers the two others.
+    AsSet
+    /// The commits that are only here come on top.
+    Rebase
+    Merge
+}
+
+priv fn pull_command(mut state: State, mut editor: iv.Editor, typed: str) {
+    let how = PullWay.AsSet
+    let (puts_away, pushes, in_terminal) = (false, false, false)
+    for word in typed.split(" ") {
+        match word {
+            "" => {}
+            "rebase" => how = .Rebase
+            "merge" => how = .Merge
+            "autostash" | "--autostash" => puts_away = true
+            "push" => pushes = true
+            "terminal" => in_terminal = true
+            "stop" => return stop_talk(mut state, mut editor)
+            _ => return editor.show_problem(":gitpull gets what is new for this branch. Or did you mean rebase, merge or autostash?")
+        }
+    }
+    start_talk(mut state, mut editor, .Pull { how, puts_away, pushes, in_terminal })
+}
+
+priv fn fetch_command(mut state: State, mut editor: iv.Editor, typed: str) {
+    let (forgets_gone, in_terminal) = (false, false)
+    for word in typed.split(" ") {
+        match word {
+            "" => {}
+            "prune" | "--prune" => forgets_gone = true
+            "terminal" => in_terminal = true
+            "stop" => return stop_talk(mut state, mut editor)
+            _ => return editor.show_problem(":gitfetch looks what is new on all servers. With prune, it forgets branches that are gone there.")
+        }
+    }
+    start_talk(mut state, mut editor, .Fetch { forgets_gone, in_terminal })
+}
+
+priv fn start_fetch(mut state: State, mut editor: iv.Editor, move talk: Talk, servers: Vec<str>) {
+    let arguments: Vec<str> = ["fetch"]
+    if servers.len() > 1 { arguments.push("--all") } else { arguments.push(servers[0].clone()) }
+    if talk.wish is .Fetch { forgets_gone: true, .. } { arguments.push("--prune") }
+    let_git_talk(mut state, mut editor, talk, arguments)
+}
+
+priv fn go_on_pulling(mut state: State, mut editor: iv.Editor, move talk: Talk) {
+    let .Pull { how, puts_away, pushes, in_terminal } = talk.wish else { return }
+    let Standing { branch, upstream, upstream_server, .. } = talk.standing.clone()
+    if upstream.is_empty() {
+        let push = iv.KeyMenuItem { keys: "p", command: "gitpush", description: "push it, so that it has one" }
+        return end_with(mut state, mut editor, Trouble { words: "$branch has no branch on a server that it could pull from.", items: [push] })
+    }
+    talk.server = upstream_server.clone()
+    if in_terminal { return let_git_talk(mut state, mut editor, talk, pull_arguments(how, puts_away)) }
+    // The upstream can be another branch of this very repository.
+    if upstream_server == "." {
+        state.server.talk = .None
+        return integrate(mut state, mut editor, talk, how, puts_away, pushes)
+    }
+    let_git_talk(mut state, mut editor, talk, ["fetch", upstream_server])
+}
+
+priv fn pull_arguments(how: PullWay, puts_away: bool) -> Vec<str> {
+    let arguments: Vec<str> = ["pull"]
+    match how {
+        .AsSet => {}
+        .Rebase => arguments.push("--rebase")
+        .Merge => arguments.push("--no-rebase")
+    }
+    if puts_away { arguments.push("--autostash") }
+    arguments
+}
+
+/// The new commits are here. Git pulls them from this very repository, so that its settings still say how.
+priv fn integrate(mut state: State, mut editor: iv.Editor, talk: Talk, how: PullWay, puts_away: bool, pushes: bool) {
+    // Somebody may have gone on writing while Git was busy.
+    if unsaved_here(editor, talk.folder) is .Some(name) { return say_unsaved(mut editor, name) }
+    let arguments = pull_arguments(how, puts_away)
+    arguments.push(".")
+    arguments.push(talk.standing.upstream.clone())
+    let again = "gitpull${match how { .AsSet => "", .Rebase => " rebase", .Merge => " merge" }}${if pushes { " push" } else { "" }}"
+    let there = short_ref(talk.standing.upstream)
+    let _ = take_step(mut state, mut editor, talk.folder, change_all(talk.folder, "${talk.standing.branch} is as it was before the pull.", arguments), "You have everything from $there now.", again)
+}
+
+/// The answer of `git rev-list --left-right --count` is `2<Tab>3`: commits that are only here, and only there. Empty if the branch has no place on a server.
+priv fn what_is_new(answer: str) -> str {
+    let counts = answer.trim().split("\t")
+    if counts.len() != 2 { return "Fetched what is new on the server." }
+    let (here, there) = (number_in(counts[0]), number_in(counts[1]))
+    if there == 0 { return if here == 0 { "There is nothing new for this branch." } else { "There is nothing new for this branch. ${counted_commits(here)} of yours can be pushed." } }
+    "There ${if there == 1 { "is 1 new commit" } else { "are $there new commits" }} for this branch. F p pulls ${if there == 1 { "it" } else { "them" }}."
+}

@@ -21,7 +21,7 @@ Press `Space g g` for a page with everything that is different since the last co
  ▼ Recent commits
    e6bc316  Send a receipt  ↑                                   Ada    3 hours ago
 
- s stage    u unstage    c commit    x throw away    Tab show changes    ? all keys
+ s stage    u unstage    c commit    p push    x throw away    Tab show changes    ? all keys
 ```
 
 The line at the bottom has the most important keys, and you can click them. `?` shows all. The signs at the right are those of the [file tree](file-tree.md), and the last line of the screen says in words what they mean.
@@ -32,10 +32,12 @@ The line at the bottom has the most important keys, and you can click them. `?` 
 |:--|:--|
 | `s` | Stages the file, for the next commit |
 | `u` | Takes it out of the next commit again |
-| `x` | Throws its changes away. `U` brings them back |
+| `x` | Throws its changes away, or deletes a branch or a stash. `U` brings them back |
 | `Tab` | Shows what has changed in the file |
-| `Enter` | Opens the file, or shows [the commit](history.md) as one text |
+| `Enter` | Opens the file, shows [the commit](history.md) or the stash as one text, or says what to do with a branch |
 | `c` | Opens a menu for [committing](commit.md): `c c` commits what is staged |
+| `p` and `F` | Menus for [pushing and pulling](push.md): `p p` pushes, and `F p` pulls |
+| `b` and `z` | Menus for [branches and stashes](branches.md): `b b` goes to another branch, and `z z` puts your changes away |
 | `]c` and `[c` | To the next file or change, and back |
 | `d` | [Reviews](review.md) all changes as one text |
 | `D` | [Compares](history.md) your files with a branch or a commit |
@@ -65,10 +67,14 @@ Before iv throws something away, it saves it. **`U` on the page, or `Space g U` 
 
 - files and lines that you have thrown away, also new files that Git doesn't know
 - a merge or a rebase that you have stopped. It goes on where it was, with all conflicts that you had solved.
+- a merge, a pull, and a branch that has another name now
+- branches and stashes that you have deleted
 
 If a file has changed since then, iv says which one and does nothing. So it never undoes what somebody else has done in the meantime.
 
 What was thrown away stays in the repository for at least two weeks. Later, Git may delete it when it tidies up. It isn't in any branch, and `git push` never sends it.
+
+A push can't be taken back. So iv asks before it replaces or deletes something on a server.
 
 To take back changes in a text, `u` is enough, as always. To undo a commit, there is nothing yet: `:terminal git reset --soft HEAD~1` does it.
 
@@ -88,9 +94,9 @@ The first line says what is under way, and how much is left:
 |:--|:--|
 | `:gitstatus` | Shows the page. Typed again, it closes |
 | `:gitstatus side` | Shows it beside your code |
-| `:gitmenu commit` | Opens the menu for committing |
+| `:gitmenu commit` | Opens the menu for committing. The others are `push`, `pull`, `branch` and `stash` |
 | `:gitundo` | Undoes the last step |
 | `:gitcontinue` | Goes on with a merge, a rebase, a cherry-pick or a revert |
 | `:gitabort` | Stops it |
 
-See also: [Git signs](git.md), [Committing](commit.md), [Reviewing changes before a commit](review.md), [Building your own page](own-page.md)
+See also: [Git signs](git.md), [Committing](commit.md), [Pushing and pulling](push.md), [Branches and stashes](branches.md), [Reviewing changes before a commit](review.md), [Building your own page](own-page.md)

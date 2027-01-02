@@ -81,11 +81,15 @@ priv fn hear(mut state: State, mut editor: iv.Editor, event: iv.Event) {
             continue_opening(mut state.worktrees, mut editor, job, result)
             if has_ended {
                 state.status.has_step = false
+                // Branches and stashes can be others now, although the files are the same.
+                state.status.asks_all = true
                 look_everywhere(mut state, mut editor, state.status.index)
                 look_at_worktrees(mut state.worktrees, mut editor)
                 // The page can be closed, or show another repository.
                 if state.unmerged.index != state.status.index { look_everywhere(mut state, mut editor, state.unmerged.index) }
             }
+            go_on_after_step(mut state, mut editor)
+            continue_server(mut state, mut editor, job, result)
             follow_operation(mut state, mut editor)
             // Last, because it waits until all of these are done.
             unstage_next(mut state, mut editor)
@@ -144,9 +148,16 @@ priv fn introduce(mut editor: iv.Editor) {
     editor.add_command("gitstatus", "Shows what has changed and what goes into the next commit, with keys to stage, unstage and commit. With side, it is beside your code. Typed again, it closes.")
     editor.add_command("gitworktrees", "Shows the worktrees of this repository, each with its branch and with what there is to review. Enter works in one, d reviews it, n makes a new one, and x removes one. Typed again, it closes.")
     editor.add_command("gitworktree", "Makes a folder for a branch next to this one: `:gitworktree feat/refunds`. If there is no such branch, it is new and starts at your last commit. A folder after the name says where. With !, removes the worktree of a branch.")
-    editor.add_command("gitmenu", "Opens a menu of keys. :gitmenu commit has everything about commits.")
+    editor.add_command("gitmenu", "Opens a menu of keys. :gitmenu commit has everything about commits, and the others are push, pull, branch and stash.")
     editor.add_command("gitundo", "Undoes the last step of iv's Git commands that could lose work, such as throwing away the changes of a file. If something has changed since then, it says so and does nothing.")
     editor.add_command("gitabort", "Stops a merge, a rebase, a cherry-pick or a revert, and goes back to what was there before it. :gitundo brings it back.")
+    editor.add_command("gitpush", "Pushes this branch to its server. The first time, it gets a place there. With force, replaces what is there, after showing what would be lost. tags pushes all tags, and to fork goes to another server. --no-verify runs no hook, terminal runs it where Git can ask for a password, and stop ends it.")
+    editor.add_command("gitpull", "Gets the new commits of this branch from its server. With rebase, yours come on top of them, and with merge, both are merged. Otherwise the settings of Git say how. autostash puts changes away meanwhile that aren't committed. :gitundo takes it back.")
+    editor.add_command("gitfetch", "Looks what is new on all servers, and changes no file. With prune, forgets branches that are gone there.")
+    editor.add_command("gitswitch", "Goes to another branch: lists all, or goes to the one that you name. If changes are in the way, stash puts them into a stash, and along takes them with you.")
+    editor.add_command("gitbranch", "Makes, renames and deletes branches: new fix/login starts one here, from main fix/login starts it at main, rename old new, and delete old. :gitundo brings a deleted one back.")
+    editor.add_command("gitmerge", "Merges another branch into this one. Without a name, lists them. :gitundo takes it back.")
+    editor.add_command("gitstash", "Puts all changes away into a stash, also new files. name and some words give it a title, staged takes only what is staged, and unstaged only the rest. pop brings the last one back, apply does and keeps it, drop deletes it, and branch makes a branch from it.")
     editor.add_side_tab(iv.SideTab { name: PAGE, title: "Git", command: "gitstatus side" })
     editor.add_command("gitcolumns", "Shows the old lines left of the new ones, in step. In a review, all of them stand there, and in a file, its staged version. Again goes back to one column. Wide windows show a review in two columns from the start.")
     editor.add_command("gitblame", "Shows the commit that the line of the cursor comes from.")
@@ -172,6 +183,11 @@ priv fn suggest_key(mut editor: iv.Editor, mode: vim.Mode, keys: str, command: s
 /// As people say it: `Space`, or `,`.
 priv fn written_leader(editor: iv.Editor) -> str { editor.keymaps.leader.trim_matches("<>") }
 
+/// How to say keys: on a page of Git `z p`, and in a text `Space g z p`.
+priv fn keys_here(editor: iv.Editor, keys: str) -> str {
+    if editor.is_on_page(PAGE) { keys.clone() } else { "${written_leader(editor)} g $keys" }
+}
+
 /// The keys after `Space g`. The letters are the same as on the pages of Git, where they need no `Space g`: see docs/git-design.md.
 priv fn suggest_letters(mut editor: iv.Editor) {
     let start = "${editor.keymaps.leader}g"
@@ -181,6 +197,7 @@ priv fn suggest_letters(mut editor: iv.Editor) {
         ("c", "gitmenu commit", "Commit ..."), ("g", "gitstatus", "See what has changed"), ("e", "gitstatus side", "The same beside your code")
         ("w", "gitworktrees", "See all worktrees")
         ("n", "gitnote", "Write a note about this line"), ("N", "gitnotes", "List your notes"), ("a", "gitnotes send", "Give your notes to an agent")
+        ("p", "gitmenu push", "Push ..."), ("F", "gitmenu pull", "Pull and fetch ..."), ("b", "gitmenu branch", "Branches ..."), ("z", "gitmenu stash", "Stashes ...")
         ("U", "gitundo", "Undo the last Git step"), ("A", "gitabort", "Stop a merge or a rebase")
         ("t", "gitcolumns", "See old and new lines side by side, or in one column")
         ("D", "gitcompare", "Compare with a branch or commit"), ("l", "gitlog", "See the history of this file")
@@ -239,7 +256,14 @@ priv fn run_command(mut state: State, mut editor: iv.Editor, name: str, argument
         "gitstatus" => open_status(mut state.status, mut editor, arguments.text, folder_to_compare(state, editor))
         "gitworktrees" => open_worktrees(mut state.worktrees, mut editor, folder_to_compare(state, editor))
         "gitworktree" => worktree_command(mut state, mut editor, arguments)
-        "gitmenu" => open_menu(state, mut editor, arguments.text)
+        "gitmenu" => open_menu(mut state, mut editor, arguments.text)
+        "gitpush" => push_command(mut state, mut editor, arguments)
+        "gitpull" => pull_command(mut state, mut editor, arguments.text)
+        "gitfetch" => fetch_command(mut state, mut editor, arguments.text)
+        "gitswitch" => switch_command(mut state, mut editor, arguments.text)
+        "gitbranch" => branch_command(mut state, mut editor, arguments)
+        "gitmerge" => merge_command(mut state, mut editor, arguments.text)
+        "gitstash" => stash_command(mut state, mut editor, arguments)
         "gitundo" => start_undo(mut state, mut editor)
         "gitabort" => start_abort(mut state, mut editor)
         "gitnote" => note_command(mut state, mut editor, arguments)

@@ -1,0 +1,202 @@
+/// Branches: go to another one, make, rename, merge and delete them.
+///
+/// Without a name, each of these commands opens a list to choose from, or a line to type it. Git does everything, and `../servers/troubles.blood` says what to do
+/// when it refuses.
+namespace git_tools
+
+/// What to do with changes that aren't committed, if they are in the way of another branch.
+@derive(Copy, Eq)
+priv enum ChangesOnSwitch {
+    /// Git keeps them, or refuses if it can't.
+    Plain
+    Stash
+    /// They come along, and there can be conflicts.
+    Along
+}
+
+/// `:gitswitch`, `:gitswitch fix/login`, and with `stash` or `along` behind it.
+priv fn switch_command(mut state: State, mut editor: iv.Editor, typed: str) {
+    let words = typed.split(" ").filter { word => !word.is_empty() }
+    if words.is_empty() { return open_points(mut state.points, mut editor, .Switch, folder_of_commit(state.status, editor)) }
+    if words[0] == "--detach" && words.len() == 2 { return go_without_branch(mut state, mut editor, words[1]) }
+    let changes = match words.get_cloned(1) ?? "" {
+        "" => ChangesOnSwitch.Plain
+        "stash" => ChangesOnSwitch.Stash
+        "along" => ChangesOnSwitch.Along
+        _ => return editor.show_problem(":gitswitch goes to one branch. :gitbranch new makes one.")
+    }
+    switch_to(mut state, mut editor, words[0], changes)
+}
+
+/// `name` can be the whole name of a branch on a server. Then a new one here follows it.
+priv fn switch_to(mut state: State, mut editor: iv.Editor, name: str, changes: ChangesOnSwitch) {
+    let there = name.strip_prefix("refs/remotes/") ?? ""
+    let arguments: Vec<str> = ["switch"]
+    if !there.is_empty() { arguments.push("--track") }
+    if changes == .Along { arguments.push("--merge") }
+    arguments.push(if there.is_empty() { short_ref(name) } else { there.clone() })
+    start_switch(mut state, mut editor, arguments, changes, "You are on ${if there.is_empty() { short_ref(name) } else { without_server(there) }} now.", "gitswitch $name")
+}
+
+/// `fix/login` for `origin/fix/login`. Names of servers can have a `/` too, but nobody has seen one.
+priv fn without_server(name: str) -> str { name.splitn("/", 2).get_cloned(1) ?? name.clone() }
+
+priv fn go_without_branch(mut state: State, mut editor: iv.Editor, point: str) {
+    start_switch(mut state, mut editor, ["switch", "--detach", point.clone()], .Plain, "You are at $point, and on no branch. ${keys_here(editor, "b n")} makes one here.", "gitswitch $point")
+}
+
+/// `again` is the command without a word about changes.
+priv fn start_switch(mut state: State, mut editor: iv.Editor, arguments: Vec<str>, changes: ChangesOnSwitch, words: str, again: str) {
+    let folder = folder_of_commit(state.status, editor)
+    if has_odd_name(mut editor, arguments[arguments.len() - 1]) { return }
+    if unsaved_here(editor, folder) is .Some(name) { return say_unsaved(mut editor, name) }
+    match changes {
+        .Plain => { let _ = take_step(mut state, mut editor, folder, git_in(folder, arguments), words, again) }
+        .Along => { let _ = take_step(mut state, mut editor, folder, change_all(folder, "Your changes are as they were before you have switched.", arguments), words, "$again along") }
+        .Stash => {
+            if !take_step(mut state, mut editor, folder, put_away(folder, ["--include-untracked"], ""), "$words Your changes are in a stash: ${keys_here(editor, "z p")} brings them back.", again) { return }
+            let next = git_in(folder, arguments)
+            next.variables = ["LANGUAGE=en"]
+            next.time_limit_ms = COMMIT_MS
+            state.step.programs.push(next)
+        }
+    }
+}
+
+/// Git would take it for an option. Answers whether it is so, after saying it.
+priv fn has_odd_name(mut editor: iv.Editor, name: str) -> bool {
+    if !name.is_empty() && !name.starts_with("-") { return false }
+    editor.show_problem("A branch can't be called $name.")
+    true
+}
+
+/// `:gitbranch`, with a word that says what to do.
+priv fn branch_command(mut state: State, mut editor: iv.Editor, arguments: iv.Arguments) {
+    let words = arguments.text.split(" ").filter { word => !word.is_empty() }
+    let rest = words.slice(std.num.min(words.len(), 1), words.len())
+    match words.get_cloned(0) ?? "" {
+        "" => switch_command(mut state, mut editor, "")
+        "new" => if rest.is_empty() { ask_for_name(mut editor, "gitbranch new ") } else { make_branch(mut state, mut editor, rest, "") }
+        "from" => match rest.len() {
+            0 => editor.show_problem("From which commit? For example :gitbranch from main fix/login")
+            1 => ask_for_name(mut editor, "gitbranch from ${rest[0]} ")
+            _ => make_branch(mut state, mut editor, rest.slice(1, rest.len()), rest[0])
+        }
+        "rename" => if rest.len() < 2 {
+            let old = rest.get_cloned(0) ?? current_branch(state.status)
+            // Without our page, we don't know the branch. Git takes one name for the current one.
+            if old.is_empty() || rest.len() == 1 && !is_branch_here(state.status, old) { rename_or_ask(mut state, mut editor, rest) } else { ask_for_name(mut editor, "gitbranch rename $old ") }
+        } else {
+            rename_branch(mut state, mut editor, rest[0], rest.slice(1, rest.len()))
+        }
+        "delete" => match rest.len() {
+            0 => open_points(mut state.points, mut editor, .Delete, folder_of_commit(state.status, editor))
+            1 => delete_branches(mut state, mut editor, folder_of_commit(state.status, editor), rest, "")
+            _ => if rest[1] == "everywhere" {
+                if arguments.force { return start_talk(mut state, mut editor, .Push { how: .Delete { branch: rest[0].clone() }, skips_hooks: false, in_terminal: false }) }
+                ask_yes_or_no(mut editor, "Delete ${rest[0]}", ["Others may still use it on the server.", "Nobody can undo this there.", ""], "gitbranch! delete ${rest[0]} everywhere", "delete it here and on the server")
+            } else {
+                delete_branches(mut state, mut editor, folder_of_commit(state.status, editor), rest, "")
+            }
+        }
+        _ => editor.show_problem(":gitbranch needs a word: new, from, rename or delete. To go to another branch, use :gitswitch.")
+    }
+}
+
+/// Somebody types the rest, and the command comes again.
+priv fn ask_for_name(mut editor: iv.Editor, start: str) {
+    editor.end_selection()
+    editor.vim.open_command_line(start)
+}
+
+/// People think of words, and a name can't have spaces: `fix the login` becomes `fix-the-login`.
+priv fn branch_name(words: Vec<str>) -> str { std.text.join(words, "-") }
+
+/// A new branch takes along what isn't committed. `from` is empty for the last commit.
+priv fn make_branch(mut state: State, mut editor: iv.Editor, words: Vec<str>, from: str) {
+    let name = branch_name(words)
+    let folder = folder_of_commit(state.status, editor)
+    if has_odd_name(mut editor, name) { return }
+    // With `--track`, a push would go to the branch where this one began, such as `main`.
+    let arguments: Vec<str> = ["switch", "--no-track", "--create", name.clone()]
+    if !from.is_empty() {
+        if has_odd_name(mut editor, from) { return }
+        // Only then files change.
+        if unsaved_here(editor, folder) is .Some(file) { return say_unsaved(mut editor, file) }
+        arguments.push(from.clone())
+    }
+    let _ = take_step(mut state, mut editor, folder, git_in(folder, arguments), "You are on $name now, which is new.", "gitbranch new")
+}
+
+/// One name is a new one for the branch where somebody is.
+priv fn rename_or_ask(mut state: State, mut editor: iv.Editor, words: Vec<str>) {
+    if words.is_empty() { return ask_for_name(mut editor, "gitbranch rename ") }
+    rename_branch(mut state, mut editor, "", words)
+}
+
+priv fn rename_branch(mut state: State, mut editor: iv.Editor, old: str, words: Vec<str>) {
+    let name = branch_name(words)
+    if has_odd_name(mut editor, name) || old.starts_with("-") { return }
+    let folder = folder_of_commit(state.status, editor)
+    let names: Vec<str> = if old.is_empty() { [name.clone()] } else { [old.clone(), name.clone()] }
+    let arguments: Vec<str> = ["branch", "--move"]
+    arguments.append_move(names)
+    let _ = take_step(mut state, mut editor, folder, change_all(folder, "The branch has its old name again.", arguments), "The branch is called $name now. On a server, it keeps its name until you push it.", "gitbranch rename")
+}
+
+/// Deletes them without asking, because `:gitundo` brings them back. `server` has deleted it already, if it isn't empty.
+priv fn delete_branches(mut state: State, mut editor: iv.Editor, folder: str, names: Vec<str>, server: str) {
+    for name in names { if has_odd_name(mut editor, name) { return } }
+    let arguments: Vec<str> = ["delete_branches", if names.len() == 1 { "${names[0]} is there again." } else { "${names.len()} branches are there again." }]
+    for name in names { arguments.push(short_ref(name)) }
+    if !take_step(mut state, mut editor, folder, with_undo(folder, arguments), "", "gitbranch delete") { return }
+    state.step.deleted = DeletedBranches { names: names.map({ name => short_ref(name) }), server: server.clone() }
+}
+
+/// For the words at the end.
+priv struct DeletedBranches { names: Vec<str> = [], server: str = "" }
+
+/// The script has counted the commits that no other branch has.
+priv fn words_of_deleted(deleted: DeletedBranches, lost: u64, undo_keys: str) -> str {
+    let DeletedBranches { names, server } = deleted
+    let (what, them) = if names.len() == 1 { ("${names[0]} is", "it") } else { ("${names.len()} branches are", "them") }
+    let place = if server.is_empty() { "" } else { " here and on $server" }
+    let commits = if lost == 0 { "" } else { ", with ${counted_commits(lost)} that ${if lost == 1 { "is" } else { "are" }} nowhere else" }
+    "$what deleted$place$commits. $undo_keys brings $them back${if server.is_empty() { "" } else { " here" }}."
+}
+
+/// `:gitmerge fix/login`
+priv fn merge_command(mut state: State, mut editor: iv.Editor, typed: str) {
+    let words = typed.split(" ").filter { word => !word.is_empty() }
+    let folder = folder_of_commit(state.status, editor)
+    if words.is_empty() { return open_points(mut state.points, mut editor, .Merge, folder) }
+    let puts_away = words.len() == 2 && words[1] == "autostash"
+    if words.len() > 1 && !puts_away { return editor.show_problem(":gitmerge takes one branch.") }
+    if has_odd_name(mut editor, words[0]) { return }
+    if unsaved_here(editor, folder) is .Some(name) { return say_unsaved(mut editor, name) }
+    let name = short_ref(words[0])
+    let arguments: Vec<str> = ["merge", "--no-edit"]
+    if puts_away { arguments.push("--autostash") }
+    arguments.push(name.clone())
+    let _ = take_step(mut state, mut editor, folder, change_all(folder, "Everything is as it was before $name was merged.", arguments), "Merged $name into this branch.", "gitmerge $name")
+}
+
+// ---- On the page ----
+
+/// The branch where the cursor is, if the page is there.
+priv fn branch_here(status: Status, editor: iv.Editor) -> Option<ListedBranch> {
+    if item_here(status, editor) is .Some(.Branch { name }) { status.surroundings.branches.find({ branch => branch.name == name }) } else { .None }
+}
+
+/// What the line of the cursor is about. Nothing for a selection.
+priv fn item_here(status: Status, editor: iv.Editor) -> Option<Item> {
+    if !editor.is_on_page(PAGE) { return .None }
+    let ids = editor.chosen_on_page(PAGE)
+    if ids.len() != 1 { return .None }
+    status.items.get_cloned(ids[0])
+}
+
+/// Empty if the page doesn't know it.
+priv fn current_branch(status: Status) -> str { if status.changes is .Some(changes) { changes.branch.clone() } else { "" } }
+
+priv fn is_branch_here(status: Status, name: str) -> bool { status.surroundings.branches.any { branch => branch.name == name } }
