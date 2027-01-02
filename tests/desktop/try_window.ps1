@@ -34,7 +34,7 @@ $file = "$folder\notes.txt"
 [void](New-Item -ItemType Directory "$folder\config\iv")
 [IO.File]::WriteAllText("$folder\config\iv\init.lua", '
 iv.command("Later", function()
-  iv.run({ "ping", "-n", "3", "127.0.0.1" })
+  iv.run({ "powershell", "-NoProfile", "-Command", "while (!(Test-Path away.txt)) { Start-Sleep -Milliseconds 100 }" })
   iv.notify("The build is done.", { title = "make", on_click = function() iv.cmd("write clicked.txt") end })
 end)
 ')
@@ -85,7 +85,9 @@ try {
     Press ":Later{ENTER}"
     $other = Start-Process charmap -PassThru
     Wait-Until "the other window is in front" { [Iv.Screen]::GetForegroundWindow() -ne $editor.MainWindowHandle }
-    Start-Sleep 5
+    Start-Sleep 1
+    [void](New-Item "$folder\away.txt")
+    Start-Sleep 3
     Save-Picture
     [void][Iv.Screen]::PostMessageW($editor.MainWindowHandle, 0x8064, [IntPtr]1, [IntPtr]0x405)
     Wait-Until "a click on the notification does what belongs to it" { Test-Path "$folder\clicked.txt" }

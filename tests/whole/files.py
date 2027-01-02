@@ -66,7 +66,8 @@ def test_opens_large_files(iv, folder):
 
 
 def recovery_files(folder):
-    return [file for file in (folder / "state/iv/recovery").glob("*/*") if file.name != "lock"]
+    # Those with a dot are still being written.
+    return [file for file in (folder / "state/iv/recovery").glob("*/*") if file.name != "lock" and not file.name.startswith(".")]
 
 
 def wait_until(condition, seconds=5):

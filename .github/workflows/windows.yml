@@ -1,34 +1,21 @@
+# Tests iv on Windows: each part by itself, and the program in a terminal as people use it. The window and the installer are in release.yml.
 name: windows
+
 on:
-  push:
-    branches: [claude/project-thread-lnux0q]
+  pull_request:
+    paths-ignore: ["docs/**", "website/**", "**/*.md"]
+
 permissions:
   contents: read
+
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.head_ref }}
   cancel-in-progress: true
+
 jobs:
-  program:
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Blood
-        shell: powershell
-        run: |
-          tools/install_blood.ps1
-          Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
-      - name: Build iv
-        run: blood build app.main --release -o target/iv.exe
-      - name: Try it as a person would
-        shell: bash
-        run: |
-          pip install -q pywinpty
-          python tests/tools/screen_tests.py
-          python tests/whole/run.py target/iv.exe
   test:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Install Blood
@@ -37,18 +24,18 @@ jobs:
           tools/install_blood.ps1
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - name: Make a Recycle Bin
+        # There is none until somebody deletes a file, and on this machine nobody has.
         shell: powershell
         run: |
           Add-Type -AssemblyName Microsoft.VisualBasic
           Set-Content "$HOME\deleted.txt" "hello"
           [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile("$HOME\deleted.txt", "OnlyErrorDialogs", "SendToRecycleBin")
-          Get-ChildItem -Force -Recurse 'C:\$Recycle.Bin' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
-          Get-ChildItem -Force -Recurse 'C:\$Recycle.Bin\*\$I*' -ErrorAction SilentlyContinue | ForEach-Object { Format-Hex $_.FullName }
       - name: Test
         run: blood test
-  release:
+
+  program:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - name: Install Blood
@@ -57,54 +44,10 @@ jobs:
           tools/install_blood.ps1
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - name: Build
-        shell: powershell
-        run: tools/package.ps1
-      - name: Which libraries they need
+        run: blood build app.main --release -o target/iv.exe
+      - name: Use it in a terminal
         shell: bash
         run: |
-          for p in iv iv-window; do "/c/Program Files/LLVM/bin/llvm-objdump" -p target/release/iv/$p.exe | grep "DLL Name" | tr '\n' ' '; done
-          ls -la target/release target/release/iv
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-windows
-          path: |
-            target/release/*.zip
-            target/release/checksums.txt
-      - name: How fast the window opens
-        if: always()
-        shell: python
-        run: |
-          import subprocess, time, statistics
-          runs = []
-          for _ in range(20):
-              out = subprocess.run(["target/release/iv/iv-window.exe", "--measure-start", str(time.perf_counter_ns()), "README.md"], capture_output=True, text=True).stderr
-              runs.append({l.rsplit(": ", 1)[0]: int(l.rsplit(": ", 1)[1]) / 1000 for l in out.splitlines() if ": " in l})
-          for step in runs[0]: print(step, "median", statistics.median(r[step] for r in runs), "first", runs[0][step])
-      - name: Test the installer
-        if: always()
-        shell: powershell
-        run: tests/whole/install_on_windows.ps1
-      - name: Try the window
-        if: always()
-        shell: powershell
-        run: tests/desktop/try_window.ps1 target/release/iv/iv-window.exe picture.png
-      - name: Show the picture
-        if: always()
-        shell: bash
-        run: |
-          pip install -q pillow
-          python -c "from PIL import Image; i=Image.open('picture.png').convert('RGB'); print(i.size); i.save('p.jpg', quality=80)"
-          echo PICTURE; base64 -w 200 p.jpg; echo END
-  new-windows:
-    needs: release
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with: { name: release-windows, path: target/release }
-      - name: Install it in a Windows that has nothing else
-        shell: powershell
-        run: |
-          docker run --rm -v "${PWD}:C:\project" mcr.microsoft.com/windows/servercore:ltsc2025 powershell -ExecutionPolicy Bypass -File C:\project\tests\whole\install_on_new_windows.ps1
-          exit $LASTEXITCODE
+          pip install -q pywinpty==3.1.2
+          python tests/tools/screen_tests.py
+          python tests/whole/run.py target/iv.exe
