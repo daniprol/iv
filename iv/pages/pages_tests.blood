@@ -1,0 +1,219 @@
+namespace iv
+
+/// Remembers what iv tells plugins about pages, in words.
+layer OnPages: Plugins needs { Plugins } {
+    let heard: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    fn on_key(mut editor: Editor, key: vim.Key) -> bool { Plugins.on_key(mut editor, key) }
+    fn on_event(mut editor: Editor, event: Event) -> () {
+        let words = match event {
+            .PageUsed { how: .Pressed { keys, lines }, .. } => "$keys ${std.text.join(lines, "+")}"
+            .PageUsed { how: .Unfolded { line }, .. } => "unfolds $line"
+            .PageUsed { how: .Opened { place }, .. } => if place == .Left { "opens left" } else { "opens" }
+            .PageUsed { how: .Closed, .. } => "closes"
+            .Command { name: "heard", .. } => {
+                editor.message = heard.with { mut heard => std.text.join(std.mem.take(mut heard), ", ") }
+                ""
+            }
+            .Command { name, arguments } => "$name ${arguments.text}${if arguments.text.is_empty() { "" } else { " " }}${std.text.join(editor.chosen_on_page("fruit", arguments.lines), "+")}"
+            _ => ""
+        }
+        if !words.is_empty() { heard.with { mut heard => heard.push(words) } }
+        Plugins.on_event(mut editor, event)
+    }
+}
+
+/// What plugins have heard since the last call.
+priv fn heard_on_pages(mut editor: Editor) -> str needs { Plugins } {
+    editor.events.push(.Command { name: "heard", arguments: Arguments {} })
+    editor.announce()
+    std.mem.take(mut editor.message)
+}
+
+/// `-` in front of a name is for each step that it is deeper, and `>` for one that starts folded.
+priv fn fruit_page(names: str) -> OwnPage {
+    let lines: Vec<PageLine> = []
+    for name in names.split(" ") {
+        let id = name.replace("-", "").replace(">", "")
+        let depth = name.len() - name.replace("-", "").len()
+        let fold: PageFold = if name.contains(">") { .Closed } else if depth == 0 { .Open } else { .Never }
+        lines.push(if name == "." { empty_page_line() } else { PageLine { id: id.clone(), depth, parts: [PagePart { text: id }], fold } })
+    }
+    OwnPage {
+        name: "fruit", title: "Fruit", lines
+        keys: [PageKey { keys: "s", command: "fruitpick", description: "picks it", hint: "pick" }, PageKey { keys: "<CR>", description: "eats it" }]
+    }
+}
+
+priv const FRUIT: str = "red -apple ->cherry --stone --stem . yellow -lemon"
+
+priv fn with_page(place: PagePlace) -> Editor needs { Plugins } {
+    let editor = Editor.new("text")
+    editor.resize(80, 20)
+    editor.add_command_for_lines("fruitpick", "Picks fruit.")
+    editor.show_own_page(fruit_page(FRUIT), place)
+    editor
+}
+
+/// The lines that are visible, with `>` in front of the one with the cursor.
+priv fn page_text(editor: Editor) -> str {
+    let known = editor.pages.all[0]
+    let shown: Vec<str> = []
+    for i in 0..known.shown.len() {
+        let id = known.page.lines[known.shown[i]].id
+        shown.push("${if i == known.cursor_line { ">" } else { "" }}${if id.is_empty() { "." } else { id.clone() }}")
+    }
+    std.text.join(shown, " ")
+}
+
+test "the cursor goes over empty lines, and lines fold" {
+    provide { Plugins.Last } {
+        for (keys, expected) in [
+            ("", ">red apple cherry . yellow lemon")
+            ("jjj", "red apple cherry . >yellow lemon")
+            ("jjjk", "red apple >cherry . yellow lemon")
+            ("jj<Tab>", "red apple >cherry stone stem . yellow lemon")
+            ("jjll", "red apple cherry >stone stem . yellow lemon")
+            ("jjllh", "red apple >cherry stone stem . yellow lemon")
+            ("jjllhh", "red apple >cherry . yellow lemon")
+            ("j<Tab>", ">red . yellow lemon")
+            ("<Tab>jj<Tab>", "red . >yellow")
+            ("G", "red apple cherry . yellow >lemon")
+            ("/lem<CR>", "red apple cherry . yellow >lemon")
+            ("3G", "red apple >cherry . yellow lemon")
+        ] {
+            let editor = with_page(.Whole)
+            press_all(mut editor, keys)
+            assert "$keys: ${page_text(editor)}" == "$keys: $expected"
+        }
+    }
+}
+
+test "the cursor stays on its line when others come, and in its place when it is gone" {
+    provide { Plugins.Last } {
+        let editor = with_page(.Whole)
+        press_all(mut editor, "jj")
+        editor.update_own_page(fruit_page("red -apple -berry ->cherry . yellow -lemon"))
+        assert page_text(editor) == "red apple berry >cherry . yellow lemon"
+        editor.update_own_page(fruit_page("red -apple -berry . yellow -lemon"))
+        assert page_text(editor) == "red apple berry . >yellow lemon"
+        editor.update_own_page(fruit_page("red"))
+        assert page_text(editor) == ">red"
+        // What is fine for a plugin must not stop iv.
+        editor.update_own_page(fruit_page("."))
+        press_all(mut editor, "jk<Tab>lhs")
+        editor.update_own_page(OwnPage { name: "fruit", title: "Nothing" })
+        press_all(mut editor, "jk<Tab>lhs<CR>?")
+    }
+}
+
+test "the plugin hears of its keys, and for which lines they are" {
+    provide { OnPages, Plugins.Last } {
+        for (keys, expected) in [
+            ("js", "fruitpick apple"), ("j<CR>", "<CR> apple"), ("jVjs", "fruitpick apple+cherry"), ("jVj<CR>", "<CR> apple+cherry")
+            ("jj<Tab>", "unfolds cherry"), (":2,5fruitpick<CR>", "fruitpick apple+cherry+yellow"), ("q", "closes"), (":q<CR>", "closes"), (":e a.txt<CR>", "closes")
+        ] {
+            let editor = with_page(.Whole)
+            assert heard_on_pages(mut editor) == "opens"
+            press_all(mut editor, keys)
+            assert "$keys: ${heard_on_pages(mut editor)}" == "$keys: $expected"
+        }
+    }
+}
+
+test "a page covers all windows, and gives them back" {
+    provide { Plugins.Last } {
+        let editor = Editor.new("text")
+        editor.resize(80, 20)
+        press_all(mut editor, "<C-w>v<C-w>s")
+        let (before, active) = (editor.layout.clone(), editor.active)
+        editor.show_own_page(fruit_page(FRUIT), .Whole)
+        assert editor.places().len() == 1
+        press_all(mut editor, "q")
+        assert editor.layout == before && editor.active == active && editor.windows.len() == 3
+        // A window next to the page is for something else, and the page can go first.
+        editor.show_own_page(fruit_page(FRUIT), .Whole)
+        press_all(mut editor, "<C-w>s")
+        assert editor.places().len() == 2 && !editor.is_on_page("fruit")
+        press_all(mut editor, "<C-w>wq")
+        assert editor.places().len() == 4
+    }
+}
+
+test "a page and the tree of files share the left edge" {
+    provide { Plugins.Last } {
+        let editor = with_page(.Left)
+        editor.folder = "/work"
+        editor.add_side_tab(SideTab { name: "fruit", title: "Fruit", command: "fruitpick" })
+        editor.show_own_page(fruit_page(FRUIT), .Left)
+        let .Some(tabs) = editor.side_tabs() else { assert false; return }
+        assert tabs.active == "fruit" && tabs.tabs.len() == 2
+        assert editor.places()[0] == Place { window: editor.windows[1].id, column: 0, row: 1, columns: 32, rows: 18 }
+        press_all(mut editor, "<C-n>")
+        assert is_in_tree(editor) && editor.own_page_place("fruit") is .None && editor.windows.len() == 2
+        editor.show_own_page(fruit_page(FRUIT), .Left)
+        assert editor.tree.window is .None && editor.windows.len() == 2
+        // Files open next to it, and it stays.
+        press_all(mut editor, ":e a.txt<CR>")
+        assert editor.own_page_place("fruit") == .Some(.Left) && !editor.is_on_page("fruit")
+        // The same page, over everything.
+        editor.show_own_page(fruit_page(FRUIT), .Whole)
+        assert editor.own_page_place("fruit") == .Some(.Whole) && editor.places().len() == 1
+    }
+}
+
+test "keys wait until the page shows what the last one has done" {
+    provide { OnPages, Plugins.Last } {
+        let editor = with_page(.Whole)
+        press_all(mut editor, "j")
+        editor.hold_page("fruit")
+        press_all(mut editor, "s")
+        assert heard_on_pages(mut editor) == "opens"
+        editor.update_own_page(fruit_page("red -cherry . yellow -lemon"))
+        editor.release_page("fruit")
+        while editor.play_next_key() {}
+        assert heard_on_pages(mut editor) == "fruitpick cherry"
+        editor.hold_page("fruit")
+        press_all(mut editor, "<C-c>js")
+        assert heard_on_pages(mut editor) == "fruitpick yellow"
+    }
+}
+
+priv fn open_fruit_menu(mut editor: Editor) {
+    editor.open_key_menu(KeyMenu {
+        title: "Pick"
+        items: [KeyMenuItem { keys: "p", command: "fruitpick", description: "one" }, KeyMenuItem { keys: "aa", command: "fruitpick all", description: "all" }]
+        switches: [KeyMenuSwitch { keys: "-r", argument: "--ripe", description: "only ripe ones" }]
+    })
+}
+
+test "a menu takes the next keys, and its switches stay on" {
+    provide { OnPages, Plugins.Last } {
+        for (keys, expected, message) in [
+            ("p", "fruitpick red", ""), ("aa", "fruitpick all red", ""), ("-rp", "fruitpick --ripe red", ""), ("-r-rp", "fruitpick red", "")
+            ("<Esc>", "", ""), ("x", "", "x isn't in this menu."), ("ax", "", "x isn't in this menu.")
+        ] {
+            let editor = with_page(.Whole)
+            let _ = heard_on_pages(mut editor)
+            open_fruit_menu(mut editor)
+            press_all(mut editor, keys)
+            assert editor.message == message
+            assert "$keys: ${heard_on_pages(mut editor)}" == "$keys: $expected"
+            assert !is_key_menu_open(editor) && !editor.boxes.any { box => box.name == KEY_MENU }
+        }
+    }
+}
+
+test "the box of a menu opens after a moment, and a click works there" {
+    provide { OnPages, Plugins.Last } {
+        let editor = with_page(.Whole)
+        open_fruit_menu(mut editor)
+        assert !editor.boxes.any { box => box.name == KEY_MENU }
+        editor.receive(.PauseEnded { pause: editor.last_pause })
+        assert editor.boxes.any { box => box.name == KEY_MENU }
+        editor.handle(.ChooseInMenu { place: 2 })
+        let .Some(box) = editor.boxes.find { box => box.name == KEY_MENU } else { assert false; return }
+        assert box.details == ["", "", "on"]
+        editor.handle(.ChooseInMenu { place: 0 })
+        assert heard_on_pages(mut editor) == "opens, fruitpick --ripe red"
+    }
+}

@@ -1,0 +1,127 @@
+namespace view
+
+/// What a plugin could say about a shop.
+priv fn shop_page() -> iv.OwnPage {
+    let lines = [iv.PageLine { id: "goods", parts: [iv.PagePart { text: "Goods", tone: .Heading }, iv.PagePart { text: "  3", tone: .Comment }], fold: .Open }].to_vec()
+    for (name, count) in [("apples", "+12"), ("a very long name of some pears", "+3"), ("日本の梨", "-1")] {
+        lines.push(iv.PageLine { id: name.clone(), depth: 1, parts: [iv.PagePart { text: name.clone() }], right: [iv.PagePart { text: count.clone(), tone: .Added }], about: "$name are good" })
+    }
+    lines.push(iv.empty_page_line())
+    lines.push(iv.PageLine { id: "people", parts: [iv.PagePart { text: "People", tone: .Heading }], fold: .Closed })
+    lines.push(iv.PageLine { id: "ada", depth: 1, parts: [iv.PagePart { text: "Ada" }] })
+    iv.OwnPage {
+        name: "shop", title: "Shop", note: "open", lines
+        keys: [
+            iv.PageKey { keys: "b", command: "buy", description: "buys it", hint: "buy" }
+            iv.PageKey { keys: "r", command: "return", description: "gives it back", hint: "give back" }
+            iv.PageKey { keys: "<CR>", description: "looks at it" }
+        ]
+    }
+}
+
+priv fn with_shop(columns: u64, place: iv.PagePlace) -> iv.Editor needs { iv.Plugins } {
+    let editor = iv.Editor.new("text")
+    editor.options.treewidth = columns / 2
+    editor.add_side_tab(iv.SideTab { name: "shop", title: "Shop", command: "shop" })
+    editor.resize(columns, 11)
+    editor.show_own_page(shop_page(), place)
+    editor
+}
+
+/// The screen from the left edge to `columns`, without blanks at the end of its lines and without status lines.
+priv fn shown_page(mut editor: iv.Editor, columns: u64) -> str {
+    let shown = picture(mut editor, 1.0, 0, vim.cells)
+    let lines: Vec<str> = []
+    for _ in 0..editor.rows { lines.push("") }
+    for edge in shown.edges { lines[edge.place.row] = text_of_spans(edge.row.spans, columns) }
+    for window in shown.windows {
+        if window.place.column > 0 { continue }
+        for i in 0..window.rows.len() {
+            assert window.place.row + i + 1 < window.place.row + window.place.rows
+            lines[window.place.row + i] = text_of_spans(window.rows[i].spans, columns)
+        }
+    }
+    std.text.join(lines, "\n").trim_end()
+}
+
+priv fn text_of_spans(spans: Vec<Span>, columns: u64) -> str {
+    let cells: Vec<str> = []
+    for _ in 0..columns + 1 { cells.push(" ") }
+    for span in spans {
+        let x = span.x.to_u64()
+        let at: u64 = 0
+        while at < span.text.len() {
+            let end = std.text.next_grapheme(span.text, at)
+            let character = span.text[at..end]
+            at = end
+            if x >= columns { return "too wide in $columns columns: ${span.text}" }
+            cells[x] = character.clone()
+            for i in 1..vim.cells(character).to_u64() { cells[x + i] = "" }
+            x += vim.cells(character).to_u64()
+        }
+    }
+    "${std.text.join(cells, "").trim_end()}"
+}
+
+test "a page has signs for folds, things at the right edge, and hints" {
+    provide { iv.Plugins.Last } {
+        let editor = with_shop(50, .Whole)
+        assert shown_page(mut editor, 50) == std.text.join([
+            " ▼ Goods  3"
+            "   apples                                     +12"
+            "   a very long name of some pears              +3"
+            "   日本の梨                                    -1"
+            ""
+            " ▶ People"
+            ""
+            ""
+            " b buy    r give back    ? all keys"
+        ], "\n")
+        press_in(mut editor, "j")
+        assert last_line(editor, 1.0, vim.cells).text == "apples are good"
+        assert picture(mut editor, 1.0, 0, vim.cells).windows[0].rows[1].is_chosen
+    }
+}
+
+test "at the left edge, tabs are above the page, and long names end with a sign" {
+    provide { iv.Plugins.Last } {
+        let editor = with_shop(50, .Left)
+        assert shown_page(mut editor, 25) == std.text.join([
+            " Files   Shop       open"
+            " ▼ Goods  3"
+            "   apples            +12"
+            "   a very long name…  +3"
+            "   日本の梨           -1"
+            ""
+            " ▶ People"
+            ""
+            " b buy  ? all keys"
+        ], "\n")
+        for columns in 4..60u64 {
+            let narrow = with_shop(columns, .Left)
+            assert !shown_page(mut narrow, columns).contains("too wide")
+            let whole = with_shop(columns, .Whole)
+            assert !shown_page(mut whole, columns).contains("too wide")
+        }
+    }
+}
+
+test "the mouse presses hints and tabs" {
+    provide { iv.Plugins.Last } {
+        let editor = with_shop(50, .Left)
+        for (column, row, expected) in [(1u64, 0u64, "tab files"), (10, 0, "tab shop"), (7, 0, "nothing"), (2, 8, "key b"), (10, 8, "key ?"), (7, 8, "nothing"), (2, 2, "text")] {
+            let shown = picture(mut editor, 1.0, 0, vim.cells)
+            let target = shown.target_at(column, row)
+            let found = match target {
+                .Edge { edge, button } => match shown.press_at_edge(edge, button) {
+                    .Some(.PressAtEdge { press: .Tab { name } }) => "tab $name"
+                    .Some(.PressAtEdge { press: .Hint { keys, .. } }) => "key $keys"
+                    _ => "?"
+                }
+                .Text { .. } => "text"
+                _ => "nothing"
+            }
+            assert "$column:$row $found" == "$column:$row $expected"
+        }
+    }
+}

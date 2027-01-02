@@ -1,0 +1,186 @@
+/// The text of a page: one line for each line that isn't folded away.
+namespace iv
+
+pub struct PageLine {
+    /// Stays the same as long as the line is about the same thing, such as `staged:src/main.ts`. So the cursor stays on it when other lines
+    /// come and go. Empty for a line that says nothing, and the cursor never stops there.
+    pub id: str
+    /// The lines below it that are deeper belong to it, and fold with it. 0 for the title of a section.
+    pub depth: u64 = 0
+    pub parts: Vec<PagePart> = []
+    /// Stands at the right edge, as far as there is room. `/` doesn't find it.
+    pub right: Vec<PagePart> = []
+    pub fold: PageFold = PageFold.Never
+    /// For the last line of the screen, if the cursor is here: what signs and colours mean, in words.
+    pub about: str = ""
+}
+
+@derive(Eq, Show)
+pub struct PagePart { pub text: str, pub tone: Tone = Tone.Plain }
+
+/// Whether a line can fold what belongs to it, and how it is until somebody changes that.
+@derive(Copy, Eq, Show)
+pub enum PageFold { Never, Open, Closed }
+
+/// A line that separates sections.
+pub fn empty_page_line() -> PageLine { PageLine { id: "" } }
+
+/// Where the text of a line starts. Left of it there is room for the sign of a fold.
+pub fn PageLine.indent(line: PageLine) -> u64 { 1 + 2 * line.depth + (if line.fold == .Never { 0 } else { 2 }) }
+
+/// What a row of the window says: a line of the page, and whether it is unfolded.
+pub fn Editor.page_line(editor: Editor, window: u64, number: u64) -> Option<(PageLine, bool)> {
+    let p = page_in_window(editor, window)?
+    let line = line_of_page(editor, p, number)?
+    let is_open = is_unfolded(editor.pages.all[p], line)
+    .Some((line, is_open))
+}
+
+/// Whether somebody sees what belongs to this line.
+pub fn Editor.is_page_unfolded(editor: Editor, name: str, id: str) -> bool {
+    let p = known_page(editor, name) ?? return false
+    let line = editor.pages.all[p].page.lines.find({ line => line.id == id }) ?? return false
+    is_unfolded(editor.pages.all[p], line)
+}
+
+priv fn is_unfolded(known: KnownPage, line: PageLine) -> bool { known.unfolded.get_cloned(line.id) ?? (line.fold == .Open) }
+
+/// Folds what belongs to a line, or shows it again.
+pub fn Editor.turn_page_fold(mut editor: Editor, name: str, id: str) {
+    let p = known_page(editor, name) ?? return
+    let line = editor.pages.all[p].page.lines.find({ line => line.id == id }) ?? return
+    if line.fold == .Never { return }
+    let is_open = !is_unfolded(editor.pages.all[p], line)
+    editor.pages.all[p].unfolded.insert(id.clone(), is_open)
+    write_own_page(mut editor, p)
+    if is_open { editor.events.push(.PageUsed { page: name.clone(), how: .Unfolded { line: id.clone() } }) }
+}
+
+/// The lines that a key or a command is for, by their `id`: that of the cursor, or all selected ones, or those that somebody has typed
+/// before the command.
+pub fn Editor.chosen_on_page(editor: Editor, name: str, typed: Option<vim.TypedLines> = .None) -> Vec<str> {
+    let p = known_page(editor, name) ?? return []
+    let w = editor.window_index(editor.pages.all[p].window ?? return []) ?? return []
+    let (first, last) = if typed is .Some(lines) { (std.u64.saturating_sub(lines.first, 1), std.u64.saturating_sub(lines.last, 1)) } else { selected_rows(editor, w) }
+    let all: Vec<str> = []
+    for number in first..std.num.min(last + 1, editor.pages.all[p].shown.len()) {
+        if line_of_page(editor, p, number) is .Some(line) && !line.id.is_empty() { all.push(line.id.clone()) }
+    }
+    all
+}
+
+/// Puts the cursor on a line, if it is there and not folded away.
+pub fn Editor.go_to_page_line(mut editor: Editor, name: str, id: str) {
+    let p = known_page(editor, name) ?? return
+    if number_of_line(editor, p, id) is .Some(number) { select_page_line(mut editor, p, number) }
+}
+
+/// The first and the last line that the next key is for.
+pub fn Editor.chosen_in_window(editor: Editor, window: u64) -> (u64, u64) {
+    let w = editor.window_index(window) ?? return (0, 0)
+    selected_rows(editor, w)
+}
+
+priv fn selected_rows(editor: Editor, w: u64) -> (u64, u64) {
+    let index = editor.index_of(editor.windows[w].buffer) ?? return (0, 0)
+    let selections = editor.windows[w].selections
+    let text = editor.buffers[index].text
+    let selection = selections.all[selections.main]
+    (text.line_at(selection.start()), text.line_at(selection.end()))
+}
+
+/// What the line of the cursor is about, in words.
+pub fn Editor.about_page(editor: Editor) -> str {
+    let p = active_page(editor) ?? return ""
+    let (number, _) = selected_rows(editor, editor.active)
+    if line_of_page(editor, p, number) is .Some(line) { line.about.clone() } else { "" }
+}
+
+priv fn line_of_page(editor: Editor, p: u64, number: u64) -> Option<PageLine> {
+    editor.pages.all[p].page.lines.get_cloned(editor.pages.all[p].shown.get_cloned(number)?)
+}
+
+/// Where a line is in the text.
+priv fn number_of_line(editor: Editor, p: u64, id: str) -> Option<u64> {
+    let known = editor.pages.all[p]
+    known.shown.find_index { i => known.page.lines[i].id == id }
+}
+
+/// Makes the text again. The cursor stays on its line, or in the same place if that is gone.
+priv fn write_own_page(mut editor: Editor, p: u64) {
+    let w = editor.window_index(editor.pages.all[p].window ?? return) ?? return
+    let (number, _) = selected_rows(editor, w)
+    let before = editor.pages.all[p].cursor_id.clone()
+    let shown = visible_lines(editor.pages.all[p])
+    let text = ""
+    for i in shown {
+        let line = editor.pages.all[p].page.lines[i]
+        text.push(" ".repeat(line.indent()))
+        for part in line.parts { text.push(in_one_line(part.text)) }
+        text.push("\n")
+    }
+    editor.pages.all[p].shown = shown
+    let buffer = edit.Buffer.new(editor.windows[w].buffer, text)
+    buffer.locked = true
+    replace_page(mut editor, move buffer)
+    select_page_line(mut editor, p, number_of_line(editor, p, before) ?? number)
+}
+
+/// A name with a newline would take two lines. The length stays the same, so places in the text stay right.
+priv fn in_one_line(text: str) -> str { text.replace("\n", "?") }
+
+/// The lines that aren't folded away: their places in `page.lines`.
+priv fn visible_lines(known: KnownPage) -> Vec<u64> {
+    let all: Vec<u64> = []
+    // Lines that are deeper than this belong to one that is folded.
+    let folded_at: Option<u64> = .None
+    for i in 0..known.page.lines.len() {
+        let line = known.page.lines[i]
+        if folded_at is .Some(depth) && line.depth > depth && !line.id.is_empty() { continue }
+        folded_at = if line.fold != .Never && !is_unfolded(known, line) { .Some(line.depth) } else { .None }
+        all.push(i)
+    }
+    all
+}
+
+/// The cursor is always on the first letter of a line, as in the tree, and never on an empty one.
+priv fn select_page_line(mut editor: Editor, p: u64, number: u64) {
+    let w = editor.window_index(editor.pages.all[p].window ?? return) ?? return
+    let index = editor.index_of(editor.windows[w].buffer) ?? return
+    if editor.pages.all[p].shown.is_empty() { return }
+    let chosen = nearest_line(editor.pages.all[p], number)
+    let line = line_of_page(editor, p, chosen) ?? return
+    let text = editor.buffers[index].text
+    editor.windows[w].selections = edit.Selections.one(std.num.min(text.line_start(chosen) + line.indent(), text.line_end(chosen)))
+    editor.pages.all[p].cursor_line = chosen
+    editor.pages.all[p].cursor_id = line.id.clone()
+}
+
+/// This line, or the next one that says something, in the direction in which the cursor goes.
+priv fn nearest_line(known: KnownPage, number: u64) -> u64 {
+    let last = known.shown.len() - 1
+    let wanted = std.num.min(number, last)
+    let says_something = known.shown.map { i => !known.page.lines[i].id.is_empty() }
+    let below = wanted
+    while below < last && !says_something[below] { below += 1 }
+    let above = wanted
+    while above > 0 && !says_something[above] { above -= 1 }
+    let goes_up = number < known.cursor_line
+    if goes_up && says_something[above] || !says_something[below] { above } else { below }
+}
+
+priv fn page_highlights(editor: Editor, window: u64, lines: Vec<u64>) -> Vec<Vec<Highlight>> {
+    let p = page_in_window(editor, window) ?? return lines.map { _ => [] }
+    lines.map { number =>
+        let all: Vec<Highlight> = []
+        if line_of_page(editor, p, number) is .Some(line) {
+            let start = line.indent()
+            for part in line.parts {
+                let end = start + in_one_line(part.text).len()
+                if part.tone != .Plain { all.push(Highlight { line: number, start, end, tone: part.tone }) }
+                start = end
+            }
+        }
+        all
+    }
+}

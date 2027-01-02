@@ -1,0 +1,138 @@
+/// How a page of a plugin looks.
+///
+/// ```
+///   ▼ Not staged  3 files                        an unfolded section
+///     ▶ src/api/bookings.ts          +11  -1     what stands at the right edge
+///     ▶ docs/berths.md                +2
+///
+///   ▼ Recent commits  14
+///     a41c9e2  Send a receipt      2 hours ago
+///
+///   s stage   u unstage   c commit   ? all keys
+/// ```
+///
+/// The line at the bottom has the keys that matter most here, and the mouse can press them.
+namespace view
+
+/// A row at the edge of a page: the hints, or the tabs at the left edge of the screen.
+pub struct PageEdge { pub place: iv.Place, pub row: Row, pub buttons: Vec<EdgeButton> }
+
+/// A part of such a row that the mouse can press. `column` counts from the left of it.
+@derive(Eq, Show)
+pub struct EdgeButton { pub column: u64, pub columns: u64, pub press: iv.PagePress }
+
+/// Between what the line says and what stands at the right.
+priv const GAP_BEFORE_RIGHT: u64 = 2
+
+/// Adds the signs for folds and what stands at the right to the rows, and cuts what is too long.
+priv fn finish_page_rows(mut rows: Vec<Row>, editor: iv.Editor, window: iv.Window, column_width: f64, measure: str -> f64) {
+    let (first, last) = editor.chosen_in_window(window.id)
+    let width = window.columns.to_f64() * column_width
+    for row in mut rows {
+        let (line, is_open) = editor.page_line(window.id, row.line) ?? continue
+        let is_chosen = first <= row.line && row.line <= last
+        row.is_chosen = is_chosen && is_active(editor, window)
+        row.is_cursor_line = is_chosen && !is_active(editor, window)
+        // The row says it already.
+        if row.is_chosen { row.cursors = [] }
+        let right: f64 = 0.0
+        for part in line.right { right += measure(part.text) }
+        // In a narrow window, the name is worth more than what stands next to it.
+        let start = width - column_width - right
+        let has_right = right > 0.0 && start > width / 2.0
+        cut_spans(mut row, if has_right { start - GAP_BEFORE_RIGHT.to_f64() * column_width } else { width - column_width }, measure)
+        if line.fold != .Never {
+            let sign = if is_open { OPEN_FOLDER } else { CLOSED_FOLDER }
+            row.spans.push(Span { x: (line.indent() - 2).to_f64() * column_width, text: sign, tone: if line.depth == 0 { .Heading } else { .Comment } })
+        }
+        if has_right {
+            for part in line.right {
+                if !part.text.trim().is_empty() { row.spans.push(Span { x: start, text: part.text.clone(), tone: part.tone }) }
+                start += measure(part.text)
+            }
+        }
+        keep_inside(mut row, width, measure)
+    }
+}
+
+/// Everything ends before `room`, with a `…` where something is missing.
+priv fn cut_spans(mut row: Row, room: f64, measure: str -> f64) {
+    let kept: Vec<Span> = []
+    for span in row.spans {
+        if span.x >= room { break }
+        let fits = span.x + measure(span.text) <= room
+        kept.push(if fits { span.clone() } else { Span { text: start_of(span.text, room - span.x, measure), ..span.clone() } })
+        if !fits { break }
+    }
+    row.spans = move kept
+}
+
+priv fn page_edges(editor: iv.Editor, column_width: f64, measure: str -> f64) -> Vec<PageEdge> {
+    let all: Vec<PageEdge> = []
+    if editor.side_tabs() is .Some(tabs) { all.push(tabs_row(tabs, column_width, measure)) }
+    for place in editor.places() {
+        let at = editor.hints_place(place) ?? continue
+        let page = editor.own_page_in(place.window) ?? continue
+        all.push(hints_row(page, at, column_width, measure))
+    }
+    for edge in mut all { keep_inside(mut edge.row, edge.place.columns.to_f64() * column_width, measure) }
+    all
+}
+
+/// The open one is bold, and the others are pale.
+priv fn tabs_row(tabs: iv.ShownTabs, column_width: f64, measure: str -> f64) -> PageEdge {
+    let edge = PageEdge { place: tabs.place, row: Row { line: 0, start: 0, spans: [] }, buttons: [] }
+    let column: u64 = 1
+    for tab in tabs.tabs {
+        let tone: iv.Tone = if tab.name == tabs.active { .Bold } else { .Comment }
+        add_button(mut edge, mut column, [(tab.title.clone(), tone)], .Tab { name: tab.name.clone() }, column_width, measure)
+        column += TABS_GAP
+    }
+    let room = std.u64.saturating_sub(tabs.place.columns, column + 1).to_f64() * column_width
+    let note = shortened(tabs.note, room, measure)
+    let x = (tabs.place.columns - 1).to_f64() * column_width - measure(note)
+    if !note.is_empty() { edge.row.spans.push(Span { x, text: note, tone: .Comment }) }
+    edge
+}
+
+priv const TABS_GAP: u64 = 3
+
+/// As many hints as fit, with the one for all keys always there. In a narrow window they stand closer together.
+priv fn hints_row(page: iv.OwnPage, place: iv.Place, column_width: f64, measure: str -> f64) -> PageEdge {
+    let hints = page.keys.filter { key => !key.hint.is_empty() }.map { key => (key.keys.clone(), key.hint.clone()) }
+    let last = ("?", "all keys")
+    let gap: u64 = HINTS_GAP
+    while columns_of_hints(hints, last, gap, column_width, measure) > place.columns {
+        if gap == 2 && hints.is_empty() { break }
+        if gap > 2 { gap = 2 } else { hints.truncate(hints.len() - 1) }
+    }
+    hints.push(last)
+    let edge = PageEdge { place, row: Row { line: 0, start: 0, spans: [] }, buttons: [] }
+    let column: u64 = 1
+    for (keys, hint) in hints {
+        let parts: Vec<(str, iv.Tone)> = [(iv.name_of_key(keys), .Plain), (" $hint", .Comment)]
+        add_button(mut edge, mut column, parts, .Hint { window: place.window, keys: keys.clone() }, column_width, measure)
+        column += gap
+    }
+    edge
+}
+
+priv const HINTS_GAP: u64 = 4
+
+priv fn columns_of_hints(hints: Vec<(str, str)>, last: (str, str), gap: u64, column_width: f64, measure: str -> f64) -> u64 {
+    let columns: u64 = 2
+    for (keys, hint) in hints { columns += columns_of_text("${iv.name_of_key(keys)} $hint", column_width, measure) + gap }
+    columns + columns_of_text("${last.0} ${last.1}", column_width, measure)
+}
+
+priv fn columns_of_text(text: str, column_width: f64, measure: str -> f64) -> u64 { (measure(text) / column_width).ceil().to_u64() }
+
+/// Adds something to press at `column`, which goes on behind it.
+priv fn add_button(mut edge: PageEdge, mut column: u64, parts: Vec<(str, iv.Tone)>, press: iv.PagePress, column_width: f64, measure: str -> f64) {
+    let start = column
+    for (text, tone) in parts {
+        edge.row.spans.push(Span { x: column.to_f64() * column_width, text: text.clone(), tone })
+        column += columns_of_text(text, column_width, measure)
+    }
+    edge.buttons.push(EdgeButton { column: start, columns: column - start, press: press.clone() })
+}

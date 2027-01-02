@@ -1,0 +1,110 @@
+/// Keys that lead to more keys: `c` on the status page of Git opens a menu with everything about commits.
+///
+/// The menu looks like the box with the next keys, and waits like it. So whoever knows `cc` never sees it. It can have switches, which stay on
+/// while somebody chooses: `-n` and then `c` runs `gitcommit --no-verify`.
+namespace iv
+
+/// What a plugin opens with `Editor.open_key_menu`.
+pub struct KeyMenu {
+    pub title: str = ""
+    pub items: Vec<KeyMenuItem> = []
+    pub switches: Vec<KeyMenuSwitch> = []
+    /// The first keys of an item or a switch with several.
+    priv typed: str = ""
+    /// After it, the box opens. 0 if it is open.
+    priv pause: u64 = 0
+}
+
+@derive(Eq, Show)
+pub struct KeyMenuItem {
+    pub keys: str
+    /// What `:` would run. The switches that are on come after it.
+    pub command: str
+    pub description: str
+}
+
+@derive(Eq, Show)
+pub struct KeyMenuSwitch {
+    /// Such as `-n`.
+    pub keys: str
+    /// What the command gets, such as `--no-verify`.
+    pub argument: str
+    pub description: str
+    pub is_on: bool = false
+}
+
+pub const KEY_MENU: str = "key menu"
+
+/// The next key is for this menu. Its box opens after a moment.
+pub fn Editor.open_key_menu(mut editor: Editor, move menu: KeyMenu) {
+    editor.pages.menu = move menu
+    editor.pages.menu.typed = ""
+    // With a mouse or a slow hand, somebody wants to see it.
+    editor.pages.menu.pause = start_pause(mut editor, PAUSE_BEFORE_KEYS)
+}
+
+priv fn is_key_menu_open(editor: Editor) -> bool { !editor.pages.menu.items.is_empty() }
+
+priv fn close_key_menu(mut editor: Editor) {
+    editor.pages.menu = KeyMenu {}
+    editor.close_box(KEY_MENU)
+}
+
+/// Shows the box, unless another key was faster.
+priv fn end_pause_of_menu(mut editor: Editor, pause: u64) {
+    if is_key_menu_open(editor) && editor.pages.menu.pause == pause { show_key_menu(mut editor) }
+}
+
+priv fn show_key_menu(mut editor: Editor) {
+    editor.pages.menu.pause = 0
+    let menu = editor.pages.menu
+    let box = FloatingBox { name: KEY_MENU, title: menu.title.clone(), lines: [], is_list: true, anchor: .Bottom, rows: 40 }
+    for item in menu.items { add_menu_line(mut box, item.keys, item.description, "") }
+    for switch in menu.switches { add_menu_line(mut box, switch.keys, switch.description, if switch.is_on { "on" } else { "off" }) }
+    editor.show_box(move box)
+}
+
+priv fn add_menu_line(mut box: FloatingBox, keys: str, description: str, detail: str) {
+    let line = box.lines.len()
+    box.highlights.push(Highlight { line, start: 0, end: keys.len(), tone: .Keyword })
+    if detail == "on" { box.highlights.push(Highlight { line, start: keys.len(), end: 200, tone: .Bold }) }
+    box.lines.push("$keys${" ".repeat(std.num.max(std.u64.saturating_sub(4, keys.len()), 1))}$description")
+    box.details.push(detail.clone())
+}
+
+/// Answers whether a menu was open. Then the key was for it, and for nobody else.
+priv fn press_in_key_menu(mut editor: Editor, key: vim.Key) -> bool {
+    if !is_key_menu_open(editor) { return false }
+    let typed = "${editor.pages.menu.typed}${key.written()}"
+    let menu = editor.pages.menu
+    if key.written() is "<Esc>" | "<C-[>" | "<C-c>" {
+        close_key_menu(mut editor)
+    } else if menu.items.find_index({ item => item.keys == typed }) is .Some(i) {
+        choose_in_key_menu(mut editor, i)
+    } else if menu.switches.find_index({ switch => switch.keys == typed }) is .Some(i) {
+        choose_in_key_menu(mut editor, menu.items.len() + i)
+    } else if menu.items.any({ item => item.keys.starts_with(typed) }) || menu.switches.any({ switch => switch.keys.starts_with(typed) }) {
+        editor.pages.menu.typed = typed
+    } else {
+        // Doing what the key means elsewhere could be a bad surprise.
+        editor.message = "${name_of_key(key.written())} isn't in this menu."
+        close_key_menu(mut editor)
+    }
+    true
+}
+
+/// Runs an item, or turns a switch. `place` counts the lines of the box.
+priv fn choose_in_key_menu(mut editor: Editor, place: u64) {
+    let items = editor.pages.menu.items.len()
+    if place >= items + editor.pages.menu.switches.len() { return }
+    editor.pages.menu.typed = ""
+    if place >= items {
+        let i = place - items
+        editor.pages.menu.switches[i].is_on = !editor.pages.menu.switches[i].is_on
+        return show_key_menu(mut editor)
+    }
+    let line = editor.pages.menu.items[place].command.clone()
+    for switch in editor.pages.menu.switches { if switch.is_on { line.push(" ${switch.argument}") } }
+    close_key_menu(mut editor)
+    editor.run(line)
+}

@@ -18,8 +18,9 @@ pub fn Editor.resize(mut editor: Editor, columns: u64, rows: u64) {
 /// Where the windows are on the screen, from the top left to the bottom right.
 pub fn Editor.places(editor: Editor) -> Vec<Place> {
     let all: Vec<Place> = []
-    if editor.tree.window is .Some(window) {
-        all.push(Place { window, column: 0, row: 0, columns: tree_columns(editor), rows: std.u64.saturating_sub(editor.rows, 1) })
+    if left_window(editor) is .Some(window) {
+        let row = left_top(editor)
+        all.push(Place { window, column: 0, row, columns: left_columns(editor), rows: std.u64.saturating_sub(editor.rows, row + 1) })
     }
     let (left, top) = (editor.columns - layout_columns(editor), layout_top(editor))
     for place in editor.layout.places(layout_columns(editor), layout_rows(editor)) {
@@ -28,15 +29,15 @@ pub fn Editor.places(editor: Editor) -> Vec<Place> {
     all
 }
 
-/// How many columns there are for all windows but the tree. There is a line next to that.
+/// How many columns there are for all windows but the one at the left edge. There is a line next to that.
 priv fn layout_columns(editor: Editor) -> u64 {
-    if editor.tree.window is .None { editor.columns } else { std.u64.saturating_sub(editor.columns, tree_columns(editor) + 1) }
+    if left_window(editor) is .None { editor.columns } else { std.u64.saturating_sub(editor.columns, left_columns(editor) + 1) }
 }
 
 /// Moves the line on the right of a window, or with `.Down`, its status line, to another column or row of the screen.
 /// Nothing happens at the edge of the screen, where there is no window on the other side.
 pub fn Editor.move_border(mut editor: Editor, window: u64, direction: Direction, to: u64) {
-    if editor.tree.window == .Some(window) {
+    if left_window(editor) == .Some(window) {
         if direction == .Right { set_tree_columns(mut editor, to) }
         return
     }
@@ -57,8 +58,8 @@ priv fn arrange(mut editor: Editor) {
     for place in editor.places() {
         let .Some(index) = editor.window_index(place.window) else { continue }
         editor.windows[index].columns = place.columns
-        // The last row of a place is the status line.
-        editor.windows[index].rows = std.u64.saturating_sub(place.rows, 1)
+        // The last row of a place is the status line. On a page, hints are above it.
+        editor.windows[index].rows = std.u64.saturating_sub(place.rows, if editor.hints_place(place) is .Some(_) { 2 } else { 1 })
     }
     fit_pages(mut editor)
 }
@@ -87,7 +88,9 @@ pub fn Editor.split(mut editor: Editor, direction: Direction) {
         .Down => !editor.options.splitbelow
     }
     share_equally(mut editor, editor.layout.split(old, new, direction, new_first))
-    editor.windows.push(Window { id: new, ..editor.windows[editor.active].clone() })
+    // A page is only once on the screen, so the new window is for something else.
+    let window = if editor.windows[editor.active].is_own_page { Window.new(new, new_empty_buffer(mut editor)) } else { Window { id: new, ..editor.windows[editor.active].clone() } }
+    editor.windows.push(move window)
     arrange(mut editor)
     editor.go_to_window(new)
 }
@@ -98,6 +101,7 @@ pub fn Editor.close_window(mut editor: Editor, id: u64, force: bool) {
     if editor.help.window == .Some(id) { return editor.close_help() }
     if editor.preview.window == .Some(id) { return editor.close_preview() }
     if editor.tree.window == .Some(id) { return close_tree(mut editor) }
+    if page_in_window(editor, id) is .Some(p) { return editor.close_own_page(editor.pages.all[p].page.name.clone()) }
     close_preview_with(mut editor, id)
     let .Some(index) = editor.window_index(id) else { return }
     let .Some(layout) = editor.layout.without(id) else {
@@ -137,6 +141,7 @@ priv fn window_after_closing(editor: Editor, closed: u64) -> u64 {
 pub fn Editor.close_other_windows(mut editor: Editor) {
     leave_tree(mut editor)
     close_tree(mut editor)
+    if left_page(editor) is .Some(page) { close_page_window(mut editor, page) }
     let active = editor.windows[editor.active].id
     for id in editor.layout.windows() {
         if id != active { editor.close_window(id, false) }
