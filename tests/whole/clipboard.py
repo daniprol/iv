@@ -103,3 +103,20 @@ def test_copies_in_tmux_with_its_usual_settings(iv, folder):
         time.sleep(0.02)
         session.read_what_is_there()
     subprocess.run([tmux, "-S", socket, "kill-server"], check=True)
+
+
+def test_shows_for_a_moment_what_was_copied(iv, folder):
+    """Nobody presses another key, so iv has to take the colour away by itself."""
+    (folder / "a.txt").write_text("one two\n")
+    (folder / "iv").mkdir()
+    (folder / "iv/init.lua").write_text('iv.opt.theme = "nord"')
+    session = Session(iv, ["a.txt"], folder, variables={"COLORTERM": "truecolor", **variables_with_clipboard(folder)})
+    session.wait_for("one two")
+    copied, plain = b"48;2;102;97;86mone", b"48;2;46;52;64mone"
+    session.read_what_is_there()
+    session.last_output = b""
+    session.type("yiw")
+    session.wait_until(lambda _: copied in session.last_output, "another colour behind what was copied")
+    session.wait_until(lambda _: plain in session.last_output.split(copied)[-1], "the colour from before")
+    session.type(":q\r")
+    assert session.exit_code() == 0

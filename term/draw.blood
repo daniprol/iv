@@ -67,6 +67,7 @@ priv fn draw_window(mut grid: terminal.Grid, window: view.WindowPicture, columns
             let _ = terminal.put_str_clipped(mut grid, column, row + i, width, "~", styles.of(.LineNumber))
         }
     }
+    for x in window.marked { mark_column(mut grid, column + x.to_u64(), row, height - 1, styles) }
     if !window.pieces.is_empty() {
         // Images lie behind the cells, so the cells must have no colour of their own.
         for i in 0..height - 1 { let _ = terminal.put_str_clipped(mut grid, column, row + i, width, " ".repeat(width), plain(.Default)) }
@@ -98,13 +99,34 @@ priv fn draw_row(mut grid: terminal.Grid, row: view.Row, column: u64, y: u64, wi
         let style = if row.shade is .Some(_) { styles.in_box(styles.of(span.tone)) } else { styles.of(span.tone) }
         if span.look is .Some(look) { style = styles.with_look(look) }
         if row.is_cursor_line { style = terminal.Style { fg: style.fg, ..styles.cursor_line() } }
-        if span.found != .No { style = styles.found(span.found == .Current) }
+        style = match span.found {
+            .No => style
+            .Match | .Current => styles.found(span.found == .Current)
+            .Copied => styles.copied(span.tone)
+        }
         if span.is_selected || row.is_chosen { style = styles.selected_text(span.tone) }
         if span.swatch is .Some(swatch) { style = styles.swatch(swatch) ?? style }
         if span.underline is .Some(tone) { style = styles.underlined(style, tone) }
         let _ = terminal.put_str_clipped(mut grid, column + x, y, width - x, span.text, style)
     }
     for cursor in row.cursors { draw_cursor(mut grid, cursor, column, y, width) }
+}
+
+/// Gives the cells of a column another background, except those that have one of their own, such as selected text. Without a colour for
+/// that, there is a line where nothing else stands.
+priv fn mark_column(mut grid: terminal.Grid, x: u64, top: u64, height: u64, styles: Styles) {
+    let free: Vec<terminal.Color> = [styles.of(.Plain).bg, styles.cursor_line().bg]
+    for y in top..top + height {
+        let style = terminal.cell_style(grid, x, y)
+        let text = terminal.cell_text(grid, x, y)
+        // The second half of a wide character has no text.
+        if text.is_empty() || !free.contains(style.bg) || terminal.attr_has(style.attr, terminal.ATTR_REVERSE) { continue }
+        if styles.marked_column() is .Some(shade) {
+            let _ = terminal.put_str_clipped(mut grid, x, y, 1, text, terminal.Style { bg: shade, ..style })
+        } else if text == " " {
+            let _ = terminal.put_str_clipped(mut grid, x, y, 1, "│", styles.frame())
+        }
+    }
 }
 
 /// A terminal has one cursor. It is the main one; the others are cells with exchanged colours.

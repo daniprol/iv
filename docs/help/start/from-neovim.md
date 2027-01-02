@@ -1,4 +1,4 @@
-<!-- search: neovim, nvim, vim, migrate, switch, move, port, convert, init.lua, init.vim, vim.opt, vim.o, vim.g, vim.keymap.set, vim.cmd, nvim_create_autocmd, nvim_create_user_command, mapleader, lazyvim, kickstart, nvchad, astronvim, undofile, updatetime, timeoutlen, listchars, completeopt, difference -->
+<!-- search: neovim, nvim, vim, migrate, switch, move, port, convert, init.lua, init.vim, vim.opt, vim.o, vim.g, vim.keymap.set, vim.cmd, nvim_create_autocmd, nvim_create_user_command, mapleader, lazyvim, kickstart, nvchad, astronvim, undofile, updatetime, timeoutlen, listchars, TextYankPost, highlight on yank, vim.hl.on_yank, completeopt, difference -->
 # Coming from Neovim
 
 Your fingers know iv already. This page moves your settings, and says what is different.
@@ -85,6 +85,7 @@ iv.keymap.set("n", "<C-d>", "<C-d>zz")
 | `BufWritePre` | [Changing a text when you save it](#changing-a-text-when-you-save-it) |
 | `vim.api.nvim_buf_get_lines`, `nvim_buf_set_text` | `buffer:lines`, `buffer:replace`: [Writing a Lua plugin](../guides/lua-plugin.md#the-text) |
 | `vim.api.nvim_put`, `nvim_feedkeys` | `iv.api.insert(text)`, `iv.api.press(keys)` |
+| `vim.hl.on_yank()` after `TextYankPost` | Nothing. iv does that by itself, and [`copyflash`](../reference/options/look.md) says how long |
 | `vim.system`, `vim.fn.system`, `os.execute` | [`iv.run`](../reference/lua/iv.md#ivrun) |
 | `os.date("%Y-%m-%d")` | `iv.run({ "date", "+%Y-%m-%d" }).output` |
 | `vim.lsp.buf.rename`, `vim.lsp.buf.format` | `":rename<CR>"`, `":format<CR>"`, and so on: [all commands](../reference/commands.md#language-servers) |
@@ -96,9 +97,9 @@ The modes `x` and `v` are the same. In a keymap, only `desc` counts. iv ignores 
 
 ## Options
 
-These have the same name and mean the same: `number`, `relativenumber`, `cursorline`, `signcolumn`, `scrolloff`, `sidescrolloff`, `wrap`, `linebreak`, `breakindent`, `ignorecase`, `smartcase`, `hlsearch`, `incsearch`, `wrapscan`, `splitright`, `splitbelow`, `expandtab`, `tabstop`, `shiftwidth`, `softtabstop`, `shiftround`, `autoindent`, `textwidth`, `startofline`, `tildeop` and `guifont`. `mouse` is `true` or `false`.
+These have the same name and mean the same: `number`, `relativenumber`, `cursorline`, `signcolumn`, `list`, `listchars`, `colorcolumn`, `scrolloff`, `sidescrolloff`, `wrap`, `linebreak`, `breakindent`, `ignorecase`, `smartcase`, `hlsearch`, `incsearch`, `wrapscan`, `splitright`, `splitbelow`, `expandtab`, `tabstop`, `shiftwidth`, `softtabstop`, `shiftround`, `autoindent`, `textwidth`, `startofline`, `tildeop` and `guifont`. `mouse` is `true` or `false`.
 
-Everything else can go. iv often does by itself what such an option is for: `termguicolors`, `updatetime` or `foldmethod`, for example. A few are still missing, such as `undofile` and `listchars`. [Options of Neovim](../guides/not-in-iv.md#options-of-neovim) says which is which.
+Everything else can go. iv often does by itself what such an option is for: `termguicolors`, `updatetime` or `foldmethod`, for example. A few are still missing, such as `undofile`. [Options of Neovim](../guides/not-in-iv.md#options-of-neovim) says which is which.
 
 ## Changing a text when you save it
 

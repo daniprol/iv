@@ -26,6 +26,9 @@ For everybody who adds something that people see. The code is in `view/` (what i
 | Selection, selected row | `selection` | 32 % towards blue | reversed |
 | What a search has found | `match_colours()`: `foreground` on 30 % towards `matched` | 32 % towards yellow | yellow and underlined |
 | The match at the cursor | on `matched` | black on yellow | the same |
+| What was just copied | `copied_background()`: 30 % towards `matched`. Letters keep their colours | 32 % towards yellow | reversed |
+| A column with `colorcolumn` | `marked_column()`: 9 % towards the letters. In the window a thin line, `marked_line()`, 16 % | 9 % | the line `│`, where nothing else stands |
+| Signs for blanks (the letters) | 32 % from what is behind them to the letters | 30 % | the colour of comments |
 | Frames | `frame` | 30 % | the colour of line numbers |
 
 Selected text keeps the colours of its letters. Only the active window shows a mode, a line of the cursor and a bright line number, so one look is
@@ -106,6 +109,11 @@ In the window, a page of the help, a card and documentation have proportional le
 - At the right of the last line, in `.Comment`: keys that wait for more, such as `2d`, or how many lines are selected.
 - If it doesn't fit in one line, it opens in a box above the status line, and the last line stays empty.
 - Something that happened as asked needs no message, except when people can't see it, such as `:w`.
+
+## Signs for blanks
+
+With `list`, tabs and blanks have signs. They are quieter than comments, since the text comes first. They never move the text, so each takes exactly one column. What iv has written itself, such as the help
+or the tree of files, has none, and a screen reader says nothing about them.
 
 ## Colours that the text names
 

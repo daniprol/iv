@@ -49,21 +49,30 @@ priv fn operator_words() -> Vec<Word> {
     ]
 }
 
-/// What `g@` has picked at one cursor.
+/// What `g@` has picked at one cursor, or what `y` has copied.
 @derive(Copy, Eq, Show)
 pub struct Picked { pub shape: Shape, pub start: u64, pub end: u64 }
 
 /// Changes nothing. Whoever runs Vim takes the places out of `state.picked`. A block gives one for each line.
 priv fn pick(mut state: State, mut buffer: edit.Buffer, area: Area, _command: Command) -> Outcome {
-    if area.shape == .Block {
-        for row in rows_of(buffer.text, area, state.options.tabstop) {
-            if !row.is_short { state.picked.push(Picked { shape: .Block, start: row.start, end: row.end }) }
-        }
-    } else {
-        state.picked.push(Picked { shape: area.shape, start: area.start, end: area.end })
-    }
+    state.picked.append_move(places_of(state, buffer.text, area))
     move_cursor(mut state, buffer, area.cursor)
     .Done
+}
+
+priv fn places_of(state: State, text: edit.Text, area: Area) -> Vec<Picked> {
+    if area.shape != .Block { return [Picked { shape: area.shape, start: area.start, end: area.end }] }
+    let places: Vec<Picked> = []
+    for row in rows_of(text, area, state.options.tabstop) {
+        if !row.is_short { places.push(Picked { shape: .Block, start: row.start, end: row.end }) }
+    }
+    places
+}
+
+/// Whoever runs Vim takes the places out of `state.copied_places`. With `:g`, that is only what was copied last.
+priv fn remember_copied(mut state: State, text: edit.Text, area: Area) {
+    if state.registers.cursor == 0 { state.copied_places = [] }
+    state.copied_places.append_move(places_of(state, text, area))
 }
 
 priv fn copy(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
@@ -81,6 +90,7 @@ priv fn copy_content(mut state: State, mut buffer: edit.Buffer, area: Area, comm
     store_copied(mut state.registers, chosen_register(state, command), content)
     if command.register is .None && state.options.clipboard == .Copied { copy_to_clipboard(mut state.registers, content) }
     mark_range(mut buffer, std.num.min(area.start, area.end), std.num.max(area.start, area.end), area.shape == .Block)
+    remember_copied(mut state, buffer.text, area)
     move_cursor(mut state, buffer, area.cursor)
     .Done
 }
