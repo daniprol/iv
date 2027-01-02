@@ -48,37 +48,42 @@ priv fn talk_to_programs(
     let slot = std.sync.IoSlot.new()
     let requests = slot.chan(receiver)
     let connections = Vec.new_linear<Connection>()
-    let next_question: u64 = 1
-    try {
-        let newcomers = slot.io(listener.borrow(), .of(.Readable))?
-        while true {
-            let sources: Vec<std.sync.WaitSource> = [requests.source(), newcomers]
-            for connection in connections { sources.push(connection.source) }
-            let _ = std.sync.wait_any(mut slot, sources, .None) ?? .None
-            let is_closed = false
-            loop {
-                match slot.chan_recv(requests) {
-                    .Ok(.AnswerProgram { question, answer }) => answer_question(mut connections, question, answer)
-                    .Ok(_) => {}
-                    .Err(problem) => {
-                        is_closed = problem == .Closed
-                        break
-                    }
-                }
-            }
-            if is_closed { break }
-            while let_in(mut connections, mut slot, listener) {}
-            for connection in mut connections {
-                read_questions(mut connection, mut next_question, from_workers, wake)
-                write_answers(mut connection, mut slot)
-            }
-            forget_gone_programs(mut connections, mut slot, from_workers, wake)
-        }
-        let _ = slot.remove(newcomers) ?? false
-    } catch { std.sys.IoError { .. } => {} }
+    answer_programs(mut slot, requests, mut connections, listener, from_workers, wake) ?? ()
     connections.drain_with { move connection => hang_up(move connection, mut slot) }
     let _ = slot.remove_chan(move requests)
     slot.close() ?? ()
+}
+
+priv fn answer_programs(
+    mut slot: std.sync.IoSlot, requests: std.sync.ChanSource<iv.Request>, mut connections: Vec<Connection>,
+    listener: std.os.Fd, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
+) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.os.Libc } fails { std.sys.IoError, std.tasks.Cancelled } {
+    let next_question: u64 = 1
+    let newcomers = slot.io(listener.borrow(), .of(.Readable))?
+    while true {
+        let sources: Vec<std.sync.WaitSource> = [requests.source(), newcomers]
+        for connection in connections { sources.push(connection.source) }
+        let _ = std.sync.wait_any(mut slot, sources, .None)?
+        let is_closed = false
+        loop {
+            match slot.chan_recv(requests) {
+                .Ok(.AnswerProgram { question, answer }) => answer_question(mut connections, question, answer)
+                .Ok(_) => {}
+                .Err(problem) => {
+                    is_closed = problem == .Closed
+                    break
+                }
+            }
+        }
+        if is_closed { break }
+        while let_in(mut connections, mut slot, listener) {}
+        for connection in mut connections {
+            read_questions(mut connection, mut next_question, from_workers, wake)
+            write_answers(mut connection, mut slot)
+        }
+        forget_gone_programs(mut connections, mut slot, from_workers, wake)
+    }
+    let _ = slot.remove(newcomers) ?? false
 }
 
 /// Takes the next program that wants to come in. Answers false if there is none.
@@ -95,7 +100,7 @@ priv fn let_in(mut connections: Vec<Connection>, mut slot: std.sync.IoSlot, list
         let source = slot.io(socket.borrow(), .of(.Readable))?
         connections.push_linear(Connection { socket: move socket, source, lines: rpc.Lines.new() })
     } catch {
-        _problem => std.sys.Net.close_quiet(move socket)
+        std.sys.IoError { .. } => std.sys.Net.close_quiet(move socket)
     }
     true
 }
