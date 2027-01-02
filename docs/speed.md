@@ -42,4 +42,6 @@ arrives.
 `bench/editors.py` measures iv, Neovim and Helix, and `bench/zed.py` measures Zed. `.github/workflows/editors.yml` shows how to get them all, and runs
 on GitHub's computers when somebody starts it.
 
+`bench/busy.py` measures iv while it has much to do, such as problems of thousands of files and a program that writes without end.
+
 iv's own limits are in [rfc.md](rfc.md#speed). Each pull request is compared with `main`, and one that makes iv slower doesn't get merged.

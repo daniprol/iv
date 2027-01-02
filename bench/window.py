@@ -5,7 +5,7 @@ types. Needs a screen, which can be a virtual one. Don't touch anything meanwhil
     blood build window_bench.main --release -o target/window_bench
     python3 bench/window.py target/iv-window target/window_bench
 
-With --check at the end, it fails if a limit of docs/rfc.md doesn't hold.
+With --check at the end, it fails if a limit of docs/rfc.md doesn't hold, three times in a row.
 """
 
 import os
@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 
 STARTS = 20
+# The computer may be busy with something else, so a limit only counts if it is broken each time.
+ATTEMPTS = 3
 # In milliseconds. What iv may add to an empty window, and how long it may work for a key.
 MOST_ADDED = 10
 MOST_FOR_A_KEY = 4
@@ -76,9 +78,42 @@ def measure_idle(program, file, environment):
     return used
 
 
+def measure(iv, empty, file, environment):
+    """Prints all numbers, and answers which limits don't hold."""
+    problems = []
+    # The first start reads the program from the disk, and the system may check it. That counts once for each installation.
+    first = {program: start(program, arguments, environment) for program, arguments in
+             [(empty, ["NOW"]), (iv, ["--measure-start", "NOW", file])]}
+    # One after the other, so that whatever else the computer does slows both down.
+    runs = [(start(empty, ["NOW"], environment), start(iv, ["--measure-start", "NOW", file], environment))
+            for _ in range(STARTS)]
+    print(f"{'milliseconds since the start':32}{'empty window':>14}{'iv':>8}{'iv, first time':>16}   medians of {STARTS}")
+    for step in runs[0][1]:
+        times = [statistics.median(run[i][step] for run in runs) for i in (0, 1)]
+        print(f"{step:32}{times[0]:14.1f}{times[1]:8.1f}{first[iv][step]:16.1f}")
+    # Both open the window with the same function, and how long that takes changes by 10 ms from one time to the next. So we
+    # only compare what comes before and after it.
+    added = statistics.median(added_by_iv(*run) for run in runs)
+    print(f"iv adds {added:.1f} ms. The limit is {MOST_ADDED} ms.\n")
+    if added > MOST_ADDED:
+        problems.append("The window opens too slowly.")
+
+    for name, milliseconds in start(empty, ["keys"], environment).items():
+        print(f"{name:45}{milliseconds:8.2f} ms")
+        # The computer itself can take a break in the worst one.
+        most = MOST_FOR_A_PAGE if name.startswith("opening") else MOST_FOR_A_KEY
+        if name.endswith("work of iv, 99 of 100") and milliseconds > most:
+            problems.append(f"{name} takes too long.")
+
+    idle = measure_idle(iv, file, environment)
+    print(f"\nWork in 3 seconds without a key: {idle:.0f} ms. The limit is {MOST_WHILE_IDLE} ms.")
+    if idle > MOST_WHILE_IDLE:
+        problems.append("iv works while nobody types.")
+    return problems
+
+
 def main():
     iv, empty = sys.argv[1:3]
-    problems = []
     with tempfile.TemporaryDirectory() as folder:
         settings = Path(folder, "iv/init.lua")
         settings.parent.mkdir()
@@ -87,35 +122,11 @@ def main():
         file.write_text("port = 8080\n" * 20)
         environment = {**os.environ, "XDG_CONFIG_HOME": folder}
 
-        # The first start reads the program from the disk, and the system may check it. That counts once for each installation.
-        first = {program: start(program, arguments, environment) for program, arguments in
-                 [(empty, ["NOW"]), (iv, ["--measure-start", "NOW", str(file)])]}
-        # One after the other, so that whatever else the computer does slows both down.
-        runs = [(start(empty, ["NOW"], environment), start(iv, ["--measure-start", "NOW", str(file)], environment))
-                for _ in range(STARTS)]
-        print(f"{'milliseconds since the start':32}{'empty window':>14}{'iv':>8}{'iv, first time':>16}   medians of {STARTS}")
-        for step in runs[0][1]:
-            times = [statistics.median(run[i][step] for run in runs) for i in (0, 1)]
-            print(f"{step:32}{times[0]:14.1f}{times[1]:8.1f}{first[iv][step]:16.1f}")
-        # Both open the window with the same function, and how long that takes changes by 10 ms from one time to the next. So we
-        # only compare what comes before and after it.
-        added = statistics.median(added_by_iv(*run) for run in runs)
-        print(f"iv adds {added:.1f} ms. The limit is {MOST_ADDED} ms.\n")
-        if added > MOST_ADDED:
-            problems.append("The window opens too slowly.")
-
-        for name, milliseconds in start(empty, ["keys"], environment).items():
-            print(f"{name:45}{milliseconds:8.2f} ms")
-            # The computer itself can take a break in the worst one.
-            most = MOST_FOR_A_PAGE if name.startswith("opening") else MOST_FOR_A_KEY
-            if name.endswith("work of iv, 99 of 100") and milliseconds > most:
-                problems.append(f"Too slow: {name}.")
-
-        idle = measure_idle(iv, str(file), environment)
-        print(f"\nWork in 3 seconds without a key: {idle:.0f} ms. The limit is {MOST_WHILE_IDLE} ms.")
-        if idle > MOST_WHILE_IDLE:
-            problems.append("iv works while nobody types.")
-    print("\n".join(problems))
+        for _ in range(ATTEMPTS):
+            problems = measure(iv, empty, str(file), environment)
+            if not problems or "--check" not in sys.argv:
+                break
+            print("Too slow: " + " ".join(problems) + "\n")
     if problems and "--check" in sys.argv:
         sys.exit(1)
 

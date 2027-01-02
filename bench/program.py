@@ -61,6 +61,8 @@ ROWS = [
     Row("Start until a letter can be typed, file of 100 MB", "ms", measure.start_typing_large, 10, statistics.median, 100, 10),
     Row("Key to picture, file of 1 MB", "ms", measure.keys, 3, middle_key, 2, 0.1),
     Row("Key to picture, file of 1 MB, slowest key", "ms", measure.keys, 3, worst_key, 2, 0.5),
+    Row("Key to picture, 1 MB of TypeScript", "ms", measure.keys_in_code, 3, middle_key, 2, 0.1),
+    Row("Key to picture, 1 MB of TypeScript, slowest key", "ms", measure.keys_in_code, 3, worst_key, 2, 0.5),
     Row("Key to picture, end of a file of 100 MB, large window", "ms", measure.keys_at_end, 3, middle_key, 2, 0.2),
 ]
 
