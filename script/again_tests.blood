@@ -1,0 +1,219 @@
+namespace script
+
+priv const NEWS: str = "Your new settings apply."
+
+/// The files that iv looks after, in the order of the alphabet.
+priv fn watched_by(session: Session) -> Vec<str> {
+    let all = session.engine.machine.vm.world.watched.clone()
+    all.sort()
+    all
+}
+
+test "changed settings apply, and nothing of the old ones is left" {
+    let session = start_with("", "iv.opt.number = true iv.keymap.set('n', 'x', function() end) iv.command('old', function() end)")
+    change_file(mut session, INIT, "iv.opt.tabstop = 3")
+    assert !session.editor.options.number && session.editor.options.vim.tabstop == 3
+    assert session.editor.keymaps.all.all { keymap => keymap.set_at is .None }
+    assert session.editor.script_commands.is_empty() && session.editor.message == NEWS
+}
+
+test "after a mistake, the old settings stay until it is repaired" {
+    let good = "iv.opt.number = true iv.keymap.set('n', 'x', function() print('mine') end)"
+    for broken in ["iv.opt.number = tru e", "iv.opt.number = false iv.opt.nmuber = true", "iv.opt.number = false require('gone')"] {
+        let session = start_with("one", good)
+        change_file(mut session, INIT, broken)
+        assert session.editor.options.number
+        assert session.editor.message.contains("init.lua:1:") && session.editor.message.ends_with("Your old settings stay until you repair this.")
+        type_keys(mut session, "x")
+        assert session.editor.message == "mine" && text_of(session) == "one"
+        change_file(mut session, INIT, "iv.opt.tabstop = 3")
+        assert (session.editor.options.number, session.editor.options.vim.tabstop) == (false, 3)
+    }
+}
+
+test "if the old settings had a mistake too, the new ones get as far as they can" {
+    let session = start_with("", "iv.opt.number = true iv.opt.nmuber = true")
+    change_file(mut session, INIT, "iv.opt.number = true iv.opt.tabstop = 3 iv.opt.nmuber = true")
+    assert session.editor.options.number && session.editor.options.vim.tabstop == 3
+    assert session.editor.message.contains("nmuber") && !session.editor.message.contains(NEWS)
+}
+
+test "until the new settings are through, the old ones work" {
+    let session = start_with("one", "iv.opt.number = true iv.keymap.set('n', 'x', function() print('old') end)")
+    session.files.insert(INIT.clone(), "iv.opt.number = false iv.keymap.set('n', 'x', function() print('new') end) iv.fs.read('/a')")
+    tell_change(mut session, INIT)
+    session.engine.run_calls(mut session.editor)
+    // The workers have read the settings, but not yet the other file that they want.
+    for request in move std.mem.take(mut session.editor.requests) {
+        if request is .StartJob { job, work: .ReadText { path } } && session.files.lookup(path) is .Some(text) {
+            session.editor.ended_jobs.push(iv.EndedJob { job, result: .Text { text } })
+        } else if request is .StartJob { .. } {
+            session.editor.requests.push(request)
+        }
+    }
+    session.engine.run_calls(mut session.editor)
+    assert session.editor.options.number && session.editor.message == ""
+    provide { iv.Plugins.Last } { for key in move vim.keys("x") { session.editor.handle(.Key { key }) } }
+    session.engine.run_calls(mut session.editor)
+    assert session.editor.message == "old"
+    settle(mut session)
+    assert !session.editor.options.number
+    type_keys(mut session, "x")
+    assert session.editor.message == "new" && text_of(session) == "one"
+}
+
+test "what somebody has changed by hand stays, unless the settings change it too" {
+    let session = start_with("", "iv.opt.tabstop = 3 iv.opt.scrolloff = 1 iv.opt.theme = 'blood'")
+    for line in ["set number", "set tabstop=5", "set scrolloff=7", "theme gruvbox-dark"] { session.editor.run(line) }
+    change_file(mut session, INIT, "iv.opt.tabstop = 3 iv.opt.scrolloff = 2 iv.opt.theme = 'blood' iv.opt.wrap = false")
+    let options = session.editor.options
+    assert (options.number, options.vim.tabstop, options.vim.scrolloff, options.vim.wrap) == (true, 5, 2, false)
+    assert options.theme_name() == "gruvbox-dark"
+    // Also after the next change.
+    change_file(mut session, INIT, "iv.opt.tabstop = 3")
+    assert session.editor.options.number && session.editor.options.vim.tabstop == 5
+    session.editor.run("reload")
+    settle(mut session)
+    assert !session.editor.options.number && session.editor.options.vim.tabstop == 3
+}
+
+test "new functions for open hear of files that are open already, once" {
+    let heard = "iv.on('open', function(event) print((event.path or 'none') .. ' again') iv.api.buffer():replace(0, 0, 'x') end)"
+    let session = open("", [(INIT, ""), ("$PLUGINS/shout/init.lua", "iv.on('open', function() iv.api.buffer():replace(0, 0, 'y') end)")])
+    session.editor.buffers[0].path = .Some("/project/a.txt")
+    change_file(mut session, INIT, "$heard iv.pack.add('ada/shout')")
+    assert text_of(session) == "yx" || text_of(session) == "xy"
+    assert session.editor.message.starts_with("/project/a.txt again")
+}
+
+test "iv looks after the settings, their modules, and plugins that somebody writes" {
+    let session = open("", [
+        (INIT, "require('keys') iv.pack.add('/code/mine') iv.pack.add('ada/shout')"), ("/home/ada/.config/iv/lua/keys.lua", "iv.opt.number = true")
+        ("/code/mine/init.lua", ""), ("$PLUGINS/shout/init.lua", "")
+    ])
+    assert watched_by(session) == [
+        "/code/mine/init.lua", INIT.clone(), "/home/ada/.config/iv/lua/keys.lua", "/home/ada/.config/iv/lua/keys/init.lua", "/project/.iv.lua"
+    ]
+    assert session.editor.options.number
+    change_file(mut session, "/home/ada/.config/iv/lua/keys.lua", "iv.opt.tabstop = 3")
+    assert !session.editor.options.number && session.editor.options.vim.tabstop == 3
+    change_file(mut session, INIT, "")
+    assert watched_by(session) == [INIT.clone(), "/project/.iv.lua"]
+    session.editor.message = ""
+    change_file(mut session, "/home/ada/.config/iv/lua/keys.lua", "iv.opt.number = true")
+    assert session.editor.message == "" && !session.editor.options.number
+}
+
+test "a module that has the mistake can repair it" {
+    let keys = "/home/ada/.config/iv/lua/keys.lua"
+    let session = start_with("", "iv.opt.number = true")
+    change_file(mut session, INIT, "require('keys')")
+    assert session.editor.options.number && session.editor.message.contains("there is no module 'keys'")
+    change_file(mut session, keys, "iv.opt.tabstop = = 3")
+    assert session.editor.options.number
+    change_file(mut session, keys, "iv.opt.tabstop = 3")
+    assert !session.editor.options.number && session.editor.options.vim.tabstop == 3
+}
+
+test "settings that are gone for a moment stay, but :reload forgets them" {
+    let session = start_with("", "iv.opt.number = true")
+    let _ = session.files.remove(INIT)
+    tell_change(mut session, INIT)
+    settle(mut session)
+    assert session.editor.options.number && session.editor.message == ""
+    session.editor.run("reload")
+    settle(mut session)
+    assert !session.editor.options.number
+}
+
+test "who has typed the first of two keys gets what the old settings say" {
+    let session = start_with("one", "iv.keymap.set('n', 'gz', function() print('old') end)")
+    type_keys(mut session, "g")
+    change_file(mut session, INIT, "iv.keymap.set('n', 'gz', function() print('new') end)")
+    type_keys(mut session, "z")
+    assert session.editor.message.starts_with("old")
+    type_keys(mut session, "gz")
+    assert session.editor.message == "new"
+}
+
+test "a script that asks somebody gets its answer before new settings take over" {
+    let session = start_with("one", "iv.keymap.set('n', 's', function() print('key ' .. iv.key()) end)")
+    type_keys(mut session, "s")
+    change_file(mut session, INIT, "iv.opt.number = true")
+    assert !session.editor.options.number
+    type_keys(mut session, "q")
+    assert session.editor.options.number && session.editor.message == "key q | $NEWS"
+}
+
+test "settings that change again while they run start once more" {
+    let session = start_with("", "")
+    session.files.insert(INIT.clone(), "iv.run({ 'slow' }) iv.opt.number = true")
+    tell_change(mut session, INIT)
+    session.engine.run_calls(mut session.editor)
+    change_file(mut session, INIT, "iv.opt.tabstop = 3")
+    assert !session.editor.options.number && session.editor.options.vim.tabstop == 3
+    assert session.editor.ended_jobs.is_empty() && session.engine.forgotten.is_empty() && session.engine.again.is_empty()
+}
+
+// ---- Settings of a project ----
+
+priv fn open_project(source: str) -> Session {
+    open("", [(INIT, "iv.opt.scrolloff = 1"), ("/project/.iv.lua", source.clone()), ("/state/trusted", "${trust_line("/project", source)}\n")])
+}
+
+test "settings of a project that you save in iv apply at once" {
+    let session = open_project("iv.opt.number = true")
+    change_file(mut session, "/project/.iv.lua", "iv.opt.tabstop = 3", true)
+    assert (session.editor.options.number, session.editor.options.vim.tabstop, session.editor.options.vim.scrolloff) == (false, 3, 1)
+    assert is_trusted(session.files.lookup("/state/trusted") ?? "", "/project", "iv.opt.tabstop = 3") && session.editor.message == NEWS
+}
+
+test "also if the project had none before" {
+    let session = start_with("", "")
+    change_file(mut session, "/project/.iv.lua", "iv.opt.tabstop = 3", true)
+    assert session.editor.options.vim.tabstop == 3
+}
+
+test "what another program writes there needs :trust, and until then the old settings stay" {
+    let session = open_project("iv.opt.number = true")
+    change_file(mut session, "/project/.iv.lua", "iv.opt.tabstop = 3")
+    assert (session.editor.options.number, session.editor.options.vim.tabstop) == (true, 8)
+    assert session.editor.message.contains(":trust")
+    // Somebody adds a line to it, and may not have seen the rest.
+    session.editor.message = ""
+    change_file(mut session, "/project/.iv.lua", "iv.opt.tabstop = 3 iv.opt.wrap = false", true)
+    assert session.editor.options.number && session.editor.message.contains(":trust")
+    session.editor.run("trust")
+    settle(mut session)
+    let options = session.editor.options
+    assert (options.number, options.vim.tabstop, options.vim.wrap) == (false, 3, false)
+    // From now on, it's known again.
+    change_file(mut session, "/project/.iv.lua", "iv.opt.tabstop = 4", true)
+    assert session.editor.options.vim.tabstop == 4
+}
+
+test "a project that isn't trusted is told once, and not with every change of your settings" {
+    let session = open("", [(INIT, ""), ("/project/.iv.lua", "iv.opt.number = true")])
+    assert session.editor.message.contains(":trust")
+    session.editor.message = ""
+    change_file(mut session, INIT, "iv.opt.tabstop = 3")
+    assert session.editor.message == NEWS && !session.editor.options.number
+}
+
+test "settings of a project that are gone don't count any more" {
+    let session = open_project("iv.opt.number = true")
+    let _ = session.files.remove("/project/.iv.lua")
+    tell_change(mut session, "/project/.iv.lua")
+    settle(mut session)
+    assert !session.editor.options.number && session.editor.options.vim.scrolloff == 1
+}
+
+test "in another folder, iv looks after the settings there" {
+    let session = open_project("iv.opt.number = true")
+    session.editor.enter_folder("/two")
+    settle(mut session)
+    assert !session.editor.options.number && watched_by(session) == [INIT.clone(), "/two/.iv.lua"]
+    session.editor.enter_folder("/three")
+    settle(mut session)
+    assert watched_by(session) == [INIT.clone(), "/three/.iv.lua"]
+}

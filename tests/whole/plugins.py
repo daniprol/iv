@@ -66,8 +66,7 @@ def test_shows_updates_and_takes_them(iv, folder):
     session.wait_for("Newer!")
 
     write_settings(folder, "")
-    session.type(":reload\r")
-    session.wait_for("Your settings ran again.")
+    session.wait_for("Your new settings apply.")
     session.type(":pluginclean\r")
     session.wait_for("Not in your settings: comment.")
     session.type(":pluginclean!\r")

@@ -12,8 +12,11 @@ pub enum ScriptCall {
     /// Runs a script that somebody has open. `name` is for messages.
     Run { source: str, name: str }
     RunFile { path: str }
-    /// Forgets all scripts, and runs the settings again. `done` is what iv says after that, if nothing went wrong.
-    Reload { done: str }
+    /// Runs the settings again from the start. `done` is what iv says after that, if nothing went wrong. With `keeps_changes`, options that
+    /// somebody has changed by hand stay as they are.
+    Reload { done: str, keeps_changes: bool }
+    /// A file has changed that somebody watches. Maybe it belongs to the settings. See `WatchedFileChanged`.
+    FileChanged { path: str, by_iv: bool }
     /// Allows the settings of the project in this folder, and runs them. `may_be_missing` if it is fine that there are none.
     Trust { may_be_missing: bool }
     /// iv works in another folder, which may have settings of its own.
@@ -84,12 +87,12 @@ priv fn script_commands() -> Vec<Command> {
             description: "Runs the command behind it and shows no message. With !, not even a problem."
         }
         Command {
-            name: "reload", short: "reload", run: { mut editor, _ => editor.script_calls.push(.Reload { done: "Your settings ran again." }) }
-            description: "Runs your settings again. Everything that scripts have set before is forgotten."
+            name: "reload", short: "reload", run: { mut editor, _ => editor.script_calls.push(.Reload { done: "Your settings ran again.", keeps_changes: false }) }
+            description: "Runs your settings again, and forgets what you have changed with :set or :theme. When you save your settings, they apply without it."
         }
         Command {
             name: "settings", short: "settings", run: { mut editor, _ => editor.script_calls.push(.OpenSettings) }
-            description: "Opens the file with your settings. Run :reload after you have saved it."
+            description: "Opens the file with your settings. They apply when you save it."
         }
         Command {
             name: "trust", short: "trust", run: { mut editor, _ => trust_command(mut editor) }
@@ -135,30 +138,4 @@ pub fn Editor.set_option(mut editor: Editor, name: str, value: Value, set_at: Op
     let problem = editor.options.set(name, value)
     if problem is .None && set_at is .Some(line) { editor.option_lines.insert(name.clone(), line.clone()) }
     problem
-}
-
-/// Removes everything that scripts have added or set, so that they can run again from the start.
-pub fn Editor.forget_scripts(mut editor: Editor) {
-    editor.options = Options {}
-    editor.option_lines.clear()
-    editor.script_commands.clear()
-    editor.script_calls.clear()
-    forget_pickers_of_scripts(mut editor)
-    if !editor.language.own_servers.is_empty() {
-        editor.language.own_servers.clear()
-        editor.language.setup += 1
-    }
-    forget_plugins(mut editor.pack)
-    editor.keymaps.all.retain { keymap => keymap.set_at is .None && !(keymap.target is .Plugin { .. }) }
-    editor.keymaps.changes += 1
-    editor.keymaps.leader = first_keymaps().leader
-    // A keymap of the settings may have taken the place of one of these.
-    let first = first_keymaps()
-    for keymap in move first.all { editor.keymaps.set_default(keymap) }
-    editor.keymaps.pending.clear()
-    editor.keys_again.clear()
-    editor.key_wanted = false
-    editor.clicks.clear()
-    if editor.picker.is_of_script { editor.close_picker() }
-    editor.script_pickers.clear()
 }

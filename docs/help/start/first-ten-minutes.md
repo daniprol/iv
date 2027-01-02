@@ -102,7 +102,7 @@ iv.opt.number = true
 iv.opt.theme = "blood"
 ```
 
-Type `:w` and Enter, and then `:reload` and Enter. Now every line has a number, and iv has the colours of its own theme. `:theme` shows all the others.
+Type `:w` and Enter. Now every line has a number, and iv has the colours of its own theme. `:theme` shows all the others.
 
 Type `:e garden.txt` and Enter to go back to your list.
 
