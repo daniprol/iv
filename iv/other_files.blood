@@ -64,25 +64,33 @@ priv fn selected_name(editor: Editor) -> Option<WantedFile> {
 /// The name at byte `at` of a line or after it, and the number behind it.
 priv fn file_name_at(line: str, at: u64) -> Option<WantedFile> {
     let start = at
-    while start < line.len() && !is_in_file_name(line.byte(start)) { start += 1 }
+    while start < line.len() && !is_in_file_name(line, start) { start += 1 }
     if start == line.len() { return .None }
     let end = start
-    while start > 0 && is_in_file_name(line.byte(start - 1)) { start -= 1 }
-    while end < line.len() && is_in_file_name(line.byte(end)) { end += 1 }
+    while start > 0 && is_in_file_name(line, start - 1) { start -= 1 }
+    while end < line.len() && is_in_file_name(line, end) { end += 1 }
     // An address such as https://blood.dev stays in one piece, so that we can say what it is.
     if line[end..line.len()].starts_with("://") {
         while end < line.len() && line.byte(end) != ' ' { end += 1 }
     }
     // The full stop of a sentence is not part of a name, but two of them are the folder above.
     let has_mark = end - start > 1 && (line.byte(end - 1) is '.' | ',') && line.byte(end - 2) != '.'
-    let name = line[start..if has_mark { end - 1 } else { end }].clone()
+    let name = with_slashes(line[start..if has_mark { end - 1 } else { end }].clone())
     .Some(WantedFile { name, line: number_after_name(line[end..line.len()]) })
 }
 
 /// The characters that Neovim takes for part of a name: its option `isfname`. All letters that are not English have
 /// bytes from 128 on.
-priv fn is_in_file_name(byte: u8) -> bool {
-    std.text.is_ascii_alnum(byte) || byte >= 128 || (byte is '/' | '.' | '-' | '_' | '+' | ',' | '#' | '$' | '%' | '~' | '=')
+priv fn is_in_file_name(line: str, at: u64) -> bool {
+    let byte = line.byte(at)
+    if std.text.is_ascii_alnum(byte) || byte >= 128 || (byte is '/' | '.' | '-' | '_' | '+' | ',' | '#' | '$' | '%' | '~' | '=') { return true }
+    std.os.windows() && (byte == '\\' || is_colon_of_drive(line, at))
+}
+
+/// The colon in `C:/Users`, but not the one in `http://` or `main.c:12`.
+priv fn is_colon_of_drive(line: str, at: u64) -> bool {
+    if line.byte(at) != ':' || at == 0 || at + 1 == line.len() || !(line.byte(at + 1) is '/' | '\\') { return false }
+    std.text.is_ascii_alpha(line.byte(at - 1)) && (at == 1 || !is_in_file_name(line, at - 2))
 }
 
 /// The number in `:12`, ` @ 12`, ` (12)`, ` 12`, ` line 12` and `", line 12`.
