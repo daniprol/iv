@@ -28,7 +28,8 @@ ESCAPE = "\x1b[27u"
 LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXY0123456789 \"'`.,;<>()[]{}$^%#*@~&|+-=_/?\\é漢👍"
 CTRL = "abdefghjklnoprtuvwxy"
 NAMED = [ESCAPE, "\r", "\t", "\x7f", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[5~", "\x1b[6~", "\x1b[H", "\x1b[F", "\x1b[3~", "\x1bOP", "\x1e"]
-SEARCHES = ["/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
+# Ways to go somewhere, and `gc` in some of them.
+SEARCHES = ["gcc", "Vjgc", "gcip", "dgc", "gcgc", "/let\r", "?\\a\\+\r", "/$\r", "/}\\n\\zs\r", "/é/e;?l?+1\r", "gn", "gN"]
 # No `:` among the letters: a random command could write files or start programs.
 LINE_COMMANDS = [
     ":%s/e/\\r/g\r", ":%s/\\w\\+/<&>/gc\r", ":.,+3d\r", ":g/l/t.\r", ":v/x/m0\r", ":%norm A;\r", ":%sort u\r", ":2;+2j\r", ":%>\r",

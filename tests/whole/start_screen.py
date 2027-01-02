@@ -26,8 +26,8 @@ def test_starts_with_the_logo(iv, folder):
 def test_shows_no_logo_with_a_file(iv, folder):
     """Also if the file is empty, new, or can't be read."""
     (folder / "empty.txt").write_text("")
-    (folder / "folder").mkdir()
-    for name in ["empty.txt", "new.txt", "folder"]:
+    (folder / "image").symlink_to("image")
+    for name in ["empty.txt", "new.txt", "image"]:
         session = Session(iv, [name], folder)
         session.wait_for("NORMAL")
         session.type("i")
