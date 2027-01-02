@@ -1,0 +1,99 @@
+/// What the column with the old lines of a review looks like: line numbers of their files, and the colours of their code. See `columns.blood`.
+namespace iv
+
+/// The part with this line of the old column.
+priv fn old_part_at(column: OldColumn, line: u64) -> Option<OldPart> {
+    let count = column.parts.view_of().partition_point { part => part.line <= line }
+    if count == 0 { return .None }
+    let part = column.parts[count - 1]
+    if line < part.line + part.lines { .Some(part) } else { .None }
+}
+
+/// Where a line of the old column is in its file. No buffer has the number of an older version, so nothing else says anything about the line.
+priv fn line_in_old_column(editor: Editor, buffer: u64, line: u64) -> Option<LineOfFile> {
+    let .Some(column) = editor.old_column else { return .None }
+    if column.buffer != buffer { return .None }
+    let part = old_part_at(column, line)?
+    let file = editor.excerpts.files.get_view(part.file)?
+    let in_file = part.first + line - part.line
+    .Some(LineOfFile { buffer: file.old_code.number, line: in_file, position: start_or_end(file.old?, in_file), has_place: false })
+}
+
+/// Line numbers are those of the files.
+priv fn prepare_old_column(mut editor: Editor, window: u64) {
+    let .Some(column) = editor.old_column else { return }
+    if column.window != editor.windows[window].id { return }
+    let highest: u64 = 0
+    for part in column.parts { highest = std.num.max(highest, part.first + part.lines) }
+    editor.windows[window].highest_number = .Some(highest)
+}
+
+/// Asks for the colours of these lines of the old column, from `first` up to `end`: once for each file.
+priv fn want_old_colours(mut editor: Editor, window: u64, first: u64, end: u64) {
+    let .Some(column) = editor.old_column else { return }
+    let rows = editor.windows[window].rows
+    let visible: Vec<(u64, u64, u64)> = []
+    let count = column.parts.view_of().partition_point { part => part.line + part.lines <= first }
+    for p in count..column.parts.len() {
+        let part = column.parts[p]
+        if part.line >= end { break }
+        if part.lines == 0 { continue }
+        let from = part.first + std.u64.saturating_sub(first, part.line)
+        let to = part.first + std.num.min(part.lines, end - part.line)
+        let last = visible.len()
+        if last > 0 && visible[last - 1].0 == part.file { visible[last - 1].2 = to } else { visible.push((part.file, from, to)) }
+    }
+    for (f, from, to) in visible {
+        let .Some(file) = editor.excerpts.files.get_view(f) else { return }
+        let .Some(old) = file.old else { continue }
+        let (number, language) = (file.old_code.number, editor.filetype(file.buffer) ?? { continue })
+        if old.len() > LARGEST_TREE { continue }
+        let start = start_or_end(old, from)
+        let seen = AskedColours { revision: 0, start, end: old.boundary_before(std.num.min(start_or_end(old, to), start + MOST_COLOURED)) }
+        if file.old_code.colours.asked is .Some(known) && known.start <= seen.start && seen.end <= known.end { continue }
+        let wanted = with_room(old, seen, rows)
+        if !editor.followed_code.any({ code => code.buffer == number }) {
+            editor.followed_code.push(FollowedCode { buffer: number, language: language.clone() })
+            editor.requests.push(.FollowCode { buffer: number, language, revision: 0, text: old.clone() })
+        }
+        editor.excerpts.files[f].old_code.colours.asked = .Some(wanted)
+        editor.requests.push(.FindColours { viewer: .OldVersion { number }, buffer: number, start: wanted.start, end: wanted.end })
+    }
+}
+
+/// A worker has answered. Older versions never change, so the positions are still right.
+priv fn take_old_colours(mut editor: Editor, number: u64, start: u64, end: u64, parts: Vec<ColouredPart>) {
+    for file in mut editor.excerpts.files {
+        if file.old_code.number == number { file.old_code.colours = Colours { start, end, parts: parts.clone(), asked: file.old_code.colours.asked } }
+    }
+}
+
+/// The colours of some lines of the old column, for each of them.
+priv fn colours_of_old_column(editor: Editor, lines: Vec<u64>) -> Vec<Vec<Highlight>> {
+    let .Some(column) = editor.old_column else { return [] }
+    lines.map { line => colours_of_old_line(editor, column, line) ?? [] }
+}
+
+priv fn colours_of_old_line(editor: Editor, column: OldColumn, line: u64) -> Option<Vec<Highlight>> {
+    let part = old_part_at(column, line)?
+    let file = editor.excerpts.files.get_view(part.file)?
+    let in_file = part.first + line - part.line
+    let found = highlights_of_lines(file.old?, file.old_code.colours, editor.filetype(file.buffer)?, in_file, in_file + 1, false)
+    let highlights = found.get_cloned(0)?
+    for highlight in mut highlights { highlight.line = line }
+    .Some(highlights)
+}
+
+/// An older version gets a number of its own, so that nobody takes the colours of another one for its.
+priv fn number_old_version(mut editor: Editor) -> OldCode {
+    let number = editor.next_buffer
+    editor.next_buffer += 1
+    OldCode { number }
+}
+
+/// Nobody needs this version any more.
+priv fn forget_old_version(mut editor: Editor, code: OldCode) {
+    if !editor.followed_code.any({ followed => followed.buffer == code.number }) { return }
+    forget_code(mut editor, code.number)
+    editor.requests.push(.Closed { buffer: code.number })
+}
