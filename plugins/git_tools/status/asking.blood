@@ -18,7 +18,7 @@ priv enum StatusQuestion {
     Stashes
     Worktrees
     /// What Git is in the middle of.
-    UnderWay
+    Progress
     /// The changes of a file, by the `id` of its line.
     Diff { id: str }
 }
@@ -69,6 +69,12 @@ priv fn look_at_status(mut status: Status, mut editor: iv.Editor) {
     ask_in_status(mut status, mut editor, .ChangedLines, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"])
 }
 
+/// A step has begun. An answer to an older question must not let keys through: they would be for lines that are about to change.
+priv fn wait_for_step(mut status: Status, mut editor: iv.Editor) {
+    status.has_step = true
+    editor.hold_page(PAGE)
+}
+
 /// What doesn't change while somebody only edits files.
 priv fn ask_for_the_rest(mut status: Status, mut editor: iv.Editor) {
     ask_in_status(mut status, mut editor, .StagedLines, ["diff", "--cached", "--numstat", "--find-renames", "--no-ext-diff", "--no-textconv", "-z"])
@@ -77,7 +83,7 @@ priv fn ask_for_the_rest(mut status: Status, mut editor: iv.Editor) {
     ask_in_status(mut status, mut editor, .OnlyHere, ["rev-list", "--max-count=$MOST_ONLY_HERE", "HEAD", "--not", "--remotes"])
     ask_in_status(mut status, mut editor, .Stashes, ["stash", "list", STASH_FORMAT])
     ask_in_status(mut status, mut editor, .Worktrees, ["worktree", "list", "--porcelain"])
-    ask_status(mut status, mut editor, .UnderWay, with_rebase(status.top, ["where"]))
+    ask_status(mut status, mut editor, .Progress, with_rebase(status.top, ["progress"]))
 }
 
 /// Somebody has unfolded a line.
@@ -128,14 +134,14 @@ priv fn continue_status(mut status: Status, mut editor: iv.Editor, job: u64, res
         .AheadOfMain => status.surroundings.ahead_of_main = number_in(output.trim())
         .Stashes => status.surroundings.stashes = read_stashes(output)
         .Worktrees => status.surroundings.worktrees = read_worktrees(output)
-        .UnderWay => status.surroundings.under_way = read_under_way(output)
+        .Progress => status.surroundings.progress = read_progress(output)
         .Diff { id } => {
             status.diffs.insert(id, read_diff(output))
             if !status.questions.any({ question => question.about is .Diff { .. } }) { draw_status(mut status, mut editor) }
         }
     }
     // Before that, a key could be for a line that isn't what it says.
-    if !status.questions.any({ question => question.about is .Changes | .Diff { .. } }) && !status.is_late { editor.release_page(PAGE) }
+    if !status.questions.any({ question => question.about is .Changes | .Diff { .. } }) && !status.is_late && !status.has_step { editor.release_page(PAGE) }
     if status.questions.is_empty() { finish_look(mut status, mut editor) }
 }
 
@@ -160,6 +166,7 @@ priv fn take_changes(mut status: Status, mut editor: iv.Editor, answer: str) {
     }
     if is_different || status.asks_all {
         status.asks_all = false
+        status.asks_operation = true
         ask_for_the_rest(mut status, mut editor)
     }
     ask_about_unfolded(mut status, mut editor)

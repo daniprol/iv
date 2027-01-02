@@ -126,7 +126,7 @@ def test_one_key_for_one_commit(iv, folder):
     session.wait_for(":wq goes on, :q stops here")
     session.type("ccCheck tokens\x1b:wq\r")
     session.wait_for("The rebase is done.")
-    session.wait_for("Check tokens")
+    wait_for_page(session, "Check tokens", "Oops, tokens")
     session.type("/Oops\rrd")
     session.wait_until(lambda screen: "Oops" not in screen.text() and "The rebase is done." in screen.text(), "the history without it")
     assert titles(project) == ["More hours", "Check tokens", "Limit hours", "Add tokens", "Begin"]
@@ -246,8 +246,8 @@ def test_goes_on_with_a_rebase_from_a_terminal(iv, folder):
     session.type("C")
     session.wait_for(":wq goes on, :q stops here")
     session.type(":wq\r")
-    # Without "Limit hours", the other commit about hours has nothing to change.
-    session.wait_for("Conflict 1 of 1") if "Conflict" in session.screen.text() else session.wait_for("hours.ts")
+    # Without "Limit hours", the other commit about hours doesn't fit any more.
+    session.wait_for("Conflict 1 of 1")
     session.type(":gitrebase skip\r")
     session.wait_for("The rebase is done.")
     assert titles(project) == ["Oops, tokens", "Check tokns", "Add tokens", "Begin"]

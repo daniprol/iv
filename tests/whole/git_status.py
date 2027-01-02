@@ -184,12 +184,13 @@ def check_stopping(iv, folder, operation):
     start_conflict(project, operation)
     before = state_of(project)
     session = open_status(iv, folder, project)
-    wait_for_page(session, "Conflicts  1 file", "Staged  1 file")
+    title = "Merge into main" if operation == "merge" else "Rebase of main onto other"
+    wait_for_page(session, title, "1 file with conflicts left", "Conflicts  1 file", "Staged  1 file", "C go on  A stop")
     session.type("s")
     session.wait_for("There is a conflict.")
     session.type(":gitabort\r")
     session.wait_for(f"The {operation} is stopped")
-    wait_for_page(session, "Nothing has changed since the last commit.")
+    session.wait_until(lambda screen: title not in screen.text() and "Nothing has changed" in screen.text(), "the page without the line at the top")
     assert git(project, "log", "--format=%s", "-1") == "Main\n"
     session.type("U")
     session.wait_for(f"The {operation} goes on where you have stopped it.")
@@ -208,6 +209,59 @@ def test_a_stopped_merge_comes_back(iv, folder):
 
 def test_a_stopped_rebase_comes_back(iv, folder):
     check_stopping(iv, folder, "rebase")
+
+
+def test_goes_through_a_rebase(iv, folder):
+    """Each step with a key that the page shows."""
+    project = make_repository(folder)
+    start_conflict(project, "rebase")
+    session = open_status(iv, folder, project)
+    wait_for_page(session, "Rebase of main onto other", "1 file with conflicts left")
+    session.type("gg\r")
+    session.wait_for("<<<<<<<")
+    session.type(" g2 gs")
+    session.wait_until(lambda _: git(project, "ls-files", "--unmerged") == "", "the solved file in the index")
+    session.type(" gg")
+    wait_for_page(session, "Rebase of main onto other", "no conflicts left. C goes on, A stops it")
+    session.type("C")
+    session.wait_for("The rebase is done.")
+    session.wait_until(lambda screen: "Rebase of" not in screen.text(), "the page without the line at the top")
+    assert git(project, "log", "--format=%s") == "Main\nOther\nBegin\n"
+    assert git(project, "show", "HEAD:src/main.ts") == "one\nmain\nthree\n"
+    quit(session)
+
+
+def leave_list(session, title):
+    """Without waiting, a terminal sends Escape and the next key as one: Alt and that key."""
+    session.type("\x1b")
+    session.wait_until(lambda screen: title not in screen.text(), f"the page without {title}")
+
+
+def test_shows_commits_and_history(iv, folder):
+    project = make_repository(folder)
+    change_files(project)
+    git(project, "commit", "-qm", "Add a file")
+    session = open_status(iv, folder, project, ["src/main.ts"])
+    wait_for_page(session, "Add a file", "src/main.ts  changed")
+    session.type("l")
+    session.wait_for("History of main.ts")
+    leave_list(session, "History of main.ts")
+    session.type("/Add a\rl")
+    session.wait_for("› History")
+    session.type("q")
+    wait_for_page(session, "Recent commits")
+    session.type("D")
+    session.wait_for("Compare with")
+    leave_list(session, "Compare with")
+    session.type("N")
+    session.wait_for("notes")
+    leave_list(session, "notes")
+    session.type("/Add a\r\r")
+    session.wait_for("staged.ts")
+    session.wait_for("q goes back to the list")
+    session.type("q")
+    wait_for_page(session, "Recent commits")
+    quit(session)
 
 
 def test_the_same_page_beside_the_code(iv, folder):
