@@ -82,11 +82,6 @@ class Session:
         self._terminal.close()
         return self._terminal.exit_code()
 
-    def close_terminal(self):
-        """Like somebody who closes the window that the program runs in."""
-        self._terminal.close()
-        self._wait_for_end()
-
     def crash(self):
         """Ends the program without a chance to do anything."""
         self._terminal.kill()
