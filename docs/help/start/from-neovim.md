@@ -22,7 +22,6 @@ Most of a Neovim configuration adds what iv has from the start. So begin with an
 | gitsigns | [Git signs](../guides/git.md) |
 | which-key | Press a key such as `g` and wait |
 | guess-indent, vim-sleuth | iv indents a file [as it already is](../guides/indentation.md) |
-| lazy.nvim, mini.deps, vim-plug | One line with `iv.pack.add` for each plugin, and `:plugins`: [Plugins](../guides/plugins.md) |
 | tokyonight, catppuccin and others | `:theme`: [Themes](../guides/themes.md) |
 | vim-visual-multi, multicursor | [Typing in many places at once](../guides/many-cursors.md) |
 
