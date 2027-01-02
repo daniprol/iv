@@ -1,0 +1,106 @@
+/// The other end of the line: a program that asks an iv that runs. `iv ctl` uses this.
+namespace workers
+
+/// An iv that has answered `hello`.
+pub linear struct RunningIv {
+    priv socket: std.os.Fd
+    priv lines: rpc.Lines
+    priv next_id: u64
+    /// Where it works, as a whole path. "" if it doesn't know.
+    pub folder: str
+    pub idle_seconds: u64
+}
+
+/// Why there is no answer. `problem` is for people.
+pub struct NoAnswer { pub problem: str }
+
+/// An iv that has something to do answers a bit later. One that is stopped with `Ctrl-Z` never does.
+priv const HELLO_LIMIT_NS: u64 = 500_000_000
+
+/// Says hello to all these addresses at once, and answers those iv that are there.
+pub fn running_iv(addresses: Vec<str>) -> Vec<RunningIv>
+    needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
+    let waiting = Vec.new_linear<RunningIv>()
+    for address in addresses { if call(address) is .Some(running) { waiting.push_linear(running) } }
+    let end = std.sync.wait_clock_ns() + HELLO_LIMIT_NS
+    let found = Vec.new_linear<RunningIv>()
+    waiting.drain_with { move running =>
+        match try next_answer(mut running, .Hello, .Some(end)) {
+            .Ok(.Hello { folder, idle_seconds }) => {
+                running.folder = folder
+                running.idle_seconds = idle_seconds
+                found.push_linear(move running)
+            }
+            _ => say_goodbye(move running)
+        }
+    }
+    found
+}
+
+/// Nothing if nobody is there, or somebody else.
+priv fn call(address: str) -> Option<RunningIv> needs { std.sys.Unix, std.sys.Net, std.os.Libc } {
+    let socket = std.sys.Unix.connect(address) catch { std.sys.IoError { .. } => return .None }
+    let running = RunningIv { socket: move socket, lines: rpc.Lines.new(), next_id: 1, folder: "", idle_seconds: 0 }
+    let is_asked = is_own_user(running.socket) && try { send_question(mut running, .Hello)?; true } catch { NoAnswer { .. } => false }
+    if is_asked { return .Some(move running) }
+    say_goodbye(move running)
+    .None
+}
+
+pub fn say_goodbye(move running: RunningIv) needs { std.sys.Net } {
+    let RunningIv { socket, .. } = move running
+    std.sys.Net.close_quiet(move socket)
+}
+
+/// Asks, and waits for the answer. That can take long: somebody may have to decide something first.
+pub fn ask_iv(mut running: RunningIv, question: iv.ProgramQuestion) -> iv.ProgramAnswer
+    needs { std.sys.Net, std.sys.Poll, std.os.Libc } fails { NoAnswer } {
+    send_question(mut running, question)?
+    next_answer(mut running, question, .None)?
+}
+
+priv fn send_question(mut running: RunningIv, question: iv.ProgramQuestion) needs { std.sys.Net } fails { NoAnswer } {
+    let (method, parameters) = written_question(question)
+    std.sys.Net.send(running.socket, rpc.as_line(rpc.question(running.next_id, method, parameters))) catch {
+        std.sys.IoError { .. } => fail NoAnswer { problem: "iv has ended." }
+    }
+    running.next_id += 1
+}
+
+/// The answer to the last question. `end` is when we stop to wait.
+priv fn next_answer(mut running: RunningIv, question: iv.ProgramQuestion, end: Option<u64>) -> iv.ProgramAnswer
+    needs { std.sys.Net, std.sys.Poll, std.os.Libc } fails { NoAnswer } {
+    let id = running.next_id - 1
+    while true {
+        while running.lines.next() is .Some(message) {
+            match message {
+                .Answer { id: answered, result } if answered == id => {
+                    return read_program_answer(question, result) catch {
+                        std.json.Bad { .. } => fail NoAnswer { problem: "iv has answered something that makes no sense. Maybe it is another version." }
+                    }
+                }
+                .Refused { id: answered, problem, .. } if answered == id => fail NoAnswer { problem }
+                _ => {}
+            }
+        }
+        if end is .Some(time) && !has_something(running, time) { fail NoAnswer { problem: "iv doesn't answer." } }
+        let written = std.bytes.Bytes.new()
+        let count = std.sys.Net.recv_upto(running.socket, mut written, 65_536) catch { std.sys.IoError { .. } => 0 }
+        if count == 0 { fail NoAnswer { problem: "iv has ended." } }
+        running.lines.add(written.view_of())
+    }
+    fail NoAnswer { problem: "iv doesn't answer." }
+}
+
+/// Waits until iv has written something, or until `end`.
+priv fn has_something(running: RunningIv, end: u64) -> bool needs { std.sys.Poll, std.os.Libc } {
+    let slot = std.sync.IoSlot.new()
+    let is_there = false
+    try {
+        let source = slot.io(running.socket.borrow(), .of(.Readable))?
+        is_there = (std.sync.wait_any(mut slot, [source], .Some(end)) ?? .None) is .Some(_)
+        let _ = slot.remove(source) ?? false
+    } catch { std.sys.IoError { .. } => {} }
+    slot.close() ?? ()
+    is_there
+}

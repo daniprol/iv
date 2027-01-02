@@ -25,9 +25,11 @@ pub struct Folders {
     /// Our own `PATH`.
     priv path: str = ""
     priv clipboard: Clipboard = Clipboard {}
+    /// Where other programs find this iv. Nothing if there is no place for that.
+    priv address: Option<str> = .None
 }
 
-pub fn folders() -> Folders needs { std.sys.Env } {
+pub fn folders() -> Folders needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
     Folders {
         recovery: std.sys.state_dir().map { move folder => "$folder/iv/recovery" }
         trusted_projects: std.sys.state_dir().map { move folder => "$folder/iv/trusted_projects.json" }
@@ -36,7 +38,7 @@ pub fn folders() -> Folders needs { std.sys.Env } {
         look: std.sys.state_dir().map { move folder => "$folder/iv/look" }
         trash: find_trash(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("XDG_DATA_HOME") ?? "", std.os.macos())
         shell: std.sys.Env.var("SHELL") ?? "/bin/sh", programs: program_folders(), path: std.sys.Env.var("PATH") ?? ""
-        clipboard: find_clipboard()
+        clipboard: find_clipboard(), address: own_address()
     }
 }
 
@@ -64,7 +66,9 @@ pub fn next_reply_within(from_workers: std.sync.Channel<iv.Reply>, milliseconds:
 pub fn work(
     to_workers: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>,
     folders: Folders, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys } {
+) needs {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc, std.tasks.Tasks, parser.TreeSitter, pty.PtySys
+} {
     // What waits for each thread. Blood wants us to say when we don't need a channel any more, and `defer` does that at the end.
     let for_files = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_files)
@@ -82,6 +86,8 @@ pub fn work(
     defer std.sync.Channel.release(for_servers)
     let for_terminals = std.sync.Channel.unbounded<iv.Request>()
     defer std.sync.Channel.release(for_terminals)
+    let for_programs = std.sync.Channel.unbounded<iv.Request>()
+    defer std.sync.Channel.release(for_programs)
     // A thread can only borrow what it uses, and a request is gone before its thread is done. So requests for a thread of their
     // own wait here, and each thread takes one.
     let for_jobs = std.sync.Channel.unbounded<iv.Request>()
@@ -101,6 +107,7 @@ pub fn work(
         // Blood makes sure that we wait for each task in the end, so we have to keep them.
         let jobs = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         let has_terminals = false
+        let has_programs = false
         let pauses: Vec<Pause> = []
         while next_request_or_pause(to_workers, mut pauses) is .Some(request) {
             // Who follows a text has to hear of its edits, and of its end.
@@ -114,9 +121,9 @@ pub fn work(
                 send(request.clone(), for_terminals)
             }
             let worker = worker_for(request)
-            // Blood only lets us write one `fork` into this loop, so the thread for terminals starts as a job.
-            let needs_thread = worker == .Own || worker == .Terminals && !has_terminals
-            if worker == .Terminals && needs_thread { send(request.clone(), for_jobs) }
+            // Blood only lets us write one `fork` into this loop, so the threads for terminals and for programs start as jobs.
+            let is_first = worker == .Terminals && !has_terminals || worker == .Programs && !has_programs
+            if is_first { send(request.clone(), for_jobs) }
             match worker {
                 .Files => send(move request, for_files)
                 .Search => send(move request, for_search)
@@ -129,12 +136,16 @@ pub fn work(
                     has_terminals = true
                     send(move request, for_terminals)
                 }
+                .Programs => {
+                    has_programs = true
+                    send(move request, for_programs)
+                }
                 .Own => send(move request, for_jobs)
                 .Nobody => take_note(request, mut pauses, stopped)
             }
-            if needs_thread {
+            if is_first || worker == .Own {
                 forget_ended_tasks(mut jobs)
-                jobs.push_linear(fork { do_own_job(for_jobs, for_terminals, folders, stopped, programs, from_workers, wake) })
+                jobs.push_linear(fork { do_own_job(for_jobs, for_terminals, for_programs, folders, stopped, programs, from_workers, wake) })
             }
         }
         std.sync.Channel.close(for_files)
@@ -147,6 +158,7 @@ pub fn work(
         std.tasks.Task.join_ok(move images)
         std.sync.Channel.close(for_servers)
         std.sync.Channel.close(for_terminals)
+        std.sync.Channel.close(for_programs)
         std.tasks.Task.join_ok(move serving)
         std.tasks.Task.join_ok(move code)
         std.tasks.Task.join_ok(move comparing)
@@ -171,9 +183,10 @@ priv fn take_note(request: iv.Request, mut pauses: Vec<Pause>, stopped: std.sync
 
 /// Does what is next in this queue.
 priv fn do_own_job(
-    waiting: std.sync.Channel<iv.Request>, for_terminals: std.sync.Channel<iv.Request>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
-    programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.tasks.Tasks, pty.PtySys } {
+    waiting: std.sync.Channel<iv.Request>, for_terminals: std.sync.Channel<iv.Request>, for_programs: std.sync.Channel<iv.Request>,
+    folders: Folders, stopped: std.sync.Mutex<Stopped>, programs: std.sync.Mutex<ProgramFolders>, from_workers: std.sync.Channel<iv.Reply>,
+    wake: () -> (),
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc, std.tasks.Tasks, pty.PtySys } {
     // There is one for each task, so this never waits.
     let .Ok(request) = waiting.try_recv() else { return }
     match request {
@@ -182,7 +195,9 @@ priv fn do_own_job(
             reply(.JobEnded { job, result }, from_workers, wake)
         }
         // This goes on until iv ends, and takes all requests for terminals from their queue, also this one.
-        .StartTerminal { .. } | .ResizeTerminal { .. } | .TypeInTerminal { .. } => look_after_terminals(for_terminals, from_workers, folders.shell, wake)
+        .StartTerminal { .. } | .ResizeTerminal { .. } | .TypeInTerminal { .. } => look_after_terminals(for_terminals, from_workers, folders.shell, folders.address, wake)
+        // The same.
+        .ListenToPrograms => look_after_programs(for_programs, from_workers, folders.address, wake)
         .EndPause { pause } => reply(.PauseEnded { pause }, from_workers, wake)
         .CheckSteps { question, steps, to_trash } => {
             reply(check_steps(question, steps, if to_trash { folders.trash } else { .None }), from_workers, wake)

@@ -12,6 +12,8 @@ priv struct KnownProblems {
     /// Those that it has answered, and its name for that answer.
     answered: Vec<lsp.Problem> = []
     result: Option<str> = .None
+    /// When it has sent them.
+    sent_ms: u64 = 0
     /// `Server.edits` when we have asked last.
     asked_at: Option<u64> = .None
     /// Whether the editor knows them.
@@ -28,11 +30,12 @@ priv fn known_problems(mut server: Server, uri: str) -> u64 {
 }
 
 /// The server has sent the problems of a file.
-priv fn take_sent_problems(mut server: Server, params: str) fails { std.json.Bad } {
+priv fn take_sent_problems(mut server: Server, params: str, now_ms: u64) fails { std.json.Bad } {
     let lsp.FileProblems { uri, problems, .. } = lsp.read_problems(params)?
     // There are several ways to write the same address, and some servers have another one than we do.
     let place = known_problems(mut server, if lsp.path_of(uri) is .Some(path) { lsp.uri_of(path) } else { uri.clone() })
     server.problems[place].sent = problems.clone()
+    server.problems[place].sent_ms = now_ms
     server.problems[place].is_told = false
 }
 
@@ -147,6 +150,53 @@ priv fn touches(problem: lsp.Problem, range: lsp.Range) -> bool {
 
 /// Before or at the same place.
 priv fn is_before(a: lsp.Position, b: lsp.Position) -> bool { a.line < b.line || a.line == b.line && a.character <= b.character }
+
+/// How long `iv ctl diagnostics` waits for servers. Reading a large project for the first time can take minutes, and then the answer is
+/// that it takes longer.
+priv const REPORT_LIMIT_MS: u64 = 10_000
+
+/// Some servers say nothing at all about a text without problems. After so much silence, there are none.
+priv const SILENCE_MS: u64 = 2_000
+
+/// Whether the servers of a text have said everything about it as it is now. Nothing as long as one of them is still at work. Otherwise it
+/// answers, in sentences, which of them couldn't say anything.
+priv fn not_ready_in(servers: Servers, text: u64, waited_ms: u64) -> Option<Vec<str>> {
+    let not_ready: Vec<str> = []
+    let is_looked_at = false
+    for s in servers.texts[text].servers {
+        let server = servers.all[s]
+        let name = server.setup.name
+        if is_coming(server) {
+            if waited_ms < REPORT_LIMIT_MS { return .None }
+            not_ready.push("$name is still starting.")
+        } else if server.stage is .Ready {
+            is_looked_at = true
+            if has_said_all(servers, server, text) { continue }
+            if waited_ms < REPORT_LIMIT_MS { return .None }
+            not_ready.push("$name is still at work.")
+        } else if server.stage is .Untrusted {
+            not_ready.push("$name waits until somebody trusts this project with :trust in iv.")
+        } else if server.stage is .Failed { problem } {
+            not_ready.push("$name has stopped. $problem".trim())
+        }
+    }
+    // Most people have one server for a language and not all that iv knows, so those that are missing only count if there is no other.
+    if !is_looked_at && not_ready.is_empty() { not_ready.push("No language server for ${iv.short_name(servers.texts[text].path)} is installed.") }
+    .Some(not_ready)
+}
+
+priv fn has_said_all(servers: Servers, server: Server, text: u64) -> bool {
+    let OpenText { buffer, uri, edited_ms, .. } = servers.texts[text]
+    let silence_ms = servers.now_ms - server.active_ms
+    if !server.opened.contains(buffer) || !server.tasks.is_empty() || silence_ms < QUIET_MS { return false }
+    let known = server.problems.find({ known => known.uri == uri }) ?? return !server.abilities.is_asked_for_problems && silence_ms >= SILENCE_MS
+    if !known.is_told { return false }
+    if server.abilities.is_asked_for_problems {
+        let has_open_question = server.asked.any { asked => asked.purpose is .Problems { uri: asked_for } && asked_for == uri }
+        return known.asked_at == .Some(server.edits) && !has_open_question
+    }
+    known.sent_ms >= edited_ms || silence_ms >= SILENCE_MS
+}
 
 /// The server is gone. A new one will say again what is wrong.
 priv fn forget_problems(mut servers: Servers, server: u64) {

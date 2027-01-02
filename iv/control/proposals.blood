@@ -1,0 +1,214 @@
+/// Changes that a program wants to make, and that wait until somebody has decided about each of them.
+///
+/// The program sends a whole new text. The workers compare it with the buffer, as they do with a commit of Git, and answer with the
+/// places that are different:
+///
+/// - Who takes a change puts its lines into the buffer.
+/// - Who refuses it puts the lines of the buffer into the proposal.
+///
+/// Either way the difference is gone, and when none is left, everything is decided. Somebody can go on typing meanwhile, since the
+/// workers compare again after each edit.
+namespace iv
+
+priv struct Proposal {
+    question: u64
+    buffer: u64
+    /// Who asks, such as `claude`.
+    program: str
+    /// The text that the program wants, apart from what somebody has refused.
+    wanted: edit.Text
+    /// Counts the texts in `wanted`, so that we don't take a late answer about an older one.
+    version: u64 = 0
+    /// What is still open. Nothing until the workers have compared the texts for the first time.
+    differences: Option<Vec<Difference>> = .None
+    /// The revision of the buffer for which `differences` are right.
+    revision: u64 = 0
+    taken: u64 = 0
+    refused: u64 = 0
+    /// What the buffer had before somebody took the first change.
+    saved_before: Option<u64> = .None
+    /// The revision that the last change has left behind.
+    own_revision: Option<u64> = .None
+    /// Somebody has changed the text too, and hasn't saved that. So iv doesn't save it either.
+    has_other_edits: bool = false
+    stage: ProposalStage = ProposalStage.Waiting
+    /// The file was opened only for this.
+    was_opened: bool
+}
+
+@derive(Copy, Eq, Show)
+priv enum ProposalStage {
+    /// For the one before it, or for the text of its file.
+    Waiting
+    Deciding
+    Saving
+}
+
+@derive(Copy, Eq, Show)
+priv enum Decision { Take, Refuse }
+
+priv fn has_proposal(editor: Editor, buffer: u64) -> bool { editor.control.proposals.any { proposal => proposal.buffer == buffer } }
+
+priv fn take_proposal(mut editor: Editor, question: u64, path: str, text: str, program: str) {
+    let was_opened = buffer_of_file(editor, path) is .None
+    let buffer = buffer_of_file(editor, path) ?? open_hidden(mut editor, path)
+    editor.control.proposals.push(Proposal { question, buffer, program: program.clone(), wanted: edit.Text.from_str(text), was_opened })
+}
+
+/// Does what is next for the first proposal. Call it when the workers know of all edits.
+priv fn go_on_with_proposals(mut editor: Editor) {
+    if editor.control.proposals.is_empty() { return }
+    let proposal = editor.control.proposals[0].clone()
+    let index = editor.index_of(proposal.buffer) ?? return end_proposal(mut editor, .Refused { problem: "Somebody has closed the file in iv." })
+    match proposal.stage {
+        .Waiting => if !editor.buffers[index].loading { start_deciding(mut editor, index) }
+        .Deciding => if proposal.differences == .Some([]) { finish_deciding(mut editor, index) }
+        .Saving => if !is_being_saved(editor, editor.buffers[index]) {
+            end_proposal(mut editor, .Decided { taken: proposal.taken, refused: proposal.refused, is_saved: !editor.buffers[index].is_changed() })
+        }
+    }
+}
+
+/// The text of the file is there, so the workers can compare.
+priv fn start_deciding(mut editor: Editor, index: u64) {
+    let buffer = editor.buffers[index]
+    if buffer.path is .None || buffer.read_only || buffer.locked || editor.image_of(buffer.id) is .Some(_) {
+        return end_proposal(mut editor, .Refused { problem: "iv can't change this file. It isn't a text, or nobody may read it." })
+    }
+    let proposal = editor.control.proposals[0].clone()
+    proposal.stage = .Deciding
+    proposal.wanted = edit.Text.from_str(as_in_iv(proposal.wanted.to_str(), buffer, editor.options.fixendofline))
+    editor.control.proposals[0] = proposal
+    compare_proposal(mut editor)
+}
+
+/// The text as iv would show it, if it were in the file. What iv leaves alone or adds itself when it saves is no change.
+priv fn as_in_iv(text: str, buffer: edit.Buffer, ends_last_line: bool) -> str {
+    let mark = "\u{feff}"
+    let text = if buffer.format.byte_order_mark && text.starts_with(mark) { text[mark.len()..text.len()].clone() } else { text.clone() }
+    if buffer.format.line_ends == .Windows { text = text.replace("\r\n", "\n") }
+    if ends_last_line && !text.is_empty() && !text.ends_with("\n") { text.push("\n") }
+    text
+}
+
+priv const PROPOSAL: str = "proposal"
+
+/// The name of the comparison of this version. `finish_comparing` gets it back.
+priv fn name_of_comparison(proposal: Proposal) -> str { "$PROPOSAL ${proposal.question}.${proposal.version}" }
+
+priv fn compare_proposal(mut editor: Editor) {
+    let proposal = editor.control.proposals[0].clone()
+    editor.compare(proposal.buffer, name_of_comparison(proposal), proposal.wanted.to_str())
+}
+
+/// Answers whether the workers have compared the text for a proposal, and not for a plugin.
+priv fn take_compared_proposal(mut editor: Editor, name: str, revision: u64, differences: Vec<Difference>) -> bool {
+    if !name.starts_with("$PROPOSAL ") { return false }
+    if editor.control.proposals.is_empty() || name_of_comparison(editor.control.proposals[0]) != name { return true }
+    let is_first = editor.control.proposals[0].differences is .None
+    editor.control.proposals[0].differences = .Some(differences.clone())
+    editor.control.proposals[0].revision = revision
+    if is_first && !differences.is_empty() { announce_proposal(mut editor) } else { write_proposal(mut editor) }
+    true
+}
+
+/// Takes or refuses one change: its place in the list. Answers false if the list is out of date for a moment, after an edit.
+priv fn decide(mut editor: Editor, place: u64, decision: Decision) -> bool {
+    let proposal = editor.control.proposals[0].clone()
+    let index = editor.index_of(proposal.buffer) ?? return false
+    let differences = proposal.differences.clone() ?? return false
+    if place >= differences.len() || proposal.revision != editor.buffers[index].revision || editor.buffers[index].loading { return false }
+    let Difference { old_line, old_count, new_line, new_count } = differences[place]
+    let text = editor.buffers[index].text.clone()
+    if decision == .Take {
+        note_other_edits(mut proposal, editor.buffers[index])
+        proposal.saved_before = .Some(proposal.saved_before ?? editor.buffers[index].saved_revision)
+        let change = new_lines(text, new_line, new_count, lines_from(proposal.wanted, old_line, old_count))
+        // Each change that somebody takes is a step of its own for `u`.
+        editor.buffers[index].end_step()
+        if !editor.change(proposal.buffer, change) { return false }
+        editor.buffers[index].end_step()
+        proposal.revision = editor.buffers[index].revision
+        proposal.own_revision = .Some(proposal.revision)
+        proposal.taken += 1
+    } else {
+        editor.stop_comparing(proposal.buffer, name_of_comparison(proposal))
+        let _ = proposal.wanted.apply(new_lines(proposal.wanted, old_line, old_count, lines_from(text, new_line, new_count)))
+        proposal.version += 1
+        proposal.refused += 1
+    }
+    // The answer of the workers says the same, but somebody may press the next key before it's there.
+    let left: Vec<Difference> = []
+    for i in 0..differences.len() {
+        if i == place { continue }
+        let other = differences[i]
+        if i > place && decision == .Take { other.new_line = other.new_line + old_count - new_count }
+        if i > place && decision == .Refuse { other.old_line = other.old_line + new_count - old_count }
+        left.push(other)
+    }
+    proposal.differences = .Some(left)
+    editor.control.proposals[0] = proposal
+    if decision == .Refuse { compare_proposal(mut editor) }
+    true
+}
+
+priv fn note_other_edits(mut proposal: Proposal, buffer: edit.Buffer) {
+    if buffer.is_changed() && proposal.own_revision != .Some(buffer.revision) { proposal.has_other_edits = true }
+}
+
+/// Some lines, with their line ends.
+priv fn lines_from(text: edit.Text, first: u64, count: u64) -> str { text.slice(text.line_start(first), text.line_start(first + count)) }
+
+priv fn new_lines(text: edit.Text, first: u64, count: u64, added: str) -> edit.Edit {
+    edit.Edit { changes: [edit.Change { start: text.line_start(first), end: text.line_start(first + count), added: added.clone() }] }
+}
+
+/// No change is open any more. Saves the file, unless somebody has changed something else in it.
+priv fn finish_deciding(mut editor: Editor, index: u64) {
+    let proposal = editor.control.proposals[0].clone()
+    let buffer = editor.buffers[index]
+    let (id, is_changed) = (buffer.id, buffer.is_changed())
+    // Who has taken a change and then gone back with `u` has taken nothing.
+    if !is_changed && proposal.saved_before == .Some(buffer.saved_revision) { proposal.taken = 0 }
+    note_other_edits(mut proposal, buffer)
+    proposal.stage = .Saving
+    editor.control.proposals[0] = proposal.clone()
+    editor.stop_comparing(id, name_of_comparison(proposal))
+    if proposal.taken + proposal.refused > 0 { editor.message = "${proposal.program} hears what you have decided." }
+    if proposal.taken > 0 && is_changed && !proposal.has_other_edits {
+        // `++p` makes the folders of a new file.
+        let _ = write(mut editor, index, Arguments { text: "++p" })
+    } else if proposal.taken > 0 && is_changed {
+        editor.message = "${shown_name(editor.buffers[index])} isn't saved, because it has other changes too. Save it with :w"
+    }
+    leave_proposal(mut editor)
+    go_on_with_proposals(mut editor)
+}
+
+/// Answers the program, and goes on with the next proposal.
+priv fn end_proposal(mut editor: Editor, answer: ProgramAnswer) {
+    let .Ok(proposal) = try editor.control.proposals.remove(0) else { return }
+    leave_proposal(mut editor)
+    answer_program(mut editor, proposal.question, answer)
+    close_proposal_file(mut editor, proposal)
+    go_on_with_proposals(mut editor)
+}
+
+/// The program is gone, or doesn't want it any more. What somebody has taken already stays in the text.
+priv fn take_back_proposal(mut editor: Editor, question: u64) {
+    let place = editor.control.proposals.find_index({ proposal => proposal.question == question }) ?? { return }
+    let .Ok(proposal) = try editor.control.proposals.remove(place) else { return }
+    if place == 0 && proposal.stage == .Deciding {
+        editor.stop_comparing(proposal.buffer, name_of_comparison(proposal))
+        if window_with_proposal(editor) is .Some(_) { editor.message = "${proposal.program} doesn't wait for an answer any more." }
+        leave_proposal(mut editor)
+    }
+    close_proposal_file(mut editor, proposal)
+    go_on_with_proposals(mut editor)
+}
+
+/// Nobody has seen the file, and it has no changes, so nobody will miss it.
+priv fn close_proposal_file(mut editor: Editor, proposal: Proposal) {
+    if !proposal.was_opened { return }
+    close_report_files(mut editor, Report { question: proposal.question, buffers: [], opened: [proposal.buffer] })
+}

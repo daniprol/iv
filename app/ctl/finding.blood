@@ -1,0 +1,59 @@
+/// Finding the iv that `iv ctl` should talk to, if several run.
+namespace app
+
+/// Asks the iv that fits best to this path, which starts at the root.
+priv fn ask_best(path: str, question: iv.ProgramQuestion) -> iv.ProgramAnswer
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc } fails { workers.NoAnswer } {
+    let running = find_iv(path)?
+    defer workers.say_goodbye(move running)
+    workers.ask_iv(mut running, question)?
+}
+
+priv fn find_iv(path: str) -> workers.RunningIv
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc } fails { workers.NoAnswer } {
+    let found = all_running()
+    let all: Vec<Candidate> = []
+    for running in found { all.push(Candidate { folder: running.folder.clone(), idle_seconds: running.idle_seconds }) }
+    let best = try found.remove(best_candidate(all, path) ?? 0)
+    found.drain_with { move running => workers.say_goodbye(move running) }
+    match move best {
+        .Ok(running) => move running
+        .Err(_) => fail workers.NoAnswer { problem: "No iv is running that could do this. Start one, and try again." }
+    }
+}
+
+priv fn all_running() -> Vec<workers.RunningIv>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.sys.Unix, std.sys.Net, std.os.Libc } {
+    // In a terminal of iv, that iv is meant.
+    if std.sys.Env.var(workers.SOCKET_VARIABLE) is .Some(address) {
+        let found = workers.running_iv([address])
+        if !found.is_empty_linear() { return move found }
+        // It has ended since then, as it can happen in `tmux`.
+        found.drain_with { move running => workers.say_goodbye(move running) }
+    }
+    workers.running_iv(workers.all_addresses(workers.folder_of_sockets() ?? ""))
+}
+
+@derive(Eq, Show)
+priv struct Candidate { folder: str, idle_seconds: u64 }
+
+/// The one that works closest to the path: in its folder, or in one around it. Of several, and if none does, the one that somebody has used
+/// last. Answers its place in the list.
+priv fn best_candidate(all: Vec<Candidate>, path: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..all.len() {
+        let .Some(other) = best else {
+            best = .Some(i)
+            continue
+        }
+        let (depth, best_depth) = (depth_around(all[i].folder, path), depth_around(all[other].folder, path))
+        if depth > best_depth || depth == best_depth && all[i].idle_seconds < all[other].idle_seconds { best = .Some(i) }
+    }
+    best
+}
+
+/// How long the path of the folder is, if it is around `path`. Otherwise 0.
+priv fn depth_around(folder: str, path: str) -> u64 {
+    if folder.is_empty() { return 0 }
+    if folder == path || folder == "/" || path.starts_with("$folder/") { folder.len() } else { 0 }
+}

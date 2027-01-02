@@ -1,0 +1,72 @@
+/// Where programs find an iv that runs. Each one listens on a Unix socket: a file that two programs on the same computer can talk through.
+///
+/// Only programs of the same user get in. Nobody else can look into the folder of the sockets, and both sides also ask the system who is at
+/// the other end.
+namespace workers
+
+/// The variable that tells programs in iv's terminals which iv they are in.
+pub const SOCKET_VARIABLE: str = "IV_SOCKET"
+
+/// The folder with the sockets of all iv that run. The system empties the first one when somebody logs out. Not every system has it, and
+/// then it's the folder where iv keeps its state. Nothing if we don't know that either.
+pub fn folder_of_sockets() -> Option<str> needs { std.sys.Env } {
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if runtime.starts_with("/") { return .Some("$runtime/iv") }
+    std.sys.state_dir().map { move folder => "$folder/iv/running" }
+}
+
+/// The address of this iv. The time is in it because numbers of processes come again, and two containers can share a folder and have the
+/// same numbers.
+priv fn own_address() -> Option<str> needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
+    folder_of_sockets().map { move folder => "$folder/${std.sys.Process.pid()}-${std.sys.Clock.now() / 1_000_000}$SOCKET_ENDING" }
+}
+
+priv const SOCKET_ENDING: str = ".sock"
+
+/// The addresses of all iv of this user. Some may belong to an iv that has crashed.
+pub fn all_addresses(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    // Without the folder, no iv runs.
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
+    entries.filter({ entry => entry.name.ends_with(SOCKET_ENDING) }).map { entry => "$folder/${entry.name}" }
+}
+
+/// So many programs can wait until we look at them. Nobody looks while an iv is stopped with `Ctrl-Z`, and the system lets those wait for ever
+/// that come after this number.
+priv const MOST_WAITING: i32 = 4096
+
+/// Starts to listen.
+priv fn listen_at(address: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let folder = std.path.parent(address) ?? "/"
+    make_private_folder(folder)?
+    remove_dead_sockets(folder)
+    let listener = std.sys.Unix.listen_with_mode(address, MOST_WAITING, 0o600)?
+    try { std.sys.Net.set_nonblocking(listener, true)? } catch {
+        problem => {
+            std.sys.Net.close_quiet(move listener)
+            fail problem
+        }
+    }
+    listener
+}
+
+/// An iv that crashes leaves its socket behind. Nobody answers there any more, and the system says so at once. A socket of a new iv
+/// appears in the folder only when that one listens already.
+priv fn remove_dead_sockets(folder: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net } {
+    for address in all_addresses(folder) {
+        try {
+            let socket = std.sys.Unix.connect(address)?
+            std.sys.Net.close_quiet(move socket)
+        } catch {
+            // If we can't delete it, it only costs the next iv this look.
+            std.sys.IoError { kind: .Other { .. }, .. } => std.sys.Fs.remove(address) ?? ()
+            std.sys.IoError { .. } => continue
+        }
+    }
+}
+
+/// Whether the program at the other end belongs to the same user as we do.
+priv fn is_own_user(socket: std.os.Fd) -> bool needs { std.sys.Unix, std.os.Libc } {
+    let own = std.os.current_euid() ?? return false
+    let peer = std.sys.Unix.peer(socket) catch { std.sys.IoError { .. } => return false }
+    peer.uid() == own
+}

@@ -1,0 +1,92 @@
+/// What other programs can ask an iv that runs, with `iv ctl` for example. `docs/iv-ctl.md` says what they may do and why.
+///
+/// A thread of the workers talks to them. Here, a question is a `Reply.ProgramAsks`, and its answer a `Request.AnswerProgram` with the
+/// same number. Some answers come at once. Others wait for a language server, or until somebody has made up their mind.
+///
+/// - `opening.blood` shows files, without taking the keyboard from somebody who types.
+/// - `reports.blood` collects what language servers find wrong.
+/// - `proposals.blood` has changes that wait for somebody's yes, and `proposal_window.blood` shows them.
+namespace iv
+
+pub enum ProgramQuestion {
+    /// Where does this iv work, and is it the one that somebody uses?
+    Hello
+    /// Shows the first file, and opens the others.
+    Open { files: Vec<FileToOpen> }
+    /// What is wrong in these files? Without any, in all that servers know of.
+    Problems { paths: Vec<str> }
+    /// May the file get this text? `program` is who asks, for people to read.
+    Propose { path: str, text: str, program: str }
+}
+
+/// Lines and columns count from 0, and a column in bytes. The path starts at the root.
+@derive(Eq, Show)
+pub struct FileToOpen { pub path: str, pub line: Option<u64>, pub column: u64 }
+
+@derive(Eq, Show)
+pub enum ProgramAnswer {
+    /// The folder of the project, and how long ago somebody has last pressed a key.
+    Hello { folder: str, idle_seconds: u64 }
+    Opened
+    /// `not_ready` says in sentences what is missing, such as a server that is still starting.
+    Problems { problems: Vec<ReportedProblem>, not_ready: Vec<str> }
+    /// How many changes somebody has taken and refused. With `is_saved`, what they have taken is in the file.
+    Decided { taken: u64, refused: u64, is_saved: bool }
+    /// It didn't work. `problem` is for people.
+    Refused { problem: str }
+}
+
+/// Lines and columns count from 0, and a column in bytes.
+@derive(Eq, Show)
+pub struct ReportedProblem {
+    pub path: str
+    pub line: u64
+    pub column: u64
+    /// Nothing if the file isn't open, because servers count in another way than iv.
+    pub end: Option<ProblemEnd>
+    pub severity: Severity
+    pub message: str
+    pub source: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct ProblemEnd { pub line: u64, pub column: u64 }
+
+/// What programs still wait for.
+pub struct Control {
+    /// When somebody has last pressed a key, in the seconds of the editor.
+    priv last_key: u64 = 0
+    priv reports: Vec<Report> = []
+    /// People decide about one after the other. Only the first one is on the screen.
+    priv proposals: Vec<Proposal> = []
+    /// Somebody has just decided about one proposal, and wants to go on with the next.
+    priv goes_to_next: bool = false
+}
+
+priv fn answer_program(mut editor: Editor, question: u64, answer: ProgramAnswer) {
+    editor.requests.push(.AnswerProgram { question, answer: answer.clone() })
+}
+
+priv fn take_program_question(mut editor: Editor, question: u64, move asked: ProgramQuestion) {
+    match move asked {
+        .Hello => {
+            let idle_seconds = std.u64.saturating_sub(editor.seconds, editor.control.last_key)
+            answer_program(mut editor, question, .Hello { folder: editor.folder.clone(), idle_seconds })
+        }
+        .Open { files } => {
+            open_for_program(mut editor, files)
+            answer_program(mut editor, question, .Opened)
+        }
+        .Problems { paths } => start_report(mut editor, question, paths)
+        .Propose { path, text, program } => take_proposal(mut editor, question, path, text, program)
+    }
+}
+
+/// The program doesn't wait for this answer any more.
+priv fn forget_program_question(mut editor: Editor, question: u64) {
+    if editor.control.reports.find({ report => report.question == question }) is .Some(report) {
+        editor.control.reports.retain { other => other.question != question }
+        close_report_files(mut editor, report)
+    }
+    take_back_proposal(mut editor, question)
+}

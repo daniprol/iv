@@ -68,7 +68,13 @@ def tell_problems(document):
 
 
 def start(iv, folder, way="works", name="gopls", file="main.go"):
-    """Opens a file for which our server is responsible, since its program has the name that iv knows for such a file."""
+    """Opens a file for which our server is responsible."""
+    install_server(folder, way, name, file)
+    return open_file(iv, folder, file)
+
+
+def install_server(folder, way="works", name="gopls", file="main.go"):
+    """Writes a project, and our server. Its program has the name that iv knows for such a file."""
     program = folder / "bin" / name
     program.parent.mkdir()
     program.write_text(
@@ -78,7 +84,6 @@ def start(iv, folder, way="works", name="gopls", file="main.go"):
     (folder / "go.mod").write_text("module fake\n")
     (folder / file).write_text(TEXT)
     (folder / "other.go").write_text("first\none\n")
-    return open_file(iv, folder, file)
 
 
 def open_file(iv, folder, file):
