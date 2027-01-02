@@ -36,6 +36,26 @@ enough to know where you are.
 
 In the theme Pulse, solid red says "you are here": cursor, active status line, mode. Don't use it for anything else, and not for errors.
 
+## Bold, italics and lines
+
+**The theme says what should look how, and iv shows the best that the terminal or the font can do.** Nothing is made up: letters that should be italic stay upright in a font without italic ones. iv
+never leans them over, and never makes them thicker.
+
+| Look | What has it | Where it can't be shown |
+|:--|:--|:--|
+| Italic | what `Theme.italic` names, which is comments in most themes, and without a theme. Words in italics and quotes in Markdown | upright. So is everything with `iv.opt.italic = false` |
+| Bold | what `Theme.bold` names, which is nothing in the themes of iv. Headings, letters that a search has found, the mode, the name of the file, titles of boxes | as usual |
+| Wavy line | errors and warnings, each in its own colour | a straight line, and the letters have the colour too. In the colour of the letters it would look like a link |
+| Dotted line | advice | the same |
+| Straight line | links | |
+| Line through the letters | deprecated code | |
+
+- `iv.emphasis_of` and `Theme.emphasis_of` decide for all frontends. Each one draws it in its own way.
+- `.Comment` is for comments in code only, because it is italic. What iv itself says quietly has `.Quiet`: paths, kinds, notes.
+- The look of a letter doesn't depend on what is behind it: it stays in the line of the cursor, in a selection, and under the cursor.
+- **Terminals** don't tell everybody what they can. So there is a list of those with wavy lines, and iv asks the others, as Neovim does. `term/underlines.blood` says more.
+- **In the window,** a wave is a smooth curve in the size of the letters. `window/underlines.blood` has the numbers. Italic letters are a font of their own, and `window/font_styles.blood` finds it by its name.
+
 ## Left of the text
 
 The first column of the line numbers belongs to signs, such as those of Git. Line numbers have their place even before the first sign
@@ -54,7 +74,7 @@ their frame are empty there.
 
 In the window, a box also has a soft shadow. The row that stands out has round corners and doesn't touch the frame.
 
-Two boxes that belong together share the line between them: `shares` in `BoxPicture`. In a list of files, folders are `.Comment`, so that the names stand out.
+Two boxes that belong together share the line between them: `shares` in `BoxPicture`. In a list of files, folders are `.Quiet`, so that the names stand out.
 An empty list says why it is empty: `Nothing matches.`
 
 ## Before iv changes files
@@ -89,7 +109,7 @@ One step that loses nothing, such as another name for one file, happens without 
 - **Names stay in line.** Signs between the arrow and the name, as in other trees, push names around when something changes. So each kind of sign has a column of its own at the right edge: first what is wrong, then what Git says.
 - **One sign for each kind, the worst one.** Four signs next to a folder say less than one. The last line has the rest in words: `src  has changes, 2 errors, 1 warning`.
 - **The signs for changes are those of GitHub,** since most people know them already: `●` changed, `+` new, `−` deleted, `→` renamed. A letter such as `M` or `U` has to be learned.
-- **Names of changed files have the colour of their sign,** and folders always have `.Type`. What Git ignores, or what somebody has cut, is `.Comment`. The file that you were in is bold.
+- **Names of changed files have the colour of their sign,** and folders always have `.Type`. What Git ignores, or what somebody has cut, is `.Quiet`. The file that you were in is bold.
 - **A name is typed where it will stand,** with the cursor in the line. What Enter and Escape do is in the last line, and also why a name doesn't work, before somebody presses Enter.
 - **Names are cut, and signs never are.** The tree doesn't scroll to the side, or nobody could see how deep a file is.
 - Icons for kinds of files are an option, because no program can find out which font a terminal has. Without one they would be empty boxes, and the extension says the same.
@@ -114,13 +134,13 @@ In the window, a page of the help, a card and documentation have proportional le
 
 - A line of prose is at most 66 columns wide, about 75 letters. Tables and examples may use the whole page.
 - An example has a box behind it with round corners, in the colour of other boxes. In a card, it has none.
-- Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. Blood's `ui` has no italic letters, so words in italics are bold too.
+- Bold is for what somebody looks for: headings, the head of a table, the open page in the contents. Words in italics are italic, or bold if the font for prose has no such letters.
 
 ## Messages
 
 - A message is one sentence in the last line. It goes away with the next one.
 - What went wrong has the tone `.Problem`: call `editor.show_problem`. Everything else is plain.
-- At the right of the last line, in `.Comment`: keys that wait for more, such as `2d`, or how many lines are selected.
+- At the right of the last line, in `.Quiet`: keys that wait for more, such as `2d`, or how many lines are selected.
 - If it doesn't fit in one line, it opens in a box above the status line, and the last line stays empty.
 - Something that happened as asked needs no message, except when people can't see it, such as `:w`.
 
@@ -149,8 +169,8 @@ The list is in `iv/language/completion_box.blood`.
 ```
 
 - The names start in the same column as the word that somebody types. If there is no room on the right, the box moves to the left.
-- Three parts: the name, with the typed letters in `.Matched`; what belongs to it, such as the module that it comes from, in `.Comment`; at the right edge, its
-  kind as a word in `.Comment`. What is deprecated is `.Comment` altogether. The middle part is cut first.
+- Three parts: the name, with the typed letters in `.Matched`; what belongs to it, such as the module that it comes from, in `.Quiet`; at the right edge, its
+  kind as a word in `.Quiet`. What is deprecated is `.Quiet` altogether. The middle part is cut first.
 - At most 8 rows, and at most 60 columns. If there are more, a `▐` in the right line of the frame shows which part of the list this is.
 - The explanation of the selected row stands on the right, if there are 40 columns for it. It comes after a short pause, so that it doesn't flicker while
   somebody goes through the list. Otherwise it stays away.
@@ -164,7 +184,7 @@ The list is in `iv/language/completion_box.blood`.
 Its code is in `iv/menu.blood`.
 
 - It opens below the click and starts in the same column, so what it is about stays visible. What was selected stays selected.
-- At most 8 items, each with its key at the right edge, in `.Comment`. The key is what people should take with them. An item without a key needs a key first.
+- At most 8 items, each with its key at the right edge, in `.Quiet`. The key is what people should take with them. An item without a key needs a key first.
 - Only what works here: nothing is gray. Without a language server, there is no `Go to definition`.
 - No lines between groups and no menus inside of menus. Something longer is a list in the picker.
 - Nothing opens because the mouse passes over it.
@@ -181,12 +201,14 @@ Its code is in `iv/menu.blood`.
 ```
 
 - **The line number** has the colour of the worst problem that starts in the line.
-- **Under the text** there is a wavy line, or a straight one where a terminal has no wavy ones. Letters keep their colours. A problem over many lines
+- **Under the text** there is a wavy line for errors and warnings, and a dotted one for advice. Letters keep their colours. [Bold, italics and lines](#bold-italics-and-lines) says
+  what happens where a terminal can't do that. A problem over many lines
   only has it in its first one, or it would paint half of the screen. One between two characters has the second of them, and one at the end of a line
   a space after it, for example where a `;` is missing.
 - **Code that nobody uses** is pale, in all its lines. It only has a line under it if it is an error.
+- **Code that is deprecated** is struck through, also without a line under it unless it is an error.
 - **Next to the code** are messages, two columns away from it. They only use room where no code is, and never move a line. `view/messages.blood` draws them.
-  - **Each other line** has its worst error, and no warnings, or a file would turn into a wall: one row, at most 70 columns, in `.Comment` with a red sign. `+2` says that
+  - **Each other line** has its worst error, and no warnings, or a file would turn into a wall: one row, at most 70 columns, in `.Quiet` with a red sign. `+2` says that
     there are more. If the line above says the same, the sign is enough.
   - **The line of the cursor** has all its messages below each other, the worst one first. The one at the cursor has the colour of its kind, and others are pale. Three
     messages and 8 rows are the most, and then `+4 more`. They stand on a surface like that of a box, right of the longest line next to them. If a long line below leaves no room, they end at the line of the cursor instead of starting there.
@@ -195,7 +217,7 @@ Its code is in `iv/menu.blood`.
   - **While somebody types,** the line of the cursor has none.
   - In the window they have proportional letters, as all prose, so nobody takes them for code.
   - The option `inlineproblems` chooses: `off`, `cursor`, `errors`, `all`.
-- **The whole messages** are in a box (`Ctrl-W d`), each with its sign and the name of the tool that says so, such as `gopls`, in `.Comment`. The one at the cursor comes first, and behind it stands what `gra` would repair: `ts   gra: Add 'await'`.
+- **The whole messages** are in a box (`Ctrl-W d`), each with its sign and the name of the tool that says so, such as `gopls`, in `.Quiet`. The one at the cursor comes first, and behind it stands what `gra` would repair: `ts   gra: Add 'await'`.
 - **The status line** counts: `2 errors  1 warning`, left of the position. In a narrow window `2E 1W`, and then nothing.
 - Without line numbers, signs take over: `E` and `W`. They stand in front of the signs of Git, and there is room for them as soon as the server starts.
 
@@ -213,11 +235,11 @@ Problems wait until somebody stops typing. A red line under a word that isn't fi
   60 columns and 15 rows, with the rows that are left at the lower line: `─ 12 more ─`.
 - **Parameters** while typing a call are one row in a box above the line, so the list of completions has its place below. The parameter that comes next is a `.Heading`, the others
   are plain.
-- **Inlay hints**, such as the type of a variable, stand in `.Comment` within the line, without a background. They move the text, so they are off until somebody wants them,
+- **Inlay hints**, such as the type of a variable, stand in `.Quiet` within the line, without a background. They move the text, so they are off until somebody wants them,
   with `iv.opt.inlayhints = true`. A hint belongs to the character before it: they wrap together, and a click on it goes there.
 - **References, symbols and code actions** are lists in the picker, with a preview.
 - **Renaming** asks in the last line: `New name: response`. All the places change at once, and a message says how many: `Renamed 12 places in 3 files.`
-- **A server that is busy** says so at the right of the last line in `.Comment`: `rust-analyzer 45%`. No spinner, because each picture costs battery. If a server
+- **A server that is busy** says so at the right of the last line in `.Quiet`: `rust-analyzer 45%`. No spinner, because each picture costs battery. If a server
   stops, that is a message, once.
 
 ## Before you say it is done

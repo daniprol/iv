@@ -95,13 +95,14 @@ def install_server(folder, way="works", name="gopls", file="main.go"):
     (folder / "other.go").write_text("first\none\n")
 
 
-def open_file(iv, folder, file):
+def open_file(iv, folder, file, has_wavy_lines=False):
     path = os.environ["PATH"]
     os.environ["PATH"] = f"{folder / 'bin'}{os.pathsep}{path}"
     try:
         session = Session(iv, [file], folder)
     finally:
         os.environ["PATH"] = path
+    session.screen.has_wavy_lines = has_wavy_lines
     session.wait_for("one two")
     return session
 
@@ -126,6 +127,18 @@ def test_shows_problems_and_repairs(iv, folder):
     session.type("jxxx")
     session.wait_until(lambda screen: "error" not in screen.text() and "✗" not in screen.text(), "no problems")
     quit_without_saving(session)
+
+
+def test_draws_a_wave_where_the_terminal_says_that_it_can(iv, folder):
+    """Nobody knows the name of our test terminal. So iv has to ask it, and without an answer, the line is straight."""
+    install_server(folder)
+    for has_wavy_lines in [True, False]:
+        session = open_file(iv, folder, "main.go", has_wavy_lines)
+        session.wait_for("1 error")
+        # Without a theme, the line is red, which has the number 1. Without a wave, the letters are as red as the `E` before them.
+        code = b"4:3;58:5:1mbad" if has_wavy_lines else b"\x1b[31mE \x1b[4mbad"
+        session.wait_until(lambda _: code in session.last_output, "the line under the mistake")
+        quit_without_saving(session)
 
 
 def test_the_mouse_goes_to_a_definition(iv, folder):
