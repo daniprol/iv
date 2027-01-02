@@ -1,4 +1,4 @@
-<!-- search: range, ranges, line numbers, many lines, several lines, sort, sort lines, move lines, copy lines, duplicate line, delete lines, matching lines, :g, global, :norm, normal, retab, goto line, go to line -->
+<!-- search: range, ranges, line numbers, many lines, several lines, sort, sort lines, move lines, copy lines, duplicate line, delete lines, matching lines, :g, global, :norm, normal, retab, center, :center, :left, :right, align text, goto line, go to line -->
 # Changing many lines at once
 
 Commands after `:` can work on any lines of the file, wherever the cursor is.
@@ -61,6 +61,14 @@ After `;`, the next one counts from the line before it: `:/start/;+3d` deletes t
 | `:sort /pattern/ r` | By what the pattern finds |
 
 `:%!sort` and the like use [another program](programs.md) for it.
+
+## Moving lines to the middle or to the right
+
+`:center` puts lines in the middle of 80 columns, and `:right` lets them end there. `:center 60` is for 60 columns. `:left` takes away the blanks at the start, and `:left 4` puts four there.
+
+## Very large files
+
+If a command takes long, iv draws in between, and `Ctrl-C` stops it. `u` takes back what it has done until then.
 
 ## More than one command
 

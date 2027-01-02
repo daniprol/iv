@@ -10,11 +10,30 @@ priv fn update(options: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Pr
     if !are_known(options) { return explain("`iv update` only knows `--yes`, which updates without a question.") }
     if installed_files().is_empty() { return explain("This iv didn't come from the installer. $ANOTHER_WAY") }
     let downloads = std.sys.Env.var("IV_DOWNLOADS") ?? DOWNLOADS
+    if own_folder() is .Some(folder) { return update_on_windows(folder, downloads, options) }
     let download = std.sys.command("curl")
     for argument in ["-fsSL", "$downloads/install.sh"] { std.sys.arg(mut download, argument) }
     try {
         let installer = std.sys.Process.run(download)?.stdout
         run_installer(installer, options)?
+    } catch {
+        std.sys.Nonzero { output } => explain("Can't download the installer of iv. ${output.stderr.trim()}")
+        std.sys.IoError { path, kind, .. } => explain("Can't update iv, because $path doesn't start: ${kind.message()}.")
+    }
+}
+
+/// PowerShell only asks somebody if the script is a file.
+priv fn update_on_windows(folder: str, downloads: str, options: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let installer = "$folder/install.ps1"
+    let download = std.sys.command("curl")
+    for argument in ["-fsSL", "$downloads/install.ps1", "-o", installer.clone()] { std.sys.arg(mut download, argument) }
+    // If this fails, the next update writes over it.
+    defer { std.sys.Fs.remove(installer) ?? () }
+    try {
+        let _ = std.sys.Process.run(download)?
+        let arguments: Vec<str> = ["-Folder", folder.replace("/", "\\")]
+        if !options.is_empty() { arguments.push("-Yes") }
+        run_powershell(installer, arguments)?
     } catch {
         std.sys.Nonzero { output } => explain("Can't download the installer of iv. ${output.stderr.trim()}")
         std.sys.IoError { path, kind, .. } => explain("Can't update iv, because $path doesn't start: ${kind.message()}.")

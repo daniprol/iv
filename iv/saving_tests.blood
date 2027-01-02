@@ -96,3 +96,80 @@ test "a save waits for the language server that formats the text" {
         assert written(editor) == (1, "xabc;\n")
     }
 }
+
+/// The steps that go to the workers when somebody saves.
+priv fn past_with(mut editor: Editor, line: str) -> Option<edit.Past> needs { Plugins } {
+    editor.run(line)
+    editor.announce()
+    editor.save_prepared([])
+    for request in editor.requests { if request is .WriteFile { past, .. } { return past.clone() } }
+    .None
+}
+
+test "the steps of undo are saved with the file, and come back with it" {
+    provide { Plugins.Last } {
+        let editor = editor_with_file()
+        editor.insert("x")
+        let assert .Some(past) = past_with(mut editor, "w")
+        let next = editor_with_file()
+        next.buffers[0].text = edit.Text.from_str("xabc\n")
+        next.buffers[0].waits_for_past = true
+        next.receive(.PastFound { buffer: 2, past: .Some(past.clone()) })
+        // That buffer is gone by now.
+        next.receive(.PastFound { buffer: 99, past: .Some(past) })
+        assert !next.buffers[0].is_changed()
+        next.run("undo")
+        assert next.buffers[0].text.to_str() == "abc\n" && next.buffers[0].is_changed()
+    }
+}
+
+test "steps of undo stay here if they don't belong to the file, or if nobody wants to keep them" {
+    provide { Plugins.Last } {
+        for line in ["w b.txt", "w"] {
+            let editor = editor_with_file()
+            editor.options.undofile = line != "w"
+            editor.insert("x")
+            let past = past_with(mut editor, line)
+            assert written(editor).0 == 1 && past is .None
+        }
+        let editor = editor_with_file()
+        editor.options.undofile = false
+        editor.buffers[0].waits_for_past = true
+        editor.receive(.PastFound { buffer: 2, past: .Some(edit.Past { steps: [edit.PastStep { parent: 0 }, edit.PastStep { parent: 0 }], current: 1 }) })
+        assert editor.buffers[0].step() == 0
+        // Nothing has happened, so there is nothing to keep.
+        let same = editor_with_file()
+        assert past_with(mut same, "w") is .None && written(same).0 == 1
+    }
+}
+
+test "steps of undo don't go under a text that was loaded over another one" {
+    provide { Plugins.Last } {
+        let editor = editor_with_file()
+        editor.run("e!")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("new\n"), past_follows: true })
+        let back = edit.Edit.delete(0, 1)
+        let steps: Vec<edit.PastStep> = [edit.PastStep { parent: 0 }, edit.PastStep { parent: 0, back }]
+        editor.receive(.PastFound { buffer: 2, past: .Some(edit.Past { steps, current: 1 }) })
+        assert editor.buffers[0].last_step() == 1
+    }
+}
+
+test "keys wait for the steps of undo" {
+    provide { Plugins.Last } {
+        let editor = Editor.new()
+        editor.open("a.txt")
+        editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("ab\n"), past_follows: true })
+        editor.handle(.Key { key: vim.Key.new("u") })
+        assert editor.message == "" && !editor.has_keys_to_play()
+        let back = edit.Edit.delete(0, 1)
+        let steps: Vec<edit.PastStep> = [edit.PastStep { parent: 0 }, edit.PastStep { parent: 0, back }]
+        editor.receive(.PastFound { buffer: 2, past: .Some(edit.Past { steps, current: 1 }) })
+        assert editor.play_next_key()
+        assert editor.buffers[0].text.to_str() == "b\n"
+        // There was none that fits, so iv works as always.
+        editor.buffers[0].waits_for_past = true
+        editor.receive(.PastFound { buffer: 2, past: .None })
+        assert !editor.buffers[0].waits_for_past
+    }
+}

@@ -32,7 +32,7 @@ and `require("commits")` in your `init.lua`:
 
 local function read_commit(line)
   local name, title, about = line:match("^(%S+) (.*)\t(.*)$")
-  return { text = title, detail = about, name = name }
+  return { text = title, detail = about, name = name, filetype = "diff" }
 end
 
 -- Runs git, and shows what it says if something goes wrong.
@@ -85,6 +85,7 @@ An item is a text, or a table. iv looks at these names, and you can add others f
 | `detail` | Stands behind it, less visible. The query looks here too |
 | `path`, `line`, `column` | A place in a file. Lines and columns count from 1 |
 | `preview` | A text for the preview |
+| `filetype` | The language of the preview, for its colours, such as `diff` or `lua`. With only a `path`, iv knows it from the file |
 
 All these functions can [wait](lua-plugin.md#waiting), for a program or for a file. If somebody types on or goes to another item, iv ends what isn't needed any more, and stops its program.
 `give` answers `false` when iv has enough, and a function for `on_lines` that answers `false` stops its program. That is why the example above returns what `give` answers.
@@ -181,7 +182,7 @@ priv fn item_of(line: str) -> iv.PickerItem {
 | `items` | The source `.List { items }`, or `.Brought`. Then `.ItemsWanted` asks for them: `editor.add_items(list, items)`, and at the end `editor.finish_items(list)` |
 | `search` | The source `.Searched`. `.ItemsWanted` comes for each query, with a new number for the list |
 | `choose`, `keys` | `.Chosen`, with the items and the key. What `Enter` does is the `choice` of an item. `.Tell` leaves it to you |
-| `preview` | The `preview` of an item. With `.Asked`, `.PreviewWanted` comes when somebody selects it, and `editor.show_in_preview` answers |
+| `preview` | The `preview` of an item. With `.Asked`, `.PreviewWanted` comes when somebody selects it, and `editor.show_in_preview` answers. `iv.preview_of_text(text, "diff")` makes a preview with colours |
 | `on_lines` | A program with `tells_lines: true`, and the event `.JobWrote` |
 
 Each picker ends with one `.Chosen` or one `.Closed`. Answers that come too late do nothing, so you don't have to check.

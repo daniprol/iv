@@ -45,25 +45,35 @@ priv fn operator_words() -> Vec<Word> {
             changes: false, run: { mut _state, mut _buffer, _area, _command => .Failed }
         })
         operator("!", "Sends lines through a program, and takes what it writes. `!ip` and then `sort` sorts a paragraph.", Operator { run: start_filter, changes: false })
+        operator("gc", "Makes comments of lines, and lines of comments. `gcc` does it for one line, and `gcip` for a paragraph.", Operator { run: toggle_comments })
         operator("g@", "Picks a part of the text for a script.", Operator { run: pick, changes: false })
     ]
 }
 
-/// What `g@` has picked at one cursor.
+/// What `g@` has picked at one cursor, or what `y` has copied.
 @derive(Copy, Eq, Show)
 pub struct Picked { pub shape: Shape, pub start: u64, pub end: u64 }
 
 /// Changes nothing. Whoever runs Vim takes the places out of `state.picked`. A block gives one for each line.
 priv fn pick(mut state: State, mut buffer: edit.Buffer, area: Area, _command: Command) -> Outcome {
-    if area.shape == .Block {
-        for row in rows_of(buffer.text, area, state.options.tabstop) {
-            if !row.is_short { state.picked.push(Picked { shape: .Block, start: row.start, end: row.end }) }
-        }
-    } else {
-        state.picked.push(Picked { shape: area.shape, start: area.start, end: area.end })
-    }
+    state.picked.append_move(places_of(state, buffer.text, area))
     move_cursor(mut state, buffer, area.cursor)
     .Done
+}
+
+priv fn places_of(state: State, text: edit.Text, area: Area) -> Vec<Picked> {
+    if area.shape != .Block { return [Picked { shape: area.shape, start: area.start, end: area.end }] }
+    let places: Vec<Picked> = []
+    for row in rows_of(text, area, state.options.tabstop) {
+        if !row.is_short { places.push(Picked { shape: .Block, start: row.start, end: row.end }) }
+    }
+    places
+}
+
+/// Whoever runs Vim takes the places out of `state.copied_places`. With `:g`, that is only what was copied last.
+priv fn remember_copied(mut state: State, text: edit.Text, area: Area) {
+    if state.registers.cursor == 0 { state.copied_places = [] }
+    state.copied_places.append_move(places_of(state, text, area))
 }
 
 priv fn copy(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {
@@ -81,6 +91,7 @@ priv fn copy_content(mut state: State, mut buffer: edit.Buffer, area: Area, comm
     store_copied(mut state.registers, chosen_register(state, command), content)
     if command.register is .None && state.options.clipboard == .Copied { copy_to_clipboard(mut state.registers, content) }
     mark_range(mut buffer, std.num.min(area.start, area.end), std.num.max(area.start, area.end), area.shape == .Block)
+    remember_copied(mut state, buffer.text, area)
     move_cursor(mut state, buffer, area.cursor)
     .Done
 }
@@ -130,8 +141,16 @@ priv fn keep_deleted(mut state: State, text: edit.Text, area: Area, command: Com
 priv fn delete_lines(mut state: State, mut buffer: edit.Buffer, area: Area) {
     let start = area.start
     let ends_with_newline = area.end > start && buffer.text.byte(area.end - 1) == '\n'
-    if area.end == buffer.text.len() && start > 0 && !ends_with_newline { start -= 1 }
+    let has_last_line = area.end == buffer.text.len()
+    if has_last_line && start > 0 && !ends_with_newline { start -= 1 }
     apply(mut state, mut buffer, edit.Edit.delete(start, area.end))
+    if has_last_line { touch_last_line(mut state, buffer.text) }
+}
+
+/// After the last line is gone, the marks for the last change are at the start of the one that is the last now.
+priv fn touch_last_line(mut state: State, text: edit.Text) {
+    let start = text.line_start(shown_lines(text) - 1)
+    touch(mut state, start, start)
 }
 
 priv fn change(mut state: State, mut buffer: edit.Buffer, area: Area, command: Command) -> Outcome {

@@ -1,0 +1,55 @@
+/// What follows when files have another name or place: open texts, and the places that mention them.
+namespace iv
+
+/// Open files whose path is another one now.
+priv fn follow_moved_files(mut editor: Editor, moves: Vec<Moved>) {
+    let paths = new_paths(moves)
+    for i in 0..editor.buffers.len() {
+        let .Some(old) = editor.buffers[i].path.clone() else { continue }
+        let .Some(path) = paths.of(old) else { continue }
+        let buffer = editor.buffers[i].id
+        editor.buffers[i].path = .Some(path.clone())
+        editor.requests.push(.FileMoved { buffer, path })
+        remember_marks(mut editor, editor.vim.file_marks_in(buffer))
+        // Its recovery file has the old path.
+        if editor.buffers[i].is_changed() { keep_text(mut editor, i) }
+        editor.events.push(.Opened { buffer })
+    }
+    for file in mut editor.recent_files { if paths.of(file) is .Some(path) { file = path } }
+}
+
+/// Where paths have gone. What is in a folder goes with it.
+priv struct NewPaths { by_old: Map<str, str> = Map.new() }
+
+priv fn new_paths(moves: Vec<Moved>) -> NewPaths {
+    let paths = NewPaths {}
+    for moved in moves { paths.by_old.insert(moved.from.clone(), moved.to.clone()) }
+    paths
+}
+
+/// Nothing if it is where it was.
+pub fn NewPaths.of(paths: NewPaths, path: str) -> Option<str> {
+    let folder = path.clone()
+    loop {
+        if paths.by_old.lookup(folder) is .Some(now) { return .Some("$now${path[folder.len()..path.len()]}") }
+        folder = parent_folder(folder) ?? return .None
+    }
+}
+
+/// Changes what a language server has told us before the files moved. `summary` says what has happened to the files.
+priv fn change_mentions(mut editor: Editor, mentions: Answer, moves: Vec<Moved>, summary: str) {
+    if mentions is .Failed { problem } {
+        editor.show_problem("$summary What mentions it is as before. $problem")
+        return
+    }
+    let .Edits { files } = mentions else { return }
+    if files.is_empty() { return }
+    let paths = new_paths(moves)
+    let moved = files.map { file => FileChange { path: paths.of(file.path) ?? file.path.clone(), ..file.clone() } }
+    // Somebody may have typed while the files moved.
+    if moved.find({ file => !can_change(editor, file) }) is .Some(file) {
+        editor.show_problem("$summary What mentions it is as before, because ${short_name(file.path)} has changed in the meantime.")
+        return
+    }
+    if change_files(mut editor, moved) is .Some(count) { tell_changes(mut editor, "$summary Changed", count) }
+}

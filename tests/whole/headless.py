@@ -3,12 +3,18 @@
 import os
 import subprocess
 
+from git_signs import git
+from plugins import make_plugin
+from terminals import WINDOWS
+
 
 def run(iv, folder, *arguments, text=b""):
     """Answers the exit code, the output and the error output. `text` is the standard input."""
     environment = {
         "PATH": os.environ["PATH"], "HOME": str(folder), "XDG_CONFIG_HOME": str(folder), "XDG_STATE_HOME": str(folder / "state"),
     }
+    if WINDOWS:
+        environment.update({"USERPROFILE": str(folder), "LOCALAPPDATA": str(folder / "state")})
     # If iv waited for somebody, this would fail after 20 seconds.
     result = subprocess.run([iv, "--headless", *arguments], cwd=folder, env=environment, input=text, capture_output=True, timeout=20)
     return result.returncode, result.stdout, result.stderr.decode()
@@ -106,6 +112,34 @@ def test_uses_your_settings_unless_it_should_not(iv, folder):
     (folder / ".iv.lua").write_text("print('from the project')")
     code, output, said = run(iv, folder)
     assert (code, output) == (0, b"") and ":trust" in said, said
+
+
+def test_saves_when_scripts_are_done(iv, folder):
+    """Also if nothing comes after the step that saves."""
+    write_settings(folder, """
+        iv.on("before_save", function() iv.run({ "sleep", "0.1" }) iv.api.buffer():replace(0, 3, "new") end)
+    """)
+    for save in ["w", "wq"]:
+        (folder / "a.txt").write_text("old\n")
+        code, _, said = run(iv, folder, "-k", "A!", "-c", save, "a.txt")
+        assert code == 0 and "Saved a.txt." in said, said
+        assert (folder / "a.txt").read_text() == "new!\n"
+
+
+def test_gets_and_updates_plugins(iv, folder):
+    """A step can use a plugin that wasn't there when iv started."""
+    address = make_plugin(folder, "comment")
+    write_settings(folder, f'iv.pack.add("{address}", {{ keys = {{ "gc" }} }})')
+    (folder / "a.js").write_text("one\n")
+    assert run(iv, folder, "-k", "gcc", "-c", "w", "a.js") == (0, b"", "Got comment.\nSaved a.js.\n")
+    assert (folder / "a.js").read_text() == "// one\n"
+
+    repository = folder / "server/comment.git"
+    (repository / "init.lua").write_text("require('comment') print('newer')\n")
+    git(repository, "commit", "-qam", "Say something")
+    assert run(iv, folder, "-c", "pluginupdate!") == (0, b"", "Got comment.\n")
+    assert run(iv, folder, "-k", "gcc", "-c", "w", "a.js") == (0, b"newer\n", "Saved a.js.\n")
+    assert (folder / "a.js").read_text() == "one\n"
 
 
 def test_refuses_wrong_arguments_and_files(iv, folder):

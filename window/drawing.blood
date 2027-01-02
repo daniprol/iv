@@ -70,6 +70,7 @@ priv fn drawing_of(picture: view.Picture, look: Look, measure: str -> f64) -> Dr
         add_status(mut drawing.bars, window, look, measure)
         add_edge(mut drawing.bars, window.place, look)
     }
+    if picture.file_bar is .Some(bar) { add_file_bar(mut drawing.bars, bar, look) }
     add_last_line(mut drawing, picture, look, measure)
     for i in 0..picture.boxes.len() { add_box(mut drawing, picture.boxes[i], frame_of(picture.boxes, i), look, measure) }
     if look.top > 0.0 {
@@ -112,6 +113,10 @@ priv fn add_rows(mut drawing: Drawing, window: view.WindowPicture, look: Look, m
         add_row(mut drawing.text, window.contents[i].row, place, x, y_of(look, place.row + i), look, measure)
     }
     if !window.contents.is_empty() { add_line_in(mut drawing.text, window.place.column + view.CONTENTS_LINE, window.place, look) }
+    for column in window.marked {
+        let height = std.u64.saturating_sub(window.place.rows, 1).to_f64() * look.font.line_height
+        drawing.text.boxes.push(Box { x: (x + column).round(), y: y_of(look, window.place.row), width: 1.0, height, colour: look.theme.marked_line() })
+    }
     if !window.has_tildes { return }
     for i in window.rows.len()..std.u64.saturating_sub(window.place.rows, 1) {
         let y = y_of(look, window.place.row + i) - hidden
@@ -160,10 +165,14 @@ priv fn add_row(
             letters = wanted_letters
             behind = wanted_behind
         }
-        if span.found != .No {
-            let (found_letters, found_behind) = look.theme.match_colours(span.found == .Current)
-            letters = found_letters
-            behind = .Some(found_behind)
+        match span.found {
+            .No => {}
+            .Match | .Current => {
+                let (found_letters, found_behind) = look.theme.match_colours(span.found == .Current)
+                letters = found_letters
+                behind = .Some(found_behind)
+            }
+            .Copied => behind = .Some(look.theme.copied_background())
         }
         if span.swatch is .Some(swatch) {
             let tile = iv.mixed(look.theme.background, swatch.colour, swatch.opacity)
@@ -171,7 +180,7 @@ priv fn add_row(
             behind = .Some(tile)
         }
         if span.is_selected {
-            letters = look.theme.colour_of(span.tone)
+            letters = look.theme.selected_colour_of(span.tone)
             behind = .Some(look.theme.selection)
         }
         if behind is .Some(colour) { layer.boxes.push(Box { x: x + span.x, y, width: span.width(measure), height: marked_height, colour }) }
@@ -262,6 +271,25 @@ priv fn add_status(mut bars: Layer, window: view.WindowPicture, look: Look, meas
     }
     for part in window.status.parts {
         bars.labels.push(Label { text: part.text.clone(), x: left + part.x, y, colour: text_colour })
+    }
+}
+
+/// The names of the open files. The one in front has the background of the text, as if it were a part of it.
+priv fn add_file_bar(mut bars: Layer, bar: view.FileBar, look: Look) {
+    let y = y_of(look, bar.place.row)
+    let (start, end) = edges_of(bar.place, look)
+    let left = x_of(look, bar.place.column)
+    let height = look.font.line_height
+    bars.boxes.push(Box { x: start, y, width: end - start, height, colour: look.theme.bar })
+    for part in bar.more { bars.labels.push(Label { text: part.text.clone(), x: left + part.x, y, colour: look.theme.bar_text }) }
+    for tab in bar.tabs {
+        // The first one goes on to the edge of the window.
+        let x = if tab.column == 0 { start } else { left + tab.column.to_f64() * look.font.column_width }
+        let tab_end = left + (tab.column + tab.columns).to_f64() * look.font.column_width
+        if tab.is_active { bars.boxes.push(Box { x, y, width: tab_end - x, height, colour: look.theme.background }) }
+        let colour = if tab.is_active { look.theme.foreground } else { look.theme.bar_text }
+        let first = left + tab.column.to_f64() * look.font.column_width
+        for part in tab.parts { bars.labels.push(Label { text: part.text.clone(), x: first + part.x, y, colour }) }
     }
 }
 

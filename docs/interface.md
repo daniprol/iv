@@ -26,6 +26,9 @@ For everybody who adds something that people see. The code is in `view/` (what i
 | Selection, selected row | `selection` | 32 % towards blue | reversed |
 | What a search has found | `match_colours()`: `foreground` on 30 % towards `matched` | 32 % towards yellow | yellow and underlined |
 | The match at the cursor | on `matched` | black on yellow | the same |
+| What was just copied | `copied_background()`: 30 % towards `matched`. Letters keep their colours | 32 % towards yellow | reversed |
+| A column with `colorcolumn` | `marked_column()`: 9 % towards the letters. In the window a thin line, `marked_line()`, 16 % | 9 % | the line `│`, where nothing else stands |
+| Signs for blanks (the letters) | 32 % from what is behind them to the letters | 30 % | the colour of comments |
 | Frames | `frame` | 30 % | the colour of line numbers |
 
 Selected text keeps the colours of its letters. Only the active window shows a mode, a line of the cursor and a bright line number, so one look is
@@ -91,6 +94,20 @@ One step that loses nothing, such as another name for one file, happens without 
 - **Names are cut, and signs never are.** The tree doesn't scroll to the side, or nobody could see how deep a file is.
 - Icons for kinds of files are an option, because no program can find out which font a terminal has. Without one they would be empty boxes, and the extension says the same.
 
+## The row of open files
+
+```
+  orders.ts  money.ts  main.ts  index.ts *server.ts
+```
+
+It is off until somebody sets the option `bufferline`, because the text needs the row more, and the status line has the name already.
+
+- **The file in front stands on the background of the text,** in bold, so it looks like its tab. The others stand on a quiet status line.
+- **Nothing jumps.** The `*` of a file that isn't saved takes the place of a blank. When there is no room for all, the row moves only as far as it has to.
+- **A name is as short as it can be.** Only two files with the same name show their folders, and only as many as it takes to tell them apart.
+- No button to close: the middle button does that, and `:bd`. No signs for errors either, since the tree and the status line have them.
+- It stands beside the tree, and not above it.
+
 ## Pages and prose
 
 In the window, a page of the help, a card and documentation have proportional letters: `Span.face` says which ones, and `Span.places` where they stand. In the terminal the same pages have the same words.
@@ -106,6 +123,11 @@ In the window, a page of the help, a card and documentation have proportional le
 - At the right of the last line, in `.Comment`: keys that wait for more, such as `2d`, or how many lines are selected.
 - If it doesn't fit in one line, it opens in a box above the status line, and the last line stays empty.
 - Something that happened as asked needs no message, except when people can't see it, such as `:w`.
+
+## Signs for blanks
+
+With `list`, tabs and blanks have signs. They are quieter than comments, since the text comes first. They never move the text, so each takes exactly one column. What iv has written itself, such as the help
+or the tree of files, has none, and a screen reader says nothing about them.
 
 ## Colours that the text names
 

@@ -7,6 +7,7 @@
 /// - `server.blood` has what we know of one server, and `texts.blood` the texts that they follow.
 /// - `trust.blood` holds back servers that run code of a project, until somebody trusts it.
 /// - `questions.blood` passes on what the editor asks, and `answers.blood` makes something of the answer that the editor understands.
+/// - `moves.blood` is about files that get another name.
 /// - `messages.blood` has what servers tell and ask on their own, and `problems.blood` the errors and warnings that they find.
 ///
 /// Apart from `processes.blood`, all of this only changes `Servers`. What the editor should hear waits there in `replies`.
@@ -35,7 +36,7 @@ priv struct Servers {
 priv fn look_after_servers(
     requests: std.sync.Channel<iv.Request>, from_workers: std.sync.Channel<iv.Reply>, folders: Folders, stopped: std.sync.Mutex<Stopped>,
     programs: std.sync.Mutex<ProgramFolders>, wake: () -> (),
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let servers = Servers {
         process: std.sys.Process.pid(), trusted_path: folders.trusted_projects.clone(), path: folders.path.clone()
     }
@@ -56,13 +57,13 @@ priv fn look_after_servers(
             servers.programs = .Some(folders_of_programs(NO_JOB, stopped, programs))
         }
         start_processes(mut servers, mut processes)
-        move_bytes(mut servers, mut processes)
+        move_bytes(mut servers, mut processes, stopped)
         make_servers_work(mut servers)
         // What we have just decided to send shouldn't wait for the next round.
-        move_bytes(mut servers, mut processes)
+        move_bytes(mut servers, mut processes, stopped)
         for told in move std.mem.take(mut servers.replies) { reply(told, from_workers, wake) }
     }
-    end_servers(mut servers, move processes)
+    end_servers(mut servers, move processes, stopped)
 }
 
 priv fn take_request(mut servers: Servers, request: iv.Request) needs { std.sys.Fs } {
@@ -76,6 +77,8 @@ priv fn take_request(mut servers: Servers, request: iv.Request) needs { std.sys.
         .AskServers { question, buffer, what } => {
             take_question_of_editor(mut servers, WaitingQuestion { question, buffer, what: what.clone(), asked_ms: servers.now_ms })
         }
+        .AskMoves { question, steps } => ask_about_moves(mut servers, question, steps)
+        .TellMoves { steps } => tell_moves(mut servers, steps)
         .RestartServers { buffer } => restart(mut servers, buffer)
         .TrustProject { buffer } => trust_projects(mut servers, buffer)
         // `work` gives us only those above.

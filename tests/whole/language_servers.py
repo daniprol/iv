@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from session import Session
+from terminals import make_program
 
 TEXT = "one two\nbad\none\n"
 
@@ -20,6 +21,8 @@ def serve(way):
         method, params = message["method"], message.get("params")
         if method == "initialize":
             can = {"textDocumentSync": 1, "hoverProvider": True, "renameProvider": True, "definitionProvider": True}
+            moves = {"willRename": {"filters": [{"pattern": {"glob": "**/*.go"}}]}}
+            can["workspace"] = {"fileOperations": moves}
             send({"id": message["id"], "result": {"capabilities": can}})
             if way == "hangs":
                 time.sleep(60)
@@ -39,6 +42,10 @@ def serve(way):
             other = [{"range": part(1, 0, 3), "newText": params["newName"]}]
             changes = {params["textDocument"]["uri"]: edits, Path("other.go").absolute().as_uri(): other}
             send({"id": message["id"], "result": {"changes": changes}})
+        elif method == "workspace/willRenameFiles":
+            new_name = Path(params["files"][0]["newUri"]).stem
+            edits = [{"range": part(0, 0, 3), "newText": new_name}]
+            send({"id": message["id"], "result": {"changes": {Path("main.go").absolute().as_uri(): edits}}})
         elif "id" in message:
             send({"id": message["id"], "result": None})
 
@@ -63,12 +70,9 @@ def tell_problems(document):
 
 def start(iv, folder, way="works", name="gopls", file="main.go"):
     """Opens a file for which our server is responsible, since its program has the name that iv knows for such a file."""
-    program = folder / "bin" / name
-    program.parent.mkdir()
-    program.write_text(
-        f"#!{sys.executable}\nimport sys\nsys.path[:0] = {sys.path!r}\nimport language_servers\nlanguage_servers.serve({way!r})\n"
+    make_program(
+        folder / "bin" / name, f"import sys\nsys.path[:0] = {sys.path!r}\nimport language_servers\nlanguage_servers.serve({way!r})\n"
     )
-    program.chmod(0o755)
     (folder / "go.mod").write_text("module fake\n")
     (folder / file).write_text(TEXT)
     (folder / "other.go").write_text("first\none\n")
@@ -77,7 +81,7 @@ def start(iv, folder, way="works", name="gopls", file="main.go"):
 
 def open_file(iv, folder, file):
     path = os.environ["PATH"]
-    os.environ["PATH"] = f"{folder / 'bin'}:{path}"
+    os.environ["PATH"] = f"{folder / 'bin'}{os.pathsep}{path}"
     try:
         session = Session(iv, [file], folder)
     finally:
@@ -142,6 +146,19 @@ def test_renames_in_two_files(iv, folder):
     session.type(":wa\r")
     session.wait_until(lambda screen: (folder / "other.go").read_text() == "first\nones\n", "the saved file")
     assert (folder / "main.go").read_text() == "ones two\nbad\nones\n"
+    quit_without_saving(session)
+
+
+def test_changes_what_mentions_a_renamed_file(iv, folder):
+    session = start(iv, folder)
+    session.wait_for("1 error")
+    session.type("\x0e")
+    session.wait_for("other.go")
+    session.type("jr" + "\x15third\r")
+    session.wait_for("Renamed 1 file. Changed 1 place.")
+    assert (folder / "third.go").exists() and not (folder / "other.go").exists()
+    session.type("q:wa\r")
+    session.wait_until(lambda screen: (folder / "main.go").read_text() == "third two\nbad\none\n", "the saved file")
     quit_without_saving(session)
 
 

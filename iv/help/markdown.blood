@@ -6,6 +6,8 @@
 /// 2. `wrap` finds out where its lines end.
 /// 3. `add_part` adds them to the page, after what stands before them, such as the dot of a list.
 ///
+/// These three are in `paragraphs.blood`, and tables in `tables.blood`.
+///
 /// Widths are in columns in a terminal, and in points on the desktop, where letters aren't equally wide. `letters.blood` knows them. The text
 /// has the same spaces in both, so that a copied table still has columns.
 namespace iv
@@ -167,7 +169,7 @@ priv fn add_block(mut writer: Writer, event: md.Block, batch: md.Batch, mut inli
             end_line(mut writer)
         }
         // A comment, or a picture of the logo, which we have in letters.
-        .Raw { text } => if as_text(text.slice(batch.text)).contains("art/logo.svg") { add_logo(mut writer) }
+        .Raw { text } => if plugin_of(writer.page.path) is .None && as_text(text.slice(batch.text)).contains("art/logo.svg") { add_logo(mut writer) }
     }
 }
 
@@ -336,155 +338,6 @@ priv const NOTES: [(str, str); 5] = [
     ("[!TIP]", "Tip"), ("[!NOTE]", "Note"), ("[!IMPORTANT]", "Important"), ("[!WARNING]", "Warning"), ("[!CAUTION]", "Careful")
 ]
 
-// ---- Text with links and bold words ----
-
-/// A paragraph or a cell as one long line, before it is wrapped.
-priv struct Flow { text: str = "", parts: Vec<ColouredPart> = [], links: Vec<Link> = [], faces: Vec<vim.FacePart> = [] }
-
-priv fn read_inlines(path: str, source: [u8], mut inlines: md.Inlines) -> Flow {
-    let flow = Flow {}
-    let reading = Reading {}
-    inlines.parse(source) { inline => add_inline(mut flow, mut reading, path, inline) }
-    flow
-}
-
-priv fn read_cell(path: str, source: [u8], mut inlines: md.Inlines) -> Flow {
-    let flow = Flow {}
-    let reading = Reading {}
-    inlines.parse_cell(source) { inline => add_inline(mut flow, mut reading, path, inline) }
-    flow
-}
-
-/// Which signs are open while we go through a paragraph.
-priv struct Reading {
-    tones: Vec<Tone> = []
-    link_start: u64 = 0
-    link_target: Option<str> = .None
-}
-
-priv fn add_inline(mut flow: Flow, mut reading: Reading, path: str, inline: md.Inline) {
-    match inline {
-        .Text { text } | .Html { text } => add_words(mut flow, reading, as_text(text), .Plain)
-        .Code { text } => add_words(mut flow, reading, as_text(text), .Text)
-        .Autolink { text, .. } => {
-            let address = as_text(text)
-            let start = flow.text.len()
-            add_words(mut flow, reading, address, .Link)
-            flow.links.push(Link { start, end: flow.text.len(), target: address })
-        }
-        .Open { tag } => reading.tones.push(match tag { .Strong => .Bold, .Em => .Italic, .Del => .Comment })
-        .Close { .. } => { let _ = reading.tones.pop() ?? .Plain }
-        .Link { dest, .. } | .Image { dest, .. } => {
-            reading.link_start = flow.text.len()
-            reading.link_target = .Some(whole_target(path, as_text(dest)))
-        }
-        .EndLink | .EndImage => {
-            if reading.link_target.take() is .Some(target) {
-                flow.links.push(Link { start: reading.link_start, end: flow.text.len(), target: target.clone() })
-            }
-        }
-        // `wrap` decides where other lines end.
-        .Break { kind } => flow.text.push(if kind is .Hard { "\n" } else { " " })
-    }
-}
-
-priv fn add_words(mut flow: Flow, reading: Reading, words: str, own: Tone) {
-    let start = flow.text.len()
-    flow.text.push(words.replace("\n", " "))
-    let around = if reading.tones.is_empty() { Tone.Plain } else { reading.tones[reading.tones.len() - 1] }
-    let tone = if reading.link_target is .Some(_) { Tone.Link } else if own != .Plain { own } else { around }
-    if tone == .Plain || flow.text.len() == start { return }
-    // A link to an option is code too, so this doesn't go by the tone.
-    // `ui` has no italic letters, so the desktop shows them as bold ones.
-    if own == .Text || around == .Bold || around == .Italic {
-        flow.faces.push(vim.FacePart { start, end: flow.text.len(), face: if own == .Text { .Code } else { .Strong } })
-    }
-    let last = flow.parts.len()
-    if last > 0 && flow.parts[last - 1].end == start && flow.parts[last - 1].tone == tone {
-        flow.parts[last - 1].end = flow.text.len()
-    } else {
-        flow.parts.push(ColouredPart { start, end: flow.text.len(), tone })
-    }
-}
-
-/// Where a link leads, as seen from `docs/help`. What isn't a page of the help is on GitHub.
-priv fn whole_target(path: str, target: str) -> str {
-    // Only the help knows where its files are. Other Markdown doesn't have a path.
-    if path.is_empty() || target.contains("://") || target.starts_with("mailto:") { return target.clone() }
-    let (file, anchor) = split_target(target)
-    let hash = if anchor.is_empty() { "" } else { "#$anchor" }
-    if file.is_empty() { return "$path$hash" }
-    let folder = std.path.parent(path) ?? ""
-    let whole = std.path.normalize("docs/help/$folder/$file")
-    if whole.starts_with("docs/help/") { return "${whole[10..whole.len()]}$hash" }
-    "https://github.com/daniprol/iv/blob/main/$whole$hash"
-}
-
-/// Where each line starts and ends. Breaks where the writer wants it, at spaces, and inside a word only if it is longer than a whole line.
-priv fn wrap(flow: Flow, width: f64, letters: Letters) -> Vec<(u64, u64)> {
-    let lines: Vec<(u64, u64)> = []
-    let places = flow_places(flow, letters)
-    let start: u64 = 0
-    // The last space where this line could end.
-    let space: Option<u64> = .None
-    let at: u64 = 0
-    while at < flow.text.len() {
-        let next = std.text.next_grapheme(flow.text, at)
-        if flow.text.byte(at) == '\n' {
-            lines.push((start, at))
-            start = next
-            at = next
-            space = .None
-            continue
-        }
-        if flow.text.byte(at) == ' ' && !is_in_short_code(flow, at, places, width) { space = .Some(at) }
-        if places[next] - places[start] <= width || space == .Some(at) || at == start { at = next; continue }
-        let end = space ?? at
-        lines.push((start, end))
-        start = if space is .Some(_) { end + 1 } else { end }
-        at = start
-        space = .None
-    }
-    if start < flow.text.len() || lines.is_empty() { lines.push((start, flow.text.len())) }
-    lines
-}
-
-/// `:split notes.txt` stays in one line.
-priv fn is_in_short_code(flow: Flow, at: u64, places: Vec<f64>, width: f64) -> bool {
-    flow.parts.any { part => part.tone == .Text && part.start <= at && at < part.end && places[part.end] - places[part.start] < width / 2.0 }
-}
-
-/// Where each letter of a flow would stand if it were one long line.
-priv fn flow_places(flow: Flow, letters: Letters) -> Vec<f64> {
-    let unknown: Vec<UnknownLetters> = []
-    place_letters(letters, flow.text, flow.faces, [], mut unknown)
-}
-
-priv fn flow_width(flow: Flow, letters: Letters) -> f64 {
-    let places = flow_places(flow, letters)
-    places[places.len() - 1]
-}
-
-/// Adds the bytes from `start` up to `end` of a flow, with the links and tones in them.
-priv fn add_part(mut writer: Writer, flow: Flow, start: u64, end: u64) {
-    if start == end { return }
-    fill_gap(mut writer)
-    let base = writer.page.text.len()
-    writer.page.text.push(flow.text[start..end])
-    for part in flow.parts {
-        let (from, to) = (std.num.max(part.start, start), std.num.min(part.end, end))
-        if from < to { writer.page.styles.push(ColouredPart { start: base + from - start, end: base + to - start, tone: part.tone }) }
-    }
-    for part in flow.faces {
-        let (from, to) = (std.num.max(part.start, start), std.num.min(part.end, end))
-        if from < to { add_face(mut writer, base + from - start, base + to - start, part.face) }
-    }
-    for link in flow.links {
-        let (from, to) = (std.num.max(link.start, start), std.num.min(link.end, end))
-        if from < to { writer.page.links.push(Link { start: base + from - start, end: base + to - start, target: link.target.clone() }) }
-    }
-}
-
 priv fn add_logo(mut writer: Writer) {
     start_block(mut writer, true)
     for i in 0..LOGO_ROWS {
@@ -516,101 +369,4 @@ priv fn add_code(mut writer: Writer, language: str, code: str) {
         end_line(mut writer)
     }
     writer.page.examples.push(Example { start, end: std.u64.saturating_sub(writer.page.text.len(), 1), code: code.clone(), language: language.clone() })
-}
-
-// ---- Tables ----
-
-/// Columns are as wide as their widest cell. If that is too much, the widest ones get less, and their cells wrap.
-priv fn add_table(mut writer: Writer, source: [u8], heads: Vec<md.TableColumn>, body: u64, mut inlines: md.Inlines) {
-    let path = writer.page.path.clone()
-    let head: Vec<Flow> = []
-    for column in heads { head.push(read_cell(path, column.cell.slice(source), mut inlines)) }
-    let rows: Vec<Vec<Flow>> = []
-    for line in as_text(source[body..source.len]).lines() {
-        let cells: Vec<md.Span> = []
-        md.split_table_row(line, mut cells)
-        let row: Vec<Flow> = []
-        for i in 0..heads.len() {
-            row.push(if i < cells.len() { read_cell(path, cells[i].slice(line), mut inlines) } else { Flow {} })
-        }
-        rows.push(move row)
-    }
-    for cell in mut head {
-        cell.parts = [ColouredPart { start: 0, end: cell.text.len(), tone: .Bold }]
-        cell.faces = [vim.FacePart { start: 0, end: cell.text.len(), face: .Strong }]
-    }
-    let widths = column_widths(head, rows, line_room(writer), writer.letters)
-    let cells = column_cells(head, rows, widths, writer.letters)
-    start_block(mut writer, true)
-    if head.any({ cell => !cell.text.is_empty() }) {
-        add_row(mut writer, head, widths, cells)
-        let rule = 0.0
-        for width in widths { rule += width / writer.letters.column + COLUMN_GAP.to_f64() }
-        add_styled(mut writer, "─".repeat(std.num.max((rule - 0.01).ceil().to_u64(), COLUMN_GAP) - COLUMN_GAP), .LineNumber, .Code)
-        end_line(mut writer)
-    }
-    for row in rows {
-        let others = std.text.join(row.slice(1, row.len()).map { cell => cell.text.clone() }, " ").trim()
-        writer.page.rows.push(NamedRow { name: row[0].text.clone(), about: others, position: writer.page.text.len() })
-        add_row(mut writer, row, widths, cells)
-    }
-}
-
-priv fn column_widths(head: Vec<Flow>, rows: Vec<Vec<Flow>>, room: f64, letters: Letters) -> Vec<f64> {
-    let widths: Vec<f64> = head.map { cell => flow_width(cell, letters) }
-    for row in rows { for i in 0..widths.len() { widths[i] = std.num.max(widths[i], flow_width(row[i], letters)) } }
-    let gaps = (COLUMN_GAP * (widths.len() - 1)).to_f64() * letters.column
-    while true {
-        let sum: f64 = 0.0
-        for width in widths { sum += width }
-        let widest: u64 = 0
-        for i in 0..widths.len() { if widths[i] > widths[widest] { widest = i } }
-        if sum + gaps <= room || widths[widest] <= 8.0 * letters.column { break }
-        widths[widest] -= letters.column
-    }
-    widths
-}
-
-/// How many letters the longest line of each column has. In a terminal, that is its width.
-priv fn column_cells(head: Vec<Flow>, rows: Vec<Vec<Flow>>, widths: Vec<f64>, letters: Letters) -> Vec<u64> {
-    let all: Vec<u64> = widths.map { width => width.to_u64() }
-    if !letters.is_prose() { return all }
-    for i in 0..widths.len() {
-        all[i] = longest_line(head[i], widths[i], letters)
-        for row in rows { all[i] = std.num.max(all[i], longest_line(row[i], widths[i], letters)) }
-    }
-    all
-}
-
-priv fn longest_line(cell: Flow, width: f64, letters: Letters) -> u64 {
-    let longest: u64 = 0
-    for (start, end) in wrap(cell, width, letters) { longest = std.num.max(longest, columns_of(cell.text[start..end])) }
-    longest
-}
-
-/// One row of a table can take several lines.
-priv fn add_row(mut writer: Writer, row: Vec<Flow>, widths: Vec<f64>, cells: Vec<u64>) {
-    let wrapped: Vec<Vec<(u64, u64)>> = []
-    let height: u64 = 0
-    for i in 0..widths.len() {
-        let lines = wrap(row[i], widths[i], writer.letters)
-        height = std.num.max(height, lines.len())
-        wrapped.push(move lines)
-    }
-    for line in 0..height {
-        add_quote_bars(mut writer, writer.quotes)
-        let x = left_edge(writer)
-        for i in 0..widths.len() {
-            writer.stop = .Some(x)
-            let used: u64 = 0
-            if line < wrapped[i].len() {
-                let (start, end) = wrapped[i][line]
-                add_part(mut writer, row[i], start, end)
-                used = columns_of(row[i].text[start..end])
-            }
-            writer.gap += cells[i] - used + COLUMN_GAP
-            x += widths[i] + COLUMN_GAP.to_f64() * writer.letters.column
-        }
-        end_line(mut writer)
-    }
 }

@@ -15,7 +15,7 @@ priv struct Files {
     known: Vec<KnownFile> = []
     watched: Vec<WatchedFile> = []
     /// For `recent.blood`.
-    opened: Vec<Opened> = []
+    to_remember: Vec<ToRemember> = []
 }
 
 /// A file that a plugin watches. There is one of these for each call of `Editor.watch`. Nothing as the state means
@@ -138,6 +138,10 @@ priv fn write_file(
         }
         .FileWritten { buffer, revision, path: path.clone(), format: written_format }
     } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .WriteFailed {
+            buffer
+            problem: "Can't save ${iv.short_name(path)}: there is no folder ${iv.parent_folder(path) ?? ""}. :w ++p makes it."
+        }
         std.sys.IoError { kind, .. } => .WriteFailed { buffer, problem: "Can't save ${iv.short_name(path)}: ${reason(kind)}." }
     }
 }
@@ -149,7 +153,7 @@ priv fn Files.why_not(files: Files, buffer: u64, path: str, target: str, replace
     if std.sys.Fs.stat(target)?.kind != .File { return .Some("Can't save ${iv.short_name(path)}: it isn't an ordinary file.") }
     match replace {
         .Anything => return .None
-        .Nothing => return .Some("${iv.short_name(path)} exists already. To replace it, type :w! in place of :w")
+        .Nothing => return .Some("${iv.short_name(path)} exists already. To replace it, add a ! as in :w!")
         .OwnFile => {}
     }
     let .Some(known) = files.known.find { known => known.buffer == buffer && known.path == path } else {
@@ -229,6 +233,14 @@ priv fn KnownFile.has_changed(known: KnownFile, state: Option<FileState>) -> boo
 priv fn owns(files: Files, buffer: u64, path: str) -> bool {
     let known = files.known.find { known => known.buffer == buffer }
     if known is .Some(own) { own.path == path } else { true }
+}
+
+priv fn is_known(files: Files, buffer: u64) -> bool { files.known.any { known => known.buffer == buffer } }
+
+/// The hash of what we last read from the file of a buffer, or saved to it. Nothing if `path` is another file.
+priv fn hash_of_own(files: Files, buffer: u64, path: str) -> Option<u64> {
+    let .Some(known) = files.known.find { known => known.buffer == buffer && known.path == path } else { return .None }
+    known.seen.map { move seen => seen.hash }
 }
 
 priv fn Files.remember(mut files: Files, buffer: u64, path: str, move seen: Option<Seen>) {

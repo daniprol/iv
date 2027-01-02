@@ -16,7 +16,7 @@ git commit -qam "Second"
 "#
 
 /// Runs a script in a folder, and answers what it wrote.
-priv fn shell_in(folder: str, script: str) -> str needs { std.sys.Fs, std.sys.Process } {
+priv fn shell_in(folder: str, script: str) -> str needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let program = iv.Program { name: "sh", arguments: ["-c", script.clone()], folder: .Some(folder.clone()) }
     let assert .Ran { exit_code: 0, output, .. } = result_of(.Run { program })
     output.trim()
@@ -32,10 +32,10 @@ priv fn comment(folder: str, version: Option<str> = .None) -> iv.WantedPlugin {
 priv struct Checked { missing: Vec<str> = [], changed: Vec<str> = [], problems: Vec<str> = [] }
 
 priv fn check(folder: str, wanted: Vec<iv.WantedPlugin>, updates: Vec<iv.PluginUpdate> = []) -> Checked
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     let stopped = std.sync.Mutex.new(Stopped {})
     defer { let _ = std.sync.Mutex.into_inner(move stopped) }
-    let programs = std.sync.Mutex.new(ProgramFolders {})
+    let programs = std.sync.Mutex.new(ProgramFolders { variables: all_variables() })
     defer { let _ = std.sync.Mutex.into_inner(move programs) }
     let replies = std.sync.Channel.unbounded<iv.Reply>()
     defer std.sync.Channel.release(replies)
@@ -59,7 +59,7 @@ test "a plugin that is missing is there afterwards, in its newest version" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         assert check(folder, [comment(folder)]) == Checked { missing: ["comment"], changed: ["comment"] }
         assert std.sys.Fs.read_text("$folder/plugins/comment/init.lua")? == "two\n"
@@ -74,7 +74,7 @@ test "the lock file decides which commit it is, and another version in the setti
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         // As if the settings came from another computer.
         let first = shell_in(folder, "git -C comment.git rev-parse v1")
@@ -91,7 +91,7 @@ test "what somebody has changed in a plugin stays" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         let _ = check(folder, [comment(folder)])
         std.sys.Fs.write_atomic("$folder/plugins/comment/init.lua", "mine\n")?
@@ -106,7 +106,7 @@ test "one plugin that can't be had doesn't hold up the others" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         let missing = iv.WantedPlugin { name: "gone", folder: "$folder/plugins/gone", source: .Some("file://$folder/gone.git"), version: .None }
         let own = iv.WantedPlugin { name: "own", folder: "$folder/own", source: .None, version: .None }
@@ -124,7 +124,7 @@ test "a lock file that can't be read stays as it is" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         std.sys.Fs.make_dir_all("$folder/plugins.lock")?
         let checked = check(folder, [comment(folder)])
         assert checked.missing.is_empty() && checked.problems.len() == 1
@@ -135,7 +135,7 @@ test "a plugin with another source replaces the old one" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let place = std.r#test.TempDir.with_prefix("iv-pack")?
         defer std.r#test.TempDir.close_quiet(move place)
-        let folder = place.path()
+        let folder = iv.with_slashes(place.path())
         let _ = shell_in(folder, MAKE_REPOSITORY)
         let _ = check(folder, [comment(folder)])
         let _ = shell_in(folder, "mkdir bob && git clone -q comment.git bob/comment.git && cd bob/comment.git && git checkout -q v1")
@@ -143,4 +143,10 @@ test "a plugin with another source replaces the old one" {
         assert check(folder, [other]).changed == ["comment"]
         assert std.sys.Fs.read_text("$folder/plugins/comment/init.lua")? == "one\n"
     }
+}
+
+test "a name that GitHub doesn't know gets a clear answer" {
+    let asks = "fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"
+    assert reason_of_git(asks) == "there is no such repository, or you need to sign in for it."
+    assert reason_of_git("warning: slow\nfatal: couldn't find remote ref v9\n") == "couldn't find remote ref v9"
 }

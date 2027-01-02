@@ -12,6 +12,7 @@
 
 ## Files and text
 
+- [Starting iv](guides/starting.md)
 - [Opening and saving files](guides/files.md)
 - [Files in a tree](guides/file-tree.md)
 - [Typing commands](guides/command-line.md)
@@ -25,6 +26,7 @@
 - [Going through a list of places](guides/places.md)
 - [Editing many files at once](guides/many-files.md)
 - [Projects and recent files](guides/projects.md)
+- [Undoing changes](guides/undo.md)
 - [Going back to a place](guides/going-back.md)
 - [Recording keys](guides/macros.md)
 - [Typing in many places at once](guides/many-cursors.md)
@@ -39,6 +41,7 @@
 - [Language servers](guides/language-servers.md)
 - [Completing names](guides/completion.md)
 - [Working with functions and arguments](guides/code-objects.md)
+- [Comments](guides/comments.md)
 - [Folding code](guides/folds.md)
 - [Tabs, spaces and indentation](guides/indentation.md)
 - [Colours for code](guides/colours.md)

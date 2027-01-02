@@ -9,7 +9,7 @@ A modal text editor for the terminal and the desktop, inspired by Neovim. It is 
 
 **[See what iv looks like](https://daniprol.github.io/iv/)**
 
-iv is an early preview. It has most keys of Vim, language servers, colours for 32 languages, Git signs, a search that shows all matches, a list that finds files and text, and help with `F1`. Replacing with `:s`, tab pages and a terminal inside are still missing: [what iv can't do yet](docs/help/guides/not-in-iv.md).
+iv is an early preview. It has most keys of Vim, language servers, colours for 32 languages, Git signs, a tree of your files, a list that finds files and text, programs in a window, and help with `F1`. Tab pages and spell checking are still missing: [what iv can't do yet](docs/help/guides/not-in-iv.md).
 
 ## Install
 
@@ -17,6 +17,12 @@ This line installs iv on macOS and Linux, after asking. It is an early preview, 
 
 ```sh
 curl -fsSL https://github.com/daniprol/iv/releases/latest/download/install.sh | sh
+```
+
+And this one on Windows 11, in PowerShell:
+
+```powershell
+irm https://github.com/daniprol/iv/releases/latest/download/install.ps1 | iex
 ```
 
 `iv update` gets the newest version, and `iv uninstall` deletes it. [More about installing](docs/help/guides/install.md).
@@ -31,6 +37,8 @@ tools/install_blood.sh
 ```
 
 The first command installs Blood, in the version that iv needs, in the folder `~/.blood`.
+
+On Windows, install "Desktop development with C++" of Visual Studio and LLVM first, and then run `tools\install_blood.ps1` instead.
 
 For a window of its own, build the second program, and put `iv-window` in a folder of your `PATH`. Then `iv --window` works too.
 

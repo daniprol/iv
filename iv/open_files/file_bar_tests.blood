@@ -1,0 +1,78 @@
+namespace iv
+
+priv fn editor_with_files(names: [str]) -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.folder = "/work"
+    editor.options.bufferline = .Multiple
+    editor.resize(80, 24)
+    for name in names {
+        editor.open(name)
+        let buffer = editor.buffers[editor.current()].id
+        editor.receive(.FileRead { buffer, text: edit.Text.from_str(name) })
+    }
+    editor.update_file_bar()
+    editor
+}
+
+test "the row is there with two files, and takes one row from the windows" {
+    provide { Plugins.Last } {
+        let editor = editor_with_files(["a.txt"])
+        assert editor.file_bar_place() is .None && editor.places()[0] == Place { window: 1, column: 0, row: 0, columns: 80, rows: 23 }
+        editor.open("b.txt")
+        editor.update_file_bar()
+        assert editor.file_bar_place() == .Some(Place { window: 0, column: 0, row: 0, columns: 80, rows: 1 })
+        assert editor.places()[0] == Place { window: 1, column: 0, row: 1, columns: 80, rows: 22 } && editor.windows[0].rows == 21
+        editor.run("bd")
+        editor.update_file_bar()
+        assert editor.file_bar_place() is .None && editor.windows[0].rows == 22
+        editor.options.bufferline = .Always
+        editor.update_file_bar()
+        assert editor.file_bar_place() is .Some(_)
+        // Here, the text needs the row more.
+        editor.resize(80, 5)
+        editor.update_file_bar()
+        assert editor.file_bar_place() is .None
+    }
+}
+
+test "the tree stands beside the row, and borders are where the mouse drags them" {
+    provide { Plugins.Last } {
+        let editor = editor_with_files(["a.txt", "b.txt"])
+        editor.run("tree")
+        editor.update_file_bar()
+        let assert .Some(bar) = editor.file_bar_place()
+        let places = editor.places()
+        assert places[0].row == 0 && places[0].rows == 23 && bar.column == places[0].columns + 1 && places[1].column == bar.column
+        assert editor.file_in_front() == 3
+        editor.run("tree")
+        editor.run("split")
+        let above = editor.places()[0]
+        editor.move_border(above.window, .Down, 15)
+        assert editor.places()[0].row + editor.places()[0].rows - 1 == 15
+    }
+}
+
+test "files with the same name show the folders that tell them apart" {
+    provide { Plugins.Last } {
+        let editor = editor_with_files(["main.ts", "app/index.ts", "lib/index.ts", "lib/ui/main.ts", "old/ui/main.ts", "ndex.ts"])
+        let titles = editor.short_titles(editor.open_files())
+        assert titles == ["main.ts", "app/index.ts", "lib/index.ts", "lib/ui/main.ts", "old/ui/main.ts", "ndex.ts"]
+    }
+}
+
+test "a click shows a file, and the middle button closes it unless something isn't saved" {
+    provide { Plugins.Last } {
+        let editor = editor_with_files(["a.txt", "b.txt"])
+        editor.handle(.Key { key: vim.Key.new("i") })
+        editor.handle(.PressFileTab { buffer: 2, closes: false })
+        assert editor.windows[0].buffer == 2 && editor.vim.mode == .Normal
+        editor.insert("x")
+        editor.handle(.PressFileTab { buffer: 2, closes: true })
+        assert editor.message.contains("isn't saved") && editor.open_files() == [2, 3]
+        editor.handle(.PressFileTab { buffer: 3, closes: true })
+        assert editor.open_files() == [2]
+        // It may have closed between the picture and the click.
+        editor.handle(.PressFileTab { buffer: 3, closes: false })
+        assert editor.windows[0].buffer == 2
+    }
+}

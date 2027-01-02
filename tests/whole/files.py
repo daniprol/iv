@@ -4,6 +4,7 @@ import os
 import time
 
 from session import Session
+from terminals import WINDOWS
 
 
 def test_keeps_encoding_and_line_ends(iv, folder):
@@ -38,7 +39,7 @@ def test_follows_other_programs(iv, folder):
 
 
 def test_protects_write_protected_files(iv, folder):
-    if os.geteuid() == 0:
+    if not WINDOWS and os.geteuid() == 0:
         return  # Nothing is protected from root.
     file = folder / "a.txt"
     file.write_text("old")
@@ -65,7 +66,8 @@ def test_opens_large_files(iv, folder):
 
 
 def recovery_files(folder):
-    return [file for file in (folder / "state/iv/recovery").glob("*/*") if file.name != "lock"]
+    # Those with a dot are still being written.
+    return [file for file in (folder / "state/iv/recovery").glob("*/*") if file.name != "lock" and not file.name.startswith(".")]
 
 
 def wait_until(condition, seconds=5):
@@ -135,3 +137,18 @@ def test_overwrites_files_that_have_to_stay(iv, folder):
     closed.chmod(0o755)
     assert file.read_text() == "TWONOW one, and a bit more\n"
     assert list((folder / "state/iv/recovery").iterdir()) == []
+
+
+def test_marks_of_capital_letters_stay(iv, folder):
+    """`'A` opens the file that had the mark the last time, where its line is now, and the next key waits for it."""
+    (folder / "a.txt").write_text("one\n  two\nthree\n")
+    (folder / "b.txt").write_text("other\n")
+    session = Session(iv, [str(folder / "a.txt")], folder)
+    session.wait_for("three")
+    session.type("jmAggOzero\x1b:wq\r")
+    assert session.exit_code() == 0
+    session = Session(iv, [str(folder / "b.txt")], folder)
+    session.wait_for("other")
+    session.type("'Ax:wq\r")
+    assert session.exit_code() == 0
+    assert (folder / "a.txt").read_text() == "zero\none\n  wo\nthree\n"

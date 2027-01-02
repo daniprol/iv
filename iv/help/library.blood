@@ -1,11 +1,15 @@
 /// All pages together: where they are in the contents, and how to get one by its path.
 namespace iv
 
-/// A line of the contents. The title of a section has no target.
+/// A page as somebody wrote it, in Markdown. `path` is where it belongs, as seen from `docs/help`.
 @derive(Eq, Show)
-pub struct ContentsLine { pub title: str, pub level: u64 = 0, pub target: str = "" }
+pub struct HelpSource { pub path: str, pub source: str }
 
-/// The pages in reading order. Those in `docs/help` are in `SUMMARY.md`, and the reference comes after them.
+/// A line of the contents. The title of a section has no target. That of a group leads to its first page, which has a line of its own.
+@derive(Eq, Show)
+pub struct ContentsLine { pub title: str, pub level: u64 = 0, pub target: str = "", pub is_group: bool = false }
+
+/// The pages in reading order. Those in `docs/help` are in `SUMMARY.md`. The reference comes after them, and then the plugins.
 pub fn help_contents(editor: Editor) -> Vec<ContentsLine> {
     let summary = page_of("SUMMARY.md", SUMMARY, std.u64.MAX)
     let lines: Vec<ContentsLine> = []
@@ -25,15 +29,17 @@ pub fn help_contents(editor: Editor) -> Vec<ContentsLine> {
         let group = group_of(page.path)
         if group != folder {
             folder = group.clone()
-            if !group.is_empty() { lines.push(ContentsLine { title: group_title(group), level: 1, target: page.path.clone() }) }
+            if !group.is_empty() { lines.push(ContentsLine { title: group_title(group), level: 1, target: page.path.clone(), is_group: true }) }
         }
         lines.push(ContentsLine { title, level, target: page.path.clone() })
     }
+    lines.append_move(contents_of_plugins(editor.pack.pages))
     lines
 }
 
-/// `options` for `reference/options/tabs.md`, and nothing for a page that stands alone.
+/// `options` for `reference/options/tabs.md`, `plugins/surround` for a page of that plugin, and nothing for a page that stands alone.
 priv fn group_of(path: str) -> str {
+    if plugin_of(path) is .Some(name) { return "plugins/$name" }
     let parts = std.text.split(path, "/")
     if parts.len() > 2 && parts[0] == "reference" { parts[1].clone() } else { "" }
 }
@@ -45,7 +51,7 @@ priv fn group_title(group: str) -> str {
         "options" => "Options"
         "keys" => "Keys"
         "lua" => "Lua"
-        _ => group.clone()
+        _ => std.path.file_name(group) ?? group.clone()
     }
 }
 
@@ -54,10 +60,11 @@ pub fn help_page(editor: Editor, path: str, columns: u64) -> Option<Page> {
     if path.starts_with("reference/") {
         return reference_pages(editor).find({ page => page.path == path }).map { move page => page_of(path, page.source, columns, editor.letters) }
     }
-    help_sources().find({ page => page.path == path }).map { move page => page_of(path, page.source, columns, editor.letters) }
+    let sources = if plugin_of(path) is .Some(_) { editor.pack.pages.clone() } else { help_sources() }
+    sources.find({ page => page.path == path }).map { move page => page_of(path, page.source, columns, editor.letters) }
 }
 
-/// Everything that the search can find. Exact names come first: options, commands, keys, functions.
+/// Everything that the search can find. Exact names come first: options, commands, keys, functions. What plugins say comes last.
 pub fn help_entries(editor: Editor) -> Vec<HelpEntry> {
     let entries: Vec<HelpEntry> = []
     for page in move reference_pages(editor) {
@@ -68,6 +75,7 @@ pub fn help_entries(editor: Editor) -> Vec<HelpEntry> {
         entries.append_move(page.entries)
     }
     for source in help_sources() { if source.path != "SUMMARY.md" { add_guide_entries(mut entries, source) } }
+    for source in editor.pack.pages { add_guide_entries(mut entries, source) }
     entries
 }
 
@@ -80,7 +88,7 @@ priv fn add_guide_entries(mut entries: Vec<HelpEntry>, source: HelpSource) {
         entries.push(HelpEntry {
             kind: .Guide, name: heading.text.clone(), about: first_sentence(page, i), page: page.title.clone()
             target: if i == 0 { page.path.clone() } else { "${page.path}#${heading.anchor}" }
-            words: if i == 0 { search_words(source.source) } else { "" }
+            words: if i == 0 { "${search_words(source.source)} ${plugin_of(source.path) ?? ""}" } else { "" }
             text: page.text[heading.position..end].clone()
         })
     }
@@ -119,13 +127,23 @@ priv fn first_sentence(page: Page, heading: u64) -> str {
     let start = page.headings[heading].position + page.headings[heading].text.len()
     let next = if heading + 1 < page.headings.len() { page.headings[heading + 1].position } else { page.text.len() }
     let paragraph = ""
+    let at = start
     for line in page.text[start..next].lines() {
-        // The logo has none.
-        let has_letters = std.bytes.of_str(line).any { byte => std.text.is_ascii_alpha(byte) }
-        if !has_letters { continue }
-        paragraph = line.trim()
-        break
+        if has_own_words(page, at, line) {
+            paragraph = line.trim()
+            break
+        }
+        at += line.len() + 1
     }
     let end = try { paragraph.find(". ")? + 1 } catch { std.NotFound { .. } => paragraph.len() }
     paragraph[0..end].clone()
+}
+
+/// Whether a line of the page, which starts at `start`, says something outside of links. The logo doesn't, and neither do the small
+/// pictures at the top of many pages, which say whether the tests pass.
+priv fn has_own_words(page: Page, start: u64, line: str) -> bool {
+    for i in 0..line.len() {
+        if std.text.is_ascii_alpha(line.byte(i)) && page.link_at(start + i) is .None { return true }
+    }
+    false
 }

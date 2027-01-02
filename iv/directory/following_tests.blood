@@ -1,0 +1,80 @@
+/// What a language server says before files move, and what becomes of it.
+namespace iv
+
+/// `/work/main.go` is open, a server knows it, and somebody has just renamed `/work/old.go` to `/work/new.go`.
+priv fn editor_that_renames() -> Editor needs { Plugins } {
+    let editor = Editor.new()
+    editor.folder = "/work"
+    editor.open("main.go")
+    editor.receive(.FileRead { buffer: 2, text: edit.Text.from_str("old") })
+    editor.announce()
+    let _ = change(mut editor, "old.go>new.go")
+    editor.receive(.StepsChecked { question: 1, details: [""], problem: .None })
+    editor
+}
+
+priv fn asks_to_move(editor: Editor) -> bool { editor.requests.any { request => request is .DoSteps { .. } } }
+
+priv fn mention(path: str, buffer: Option<u64>) -> FileChange {
+    FileChange { path: path.clone(), buffer, revision: 0, edit: edit.Edit { changes: [edit.Change { start: 0, end: 3, added: "new" }] } }
+}
+
+test "a file moves when a server has said what mentions it, and then those places change" {
+    provide { Plugins.Last } {
+        let editor = editor_that_renames()
+        assert editor.requests.any { request => request is .AskMoves { question: 1, .. } }
+        assert !asks_to_move(editor)
+        editor.receive(.MovesAnswered { question: 1, answer: .Edits { files: [mention("/work/main.go", .Some(2)), mention("/work/old.go", .None)] } })
+        assert asks_to_move(editor) && editor.buffers[0].text.to_str() == "old"
+        editor.receive(.StepsDone { question: 1, trashed: [], problem: .None })
+        assert editor.buffers[0].text.to_str() == "new"
+        assert editor.requests.any { request => request is .TellMoves { .. } }
+        // The file that has moved is at its new place.
+        let assert .Some(moved) = editor.buffers.find { buffer => buffer.path == .Some("/work/new.go") }
+        editor.receive(.FileRead { buffer: moved.id, text: edit.Text.from_str("old") })
+        assert editor.message == "Renamed 1 file. Changed 2 places in 2 files. Save them with :wa"
+    }
+}
+
+test "without a good answer, the file moves alone, and iv says so" {
+    provide { Plugins.Last } {
+        let editor = editor_that_renames()
+        editor.receive(.MovesAnswered { question: 1, answer: .Failed { problem: "gopls hasn't answered for 3 seconds." } })
+        editor.receive(.StepsDone { question: 1, trashed: [], problem: .None })
+        assert editor.message == "Renamed 1 file. What mentions it is as before. gopls hasn't answered for 3 seconds."
+
+        let typing = editor_that_renames()
+        typing.receive(.MovesAnswered { question: 1, answer: .Edits { files: [mention("/work/main.go", .Some(2))] } })
+        typing.insert("x")
+        typing.receive(.StepsDone { question: 1, trashed: [], problem: .None })
+        assert typing.message == "Renamed 1 file. What mentions it is as before, because main.go has changed in the meantime."
+        assert typing.buffers[0].text.to_str() == "xold"
+    }
+}
+
+test "when a file can't move, nothing that mentions it changes" {
+    provide { Plugins.Last } {
+        let editor = editor_that_renames()
+        editor.receive(.MovesAnswered { question: 1, answer: .Edits { files: [mention("/work/main.go", .Some(2))] } })
+        editor.receive(.StepsDone { question: 1, trashed: [], problem: .Some("new.go is there already.") })
+        assert editor.buffers[0].text.to_str() == "old" && editor.message == "new.go is there already."
+    }
+}
+
+test "iv ends after the files have moved, unless there is something to save then" {
+    provide { Plugins.Last } {
+        let editor = editor_that_renames()
+        editor.run("qa")
+        assert editor.quitting == .WhenSaved
+        editor.receive(.MovesAnswered { question: 1, answer: .Nothing })
+        assert editor.quitting == .WhenSaved
+        editor.receive(.StepsDone { question: 1, trashed: [], problem: .None })
+        assert editor.quitting == .Now
+
+        let changing = editor_that_renames()
+        changing.run("qa")
+        changing.receive(.MovesAnswered { question: 1, answer: .Edits { files: [mention("/work/main.go", .Some(2))] } })
+        changing.receive(.StepsDone { question: 1, trashed: [], problem: .None })
+        assert changing.quitting == .No && changing.buffers[0].is_changed()
+    }
+}

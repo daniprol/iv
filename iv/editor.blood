@@ -71,6 +71,9 @@ pub struct Editor {
     priv file_changes: FileChanges = FileChanges {}
     /// The files of the project, left of the windows.
     pub tree: Tree = Tree {}
+    priv has_file_bar: bool = false
+    /// The first file that the row of open files shows, if there is no room for all.
+    pub first_in_file_bar: u64 = 0
     /// How wide the letters of prose are. Only the desktop has such letters.
     pub letters: Letters = Letters {}
     /// The programs that run in windows.
@@ -81,6 +84,8 @@ pub struct Editor {
     /// Open files that are images, and how the windows show them.
     pub viewing: Viewing = Viewing {}
     pub programs: Programs = Programs {}
+    /// What has another colour because somebody has just copied it.
+    priv copied: CopiedPlaces = CopiedPlaces {}
     /// What searches and compilers have found.
     pub places: PlaceLists = PlaceLists {}
     /// Text from several files in one buffer.
@@ -138,6 +143,12 @@ pub struct Editor {
     /// What plugins haven't heard of yet.
     priv events: Vec<Event> = []
     pub quitting: Quitting = Quitting.No
+    /// What the program tells its shell at the end. Everything but 0 means that something went wrong.
+    pub exit_code: u8 = 0
+    /// The time, for undo, in seconds since 1970. The main loop sets it before each key.
+    pub seconds: u64 = 0
+    /// Files that get another name as soon as they are saved.
+    priv new_names: Vec<NewName> = []
     /// Somebody wants to go back to the shell for a while, as with `Ctrl-Z`. Whoever runs the editor does that, and
     /// then sets this to false.
     pub pausing: bool = false
@@ -154,6 +165,7 @@ pub struct Editor {
     priv reloading: Vec<u64> = []
     /// What `gf` waits for.
     priv wanted_file: Option<WantedFile> = .None
+    priv wanted_mark: Option<WantedMark> = .None
     /// Where windows go as soon as the text of their file is there.
     priv arrivals: Vec<Arrival> = []
     /// For `:recover`.
@@ -188,14 +200,27 @@ pub fn Editor.open(mut editor: Editor, name: str) {
         show_buffer(mut editor, open.id)
         return
     }
+    let buffer = open_hidden(mut editor, path)
+    show_buffer(mut editor, buffer)
+}
+
+/// Opens a file without showing it, unless it is open already.
+pub fn Editor.open_behind(mut editor: Editor, name: str) {
+    let path = editor.full_path(name)
+    if editor.buffers.any({ buffer => buffer.path == .Some(path.clone()) }) { return }
+    let _ = open_hidden(mut editor, path)
+}
+
+/// A new buffer for a file that isn't open yet. Its text arrives later.
+priv fn open_hidden(mut editor: Editor, path: str) -> u64 {
     let buffer = edit.Buffer.new(editor.next_buffer, "")
     editor.next_buffer += 1
     buffer.path = .Some(path.clone())
     buffer.loading = true
-    editor.requests.push(.ReadFile { buffer: buffer.id, path: path.clone() })
     let id = buffer.id
+    editor.requests.push(.ReadFile { buffer: id, path: path.clone() })
     editor.buffers.push(move buffer)
-    show_buffer(mut editor, id)
+    id
 }
 
 /// Shows a new text without a file in the active window.
@@ -220,6 +245,8 @@ priv fn change_buffer(mut editor: Editor, buffer: u64) {
     see_file(mut editor, buffer)
     let Window { id, columns, rows, buffer: old, .. } = editor.windows[editor.active]
     editor.is_untouched = false
+    // "3 of 7" was about the other text.
+    editor.vim.search.count = .None
     editor.windows[editor.active] = Window { columns, rows, previous_buffer: .Some(old), is_terminal: editor.is_terminal(buffer), ..Window.new(id, buffer) }
     if editor.buffers[editor.current()].marks.get(LAST_PLACE) is .Some(place) {
         editor.windows[editor.active].selections = edit.Selections.one(place)
@@ -266,6 +293,7 @@ priv fn close_unused_buffers(mut editor: Editor) {
 priv fn close_buffer(mut editor: Editor, buffer: u64) {
     if editor.saves.any({ save => save.buffer == buffer }) { save_unprepared(mut editor) }
     move_places(mut editor, .Some(buffer))
+    editor.vim.forget_file_marks(buffer)
     if editor.has_excerpts(buffer) { editor.excerpts = Excerpts {} }
     editor.requests.push(.Closed { buffer })
     editor.events.push(.Closed { buffer })
@@ -348,6 +376,14 @@ pub fn Editor.change(mut editor: Editor, buffer: u64, move edit: edit.Edit) -> b
     true
 }
 
+/// Puts a new text in the place of one that iv itself has written, such as a page of the help. Whoever calls this moves the cursors.
+priv fn replace_page(mut editor: Editor, move page: edit.Buffer) {
+    let index = editor.index_of(page.id) ?? { return }
+    if editor.current() == index { editor.vim.forget_places() }
+    page.revision = editor.buffers[index].revision + 1
+    editor.buffers[index] = move page
+}
+
 /// Moves cursors and folds along with an edit that is about to change a buffer.
 priv fn move_windows(mut editor: Editor, buffer: u64, edit: edit.Edit) {
     for window in mut editor.windows {
@@ -398,7 +434,7 @@ priv fn follow_edits_in(mut editor: Editor, index: u64, edits_before: u64, done:
 
 /// What keys and scripts have changed until now is one step of undo, unless somebody is still typing.
 priv fn end_steps(mut editor: Editor) {
-    if editor.vim.is_typing() { return }
+    if editor.vim.is_typing() || editor.vim.is_in_global() { return }
     for buffer in mut editor.buffers { buffer.end_step() }
     end_joint_step(mut editor)
 }

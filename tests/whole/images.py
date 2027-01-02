@@ -4,6 +4,7 @@ import struct
 import zlib
 
 from session import Session
+from terminals import WINDOWS
 
 
 def png(width, height):
@@ -66,6 +67,8 @@ def size_of_png(content):
 
 
 def test_shows_the_image_in_kitty(iv, folder):
+    if WINDOWS:
+        return  # It keeps the codes for images to itself.
     (folder / "white.png").write_bytes(png(300, 200))
     session = in_kitty(iv, "white.png", folder)
     session.wait_until(lambda screen: screen.shown_images, "the image")
@@ -80,6 +83,8 @@ def test_shows_the_image_in_kitty(iv, folder):
 
 
 def test_shows_a_part_of_a_large_image_in_kitty(iv, folder):
+    if WINDOWS:
+        return  # It keeps the codes for images to itself.
     (folder / "white.png").write_bytes(png(3000, 2000))
     (folder / "words.txt").write_text("some words")
     session = in_kitty(iv, "white.png", folder)
@@ -96,6 +101,8 @@ def test_shows_a_part_of_a_large_image_in_kitty(iv, folder):
 
 
 def test_shows_the_image_again_when_the_size_changes(iv, folder):
+    if WINDOWS:
+        return  # It keeps the codes for images to itself.
     (folder / "white.png").write_bytes(png(3000, 2000))
     session = in_kitty(iv, "white.png", folder)
     session.wait_until(lambda screen: screen.shown_images, "the image")

@@ -1,4 +1,4 @@
-/// Remembers which projects and files people had open lately, for the next time.
+/// Remembers which projects and files people had open lately, and their marks `A` to `Z`, for the next time.
 ///
 /// They are in the file `~/.local/state/iv/recent`, which only its owner can read. Delete it, and iv has forgotten everything.
 /// Nobody waits for it: we write what was opened with the next round of `look_after_files`, and when iv ends.
@@ -6,13 +6,13 @@ namespace workers
 
 /// What is in the file: whole paths, the last one first.
 @derive(Eq, std.Json)
-priv struct Remembered { projects: Vec<str> = [], files: Vec<str> = [] }
+priv struct Remembered { projects: Vec<str> = [], files: Vec<str> = [], marks: Map<str, iv.MarkedPlace> = Map.new() }
 
 priv const MOST_PROJECTS: u64 = 50
 priv const MOST_FILES: u64 = 200
 
-/// What somebody has opened since we last wrote, the last one at the end.
-priv enum Opened { Project { path: str }, File { path: str } }
+/// What somebody has done since we last wrote, the last one at the end.
+priv enum ToRemember { Project { path: str }, File { path: str }, Mark { mark: str, place: Option<iv.MarkedPlace> } }
 
 /// A folder with one of these is a project.
 priv const SIGNS_OF_PROJECT: [str; 4] = [".git", ".jj", ".hg", ".iv.lua"]
@@ -20,16 +20,16 @@ priv const SIGNS_OF_PROJECT: [str; 4] = [".git", ".jj", ".hg", ".iv.lua"]
 /// How long we wait if another iv is writing at the same moment. If that isn't enough, we try again in the next round.
 priv const PATIENCE_MS: i64 = 100
 
-/// Adds what was opened to the file, and empties the list. If that fails, the list stays for the next time.
-priv fn write_opened(folders: Folders, mut opened: Vec<Opened>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+/// Adds what is new to the file, and empties the list. If that fails, the list stays for the next time.
+priv fn write_remembered(folders: Folders, mut new: Vec<ToRemember>) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let .Some(place) = folders.recent.clone() else { return }
-    if opened.is_empty() { return }
-    std.sys.Fs.make_dir_all(std.path.parent(place) ?? "/")?
+    if new.is_empty() { return }
+    std.sys.Fs.make_dir_all(iv.parent_folder(place) ?? "/")?
     let lock = std.sys.Fs.lock_path_within(place, std.time.millis(PATIENCE_MS))?
     defer std.sys.Fs.Lock.release(move lock)
     let before = read_remembered(place)
     let now = before.clone()
-    for one in opened { remember(mut now, one, folders.home) }
+    for one in new { remember(mut now, one, folders.home) }
     if now != before {
         // A crash may lose the last ones, but it never leaves half a file. So we don't have to wait for the disk.
         let file = std.sys.AtomicFile.create(place, 0o600)?
@@ -41,13 +41,13 @@ priv fn write_opened(folders: Folders, mut opened: Vec<Opened>) needs { std.sys.
         }
         std.sys.AtomicFile.commit(move file)?
     }
-    opened.clear()
+    new.clear()
 }
 
 /// What was open lately, without what is gone by now.
 priv fn find_recent(folders: Folders) -> iv.Recent needs { std.sys.Fs } {
     let .Some(place) = folders.recent.clone() else { return iv.Recent {} }
-    let Remembered { projects, files } = read_remembered(place)
+    let Remembered { projects, files, .. } = read_remembered(place)
     iv.Recent { projects: projects.filter { path => exists(path) }, files: files.filter { path => exists(path) } }
 }
 
@@ -56,8 +56,21 @@ priv fn remembered_files(folders: Folders) -> Vec<str> needs { std.sys.Fs } {
     if folders.recent is .Some(place) { read_remembered(place).files } else { [] }
 }
 
+priv fn find_mark(folders: Folders, mark: str) -> iv.FoundMark needs { std.sys.Fs } {
+    let .Some(file) = folders.recent.clone() else { return .NoMark { mark: mark.clone() } }
+    match read_remembered(file).marks.get_cloned(mark) {
+        .Some(place) => if exists(place.path) { .Found { place } } else { .FileGone { mark: mark.clone(), path: place.path } }
+        .None => .NoMark { mark: mark.clone() }
+    }
+}
+
 /// What we can't see counts as gone.
 priv fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let entry = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    entry.kind == .Dir
+}
 
 /// Without a file, or with one that somebody has damaged, we start from nothing.
 priv fn read_remembered(place: str) -> Remembered needs { std.sys.Fs } {
@@ -65,16 +78,18 @@ priv fn read_remembered(place: str) -> Remembered needs { std.sys.Fs } {
     std.json.decode<Remembered>(text) catch { std.json.Bad { .. } => Remembered {} }
 }
 
-priv fn remember(mut all: Remembered, opened: Opened, home: str) needs { std.sys.Fs } {
-    match opened {
+priv fn remember(mut all: Remembered, new: ToRemember, home: str) needs { std.sys.Fs } {
+    match new {
         .Project { path } => put_first(mut all.projects, path, MOST_PROJECTS)
         .File { path } => {
             // Git opens an editor for messages and the like. Nobody goes back to those.
-            if !std.path.is_abs(path) || path.contains("/.git/") { return }
-            let file = std.path.normalize(path)
+            if !iv.is_whole_path(path) || path.contains("/.git/") { return }
+            let file = iv.normal_path(path)
             put_first(mut all.files, file, MOST_FILES)
             if project_of(file, all.projects, home) is .Some(project) { put_first(mut all.projects, project, MOST_PROJECTS) }
         }
+        .Mark { mark, place: .Some(place) } => { all.marks.insert(mark.clone(), place.clone()) }
+        .Mark { mark, place: .None } => { let _ = all.marks.remove(mark) }
     }
 }
 
@@ -89,8 +104,9 @@ priv fn put_first(mut list: Vec<str>, path: str, most: u64) {
 priv fn project_of(file: str, known: Vec<str>, home: str) -> Option<str> needs { std.sys.Fs } {
     let folder = file.clone()
     loop {
-        folder = std.path.parent(folder) catch { std.NotFound { .. } => return .None }
-        if folder == "/" || folder == home || folder.is_empty() { return .None }
+        folder = iv.parent_folder(folder) ?? return .None
+        // Without a folder around it, this is the root of a disk.
+        if folder == home || iv.parent_folder(folder) is .None { return .None }
         if known.contains(folder) { return .Some(folder) }
         for sign in SIGNS_OF_PROJECT {
             if exists("$folder/$sign") { return .Some(folder) }

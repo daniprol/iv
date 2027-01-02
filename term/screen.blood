@@ -27,10 +27,14 @@ pub linear struct Screen {
 priv enum Message { Nothing }
 
 pub fn open() -> Screen needs {
-    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, WindowsConsole
 } {
     let config = tui.RunConfig { title: "iv" }
-    let host = tui.open_host(config)
+    // After `git diff | iv -`, the keys don't come from the standard input. They come from the terminal all the same, and that is
+    // where the output goes.
+    let input: i32 = if is_terminal(0) { 0 } else { 1 }
+    if input != 0 { take_keys_from_console() }
+    let host = terminal.host_open_fds(input, 1, terminal.HostOptions { mouse: config.mouse, kitty: config.kitty, probes: config.probes })
     let size = host.size()
     let runtime = tui.Runtime.new<Message>(
         size.ws_col, size.ws_row, ui.tokens.Theme.Dark, terminal.caps_from_env(), config,
@@ -40,8 +44,13 @@ pub fn open() -> Screen needs {
     Screen {
         host: move host, wake: terminal.WakeChannel.open(), runtime: move runtime
         picture: .None, clicks: Clicks {}, hand: (0, 0), held: Held {}, has_mouse: true, cursor_colour: .None, images: Images {}
-        terminal_name: std.sys.Env.var("TERM") ?? "", is_backspace_ctrl_h: is_backspace_ctrl_h()
+        terminal_name: std.sys.Env.var("TERM") ?? "", is_backspace_ctrl_h: is_backspace_ctrl_h(input)
     }
+}
+
+/// Whether this file of the program is a terminal: 0 is its standard input, and 1 its output.
+pub fn is_terminal(file: i32) -> bool needs { std.os.Libc } {
+    try { let _ = std.os.term_winsize(file)?; true } catch { std.os.Errno { .. } => false }
 }
 
 /// False if iv doesn't run in a terminal, or if the terminal is gone.

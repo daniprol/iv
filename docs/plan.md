@@ -57,7 +57,7 @@ Other workstreams build on these, so they come first. They are in the code now, 
 | `workers` | Two channels, one for requests and one for replies. `work` runs on another thread, `submit` and `next_reply` in the main loop |
 
 `Editor` lends itself to nobody: `app` runs the loop, and carries requests to the workers and script calls to the engine. Read `app/run.blood`
-first. It shows in 80 lines how the parts work together.
+and `main_loop/session.blood` first. They show how the parts work together.
 
 **Changing a shared type** is allowed. Do it in a small pull request of its own, with every use in it, and say so in the workstreams that
 use the type. Adding a variant to `Request` or `Reply`, or a field with a default, needs nobody's permission.
@@ -171,10 +171,10 @@ machine, several runs. The comparison with Neovim, Helix and Zed.
 
 **Done when** a pull request that makes the start 2 ms slower fails, and a page shows all editors side by side.
 
-### R. Installing — owns `install.sh`, `tools/package.sh`, `tools/build_linux_window.sh`, `.github/workflows/release.yml`, `tests/whole/install.py`, `tests/desktop/`
+### R. Installing — owns `install.sh`, `install.ps1`, `tools/package.sh`, `tools/package.ps1`, `tools/build_linux_window.sh`, `.github/workflows/release.yml`, `tests/whole/install.py`, `tests/desktop/`
 
 One line with `curl` that installs iv without Blood, `iv update` and `iv uninstall`. Each asks first. Ready-built downloads for Linux on x86-64 and arm64, and for macOS
-on arm64. `iv update` runs the newest installer, so there is one way to replace iv and not two.
+on arm64. On Windows, a line for PowerShell does the same with `install.ps1`. `iv update` runs the newest installer, so there is one way to replace iv and not two.
 
 Where there is a desktop, the same line brings iv in a window, with its icon and its place in the menu. On Linux, the library that draws (wgpu-native) is inside the program. We
 build it on an old system, so that it runs on desktops from 2022 on.
@@ -190,7 +190,7 @@ that before each release, and a release is a merged pull request that changes on
 
 | | Workstream | Owns | Waits for | Done when |
 |:--|:--|:--|:--|:--|
-| H | **Search and `:` commands.** `/`, `:s` with preview, `:g`, ranges, `:norm`, `:sort`, `:!`, quickfix list, history, completion. A command that runs for more than a few seconds tells its end with `editor.notify` | `vim/command/`, `iv/search/` | A, B | `:help index` has no "later" for commands that edit, and Neovim agrees in 300 cases |
+| H | **Search and `:` commands.** `/`, `:s` with preview, `:g`, ranges, `:norm`, `:sort`, `:!`, quickfix list, history, completion. A command that runs for more than a few seconds tells its end with `editor.notify` | `patterns/`, `vim/command/`, `iv/search/`, `iv/command_line/`, `iv/bottom/`, `iv/places/`, `iv/programs/` | A, B | `:help index` has no "later" for commands that edit, and Neovim agrees in 300 cases |
 | I | **Colours and structure.** `syntax` for the first picture. Then the C library, 32 languages inside, folds, indentation, text objects | `parser/`, `workers/syntax/`, `iv/syntax/` | A, C, F | Editing 1 MB of TypeScript stays below 2 ms per key, and the first picture has colours |
 | J | **Language servers.** Starting and restarting, diagnostics, hover, definition, references, rename, code actions, completion, inlay hints | `lsp/`, `workers/servers/`, `iv/language/` | A, E, F | It works with `gopls`, `rust-analyzer`, TypeScript, Pyright and Blood's server, and a server that hangs is not noticed while typing |
 | K | **Picker.** Files, buffers, text, symbols, commands. Uses Blood's `fuzzy` and `walk` | `iv/picker/`, `workers/search/` | C, F | In a folder with 100,000 files the first results show within 50 ms, and typing never waits |

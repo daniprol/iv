@@ -24,7 +24,7 @@ priv struct PluginToBuild {
 /// Answers the exit code.
 priv fn build(options: [str]) -> u8 needs {
     std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.tasks.Tasks
-    std.os.Libc, parser.TreeSitter, pty.PtySys, iv.Plugins
+    std.os.Libc, parser.TreeSitter, pty.PtySys, workers.WindowsClipboard, iv.Plugins
 } {
     if !are_known(options) { return explain("`iv build` only knows `--yes`, which builds without a question.") }
     let .Some(folder) = build_folder() else { return explain("iv needs a home folder for building, and the variable HOME is missing.") }
@@ -90,19 +90,24 @@ priv fn get_source(folder: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process
     git(folder, ["clean", "--quiet", "--force", "-d"])?
 }
 
-priv fn git(folder: str, arguments: Vec<str>) needs { std.sys.Process } fails { BuildProblem } {
+priv fn git(folder: str, arguments: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { BuildProblem } {
     let _ = run_step(folder, "git", arguments, "iv needs the program git to get its source.")?
 }
 
 /// Where the program `blood` is. Installs it after asking if it isn't there.
 priv fn find_blood(folder: str, is_sure: bool) -> str
     needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { BuildProblem } {
-    let own = "${std.sys.home_dir() ?? ""}/.blood/bin/blood"
+    let own = if std.os.windows() {
+        iv.with_slashes("${std.sys.Env.var("LOCALAPPDATA") ?? ""}/Programs/Blood/bin/blood.exe")
+    } else { "${std.sys.home_dir() ?? ""}/.blood/bin/blood" }
     if starts("blood") { return "blood" }
     if starts(own) { return own }
-    print("iv is written in the language Blood, and building needs its compiler. It goes into ~/.blood.\n")
+    print("iv is written in the language Blood, and building needs its compiler. It goes into ${iv.parent_folder(iv.parent_folder(own) ?? "") ?? ""}.\n")
     if !is_sure && !says_yes("Install Blood? [y/N] ") { fail BuildProblem { text: "Nothing was built." } }
-    let _ = run_step(folder, "sh", ["$folder/tools/install_blood.sh"], "Can't install Blood.")?
+    let (shell, arguments): (str, Vec<str>) = if std.os.windows() {
+        ("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$folder/tools/install_blood.ps1"])
+    } else { ("sh", ["$folder/tools/install_blood.sh"]) }
+    let _ = run_step(folder, shell, arguments, "Can't install Blood.")?
     if !starts(own) { fail BuildProblem { text: "Blood is installed, but $own doesn't start." } }
     own
 }
@@ -110,7 +115,7 @@ priv fn find_blood(folder: str, is_sure: bool) -> str
 priv fn check_clang() needs { std.sys.Process } fails { BuildProblem } {
     if starts("clang") { return }
     fail BuildProblem {
-        text: "Blood needs the program clang. On a Mac, `xcode-select --install` installs it. On Linux, it is the package clang, such as `sudo apt install clang`."
+        text: "Blood needs the program clang. On a Mac, `xcode-select --install` installs it. On Linux, it is the package clang, such as `sudo apt install clang`. On Windows, it also needs the build tools of Visual Studio: `winget install LLVM.LLVM Microsoft.VisualStudio.2022.BuildTools`, and there the part for C++."
     }
 }
 
@@ -125,12 +130,10 @@ priv fn starts(program: str) -> bool needs { std.sys.Process } {
 }
 
 /// Answers where the new program is.
-priv fn build_source(folder: str, blood: str, plugins: Vec<PluginToBuild>) -> str needs { std.sys.Process } fails { BuildProblem } {
-    let program = "$folder/target/iv"
-    // Blood reads in the source which version of itself it needs, and gets that one.
+priv fn build_source(folder: str, blood: str, plugins: Vec<PluginToBuild>) -> str needs { std.sys.Env, std.sys.Process } fails { BuildProblem } {
+    let program = if std.os.windows() { "$folder/target/iv.exe" } else { "$folder/target/iv" }
     let _ = run_step(
-        folder, "env", ["BLOOD_TOOLCHAIN_AUTO=1", blood.clone(), "build", "app.main", "--release", "-o", program.clone()]
-        "Can't start Blood."
+        folder, blood, ["build", "app.main", "--release", "-o", program.clone()], "Can't start Blood."
     ) catch { BuildProblem { text } => fail BuildProblem { text: "Blood can't build this iv.\n\n${with_own_folders(text, plugins)}" } }
     if !starts(program) { fail BuildProblem { text: "Blood has built $program, but it doesn't start. Your iv is as it was." } }
     program
@@ -144,17 +147,25 @@ priv fn with_own_folders(text: str, plugins: Vec<PluginToBuild>) -> str {
 }
 
 /// The new program gets its place in one step, so there is always one that works. The old one may still be running.
-priv fn replace_program(new: str, place: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn replace_program(new: str, place: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let next = "$place.new"
     let _ = std.sys.Fs.copy_file_with(new, next, std.sys.CopyOptions {})?
+    if std.os.windows() {
+        // There, nobody can replace a program that runs, but it can get another name. The installer deletes what is called `.old`.
+        std.sys.Fs.rename(place, "$place.${std.sys.Clock.wall().ns}.old")?
+    }
     std.sys.Fs.rename(next, place)?
 }
 
 /// Runs a program in a folder to its end, and answers what it wrote. `missing` says what to do if there is no such program.
-priv fn run_step(folder: str, program: str, arguments: Vec<str>, missing: str) -> str needs { std.sys.Process } fails { BuildProblem } {
+priv fn run_step(folder: str, program: str, arguments: Vec<str>, missing: str) -> str needs { std.sys.Env, std.sys.Process } fails { BuildProblem } {
     let command = std.sys.command(program)
     command.cwd = folder.clone()
     for argument in arguments { std.sys.arg(mut command, argument) }
+    // Blood reads in the source which version of itself it needs, and gets that one.
+    let variables = std.sys.Env.vars().filter({ variable => !variable.0.is_empty() }).map { variable => "${variable.0}=${variable.1}" }
+    variables.push("BLOOD_TOOLCHAIN_AUTO=1")
+    command.env = .Some(variables)
     try {
         std.sys.Process.run(command)?.stdout
     } catch {
