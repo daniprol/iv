@@ -10,19 +10,31 @@ priv struct Styles {
     /// How many colours the terminal has.
     depth: std.sys.ColorDepth
     has_wavy_lines: bool = false
+    /// Whether the terminal has italic letters, and somebody wants to see them.
+    has_italic: bool = true
 }
 
 pub fn Styles.of(styles: Styles, tone: iv.Tone) -> terminal.Style {
-    let attr = match tone {
-        .Matched | .Heading | .Bold => terminal.ATTR_BOLD
-        .Italic | .Quote => terminal.ATTR_ITALIC
-        .Link => terminal.ATTR_UNDERLINE
-        _ => terminal.ATTR_NONE
-    }
+    let attr = styles.emphasis(tone)
     let .Some(theme) = styles.theme else {
         return terminal.Style { attr, ..plain(if tone == .Blank { styles.shade(FRAME) ?? GREY } else { own_colour(tone) }) }
     }
     terminal.Style { attr, ..themed(theme.colour_of(tone), theme.background) }
+}
+
+/// Bold, italic and underlined letters.
+pub fn Styles.emphasis(styles: Styles, tone: iv.Tone) -> terminal.Attr {
+    let emphasis = iv.emphasis_of(tone, styles.theme)
+    let attr = terminal.ATTR_NONE
+    if emphasis.is_bold { attr = terminal.attr_with(attr, terminal.ATTR_BOLD) }
+    if emphasis.is_italic && styles.has_italic { attr = terminal.attr_with(attr, terminal.ATTR_ITALIC) }
+    if emphasis.is_underlined { attr = terminal.attr_with(attr, terminal.ATTR_UNDERLINE) }
+    attr
+}
+
+/// Most terminals have italic letters. GNU screen shows them with the colours reversed, and the console of Linux in another colour.
+priv fn has_italic(caps: terminal.Caps, terminal_name: str) -> bool {
+    !caps.in_screen && terminal_name != "linux" && terminal_name != "vt100" && terminal_name != "vt220"
 }
 
 /// For text whose look a program has chosen.
@@ -58,7 +70,7 @@ priv fn own_colour(tone: iv.Tone) -> terminal.Color {
         .Plain | .Parameter | .Property | .Operator | .Punctuation | .Bold | .Italic => .Default
         .Keyword | .Heading => .Ansi { idx: 5 }
         .Text | .Added => .Ansi { idx: 2 }
-        .Comment | .Quote | .Hint | .LineNumber | .Blank => GREY
+        .Comment | .Quiet | .Quote | .Hint | .LineNumber | .Blank => GREY
         .Number | .Constant | .Label | .Escape | .CurrentLineNumber | .Matched | .Warning => .Ansi { idx: 3 }
         .Type | .Module | .Builtin | .Attribute => .Ansi { idx: 6 }
         .Function | .Link | .Tag | .Control | .Changed => .Ansi { idx: 4 }
@@ -114,7 +126,7 @@ pub fn Styles.selected(styles: Styles, style: terminal.Style) -> terminal.Style 
     if styles.theme is .Some(theme) { return terminal.Style { bg: rgb(theme.selection), ..style } }
     match styles.mixed(0x80A8F8, 0x80B0FF, SELECTION) {
         .Some(shade) => terminal.Style { bg: shade, ..style }
-        .None => terminal.Style { attr: terminal.ATTR_REVERSE, ..plain(.Default) }
+        .None => terminal.Style { attr: terminal.attr_with(style.attr, terminal.ATTR_REVERSE), ..plain(.Default) }
     }
 }
 
@@ -172,7 +184,7 @@ pub fn Styles.status(styles: Styles, is_active: bool) -> terminal.Style {
     if styles.theme is .Some(theme) {
         return if is_active { themed(theme.active_bar_text, theme.active_bar) } else { themed(theme.bar_text, theme.bar) }
     }
-    let letters = if is_active { terminal.Color.Default } else { styles.shade(QUIET_LETTERS) ?? own_colour(.Comment) }
+    let letters = if is_active { terminal.Color.Default } else { styles.shade(QUIET_LETTERS) ?? own_colour(.Quiet) }
     match styles.shade(if is_active { ACTIVE_BAR } else { BAR }) {
         .Some(shade) => terminal.Style { bg: shade, ..plain(letters) }
         .None => terminal.Style { attr: terminal.ATTR_UNDERLINE, ..plain(letters) }

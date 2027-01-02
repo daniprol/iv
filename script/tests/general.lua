@@ -93,7 +93,12 @@ test("iv.theme.add makes a theme out of another one", function()
   iv.theme.add("mine", { from = "gruvbox-dark", keyword = "#ff8800" })
   iv.opt.theme = "mine"
   equal(iv.opt.theme, "mine")
+  iv.theme.add("slanted", { from = "mine", italic = { "comment", "keyword" }, bold = {} })
+  iv.opt.theme = "slanted"
   iv.opt.theme = "default"
+  fails("coment can't be italic", function() iv.theme.add("other", { from = "nord", italic = { "coment" } }) end)
+  fails("italic has to be a list", function() iv.theme.add("other", { from = "nord", italic = { comment = true } }) end)
+  fails("keyword has to be a text", function() iv.theme.add("other", { from = "nord", keyword = true }) end)
   fails("needs one to start with", function() iv.theme.add("other", { keyword = "#ff8800" }) end)
   fails("There is no theme nrod", function() iv.theme.add("other", { from = "nrod" }) end)
   fails("no colour keywrod", function() iv.theme.add("other", { from = "nord", keywrod = "#ff8800" }) end)
