@@ -83,6 +83,27 @@ def test_goes_through_the_rows(iv, folder):
     assert session.exit_code() == 0
 
 
+def test_knows_a_home_folder_behind_a_link(iv, folder):
+    """On some computers `/home` leads to `/var/home`. It is still the home folder, so nothing offers to open it as a project."""
+    (folder / "real").mkdir()
+    home = folder / "home"
+    try:
+        home.symlink_to("real")
+    except OSError:
+        # Windows only lets some users make links.
+        return
+    (home / "shed").mkdir()
+    session = Session(iv, [], home)
+    session.wait_for("Open a folder")
+    assert "This folder" not in session.screen.text()
+    session.type(":projects shed\r")
+    session.wait_for("~/shed ")
+    session.type(f":e {home}/notes.txt\r")
+    session.wait_for("~/notes.txt")
+    session.type(":qa\r")
+    assert session.exit_code() == 0
+
+
 def test_finds_a_folder(iv, folder):
     """With a few letters of its name, and without what is inside of projects."""
     (folder / "code/garden/.git").mkdir(parents=True)

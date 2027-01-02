@@ -44,7 +44,8 @@ wait_until() {
         sleep 0.25
     done
     echo "This didn't happen: $*" >&2
-    picture failed
+    echo "In front is $(events 'get name of first process whose frontmost is true')." >&2
+    if [ -n "${PICTURE_OF_FAILURE:-}" ]; then screencapture -x "$PICTURE_OF_FAILURE"; fi
     in_iv "get title of every window" >&2 || true
     exit 1
 }
