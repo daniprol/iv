@@ -102,7 +102,9 @@ class WindowsTerminal:
                 return b""
             if time.perf_counter() >= end:
                 return b""
-            time.sleep(0.001)
+            # Not `time.sleep`: after a terminal is closed, that sometimes never comes back. It waits for a timer of Windows, and something
+            # seems to close the timer meanwhile. This waits for nothing that could be closed.
+            self._system.Sleep(1)
 
     def write(self, data):
         self._pty.write(data.decode())
