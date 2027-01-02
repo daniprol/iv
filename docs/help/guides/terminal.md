@@ -43,4 +43,4 @@ Clicks and the wheel go to programs that want them. Hold `Shift` to select text 
 Leave the shell with `exit` or `Ctrl-D`, and its window goes with it, or shows your text again. After a single command, the window stays, so that you can read it. The last line says how it has ended, such
 as `[ended with code 2]`.
 
-`:q` only closes the window, and the program goes on. So a long build can run while you do something else. iv tells you when it ends, and `:pick buffers` shows it again at any time. `:qa` refuses while a program runs, and `:qa!` ends it.
+`:q` only closes the window, and the program goes on. So a long build can run while you do something else. iv tells you when it ends, and `:pick buffers` shows it again at any time. `:bd` and `:qa` refuse while a program runs. `:bd!` and `:qa!` end it.
