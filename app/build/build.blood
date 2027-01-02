@@ -38,21 +38,26 @@ priv fn build(options: [str]) -> u8 needs {
         let installed: Option<str> = if installed_files().is_empty() { .None } else { .Some(std.sys.Process.self_path()?) }
         print("This makes an iv that has ${plural(plugins.len(), "plugin")} in Blood:\n${list_of(plugins)}")
         if installed is .Some(program) { print("It takes the place of $program.\n") }
-        if options.is_empty() && !says_yes("It takes a minute or two. Go on? [y/N] ") {
+        let minutes = if find_window() is .Some(_) { "two to four minutes" } else { "a minute or two" }
+        if options.is_empty() && !says_yes("It takes $minutes. Go on? [y/N] ") {
             print("Nothing was built.\n")
             return 1
         }
         get_source(folder)?
         let blood = find_blood(folder, !options.is_empty())?
         check_clang()?
+        let window = prepare_window(folder)
         add_to_source(folder, plugins)?
         print("Building…\n")
-        let program = build_source(folder, blood, plugins)?
+        let programs: Vec<str> = [build_program(folder, blood, "iv", .None, plugins)?]
+        if window is .Some(old) { programs.push(build_program(folder, blood, "iv-window", old.compiler, plugins)?) }
+        // Only now, so that both get the new plugins or neither.
         if installed is .Some(place) {
-            replace_program(program, place)?
+            replace_program(programs[0], place)?
+            if window is .Some(old) { replace_window(folder, programs[1], old.place)? }
             print("Done. Start iv, and your plugins are there.\n")
         } else {
-            print("Done. Your iv is $program\n")
+            print("Done. Your iv is ${std.text.join(programs, " and ")}\n")
         }
     } catch {
         BuildProblem { text } => explain(text)
@@ -129,12 +134,16 @@ priv fn starts(program: str) -> bool needs { std.sys.Process } {
     } catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } => false }
 }
 
-/// Answers where the new program is.
-priv fn build_source(folder: str, blood: str, plugins: Vec<PluginToBuild>) -> str needs { std.sys.Env, std.sys.Process } fails { BuildProblem } {
-    let program = if std.os.windows() { "$folder/target/iv.exe" } else { "$folder/target/iv" }
-    let _ = run_step(
-        folder, blood, ["build", "app.main", "--release", "-o", program.clone()], "Can't start Blood."
-    ) catch { BuildProblem { text } => fail BuildProblem { text: "Blood can't build this iv.\n\n${with_own_folders(text, plugins)}" } }
+/// Builds `iv` or `iv-window`, and answers where the new program is. Without a `compiler`, Blood uses the usual Clang.
+priv fn build_program(
+    folder: str, blood: str, name: str, compiler: Option<str>, plugins: Vec<PluginToBuild>,
+) -> str needs { std.sys.Env, std.sys.Process } fails { BuildProblem } {
+    let program = with_ending("$folder/target/$name")
+    let package = if name == "iv" { "app.main" } else { "app_window.main" }
+    let arguments: Vec<str> = ["build", package, "--release", "-o", program.clone()]
+    try {
+        let _ = run_step(folder, blood, arguments, "Can't start Blood.", compiler)?
+    } catch { BuildProblem { text } => fail BuildProblem { text: "Blood can't build this iv.\n\n${with_own_folders(text, plugins)}" } }
     if !starts(program) { fail BuildProblem { text: "Blood has built $program, but it doesn't start. Your iv is as it was." } }
     program
 }
@@ -157,14 +166,20 @@ priv fn replace_program(new: str, place: str) needs { std.sys.Fs, std.sys.Clock 
     std.sys.Fs.rename(next, place)?
 }
 
-/// Runs a program in a folder to its end, and answers what it wrote. `missing` says what to do if there is no such program.
-priv fn run_step(folder: str, program: str, arguments: Vec<str>, missing: str) -> str needs { std.sys.Env, std.sys.Process } fails { BuildProblem } {
+/// Runs a program in a folder to its end, and answers what it wrote. `missing` says what to do if there is no such program, and
+/// `compiler` which Clang Blood should use.
+priv fn run_step(
+    folder: str, program: str, arguments: Vec<str>, missing: str, compiler: Option<str> = .None,
+) -> str needs { std.sys.Env, std.sys.Process } fails { BuildProblem } {
     let command = std.sys.command(program)
     command.cwd = folder.clone()
     for argument in arguments { std.sys.arg(mut command, argument) }
     // Blood reads in the source which version of itself it needs, and gets that one.
-    let variables = std.sys.Env.vars().filter({ variable => !variable.0.is_empty() }).map { variable => "${variable.0}=${variable.1}" }
-    variables.push("BLOOD_TOOLCHAIN_AUTO=1")
+    let own: Vec<str> = ["BLOOD_TOOLCHAIN_AUTO=1"]
+    if compiler is .Some(path) { own.push("BLOOD_CC=$path") }
+    let others = std.sys.Env.vars().filter { variable => !variable.0.is_empty() && !own.any { text => text.starts_with("${variable.0}=") } }
+    let variables = others.map { variable => "${variable.0}=${variable.1}" }
+    variables.append_move(own)
     command.env = .Some(variables)
     try {
         std.sys.Process.run(command)?.stdout

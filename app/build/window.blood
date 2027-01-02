@@ -1,0 +1,48 @@
+/// The part of `iv build` for iv in a window, which is a program of its own. It gets the same plugins.
+namespace app
+
+/// The iv in a window that `iv build` replaces. Without a compiler, Blood uses the usual Clang.
+priv struct Window { place: str, compiler: Option<str> }
+
+/// Where `iv-window` is, if this iv has one next to it. An iv for servers doesn't.
+priv fn find_window() -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return .None }
+    let folder = iv.parent_folder(iv.with_slashes(own)) ?? return .None
+    let place = with_ending("$folder/iv-window")
+    if std.sys.Fs.exists(place) ?? false { .Some(place) } else { .None }
+}
+
+/// Gets what building the window needs. On Linux, that are libraries that few computers have. If they are missing, we say so, and only
+/// iv in the terminal gets the plugins.
+priv fn prepare_window(folder: str) -> Option<Window> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let place = find_window() ?? return .None
+    if !std.os.linux() { return .Some(Window { place, compiler: .None }) }
+    let tools = "$folder/target/window_tools"
+    try {
+        let _ = run_step(folder, "sh", ["tools/prepare_linux_window.sh", tools.clone()], "Can't start sh.")?
+        .Some(Window { place, compiler: .Some("$tools/bin/wgpu-clang") })
+    } catch {
+        BuildProblem { text } => {
+            print("Only iv in the terminal gets your plugins now, and iv in a window stays as it is. $text\nAfter that, `iv build` makes both.\n")
+            .None
+        }
+    }
+}
+
+/// Puts the new program in the place of the old one. On a Mac, `place` is only a script that starts the program in the app, so the app
+/// is what changes.
+priv fn replace_window(folder: str, program: str, place: str) needs {
+    std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process
+} fails { BuildProblem, std.sys.IoError } {
+    if !std.os.macos() { return replace_program(program, place)? }
+    let app = "${std.sys.home_dir() ?? ""}/Applications/iv.app"
+    let _ = run_step(folder, "sh", ["tools/make_app.sh", program.clone(), "$folder/target"], "Can't start sh.")?
+    // `mv` also works if the app is on another disk.
+    if std.sys.Fs.exists("$app.new")? { std.sys.Fs.remove_tree("$app.new")? }
+    let _ = run_step(folder, "mv", ["$folder/target/iv.app", "$app.new"], "Can't start mv.")?
+    if std.sys.Fs.exists(app)? { std.sys.Fs.remove_tree(app)? }
+    std.sys.Fs.rename("$app.new", app)?
+}
+
+/// The name of a program, as Windows wants it there.
+priv fn with_ending(program: str) -> str { if std.os.windows() { "$program.exe" } else { program.clone() } }

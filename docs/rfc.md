@@ -268,7 +268,7 @@ pub layer Plugin(settings: Settings): iv.Plugins needs { iv.Plugins } {
   Blood has no list of values of different types, which the trait in version 0.3 needed.
 - **`caps` in the manifest says what it may touch,** and the compiler holds it to that. `caps: []` can change texts and nothing else.
 - **`iv build`** runs your settings without a screen to find the plugins in Blood, adds them to a copy of iv's source, and builds your own
-  iv. That needs Blood and Clang on your computer, and takes a minute or two. So there is one list of plugins, one lock file and one way to
+  iv. That needs Blood and Clang on your computer, and takes a few minutes. iv in a window gets them too. So there is one list of plugins, one lock file and one way to
   update for both languages.
 - **We build Git signs on this API.** If they need something that plugins don't have, the API is not good enough.
 - **Two functions, `on_key` and `on_event`.** `Event` is an enum, and a plugin looks at the cases that it cares about. So a new event

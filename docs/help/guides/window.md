@@ -167,11 +167,9 @@ install -Dm644 art/icon.svg ~/.local/share/icons/hicolor/scalable/apps/iv.svg
 [The installer](install.md) brings the window to every desktop from about 2022 or later. It draws with Vulkan, for which the desktop brings the driver. If
 `iv --window` says that there is none, install `mesa-vulkan-drivers`.
 
-To build the window yourself, you need Clang 19 and these packages (the names are those of Debian and Ubuntu):
+To build the window yourself, you need Clang 19 or newer, some packages for developers, and a library that draws. This script gets the library, and says how to install the rest:
 
 ```sh
-sudo apt install clang-19 pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev mesa-vulkan-drivers
+tools/prepare_linux_window.sh target/window_tools
+BLOOD_CC=$PWD/target/window_tools/bin/wgpu-clang blood build app_window.main --release -o target/iv-window
 ```
-
-It also needs the library [wgpu-native](https://github.com/gfx-rs/wgpu-native/releases), version 29. Put its files in `/usr/local/lib` and its two headers in
-`/usr/local/include/webgpu`. Then build it as on a Mac, see the [README](../../../README.md#try-it).
