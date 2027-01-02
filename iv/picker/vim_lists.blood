@@ -1,0 +1,103 @@
+/// Lists of what Vim remembers: marks, jumps, changes and registers. In Vim, they only show something. Here, you can also
+/// find an entry by a few letters, and `Enter` goes there.
+namespace iv
+
+priv fn vim_list_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "marks", short: "marks", run: { mut editor, _ => open_vim_list(mut editor, "Marks", mark_items(editor), "There are no marks. ma sets the mark a, and `a goes back to it.") }
+            description: "Lists the marks. Enter goes to one."
+        }
+        Command {
+            name: "jumps", short: "ju", run: { mut editor, _ =>
+                open_vim_list(mut editor, "Jumps", place_items(editor, editor.vim.jumps_in(editor.windows[editor.active].id)), "You haven't jumped anywhere yet.")
+            }
+            description: "Lists the places that Ctrl-O goes back to, the last one first. Enter goes to one."
+        }
+        Command {
+            name: "changes", short: "changes", run: { mut editor, _ =>
+                open_vim_list(mut editor, "Changes", place_items(editor, editor.vim.changes_in(editor.buffers[editor.current()].id)), "Nothing has changed in this text yet.")
+            }
+            description: "Lists the places in this text that have changed, the last one first. Enter goes to one."
+        }
+        Command {
+            name: "registers", short: "reg", run: { mut editor, _ => open_vim_list(mut editor, "Registers", register_items(editor), "Nothing was copied or deleted yet.") }
+            description: "Lists what is in the registers: what you have copied, deleted or recorded. Enter puts it after the cursor."
+        }
+    ]
+}
+
+priv fn open_vim_list(mut editor: Editor, title: str, items: Vec<PickerItem>, if_empty: str) {
+    if items.is_empty() {
+        editor.message = if_empty.clone()
+    } else {
+        editor.open_picker(title, .List { items: items.clone() })
+    }
+}
+
+/// The marks of this text, and `A` to `Z` of all texts.
+priv fn mark_items(editor: Editor) -> Vec<PickerItem> {
+    let current = editor.buffers[editor.current()].id
+    let items: Vec<PickerItem> = []
+    for buffer in editor.buffers {
+        for (name, position) in buffer.marks.list("") {
+            let is_known = vim.is_mark(name) && (buffer.id == current || vim.is_mark_for_all(name))
+            if !is_known { continue }
+            let line = buffer.text.line_at(position)
+            let place = if buffer.id == current { "line ${line + 1}" } else { "${editor.file_title(buffer.id)}:${line + 1}" }
+            let preview: PreviewSource = if buffer.path is .Some(path) { .File { path: path.clone(), line: .Some(line) } } else { .OfChoice }
+            items.push(PickerItem {
+                text: "$name  $place", detail: shown_line(buffer.text, line), preview
+                choice: .Press { keys: "`${if name == "<" { "<lt>" } else { name }}" }
+            })
+        }
+    }
+    items.sort_by { a, b => a.text.cmp(b.text) }
+    items
+}
+
+/// Places of Vim's, each one in a line of its own.
+priv fn place_items(editor: Editor, places: Vec<vim.ListedMark>) -> Vec<PickerItem> {
+    let current = editor.buffers[editor.current()].id
+    let items: Vec<PickerItem> = []
+    let seen: Set<str> = Set.new()
+    for place in places {
+        let index = editor.index_of(place.buffer) ?? { continue }
+        let text = editor.buffers[index].text
+        let position = editor.buffers[index].marks.get(place.mark) ?? { continue }
+        let line = text.line_at(position)
+        let name = if place.buffer == current { "line ${line + 1}" } else { "${editor.file_title(place.buffer)}:${line + 1}" }
+        if !seen.insert(name.clone()) { continue }
+        let choice: Choice = if editor.buffers[index].path is .Some(path) {
+            .GoTo { path: path.clone(), line, column: position - text.line_start(line) }
+        } else if place.buffer == current {
+            .Press { keys: ":${line + 1}<CR>" }
+        } else {
+            .ShowBuffer { buffer: place.buffer }
+        }
+        items.push(PickerItem { text: name, detail: shown_line(text, line), choice })
+    }
+    items
+}
+
+priv fn register_items(editor: Editor) -> Vec<PickerItem> {
+    let items: Vec<PickerItem> = []
+    for name in editor.vim.registers.names() {
+        let .Some(register) = editor.vim.registers.get(name) else { continue }
+        let text = std.text.join(register.texts, "\n")
+        items.push(PickerItem {
+            text: "\"$name", detail: cut(text.replace("\n", "↵").replace("\t", " "))
+            choice: .Press { keys: "\"${name}p" }, preview: .Text { text }
+        })
+    }
+    items
+}
+
+priv fn shown_line(text: edit.Text, line: u64) -> str { cut(text.line(line).trim()) }
+
+/// Nobody sees more of a line in a list, and a register can have megabytes.
+priv fn cut(text: str) -> str {
+    let end: u64 = 0
+    for _i in 0..200 { if end < text.len() { end = std.text.next_grapheme(text, end) } }
+    text[0..end].clone()
+}

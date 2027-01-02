@@ -1,0 +1,64 @@
+/// More ways to save: only if something has changed, under another name, and into a new folder. And a new text to begin with.
+namespace iv
+
+/// The file of a text becomes another one while the workers save it. If that fails, it is the old one again.
+@derive(Eq, Show)
+priv struct NewName { buffer: u64, old: str, new: str }
+
+priv fn save_as_commands() -> Vec<Command> {
+    [
+        Command {
+            name: "update", short: "up", completes: .Files, run: write_if_changed_command
+            description: "Saves the file, but only if something has changed."
+        }
+        Command {
+            name: "saveas", short: "sav", completes: .Files, run: save_as_command
+            description: "Saves the text under another name, and goes on with that file. The old one stays as it is."
+        }
+        Command {
+            name: "enew", short: "ene", run: { mut editor, _ => editor.open_empty() }
+            description: "Shows a new empty text in this window. What was there stays open."
+        }
+    ]
+}
+
+priv fn write_if_changed_command(mut editor: Editor, arguments: Arguments) {
+    let current = editor.current()
+    if editor.buffers[current].is_changed() || !arguments.text.is_empty() { let _ = write(mut editor, current, arguments) }
+}
+
+priv fn save_as_command(mut editor: Editor, arguments: Arguments) {
+    if arguments.text.is_empty() { return editor.show_problem("Say under which name, such as :saveas notes.txt") }
+    let current = editor.current()
+    let (name, _) = without_folder_flag(arguments.text)
+    let new = editor.full_path(name)
+    // A text without a file takes the first name that it gets, and what iv shows itself can't be saved: `write` knows both.
+    let .Some(old) = editor.buffers[current].path.clone() else {
+        let _ = write(mut editor, current, arguments)
+        return
+    }
+    if new != old && editor.buffers.any({ buffer => buffer.path == .Some(new.clone()) }) {
+        return editor.show_problem("${editor.shown_path(new)} is open already. Close it first with :bd ${editor.shown_path(new)}")
+    }
+    let buffer = editor.buffers[current].id
+    if new != old {
+        editor.new_names.push(NewName { buffer, old: old.clone(), new: new.clone() })
+        follow_moved_files(mut editor, [Moved { from: old, to: new }])
+    }
+    if !write(mut editor, current, Arguments { text: arguments.text.clone(), force: arguments.force }) { leave_new_name(mut editor, buffer) }
+}
+
+/// Saving has worked.
+priv fn keep_new_name(mut editor: Editor, buffer: u64) { editor.new_names.retain { name => name.buffer != buffer } }
+
+/// Saving has failed.
+priv fn leave_new_name(mut editor: Editor, buffer: u64) {
+    let .Some(name) = editor.new_names.find({ name => name.buffer == buffer }) else { return }
+    keep_new_name(mut editor, buffer)
+    follow_moved_files(mut editor, [Moved { from: name.new, to: name.old }])
+}
+
+/// `:w ++p src/new/main.py` also makes the folders. Answers the name alone, and whether the `++p` was there.
+priv fn without_folder_flag(text: str) -> (str, bool) {
+    if text == "++p" || text.starts_with("++p ") { (text[3..text.len()].trim(), true) } else { (text.clone(), false) }
+}

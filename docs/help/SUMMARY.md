@@ -24,6 +24,7 @@
 - [Finding files and text](guides/picker.md)
 - [Going through a list of places](guides/places.md)
 - [Projects and recent files](guides/projects.md)
+- [Undoing changes](guides/undo.md)
 - [Going back to a place](guides/going-back.md)
 - [Recording keys](guides/macros.md)
 - [Typing in many places at once](guides/many-cursors.md)
